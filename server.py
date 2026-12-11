@@ -1628,11 +1628,14 @@ def _run_update_cmd(cmd: List[str], label: str, timeout: int = 60, cwd: Optional
 
 
 def _fetch_latest_github_version(repo: str, current_version: str) -> dict:
-    """Fetch latest release from GitHub API, falling back to raw main/VERSION on 404."""
+    """Fetch latest release from GitHub API, with rate-limit/404 fallback to release redirect & raw VERSION."""
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": f"Sonora/{current_version}",
     }
+    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
     release_api = f"https://api.github.com/repos/{repo}/releases/latest"
     req = urllib.request.Request(release_api, headers=headers, method="GET")
     try:
@@ -1648,16 +1651,37 @@ def _fetch_latest_github_version(repo: str, current_version: str) -> dict:
                 "source": "github_release",
             }
     except urllib.error.HTTPError as exc:
-        if exc.code != 404:
+        if exc.code not in (403, 404, 429):
             raise
 
+    # Rate-limit/404 fallback 1: follow https://github.com/{repo}/releases/latest redirect (no API rate limit)
+    try:
+        rel_web = f"https://github.com/{repo}/releases/latest"
+        web_req = urllib.request.Request(rel_web, headers={"User-Agent": f"Sonora/{current_version}"}, method="HEAD")
+        with urllib.request.urlopen(web_req, timeout=5) as wresp:
+            final_url = str(getattr(wresp, "geturl", lambda: "")() or "")
+            m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+            if m:
+                latest = urllib.parse.unquote(m.group(1)).lstrip("vV").strip()
+                if latest:
+                    return {
+                        "latest_version": latest,
+                        "release_url": final_url,
+                        "release_notes": "",
+                        "published_at": "",
+                        "source": "github_release_redirect",
+                    }
+    except Exception:
+        pass
+
+    # Fallback 2: read raw main/VERSION directly
     raw_url = f"https://raw.githubusercontent.com/{repo}/main/VERSION"
     raw_req = urllib.request.Request(raw_url, headers={"User-Agent": f"Sonora/{current_version}"}, method="GET")
     with urllib.request.urlopen(raw_req, timeout=5) as resp:
         latest = resp.read().decode("utf-8", errors="replace").strip().lstrip("vV")
         return {
             "latest_version": latest,
-            "release_url": f"https://github.com/{repo}",
+            "release_url": f"https://github.com/{repo}/releases",
             "release_notes": "",
             "published_at": "",
             "source": "raw_version",
