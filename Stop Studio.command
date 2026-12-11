@@ -1,0 +1,50 @@
+#!/bin/zsh
+PID_FILE="$HOME/Library/Logs/Sonora.pid"
+LEGACY_PID_FILE="$HOME/Library/Logs/GeminiVoiceStudio.pid"
+PORT=8788
+BREEZE_PORT="${BREEZE_PORT:-17868}"
+SFX_PORT="${SFX_PORT:-17869}"
+
+stop_pid_if_matches() {
+  local pid="$1"
+  local pattern="$2"
+  local label="$3"
+  [ -z "$pid" ] && return 0
+  if ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  local cmd
+  cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+  if [ -n "$pattern" ] && [[ "$cmd" != *"$pattern"* ]]; then
+    return 0
+  fi
+  kill "$pid" 2>/dev/null || true
+  echo "Stopped ${label} (PID ${pid})."
+}
+
+for pf in "$PID_FILE" "$LEGACY_PID_FILE"; do
+  if [ -f "$pf" ]; then
+    PID="$(cat "$pf" 2>/dev/null | tr -d '[:space:]')"
+    stop_pid_if_matches "$PID" "server.py" "Sonora"
+    rm -f "$pf"
+  fi
+done
+
+stop_listening_port() {
+  local port="$1"
+  local pattern="$2"
+  local label="$3"
+  local raw_pids
+  raw_pids="$(lsof -tiTCP:${port} -sTCP:LISTEN 2>/dev/null || true)"
+  [ -z "$raw_pids" ] && return 0
+  local pid
+  for pid in ${(f)raw_pids}; do
+    stop_pid_if_matches "$pid" "$pattern" "$label (port ${port})"
+  done
+}
+
+stop_listening_port "$PORT" "server.py" "Sonora"
+# Give FastAPI shutdown hook a moment to stop managed child engines cleanly
+sleep 0.5
+stop_listening_port "$BREEZE_PORT" "audiocpp_server" "Breeze-TTS-2 engine"
+stop_listening_port "$SFX_PORT" "sfx_worker.py" "Stable Audio SFX worker"

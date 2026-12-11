@@ -1,0 +1,994 @@
+import base64
+import io
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from unittest.mock import patch
+
+from fastapi import HTTPException, UploadFile
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+import breeze_engine
+import server
+
+
+class ServerUnitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp_work = tempfile.TemporaryDirectory()
+        root = server.Path(cls._tmp_work.name)
+        cls._orig_dirs = (
+            server.WORK_DIR,
+            server.TAKES_DIR,
+            server.VOICES_DIR,
+            server.EXPORTS_DIR,
+            server.ADR_DIR,
+            server.SFX_DIR,
+        )
+        server.WORK_DIR = root
+        server.TAKES_DIR = root / "takes"
+        server.VOICES_DIR = root / "voices"
+        server.EXPORTS_DIR = root / "exports"
+        server.ADR_DIR = root / "adr"
+        server.SFX_DIR = root / "sfx"
+        for d in (server.TAKES_DIR, server.VOICES_DIR, server.EXPORTS_DIR, server.ADR_DIR, server.SFX_DIR):
+            d.mkdir(parents=True, exist_ok=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        (
+            server.WORK_DIR,
+            server.TAKES_DIR,
+            server.VOICES_DIR,
+            server.EXPORTS_DIR,
+            server.ADR_DIR,
+            server.SFX_DIR,
+        ) = cls._orig_dirs
+        cls._tmp_work.cleanup()
+    def test_health_fields(self):
+        res = server.api_health()
+        self.assertTrue(res["ok"])
+        self.assertIn("has_gemini_key", res)
+        self.assertIn("ffmpeg_ready", res)
+        self.assertIn("whisper_ready", res)
+        self.assertIn("gemini_transcribe_ready", res)
+        self.assertIn("asr_default", res)
+        self.assertEqual(res["tts_models"], ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "breeze-tts-2"])
+
+    def test_resolve_local_audio_security(self):
+        with self.assertRaises(HTTPException) as ctx1:
+            server.resolve_local_audio(None)
+        self.assertEqual(ctx1.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as ctx2:
+            server.resolve_local_audio("../server.py")
+        self.assertEqual(ctx2.exception.status_code, 403)
+
+        with self.assertRaises(HTTPException) as ctx3:
+            server.resolve_local_audio("/server.py")
+        self.assertEqual(ctx3.exception.status_code, 403)
+
+        with self.assertRaises(HTTPException) as ctx4:
+            server.resolve_local_audio("/demo_audio/casting")
+        self.assertEqual(ctx4.exception.status_code, 404)
+
+        ok_path = server.resolve_local_audio("/demo_audio/casting/v06.wav")
+        self.assertTrue(ok_path.is_file())
+
+    def test_fx_config_validation(self):
+        with self.assertRaises(ValidationError):
+            server.FxConfig(lufs="-14,aevalsrc=0")
+        with self.assertRaises(ValidationError):
+            server.FxConfig(hpfFreq=9999)
+        fx = server.FxConfig(hpfOn=True, hpfFreq=85, deessOn=True, deessAmt=25, eqOn=False, levelOn=True, lufs="-16")
+        af = server.build_ffmpeg_filter(fx)
+        self.assertIn("highpass=f=85", af)
+        self.assertIn("loudnorm=I=-16", af)
+
+    def test_fmt_srt_ts_no_millisecond_overflow(self):
+        self.assertEqual(server.fmt_srt_ts(1.9996), "00:00:02,000")
+        self.assertEqual(server.fmt_srt_ts(0.0), "00:00:00,000")
+
+    def test_call_llm_json_schema_and_ssrf_guard(self):
+        with self.assertRaises(HTTPException) as ctx:
+            server.call_llm_json(
+                "hi",
+                "sys",
+                {"provider": "openai_compat", "base_url": "http://169.254.169.254/latest"},
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        captured = {}
+
+        def fake_http_json(url, payload=None, method="POST", headers=None, timeout=120):
+            captured["url"] = url
+            captured["payload"] = payload
+            return {"steps": [{"type": "model_output", "content": [{"type": "text", "text": '{"persona": "Warm"}'}]}]}
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            with patch.object(server, "http_json", side_effect=fake_http_json):
+                out = server.call_llm_json("hi", "sys", {"provider": "gemini", "model": "gemini-4-hydrogen"}, json_schema=server.PERSONA_SCHEMA)
+        self.assertEqual(out, {"persona": "Warm"})
+        self.assertNotIn("temperature", captured["payload"])
+        self.assertEqual(captured["payload"]["response_format"]["mime_type"], "application/json")
+        self.assertEqual(captured["payload"]["response_format"]["schema"], server.PERSONA_SCHEMA)
+
+    def test_voice_remix_native_base_voice(self):
+        captured = {}
+
+        def fake_http_json(url, payload=None, method="POST", headers=None, timeout=120):
+            captured["payload"] = payload
+            return {"id": "voice_rmx_123", "sample_audio": {"data": base64.b64encode(b"RIFF0000").decode()}}
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            with patch.object(server, "http_json", side_effect=fake_http_json):
+                res = server.api_voice_remix(server.RemixReq(base_voice="Puck", age_shift="older", warmth="warmer", note="calmer"))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["voice_id"], "voice_rmx_123")
+        voice_obj = captured["payload"]["voice"]
+        self.assertEqual(voice_obj["prompted"]["base_voice"], "Puck")
+        self.assertNotIn("gender", voice_obj)
+        self.assertNotIn("language_code", voice_obj)
+
+    def test_tts_dialogue_native_vs_per_turn(self):
+        captured = {}
+
+        def fake_http_json(url, payload=None, method="POST", headers=None, timeout=120):
+            captured["payload"] = payload
+            return {"steps": [{"type": "model_output", "content": [{"type": "audio", "data": base64.b64encode(b"RIFF0000").decode()}]}]}
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            with patch.object(server, "http_json", side_effect=fake_http_json):
+                res = server.api_tts_dialogue(
+                    server.DialogueSynthesizeReq(
+                        turns=[
+                            server.DialogueTurn(id="1", speaker="Joe", voice_id="Puck", text="Hi", style="cheerful"),
+                            server.DialogueTurn(id="2", speaker="Jane", voice_id="Kore", text="Hello", style="calm"),
+                        ]
+                    )
+                )
+        self.assertEqual(res["mode"], "native_multi_speaker")
+        self.assertEqual(
+            captured["payload"]["generation_config"]["speech_config"]["speakers"],
+            [{"speaker": "Joe", "voice": "Puck"}, {"speaker": "Jane", "voice": "Kore"}],
+        )
+
+    def test_voice_delete_validation(self):
+        with self.assertRaises(HTTPException) as ctx:
+            server.api_voice_delete("Puck")
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            with patch.object(server, "http_json", return_value={}) as mock_http:
+                res = server.api_voice_delete("voice_abc123")
+        self.assertTrue(res["ok"])
+        mock_http.assert_called_once()
+
+    def test_group_word_annotations(self):
+        words = [
+            {"text": "Hello", "start_offset": "0.100s", "end_offset": "0.400s"},
+            {"text": "world.", "start_offset": "0.450s", "end_offset": "0.800s"},
+            {"text": "Next", "start_offset": "1.500s", "end_offset": "1.800s"},
+        ]
+        segs = server.group_word_annotations(words)
+        self.assertEqual(len(segs), 2)
+        self.assertEqual(segs[0]["text"], "Hello world.")
+        self.assertEqual(segs[0]["start"], 0.1)
+        self.assertEqual(segs[1]["text"], "Next")
+
+    def test_export_master_rejects_missing_audio(self):
+        with self.assertRaises(HTTPException) as ctx:
+            server.api_export_master(server.ExportMasterReq(items=[{"title": "01", "audio_url": None}]))
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_compute_adr_timestamps_continuity(self):
+        segs = [
+            {"start": 0.0, "end": 2.0, "text": "a", "patched": False},
+            {"start": 2.0, "end": 4.0, "text": "b", "patched": False},
+            {"start": 4.0, "end": 6.0, "text": "c", "patched": False},
+        ]
+        out = server.compute_adr_timestamps(segs, 1, "b2", 2.5, True, True, 0.035)
+        self.assertEqual(out[1]["start"], 1.965)
+        self.assertEqual(out[1]["end"], 4.465)
+        self.assertEqual(out[2]["start"], 4.43)
+
+    def test_breeze_adapt_text_and_payload(self):
+        txt_zh, sty_zh = breeze_engine.adapt_text_for_breeze("<short pause>你好<sigh><throat-clearing><whispers>", "calm")
+        self.assertEqual(txt_zh, "，你好[叹气][清嗓子]")
+        self.assertIn("whisper", sty_zh.lower())
+
+        txt_en, _ = breeze_engine.adapt_text_for_breeze("Hello<long pause><laugh><throat-clearing> |mhm|", "")
+        self.assertEqual(txt_en, "Hello... (laugh)(clears throat) mhm")
+
+        txt_native, _ = breeze_engine.adapt_text_for_breeze("[清嗓子] 大家好", "")
+        self.assertEqual(txt_native, "[清嗓子] 大家好")
+
+        p = breeze_engine.build_speech_payload(
+            "breeze-tts-2-local",
+            "你好",
+            instructions="warm",
+            ref_audio_path=server.Path("/tmp/ref.wav"),
+            ref_text="参考",
+            seed=42,
+        )
+        self.assertEqual(p["model"], "breeze-tts-2-local")
+        self.assertEqual(p["voice_ref"], {"type": "path", "path": "/tmp/ref.wav"})
+        self.assertEqual(p["reference_text"], "参考")
+        self.assertEqual(p["seed"], 42)
+
+    def test_breeze_parse_devices_metal(self):
+        out = breeze_engine.parse_devices_output('MTL:0 "Apple M1 Max" [GPU]\nCPU:0 "Apple M1 Max" [CPU]\n')
+        self.assertEqual(out["backend"], "metal")
+        self.assertEqual(out["device_name"], "Apple M1 Max")
+
+    def test_breeze_synthesize_route_without_gemini_key(self):
+        fake_wav = b"RIFF" + b"\x00" * 40
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
+            with patch.object(server.breeze_manager, "synthesize", return_value=fake_wav) as mock_syn:
+                res = server.api_synthesize(
+                    server.SynthesizeReq(
+                        model="breeze-tts-2",
+                        voice_id="breeze_local",
+                        text="测试本地合成",
+                        voice_persona="Warm studio voice",
+                    )
+                )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["audio_url"].startswith("/workspace_audio/takes/"))
+        mock_syn.assert_called_once()
+
+    def test_breeze_probe_devices_caching_and_running_status(self):
+        breeze_engine._DEVICE_PROBE_CACHE.clear()
+        with tempfile.TemporaryDirectory() as td:
+            fake_bin = server.Path(td) / "audiocpp_server"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            fake_proc = type("P", (), {"returncode": 0, "stdout": 'MTL:0 "Apple M1 Max" [GPU]\n', "stderr": ""})()
+            with patch.object(breeze_engine.subprocess, "run", return_value=fake_proc) as mock_run:
+                d1 = breeze_engine.probe_devices(fake_bin)
+                d2 = breeze_engine.probe_devices(fake_bin)
+                self.assertEqual(d1["backend"], "metal")
+                self.assertEqual(d2["device_name"], "Apple M1 Max")
+                self.assertEqual(mock_run.call_count, 1)
+
+            mgr = breeze_engine.BreezeTTSManager(server.BASE_DIR, server.Path(td))
+            mgr._device_info = {"backend": "metal", "device": 0, "device_name": "Apple M1 Max", "devices": []}
+            with patch.object(mgr, "is_running", return_value=True):
+                with patch.object(breeze_engine, "probe_devices") as mock_probe:
+                    st = mgr.get_status()
+            self.assertEqual(st["backend"], "metal")
+            self.assertEqual(st["device_name"], "Apple M1 Max")
+            mock_probe.assert_not_called()
+
+            mgr2 = breeze_engine.BreezeTTSManager(server.BASE_DIR, server.Path(td))
+            with patch.object(mgr2, "_loopback_request", return_value=(200, {"status": "ok"})):
+                with patch.object(breeze_engine, "probe_devices") as mock_probe2:
+                    st2 = mgr2.get_status()
+            self.assertTrue(st2["running"])
+            self.assertIn("model_loaded", st2)
+            self.assertIn("memory_mb", st2)
+            mock_probe2.assert_not_called()
+
+    def test_breeze_status_memory_and_adopted_unload(self):
+        with tempfile.TemporaryDirectory() as td:
+            mgr = breeze_engine.BreezeTTSManager(server.BASE_DIR, server.Path(td))
+            with patch.object(mgr, "is_running", return_value=True), \
+                 patch.object(mgr, "_loopback_request", return_value=(200, {})) as mock_req, \
+                 patch.object(mgr, "_find_managed_pids", side_effect=[[99999], []]), \
+                 patch("os.kill") as mock_kill:
+                mgr.unload()
+            mock_req.assert_called_once()
+            mock_kill.assert_called_once_with(99999, breeze_engine.signal.SIGTERM)
+
+    def test_breeze_remix_arena_and_design_without_gemini_key(self):
+        fake_wav = b"RIFF" + b"\x00" * 40
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
+            with patch.object(server.breeze_manager, "synthesize", return_value=fake_wav):
+                des = server.api_voice_design(
+                    server.VoiceDesignReq(
+                        display_name="LocalNarrator",
+                        language_code="zh-CN",
+                        persona="Warm studio voice",
+                        sample_text="你好世界",
+                        model="breeze-tts-2",
+                    )
+                )
+                self.assertTrue(des["ok"])
+                self.assertTrue(des["local"])
+                self.assertTrue(des["ref_audio"].startswith("/workspace_audio/voices/"))
+                self.assertEqual(des["ref_text"], "你好世界")
+
+                rmx = server.api_voice_remix(
+                    server.RemixReq(
+                        base_voice="breeze_design_123",
+                        base_persona="Warm studio voice",
+                        pitch_shift="deeper",
+                        model="breeze-tts-2",
+                        audition_text="测试微调",
+                    )
+                )
+                self.assertTrue(rmx["ok"])
+                self.assertTrue(rmx["local"])
+                self.assertTrue(rmx["voice_id"].startswith("breeze_remix_"))
+
+                arena = server.api_cast_arena(
+                    server.CastArenaReq(
+                        brief="沉稳男声",
+                        language_code="zh-CN",
+                        audition_text="试听文本",
+                        model="breeze-tts-2",
+                    )
+                )
+                self.assertEqual(len(arena["candidates"]), 4)
+                winner = arena["candidates"][0]["voice_id"]
+                rejects = [c["voice_id"] for c in arena["candidates"][1:]]
+                pick = server.api_arena_pick(server.ArenaPickReq(winner_id=winner, reject_ids=rejects))
+                self.assertEqual(pick["deleted"], 3)
+
+    def test_gemini_adapt_breeze_tags_and_breeze_smart_cfg(self):
+        self.assertEqual(server.adapt_text_for_gemini("[叹气] 你好 [清嗓子]"), "<sigh> 你好 <throat-clearing>")
+        self.assertEqual(server.adapt_text_for_gemini("(laugh) Hi (clears throat)"), "<laugh> Hi <throat-clearing>")
+
+        with patch.object(server.breeze_manager, "synthesize", return_value=b"RIFF0000") as mock_syn:
+            server.breeze_tts_call("你好世界", style="", voice_persona="沉稳男声", ref_audio_url=None, guidance_scale=None)
+            self.assertEqual(mock_syn.call_args.kwargs["guidance_scale"], 4.0)
+
+        with patch.object(server, "prepare_breeze_ref", return_value=(server.Path("/tmp/r.wav"), "参考")):
+            with patch.object(server.breeze_manager, "synthesize", return_value=b"RIFF0000") as mock_syn2:
+                server.breeze_tts_call("你好世界", style="", ref_audio_url="/demo_audio/casting/v06.wav", ref_text="参考", guidance_scale=None)
+                self.assertEqual(mock_syn2.call_args.kwargs["guidance_scale"], 1.0)
+            with patch.object(server.breeze_manager, "synthesize", return_value=b"RIFF0000") as mock_syn3:
+                server.breeze_tts_call("你好世界", style="语速稍缓", ref_audio_url="/demo_audio/casting/v06.wav", ref_text="参考", guidance_scale=None)
+                self.assertEqual(mock_syn3.call_args.kwargs["guidance_scale"], 2.0)
+
+    def test_denoise_filter_and_endpoint(self):
+        af_std, lbl_std = server.build_denoise_filter("standard")
+        self.assertIn("afftdn=", af_std)
+        self.assertEqual(lbl_std, "FFT 棚录降噪")
+
+        af_rnn, lbl_rnn = server.build_denoise_filter("strong", use_rnnoise=True)
+        self.assertIn("arnndn=", af_rnn)
+        self.assertEqual(lbl_rnn, "RNNoise 神经降噪")
+
+        af_fb, lbl_fb = server.build_denoise_filter("strong", use_rnnoise=False)
+        self.assertIn("anlmdn=", af_fb)
+        self.assertEqual(lbl_fb, "强力双阶降噪")
+
+        with self.assertRaises(HTTPException) as ctx:
+            server.api_audio_denoise(server.DenoiseAudioReq(audio_url="../server.py"))
+        self.assertEqual(ctx.exception.status_code, 403)
+
+        res = server.api_audio_denoise(server.DenoiseAudioReq(audio_url="/demo_audio/casting/v06.wav", strength="standard", re_transcribe=False))
+        self.assertTrue(res["ok"])
+        self.assertGreater(res["duration"], 0.0)
+        out_file = server.VOICES_DIR / server.Path(res["clean_audio"]).name
+        self.assertTrue(out_file.is_file())
+        out_file.unlink(missing_ok=True)
+
+    def test_audio_transcribe_endpoint(self):
+        fake_segs = [
+            {"start": 0.0, "end": 2.0, "text": "第一句参考台词。"},
+            {"start": 2.0, "end": 4.2, "text": "第二句参考台词。"},
+        ]
+        with patch.object(server, "transcribe_audio", return_value=(fake_segs, "local_whisper")) as mock_asr:
+            res = server.api_audio_transcribe(
+                server.TranscribeAudioReq(
+                    audio_url="/demo_audio/casting/v06.wav",
+                    language_code="zh-CN",
+                    asr_engine="auto",
+                )
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["asr_engine"], "local_whisper")
+        self.assertEqual(res["ref_text"], "第一句参考台词。 第二句参考台词。")
+        self.assertEqual(len(res["segments"]), 2)
+        mock_asr.assert_called_once()
+
+    def test_normalize_wav_loudness(self):
+        with tempfile.TemporaryDirectory() as td:
+            quiet_wav = server.Path(td) / "quiet.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-af", "volume=-10dB",
+                    "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+                    str(quiet_wav),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            gain = server.normalize_wav_loudness(quiet_wav)
+            self.assertIsNotNone(gain)
+            self.assertGreater(gain, 6.0)
+            vol = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-i", str(quiet_wav), "-af", "volumedetect", "-f", "null", "-"],
+                capture_output=True, text=True,
+            )
+            max_m = re.search(r"max_volume:\s*([-\d.]+)\s*dB", vol.stderr)
+            mean_m = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", vol.stderr)
+            self.assertIsNotNone(max_m)
+            self.assertIsNotNone(mean_m)
+            self.assertLessEqual(float(max_m.group(1)), -1.0)
+            self.assertGreater(float(mean_m.group(1)), -22.0)
+
+            tiny_wav = server.Path(td) / "tiny.wav"
+            tiny_wav.write_bytes(b"RIFF" + b"\x00" * 40)
+            self.assertIsNone(server.normalize_wav_loudness(tiny_wav))
+
+            # Verify peak-aware + loudness-aware SFX normalizer lifts very quiet clips (-31 dB mean / -28 dB peak) cleanly
+            quiet_sfx = server.Path(td) / "quiet_sfx.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=660:duration=2",
+                    "-af", "volume=-10dB",
+                    "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                    str(quiet_sfx),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            sfx_gain = server.normalize_sfx_wav(quiet_sfx)
+            self.assertIsNotNone(sfx_gain)
+            self.assertGreater(sfx_gain, 10.0)
+            vol2 = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-i", str(quiet_sfx), "-af", "volumedetect", "-f", "null", "-"],
+                capture_output=True, text=True,
+            )
+            max_m2 = re.search(r"max_volume:\s*([-\d.]+)\s*dB", vol2.stderr)
+            mean_m2 = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", vol2.stderr)
+            self.assertIsNotNone(max_m2)
+            self.assertIsNotNone(mean_m2)
+            self.assertLessEqual(float(max_m2.group(1)), -1.0)
+            self.assertGreater(float(mean_m2.group(1)), -20.0)
+
+    def test_sfx_status_and_generate_endpoint(self):
+        health = server.api_health()
+        self.assertIn("sfx_ready", health)
+        self.assertIn("sfx", health)
+        self.assertEqual(health["sfx_models"], ["stable-audio-3-small-sfx"])
+
+        with self.assertRaises(ValidationError):
+            server.SfxGenerateReq(prompt="", duration=5.0)
+        with self.assertRaises(ValidationError):
+            server.SfxGenerateReq(prompt="rain", duration=999.0)
+
+        def fake_sfx_gen(**kwargs):
+            out_p = kwargs["out_path"]
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", "sine=frequency=520:duration=2", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(out_p)],
+                check=True,
+                capture_output=True,
+            )
+            return {
+                "ok": True,
+                "sample_rate": 44100,
+                "duration": 2.0,
+                "elapsed_sec": 0.42,
+                "seed": 12345,
+                "steps": kwargs["steps"],
+                "cfg_scale": kwargs["cfg_scale"],
+            }
+
+        with patch.object(server.sfx_manager, "generate", side_effect=fake_sfx_gen):
+            res = server.api_sfx_generate(
+                server.SfxGenerateReq(prompt="crisp sci-fi chime", duration=2.0, steps=8, cfg_scale=1.0, seed=12345)
+            )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["audio_url"].startswith("/workspace_audio/sfx/sfx_"))
+        self.assertEqual(res["seed"], 12345)
+        self.assertEqual(res["effective_prompt"], "crisp sci-fi chime")
+        self.assertFalse(res["translated"])
+        out_file = server.resolve_local_audio(res["audio_url"])
+        self.assertTrue(out_file.is_file())
+        out_file.unlink(missing_ok=True)
+
+    def test_gemini_key_dotenv_persistence_and_custom_preview(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_env = server.Path(td) / ".env"
+            with patch.object(server, "ENV_FILE", fake_env), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GEMINI_API_KEY", None)
+                res_set = server.api_set_gemini_key(server.GeminiKeyReq(api_key="AIzaSyTestSecret9876"))
+                self.assertTrue(res_set["ok"])
+                self.assertTrue(res_set["has_gemini_key"])
+                self.assertEqual(res_set["masked_gemini_key"], "AIza••••9876")
+                self.assertEqual(os.environ.get("GEMINI_API_KEY"), "AIzaSyTestSecret9876")
+                self.assertIn('GEMINI_API_KEY="AIzaSyTestSecret9876"', fake_env.read_text(encoding="utf-8"))
+
+                res_clr = server.api_set_gemini_key(server.GeminiKeyReq(api_key=""))
+                self.assertFalse(res_clr["has_gemini_key"])
+                self.assertNotIn("GEMINI_API_KEY", os.environ)
+
+        captured = {}
+
+        def fake_tts(key, model, text, style, voice_id, **kwargs):
+            captured["text"] = text
+            captured["voice_id"] = voice_id
+            return b"RIFF" + b"\x00" * 64
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch.object(server, "gemini_tts_call", side_effect=fake_tts):
+            prev = server.api_cloud_voice_preview("Puck", lang="zh-CN", text="你好，这是自定义试听测试。")
+        self.assertTrue(prev["ok"])
+        self.assertEqual(captured["text"], "你好，这是自定义试听测试。")
+        self.assertEqual(captured["voice_id"], "Puck")
+        p = server.resolve_local_audio(prev["audio_url"])
+        self.assertTrue(p.is_file())
+        p.unlink(missing_ok=True)
+
+    def test_export_master_gaps_mp3_and_role_stems(self):
+        items = [
+            {
+                "title": "01_旁白",
+                "text": "夜色压低了老屋的瓦檐。",
+                "audio_url": "demo_audio/takes/dlg_01.wav",
+                "pause_after": 0.5,
+                "role_id": "narrator",
+                "role_name": "旁白",
+            },
+            {
+                "title": "02_主角",
+                "text": "没事，我就在偏屋凑合一晚。",
+                "audio_url": "demo_audio/takes/dlg_02.wav",
+                "pause_after": 0.0,
+                "role_id": "protagonist",
+                "role_name": "主角",
+            },
+        ]
+        d1 = server.probe_duration(server.resolve_local_audio(items[0]["audio_url"]))
+        d2 = server.probe_duration(server.resolve_local_audio(items[1]["audio_url"]))
+        expected_total = d1 + 0.5 + d2
+
+        # 1. WAV with 0.5s gap silence
+        fx_off = server.FxConfig(hpfOn=False, deessOn=False, eqOn=False, levelOn=False, fadeInMs=0)
+        resp_wav = server.api_export_master(server.ExportMasterReq(items=items, fx=fx_off, format="wav_voice"))
+        wav_path = server.Path(resp_wav.path)
+        try:
+            self.assertTrue(wav_path.is_file())
+            actual_dur = server.probe_duration(wav_path)
+            self.assertAlmostEqual(actual_dur, expected_total, delta=0.12)
+        finally:
+            shutil.rmtree(wav_path.parent, ignore_errors=True)
+
+        # 2. MP3 master export
+        resp_mp3 = server.api_export_master(server.ExportMasterReq(items=items, fx=fx_off, format="mp3_voice"))
+        mp3_path = server.Path(resp_mp3.path)
+        try:
+            self.assertTrue(mp3_path.is_file())
+            self.assertEqual(resp_mp3.media_type, "audio/mpeg")
+            self.assertGreater(mp3_path.stat().st_size, 1000)
+        finally:
+            shutil.rmtree(mp3_path.parent, ignore_errors=True)
+
+        # 3. ZIP with timeline-aligned per-role stems + gap-aware SRT
+        def fake_transcribe(p, lang, eng):
+            return ([{"start": 0.0, "end": 1.0, "text": p.stem}], "mock_asr")
+
+        with patch.object(server, "transcribe_audio", side_effect=fake_transcribe):
+            resp_zip = server.api_export_master(
+                server.ExportMasterReq(items=items, fx=fx_off, format="zip_stems", include_role_stems=True)
+            )
+        zip_path = server.Path(resp_zip.path)
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = zf.namelist()
+                self.assertIn("master_voice.wav", names)
+                self.assertIn("subtitles.srt", names)
+                role_stems = [n for n in names if n.startswith("stems_by_role/")]
+                self.assertEqual(len(role_stems), 2)
+                srt_txt = zf.read("subtitles.srt").decode("utf-8")
+                # Second subtitle starts after d1 + 0.5s gap (>= 3.0s)
+                self.assertIn("00:00:03,", srt_txt)
+            # Verify each role stem matches master duration (frame-0 aligned)
+            for stem_f in zip_path.parent.glob("role_*.wav"):
+                self.assertAlmostEqual(server.probe_duration(stem_f), expected_total, delta=0.15)
+        finally:
+            shutil.rmtree(zip_path.parent, ignore_errors=True)
+
+    def test_breeze_30s_ref_and_whisper_model_manager(self):
+        # 1. Verify Whisper model manager status, recommendation, select, and no silent auto-download
+        st = server.api_whisper_status()
+        self.assertTrue(st["ok"])
+        self.assertIn(st["recommended_model"], server.WHISPER_MODEL_MAP)
+        self.assertEqual(len(st["models"]), 3)
+        self.assertIn("ram_gb", st["hardware"])
+
+        with self.assertRaises(HTTPException) as bad_ctx:
+            server.api_whisper_select(server.WhisperModelReq(model_id="nonexistent"))
+        self.assertEqual(bad_ctx.exception.status_code, 400)
+
+        # Selecting an uncached model must fail loudly in get_whisper_model (no silent download)
+        prev_active = server._WHISPER_ACTIVE_ID
+        try:
+            with patch.object(server, "_find_whisper_model_cache", return_value=(None, 0.0)):
+                server.api_whisper_select(server.WhisperModelReq(model_id="large-v3"))
+                with self.assertRaises(HTTPException) as dl_ctx:
+                    server.get_whisper_model("large-v3")
+                self.assertEqual(dl_ctx.exception.status_code, 400)
+                self.assertIn("尚未下载", str(dl_ctx.exception.detail))
+        finally:
+            server._WHISPER_ACTIVE_ID = prev_active
+
+        # 2. Verify Breeze ref upload keeps 18s uncut and trims 33s to 30s with trimmed=True, forwarding asr_engine
+        with tempfile.TemporaryDirectory() as td:
+            wav18 = server.Path(td) / "ref18.wav"
+            wav33 = server.Path(td) / "ref33.wav"
+            subprocess.run(["ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=18", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(wav18)], check=True, capture_output=True)
+            subprocess.run(["ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=33", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(wav33)], check=True, capture_output=True)
+
+            seen_engines = []
+
+            def fake_asr(p, lang, eng):
+                seen_engines.append(eng)
+                return ([{"start": 0.0, "end": 1.0, "text": "测试识别文本。"}], eng)
+
+            with patch.object(server, "transcribe_audio", side_effect=fake_asr):
+                up18 = UploadFile(filename="ref18.wav", file=io.BytesIO(wav18.read_bytes()))
+                r18 = server.api_breeze_upload_ref(source_audio=up18, language_code="zh-CN", ref_text="", asr_engine="gemini_transcribe")
+                up33 = UploadFile(filename="ref33.wav", file=io.BytesIO(wav33.read_bytes()))
+                r33 = server.api_breeze_upload_ref(source_audio=up33, language_code="zh-CN", ref_text="", asr_engine="auto")
+
+            try:
+                self.assertFalse(r18["trimmed"])
+                self.assertAlmostEqual(r18["duration"], 18.0, delta=0.3)
+                self.assertTrue(r33["trimmed"])
+                self.assertAlmostEqual(r33["duration"], 30.0, delta=0.3)
+                self.assertAlmostEqual(r33["original_duration"], 33.0, delta=0.3)
+                self.assertEqual(seen_engines, ["gemini_transcribe", "auto"])
+            finally:
+                server.resolve_local_audio(r18["ref_audio"]).unlink(missing_ok=True)
+                server.resolve_local_audio(r33["ref_audio"]).unlink(missing_ok=True)
+
+    def test_static_serving_security_and_favicon(self):
+        client = TestClient(server.app)
+        self.assertEqual(client.get("/.env").status_code, 404)
+        self.assertEqual(client.get("/.env.example").status_code, 404)
+        self.assertEqual(client.get("/server.py").status_code, 404)
+        self.assertEqual(client.get("/requirements.txt").status_code, 404)
+        self.assertEqual(client.get("/workspace_audio/breeze/server.json").status_code, 404)
+        self.assertEqual(client.get("/workspace_audio/breeze/server.log").status_code, 404)
+
+        root_res = client.get("/")
+        self.assertEqual(root_res.status_code, 200)
+        self.assertIn("text/html", root_res.headers.get("content-type", ""))
+
+        fav_res = client.get("/favicon.ico")
+        self.assertEqual(fav_res.status_code, 200)
+        self.assertIn("image/svg+xml", fav_res.headers.get("content-type", ""))
+        self.assertIn("<svg", fav_res.text)
+
+    def test_gemini_key_rejects_shell_metachars(self):
+        for bad_key in ("$(whoami)", "`id`", 'abc"def', "abc def", "line1\nline2"):
+            with self.assertRaises(HTTPException) as ctx:
+                server.api_set_gemini_key(server.GeminiKeyReq(api_key=bad_key))
+            self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_engine_voice_compatibility_validation(self):
+        client = TestClient(server.app)
+        # Local breeze voice sent to Gemini cloud model -> 400
+        r1 = client.post(
+            "/api/tts/synthesize",
+            json={"model": "gemini-3.8-flash-tts", "voice_id": "breeze_local", "text": "hello"},
+        )
+        self.assertEqual(r1.status_code, 400)
+
+        # Gemini cloud voice sent to Breeze with no ref_audio and no persona -> 400
+        r2 = client.post(
+            "/api/tts/synthesize",
+            json={"model": "breeze-tts-2", "voice_id": "Puck", "text": "hello"},
+        )
+        self.assertEqual(r2.status_code, 400)
+
+        # ADR patch with gemini_api engine + breeze-tts-2 model -> 400
+        r3 = client.post(
+            "/api/adr/patch",
+            json={
+                "session_id": "s1",
+                "audio_url": "/demo_audio/casting/v06.wav",
+                "segments": [{"start": 0.0, "end": 1.0, "text": "hi", "orig_text": "hi"}],
+                "target_index": 0,
+                "new_text": "hello",
+                "engine": "gemini_api",
+                "voice_id": "Puck",
+                "model": "breeze-tts-2",
+            },
+        )
+        self.assertEqual(r3.status_code, 400)
+
+    def test_voice_remix_preview_only_breeze_and_gemini(self):
+        fake_wav = b"RIFF" + b"\x00" * 40
+        captured_breeze = {}
+
+        def fake_breeze_call(text, style="", voice_persona="", **kwargs):
+            captured_breeze["style"] = style
+            captured_breeze["voice_persona"] = voice_persona
+            return fake_wav
+
+        with patch.object(server, "breeze_tts_call", side_effect=fake_breeze_call):
+            res_b = server.api_voice_remix(
+                server.RemixReq(
+                    base_voice="breeze_design_123",
+                    base_persona="Warm studio voice",
+                    pitch_shift="deeper",
+                    model="breeze-tts-2",
+                    audition_text="测试微调预览",
+                    preview_only=True,
+                )
+            )
+        self.assertTrue(res_b["ok"])
+        self.assertTrue(res_b["preview_only"])
+        self.assertTrue(res_b["audio"].startswith("/workspace_audio/takes/"))
+        self.assertEqual(res_b["audio"], res_b["preview_url"])
+        self.assertIn("duration", res_b)
+        self.assertIn("deeper lower pitch", res_b["direction"])
+        # Ensure remix_dir is NOT duplicated across both style and voice_persona
+        self.assertEqual(captured_breeze["style"], "")
+        self.assertEqual(captured_breeze["voice_persona"].count("deeper lower pitch"), 1)
+
+        captured_gemini = {}
+
+        def fake_http_json(url, payload=None, method="POST", headers=None, timeout=120):
+            captured_gemini["payload"] = payload
+            return {"key": "voicekey_tmp_123", "sample_audio": {"data": base64.b64encode(fake_wav).decode()}}
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            with patch.object(server, "http_json", side_effect=fake_http_json):
+                res_g = server.api_voice_remix(
+                    server.RemixReq(
+                        base_voice="Puck",
+                        warmth="warmer",
+                        model="gemini-3.8-flash-tts",
+                        preview_only=True,
+                    )
+                )
+        self.assertTrue(res_g["ok"])
+        self.assertTrue(res_g["preview_only"])
+        self.assertFalse(captured_gemini["payload"]["store"])
+        self.assertTrue(res_g["audio"].startswith("/workspace_audio/takes/"))
+        self.assertIn("duration", res_g)
+
+    def test_export_srt_prefers_actual_probed_duration(self):
+        real_url = "demo_audio/takes/dlg_01.wav"
+        real_dur = server.probe_duration(server.resolve_local_audio(real_url))
+        self.assertGreater(real_dur, 1.0)
+
+        def fake_asr(p, lang, eng):
+            return ([{"start": 0.0, "end": 0.5, "text": p.stem}], "mock_asr")
+
+        with patch.object(server, "transcribe_audio", side_effect=fake_asr):
+            res = server.api_export_srt(
+                server.ExportSrtReq(
+                    items=[
+                        {"audio_url": real_url, "duration": 99.0, "pause_after": 0.0},
+                        {"audio_url": "demo_audio/takes/dlg_02.wav", "duration": 99.0, "pause_after": 0.0},
+                    ]
+                )
+            )
+        # Second subtitle must start near real_dur (~2.x-4.xs), NOT at stale 99.0s (00:01:39)
+        self.assertNotIn("00:01:39", res["srt"])
+        expected_ts = server.fmt_srt_ts(real_dur)
+        self.assertIn(expected_ts, res["srt"])
+
+    def test_cloud_voice_preview_caches_per_language(self):
+        calls = []
+
+        def fake_tts(key, model, text, style, voice_id, **kwargs):
+            calls.append(text)
+            return b"RIFF" + b"\x00" * 64
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch.object(server, "gemini_tts_call", side_effect=fake_tts):
+            p_en = server.api_cloud_voice_preview("Puck", lang="en-US", text="")
+            p_zh = server.api_cloud_voice_preview("Puck", lang="zh-CN", text="")
+            p_en2 = server.api_cloud_voice_preview("Puck", lang="en-US", text="")
+        self.assertNotEqual(p_en["audio_url"], p_zh["audio_url"])
+        self.assertEqual(p_en2["source"], "cache")
+        self.assertEqual(len(calls), 2)
+
+    def test_breeze_install_state_unified_running(self):
+        with tempfile.TemporaryDirectory() as td:
+            mgr = breeze_engine.BreezeTTSManager(server.BASE_DIR, server.Path(td))
+            with patch.object(mgr, "_run_install"):
+                mgr.start_install()
+                self.assertEqual(mgr._install_state["state"], "running")
+
+    def test_export_master_background_cleanup_via_http(self):
+        client = TestClient(server.app)
+        before_dirs = set(server.EXPORTS_DIR.iterdir())
+        res = client.post(
+            "/api/export/master",
+            json={
+                "items": [
+                    {"title": "01_test", "audio_url": "demo_audio/takes/dlg_01.wav", "pause_after": 0.0},
+                ],
+                "fx": {"hpfOn": False, "deessOn": False, "eqOn": False, "levelOn": False, "fadeInMs": 0},
+                "format": "wav_voice",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertGreater(len(res.content), 1000)
+        after_dirs = set(server.EXPORTS_DIR.iterdir())
+        self.assertEqual(before_dirs, after_dirs)
+
+    def test_whisper_download_conflict_409(self):
+        prev_state = dict(server._WHISPER_DL_STATE)
+        try:
+            with server._WHISPER_DL_LOCK:
+                server._WHISPER_DL_STATE.update({"state": "running", "model_id": "small"})
+            with patch.object(server, "_find_whisper_model_cache", return_value=(None, 0.0)):
+                with self.assertRaises(HTTPException) as ctx:
+                    server.api_whisper_download(server.WhisperModelReq(model_id="large-v3"))
+                self.assertEqual(ctx.exception.status_code, 409)
+        finally:
+            with server._WHISPER_DL_LOCK:
+                server._WHISPER_DL_STATE.clear()
+                server._WHISPER_DL_STATE.update(prev_state)
+
+    def test_run_local_whisper_no_reentrant_lock_deadlock(self):
+        import threading
+
+        class FakeSeg:
+            start = 0.0
+            end = 1.2
+            text = "你好测试"
+
+        class FakeWhisperModel:
+            def transcribe(self, arr, **kwargs):
+                return ([FakeSeg()], None)
+
+        prev_model = server._WHISPER_MODEL
+        prev_loaded = server._WHISPER_LOADED_ID
+        prev_active = server._WHISPER_ACTIVE_ID
+        result_box = {}
+        try:
+            server._WHISPER_MODEL = None
+            server._WHISPER_LOADED_ID = None
+            server._WHISPER_ACTIVE_ID = "small"
+            with (
+                patch.object(server, "decode_audio_16k_float32", return_value=[]),
+                patch.object(server, "_find_whisper_model_cache", return_value=(server.Path("/tmp/snap"), 0.5)),
+                patch("faster_whisper.WhisperModel", return_value=FakeWhisperModel()),
+            ):
+                def _worker():
+                    result_box["segs"] = server._run_local_whisper(server.Path("/tmp/fake.wav"), "zh-CN")
+
+                t = threading.Thread(target=_worker, daemon=True)
+                t.start()
+                t.join(timeout=3.0)
+                self.assertFalse(t.is_alive(), "_run_local_whisper deadlocked on _WHISPER_LOCK")
+                self.assertEqual(result_box.get("segs"), [{"start": 0.0, "end": 1.2, "text": "你好测试"}])
+        finally:
+            server._WHISPER_MODEL = prev_model
+            server._WHISPER_LOADED_ID = prev_loaded
+            server._WHISPER_ACTIVE_ID = prev_active
+
+    def test_app_version_health_and_semver(self):
+        self.assertEqual(server._read_app_version(), "1.0.0")
+        h = server.api_health()
+        self.assertEqual(h["version"], "1.0.0")
+        self.assertEqual(h["github_repo"], server.GITHUB_REPO)
+        self.assertEqual(server._parse_semver("v1.2.3"), (1, 2, 3))
+        self.assertEqual(server._parse_semver("2.0"), (2, 0, 0))
+        self.assertTrue(server._is_newer_version("1.0.1", "1.0.0"))
+        self.assertTrue(server._is_newer_version("v1.1.0", "1.0.9"))
+        self.assertFalse(server._is_newer_version("1.0.0", "1.0.0"))
+        self.assertFalse(server._is_newer_version("0.9.9", "1.0.0"))
+
+    def test_app_check_update_release_fallback_and_offline(self):
+        import urllib.error
+
+        class FakeResp:
+            def __init__(self, body: str):
+                self._data = body.encode("utf-8")
+
+            def read(self):
+                return self._data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        # 1. Newer GitHub Release + TTL cache hit
+        with server._UPDATE_CACHE_LOCK:
+            server._UPDATE_CACHE = None
+        rel_json = (
+            '{"tag_name":"v1.2.0","html_url":"https://github.com/muee91/sonora/releases/tag/v1.2.0",'
+            '"body":"New features","published_at":"2026-12-12T00:00:00Z"}'
+        )
+        with patch.object(server.urllib.request, "urlopen", return_value=FakeResp(rel_json)) as mock_open:
+            r1 = server.api_app_check_update(force=True)
+            r2 = server.api_app_check_update(force=False)
+        self.assertTrue(r1["ok"])
+        self.assertTrue(r1["has_update"])
+        self.assertEqual(r1["latest_version"], "1.2.0")
+        self.assertEqual(r1["source"], "github_release")
+        self.assertEqual(r2["latest_version"], "1.2.0")
+        self.assertEqual(mock_open.call_count, 1)
+
+        # 2. HTTP 404 on releases/latest -> fallback to raw main/VERSION
+        def fake_404_then_raw(req, timeout=5):
+            if "api.github.com" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            return FakeResp("1.0.5\n")
+
+        with patch.object(server.urllib.request, "urlopen", side_effect=fake_404_then_raw):
+            r_raw = server.api_app_check_update(force=True)
+        self.assertTrue(r_raw["ok"])
+        self.assertTrue(r_raw["has_update"])
+        self.assertEqual(r_raw["latest_version"], "1.0.5")
+        self.assertEqual(r_raw["source"], "raw_version")
+
+        # 3. Offline / network error returns HTTP 200 payload with ok=False
+        with patch.object(server.urllib.request, "urlopen", side_effect=OSError("Network unreachable")):
+            r_err = server.api_app_check_update(force=True)
+        self.assertFalse(r_err["ok"])
+        self.assertFalse(r_err["has_update"])
+        self.assertIn("Network unreachable", r_err["error"])
+
+    def test_app_update_guards_and_clean_pull(self):
+        # 1. Non-git directory -> 400
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(server, "BASE_DIR", server.Path(td)):
+                with self.assertRaises(HTTPException) as ctx1:
+                    server.api_app_update()
+                self.assertEqual(ctx1.exception.status_code, 400)
+
+        # 2. Dirty tracked working tree -> 409
+        with tempfile.TemporaryDirectory() as td:
+            root = server.Path(td)
+            (root / ".git").mkdir()
+            (root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            with (
+                patch.object(server, "BASE_DIR", root),
+                patch.object(server, "VERSION_FILE", root / "VERSION"),
+                patch.object(server.shutil, "which", return_value="/usr/bin/git"),
+                patch.object(server, "_run_update_cmd", return_value=" M server.py"),
+            ):
+                with self.assertRaises(HTTPException) as ctx2:
+                    server.api_app_update()
+                self.assertEqual(ctx2.exception.status_code, 409)
+
+        # 3. Clean fast-forward pull -> 200
+        with tempfile.TemporaryDirectory() as td:
+            root = server.Path(td)
+            (root / ".git").mkdir()
+            (root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            (root / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+
+            def fake_cmd(cmd, label, timeout=60, cwd=None):
+                if cmd[:2] == ["git", "status"]:
+                    return ""
+                if cmd[:2] == ["git", "rev-parse"]:
+                    if (root / "VERSION").read_text(encoding="utf-8").strip() == "1.0.0":
+                        return "aaaa1111"
+                    return "bbbb2222"
+                if cmd[:2] == ["git", "pull"]:
+                    (root / "VERSION").write_text("1.1.0\n", encoding="utf-8")
+                    return "Updating aaaa1111..bbbb2222"
+                return ""
+
+            with (
+                patch.object(server, "BASE_DIR", root),
+                patch.object(server, "VERSION_FILE", root / "VERSION"),
+                patch.object(server.shutil, "which", return_value="/usr/bin/git"),
+                patch.object(server, "_run_update_cmd", side_effect=fake_cmd),
+                patch.object(server.platform, "system", return_value="Linux"),
+            ):
+                res = server.api_app_update()
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["updated"])
+            self.assertEqual(res["old_version"], "1.0.0")
+            self.assertEqual(res["new_version"], "1.1.0")
+            self.assertFalse(res["deps_updated"])
+            self.assertFalse(res["app_rebuilt"])
+            self.assertTrue(res["restart_required"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sonora · 声澜</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2316181f'/%3E%3Cpath d='M16 7a4 4 0 0 0-4 4v6a4 4 0 0 0 8 0v-6a4 4 0 0 0-4-4Z' fill='%23e59a2b'/%3E%3Cpath d='M23 15v2a7 7 0 0 1-14 0v-2M16 24v3' stroke='%23e59a2b' stroke-width='2.2' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <!-- ==================== LEFT SIDEBAR (CLEAN NAVIGATION ONLY) ==================== -->
+    <aside class="app-sidebar" id="app-sidebar" aria-label="Studio Navigation">
+      <div class="sidebar-brand" data-drag-region>
+        <div class="brand-mark" aria-hidden="true">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+        </div>
+        <div class="brand-stack">
+          <span class="brand-title">Sonora</span>
+          <span class="brand-sub" data-i18n="brandSub">声澜 · 本地 + 云端</span>
+        </div>
+      </div>
+
+      <nav class="workspace-tablist" role="tablist" aria-label="Workspace Views">
+        <div class="sidebar-section-label nav-label" data-i18n="navGroupCreate">创作</div>
+        <button type="button" class="workspace-tab" id="tab-studio" role="tab" aria-selected="true" data-i18n-title="tabStudio" title="配音台">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4"/><path d="M6 6v12"/><path d="M10 3v18"/><path d="M14 8v8"/><path d="M18 5v14"/><path d="M22 10v4"/></svg>
+          <span class="nav-label" data-i18n="tabStudio">配音台</span>
+        </button>
+        <button type="button" class="workspace-tab" id="tab-sfx" role="tab" aria-selected="false" data-i18n-title="tabSfx" title="音效工坊">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+          <span class="nav-label" data-i18n="tabSfx">音效工坊</span>
+        </button>
+        <button type="button" class="workspace-tab" id="tab-adr" role="tab" aria-selected="false" data-i18n-title="tabAdr" title="录音改词">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span class="nav-label" data-i18n="tabAdr">录音改词</span>
+        </button>
+
+        <div class="sidebar-section-label sidebar-section-label--spaced nav-label" data-i18n="navGroupAssets">资产</div>
+        <button type="button" class="workspace-tab" id="tab-voices" role="tab" aria-selected="false" data-i18n-title="tabVoices" title="声优库">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span class="nav-label" data-i18n="tabVoices">声优</span>
+          <span class="tab-count nav-label" id="voices-count">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer sidebar-drag-spacer" data-drag-region></div>
+
+      <div class="sidebar-bottom-dock">
+        <button type="button" class="workspace-tab sidebar-settings-tab" id="tab-settings" role="tab" aria-selected="false" data-i18n-title="tabSettings" title="引擎与设置">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="nav-label" data-i18n="tabSettings">引擎与设置</span>
+          <span class="nav-engine-tag nav-label" id="nav-engine-tag">Breeze</span>
+          <span class="status-dot" id="nav-breeze-dot" aria-hidden="true"></span>
+          <span class="nav-update-dot hidden" id="nav-update-dot" aria-hidden="true"></span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ==================== RIGHT MAIN WORKSPACE ==================== -->
+    <div class="workspace-main">
+      <!-- ==================== 1 PERSISTENT GLOBAL STUDIO TOPBAR ==================== -->
+      <header class="studio-topbar" id="studio-topbar" data-drag-region>
+        <div class="topbar-left">
+          <button type="button" class="icon-btn" data-toggle-sidebar aria-label="Toggle Sidebar" data-i18n-title="toggleSidebarTitle" title="收起/展开侧栏">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+
+          <!-- Context slot: Studio -->
+          <div class="topbar-context" id="topbar-studio">
+            <div class="segmented-group" role="group" aria-label="Studio Mode">
+              <button type="button" class="seg-btn" id="btn-studio-quick" aria-pressed="true" data-i18n="studioModeQuick">快速配音</button>
+              <button type="button" class="seg-btn" id="btn-studio-longform" aria-pressed="false" data-i18n="studioModeLongform">长篇剧本</button>
+            </div>
+            <div class="project-switcher hidden" id="longform-project-bar">
+              <select id="project-select" class="project-select" aria-label="Active Project"></select>
+              <button type="button" class="mini-btn" id="btn-new-project" data-i18n-title="newProjTitle" title="新建项目">
+                <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              </button>
+              <button type="button" class="mini-btn btn-danger" id="btn-delete-project" data-i18n-title="btnDeleteProject" title="删除当前项目">
+                <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Context slot: SFX -->
+          <div class="topbar-context hidden" id="topbar-sfx">
+            <span class="header-title" data-i18n="tabSfx">音效工坊</span>
+          </div>
+
+          <!-- Context slot: Voices -->
+          <div class="topbar-context hidden" id="topbar-voices">
+            <div class="segmented-group">
+              <button type="button" class="seg-btn" data-voices-tab="mine" aria-pressed="false" data-i18n="castingFilterMine">我的声优</button>
+              <button type="button" class="seg-btn" data-voices-tab="builtin" aria-pressed="true" data-i18n="castingFilterBuiltin">内置与官方</button>
+            </div>
+            <label class="compat-pill">
+              <input type="checkbox" id="voices-compat-only" checked />
+              <span data-i18n="voicesCompatOnly">仅当前引擎可用</span>
+            </label>
+          </div>
+
+          <!-- Context slot: ADR -->
+          <div class="topbar-context hidden" id="topbar-adr">
+            <span class="header-title" data-i18n="tabAdr">录音改词</span>
+            <span class="mono-meta hidden" id="adr-header-meta"></span>
+          </div>
+
+          <!-- Context slot: Settings -->
+          <div class="topbar-context hidden" id="topbar-settings">
+            <span class="header-title" data-i18n="tabSettings">引擎与设置</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <!-- Actions: Longform -->
+          <div class="topbar-actions hidden" id="longform-actions-bar">
+            <button type="button" class="btn topbar-compact-btn" id="btn-toggle-director" aria-pressed="false" data-i18n-title="btnToggleDirector" title="AI 导演">
+              <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+              <span class="btn-label" data-i18n="btnToggleDirector">AI 导演</span>
+            </button>
+            <button type="button" class="btn" id="btn-render-all">
+              <svg class="ico ico-xs" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span class="btn-label" data-i18n="btnBatchGen">生成全部</span>
+            </button>
+            <button type="button" class="btn btn-primary" id="btn-open-export">
+              <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span class="btn-label" data-i18n="btnExport">导出成品</span>
+            </button>
+            <button type="button" class="btn topbar-compact-btn" id="btn-toggle-inspector" aria-pressed="false" data-i18n-title="btnToggleInspector" title="声优与润色">
+              <svg class="ico ico-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
+              <span class="btn-label" data-i18n="btnToggleInspector">调音</span>
+            </button>
+          </div>
+
+          <!-- Actions: Voices -->
+          <div class="topbar-actions hidden" id="voices-actions-bar">
+            <button type="button" class="btn topbar-compact-btn" id="btn-open-replicate" data-i18n="btnGeminiReplicate">Gemini 授权克隆</button>
+            <button type="button" class="icon-btn" id="btn-refresh-cloud-voices" data-i18n-title="btnRefreshVoices" title="刷新云端声库">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            </button>
+          </div>
+
+          <!-- Actions: ADR -->
+          <div class="topbar-actions hidden" id="adr-header-actions">
+            <button type="button" class="btn" id="btn-adr-reimport" data-i18n="adrReimportBtn">换一条录音</button>
+            <button type="button" class="btn btn-primary" id="btn-adr-download" aria-disabled="true" data-i18n="adrDownloadBtn">下载成品 WAV</button>
+          </div>
+
+          <!-- Actions: Settings -->
+          <div class="topbar-actions hidden" id="settings-actions-bar">
+            <button type="button" class="btn" id="btn-refresh-engines">
+              <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              <span data-i18n="btnRefreshEngines">刷新状态</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- BACKEND OFFLINE ALERT (FAIL LOUDLY, RULE #5) -->
+      <div class="offline-banner hidden" id="offline-banner" role="alert">
+        <div class="offline-banner-copy">
+          <strong data-i18n="offlineTitle">本地后端服务未连接</strong>
+          <span data-i18n="offlineDesc">请重启 Sonora 或运行 server.py，否则无法合成语音与识别音频。</span>
+        </div>
+        <button type="button" class="mini-btn btn-primary" id="btn-retry-backend" data-i18n="offlineRetryBtn">重试连接</button>
+      </div>
+
+      <!-- DAY-0 FIRST-LAUNCH SETUP BAR (ONLY SHOWN WHEN NEITHER LOCAL BREEZE NOR CLOUD KEY IS READY) -->
+      <div class="onboard-setup-bar hidden" id="onboard-setup-bar" role="region" aria-label="First Launch Setup">
+        <div class="onboard-setup-copy">
+          <strong data-i18n="onboardBarTitle">首次上手：任选一条路线即可开用</strong>
+          <span data-i18n="onboardBarDesc">离线免费跑本地 Breeze（Apple Silicon 推荐），或填入 Gemini Key 零下载即用。</span>
+        </div>
+        <div class="onboard-setup-actions">
+          <button type="button" class="btn btn-primary" id="btn-onboard-install-breeze" data-i18n="btnBreezeInstall">一键下载 Breeze (~5.1 GB)</button>
+          <button type="button" class="btn" id="btn-onboard-open-key" data-i18n="onboardOpenKeyBtn">填入 GEMINI_API_KEY</button>
+          <button type="button" class="icon-btn" id="btn-onboard-dismiss" aria-label="Dismiss" data-i18n-title="dismissTitle" title="暂时收起">
+            <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- ==================== PAGE 1: STUDIO (QUICK + LONGFORM) ==================== -->
+      <section class="view-panel" id="panel-studio" role="tabpanel" aria-labelledby="tab-studio">
+        <!-- SUB-VIEW A: QUICK STUDIO (PROGRESSIVE DISCLOSURE) -->
+        <div class="quick-workspace" id="studio-quick">
+          <div class="quick-input-pane">
+            <!-- CARD 01: VOICE SOURCE (CLEAN 3-MODE PROGRESSIVE DISCLOSURE) -->
+            <div class="qs-card qs-voice-card">
+              <div class="qs-step-head">
+                <div class="qs-step-left">
+                  <span class="qs-step-num">01</span>
+                  <span class="qs-step-title" data-i18n="qsStep1Title">声源与音色</span>
+                </div>
+                <div class="segmented-group segmented-group--sm" role="group" aria-label="Voice Mode">
+                  <button type="button" class="seg-btn" id="btn-qs-mode-preset" aria-pressed="true" data-i18n="qsTabPreset">选声优</button>
+                  <button type="button" class="seg-btn" id="btn-qs-mode-clone" aria-pressed="false" data-i18n="qsTabClone">克隆声音</button>
+                  <button type="button" class="seg-btn" id="btn-qs-mode-design" aria-pressed="false" data-i18n="qsTabDesign">文字造音</button>
+                </div>
+              </div>
+
+              <!-- MODE 1: SELECT VOICE (PRESET / SAVED / CLOUD) -->
+              <div id="qs-preset-box">
+                <div class="qs-active-voice-card" id="qs-active-voice-card">
+                  <div class="voice-monogram" id="qs-voice-avatar">06</div>
+                  <div class="qs-active-voice-info">
+                    <div class="qs-active-voice-top">
+                      <span class="qs-active-voice-name" id="qs-voice-name">沉静书卷纪实</span>
+                      <span class="mono-meta" id="qs-voice-badge">PRESET · 06</span>
+                    </div>
+                    <div class="qs-active-voice-desc" id="qs-voice-desc">人文温和与克制平衡极佳，无喷麦无刺耳齿音</div>
+                  </div>
+                  <button type="button" class="mini-btn" id="btn-qs-audition-voice" data-i18n-title="btnAudition" title="试听当前声优">
+                    <svg class="ico ico-xs ico-fill" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                    <span data-i18n="btnAudition">试听</span>
+                  </button>
+                </div>
+                <div class="field qs-voice-select-row">
+                  <select id="qs-voice-select" class="studio-select" aria-label="Select Voice"></select>
+                  <button type="button" class="mini-btn hidden" id="btn-qs-edit-ref" data-i18n="qsEditRefBtn" title="调整此声优的参考音、降噪或校对参考台词">编辑参考音</button>
+                </div>
+                <div class="qs-cloud-hint hidden" id="qs-cloud-hint">
+                  <span data-i18n="qsCloudCloneHint">云端 Gemini 真人克隆需录制授权声明</span>
+                  <button type="button" class="mini-btn" id="btn-qs-open-replicate" data-i18n="btnGeminiReplicate">Gemini 授权克隆</button>
+                </div>
+              </div>
+
+              <!-- MODE 2: ZERO-SHOT CLONE WORKBENCH (ONLY VISIBLE WHEN CLONING) -->
+              <div class="hidden" id="qs-clone-box">
+                <div class="qs-cloud-hint hidden" id="qs-clone-cloud-notice">
+                  <span data-i18n="qsCloneNeedsBreeze">零样本免授权克隆由本地 Breeze-TTS-2 驱动</span>
+                  <button type="button" class="mini-btn btn-primary" data-switch-engine="breeze-tts-2" data-i18n="qsSwitchBreezeBtn">切至 Breeze</button>
+                </div>
+                <div class="clone-dropzone" id="qs-clone-dropzone">
+                  <div class="rec-status-wrap">
+                    <span class="rec-dot" aria-hidden="true"></span>
+                    <span class="mono-meta" id="qs-ref-status">—</span>
+                  </div>
+                  <div class="rec-controls">
+                    <button type="button" class="mini-btn" id="btn-qs-rec" data-i18n-title="repRecordMic" title="麦克风录制">
+                      <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                      <span data-i18n="btnRecord">录制</span>
+                    </button>
+                    <button type="button" class="mini-btn" id="btn-qs-up" data-i18n-title="repUploadFile" title="上传参考音">
+                      <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                      <span data-i18n="btnUpload">上传</span>
+                    </button>
+                    <button type="button" class="mini-btn hidden" id="btn-qs-play-ref" data-i18n-title="btnAudition" title="试听参考音">
+                      <svg class="ico ico-xs ico-fill" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                      <span data-i18n="btnAudition">试听</span>
+                    </button>
+                    <button type="button" class="mini-btn hidden" id="btn-qs-denoise" data-i18n-title="denoiseBtnTitle" title="一键降噪并对比原音">
+                      <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+                      <span data-i18n="btnDenoise">降噪</span>
+                    </button>
+                    <button type="button" class="mini-btn hidden" id="btn-qs-denoise-mode" data-i18n-title="denoiseModeTitle" title="切换标准 FFT / 强力双阶降噪">
+                      <span data-i18n="btnDenoiseStrong">强力</span>
+                    </button>
+                    <input type="file" id="qs-src-file" accept="audio/*" hidden />
+                  </div>
+                </div>
+                <div class="field" id="qs-reftext-field">
+                  <div class="field-head">
+                    <label for="qs-ref-text" data-i18n="qsRefTextLabel">参考音频台词</label>
+                    <div class="field-head-actions">
+                      <span class="mono-meta" id="qs-ref-char-count">0 字</span>
+                      <button type="button" class="mini-btn mini-btn-xs hidden" id="btn-qs-retranscribe" data-i18n-title="retranscribeTitle" title="对当前参考音重新自动识别台词">
+                        <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                        <span data-i18n="btnRetranscribe">重识</span>
+                      </button>
+                      <button type="button" class="mini-btn mini-btn-xs hidden" id="btn-qs-ref-clear" data-i18n-title="clearRefTitle" title="清空参考台词" aria-label="Clear Reference Transcript">
+                        <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <textarea id="qs-ref-text" class="textarea-compact" rows="2" data-i18n-placeholder="qsRefTextPlaceholder" placeholder="拖入或上传 5–30 秒清晰人声后自动识别，可在此自由校对…"></textarea>
+                </div>
+                <div class="qs-clone-save-row hidden" id="qs-clone-save-row">
+                  <input type="text" id="qs-clone-save-name" data-i18n-placeholder="qsCloneSavePlaceholder" placeholder="给克隆声优命名（保存原参考音，不损音色）" />
+                  <button type="button" class="btn" id="btn-qs-save-clone">
+                    <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                    <span id="qs-save-clone-label" data-i18n="qsSaveCloneBtn">存为声优</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- MODE 3: VOICE DESIGN -->
+              <div class="hidden" id="qs-design-box">
+                <div class="field">
+                  <label for="qs-design-lang" data-i18n="vdLangGender">语种与性别</label>
+                  <select id="qs-design-lang" class="studio-select">
+                    <option value="zh-CN|male" selected>普通话 (zh-CN) · 男声</option>
+                    <option value="zh-CN|female">普通话 (zh-CN) · 女声</option>
+                    <option value="en-US|male">English (en-US) · Male</option>
+                    <option value="en-US|female">English (en-US) · Female</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="qs-design-persona" data-i18n="vdPersona">声音描述 (Persona)</label>
+                  <textarea id="qs-design-persona" rows="3">30岁左右沉稳温和的普通话男声，吐字清晰柔和、适合纪录片旁白。</textarea>
+                </div>
+              </div>
+            </div>
+
+            <!-- CARD 02: SCRIPT & DELIVERY -->
+            <div class="qs-card">
+              <div class="qs-step-head">
+                <div class="qs-step-left">
+                  <span class="qs-step-num">02</span>
+                  <span class="qs-step-title" data-i18n="qsStep2Title">输入台词与语气</span>
+                </div>
+                <div class="qs-step-right">
+                  <button type="button" class="breeze-tune-trigger" id="btn-qs-breeze-tune" aria-haspopup="dialog" aria-expanded="false" data-i18n-title="breezeTuneTriggerTitle" title="调整 Breeze 引导强度与随机种子">
+                    <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                    <span id="qs-breeze-tune-label">Breeze 微调 · 自动</span>
+                    <svg class="ico ico-xs btt-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <span class="mono-meta" id="qs-char-count">0 字</span>
+                </div>
+              </div>
+              <div class="field">
+                <textarea id="qs-text" rows="4" aria-label="Script Text" data-i18n-placeholder="qsTextPlaceholder" placeholder="输入要合成的台词…">有些故事，不需要大声宣讲，时间会替它说话。</textarea>
+              </div>
+              <div class="qs-cue-row" id="qs-cue-row">
+                <span class="qs-cue-prefix" data-i18n="cueInsertPrefix">插入提示:</span>
+                <span class="cue-hint-pill" id="qs-cue-hint"></span>
+              </div>
+              <div class="field" id="qs-style-field">
+                <div class="field-head">
+                  <label for="qs-style" data-i18n="qsStyleLabel">语气 / 情绪指令（可选）</label>
+                  <span class="mono-meta" id="qs-style-hint"></span>
+                </div>
+                <textarea id="qs-style" class="textarea-auto-sm" rows="1" placeholder="例如：语速稍缓，语气平静克制（只写语气/语速，不写角色音色）"></textarea>
+              </div>
+              <div class="qs-cue-row" id="qs-mood-row"></div>
+            </div>
+
+            <!-- GENERATE ACTION + LIVE PROGRESS / CANCEL BAR -->
+            <div class="qs-action-row">
+              <button type="button" class="btn btn-primary qs-gen-btn" id="btn-qs-generate">
+                <svg class="ico ico-sm ico-fill" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                <span data-i18n="qsGenerateBtn">生成语音</span>
+                <kbd class="kbd-hint">⌘↵</kbd>
+              </button>
+              <button type="button" class="btn hidden" id="btn-qs-arena4">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                <span data-i18n="qsArena4Btn">生成 4 个候选对比</span>
+              </button>
+            </div>
+            <div class="gen-progress-bar hidden" id="qs-gen-progress" role="status" aria-live="polite">
+              <div class="gen-progress-pulse" aria-hidden="true"></div>
+              <span class="mono-meta gen-progress-label" id="qs-gen-timer">合成中 · 0.0s</span>
+              <button type="button" class="mini-btn btn-danger" id="btn-qs-cancel" data-i18n="btnCancel">取消</button>
+            </div>
+          </div>
+
+          <div class="quick-output-pane">
+            <div class="home-section-head">
+              <div class="home-section-title-wrap">
+                <h2 data-i18n="qsOutputTitle">生成与试听</h2>
+                <span class="count-pill" id="qs-takes-badge">0 TAKES</span>
+              </div>
+              <button type="button" class="btn btn-ghost mini-btn" id="btn-qs-clear-history">
+                <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <span data-i18n="btnClearHistory">清空记录</span>
+              </button>
+            </div>
+            <div class="qs-output-list" id="qs-output-list"></div>
+          </div>
+        </div>
+
+        <!-- SUB-VIEW B: LONGFORM SCRIPT STUDIO -->
+        <div class="longform-workspace hidden" id="studio-longform">
+          <div class="director-dock hidden" id="director-dock">
+            <div class="director-input-row">
+              <input type="text" id="director-prompt" class="director-prompt-input" data-i18n-placeholder="directorPlaceholder" placeholder="告诉 AI 配音导演：例如「改成电影预告感，最后两句放慢」…" />
+              <button type="button" class="btn btn-primary" id="btn-run-director" data-i18n="directorRunBtn">AI 导演执行</button>
+              <button type="button" class="btn hidden" id="btn-director-undo" data-i18n="directorUndoBtn">撤销上次编排</button>
+            </div>
+            <div class="director-chips-row">
+              <button type="button" class="style-chip" data-director-quick="改成电影预告片质感，在关键转折前加长停顿，最后两句放慢压低" data-i18n="directorQuick1">拆成电影预告感</button>
+              <button type="button" class="style-chip" data-director-quick="柔化齿音并增加胸腔低频厚度" data-i18n="directorQuick2">柔化齿音+增厚</button>
+              <button type="button" class="style-chip" data-director-quick="识别台词中的旁白和不同角色，拆分成多角色对话" data-i18n="directorQuick3">拆分为多角色对白</button>
+            </div>
+          </div>
+
+          <div class="script-workspace">
+            <main class="script-lectern-pane">
+              <div class="center-scroll">
+                <div class="lectern-column" id="script-list"></div>
+              </div>
+            </main>
+
+            <aside class="inspector-drawer" id="inspector-drawer" aria-label="Workspace Inspector">
+              <div class="pane-resizer" id="inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize Inspector"></div>
+              <div class="pane-header">
+                <div class="segmented-group pane-tabs" role="tablist">
+                  <button type="button" class="seg-btn" id="btn-pane-cast" aria-pressed="true" data-i18n="paneTabCast">本片声优</button>
+                  <button type="button" class="seg-btn" id="btn-pane-polish" aria-pressed="false" data-i18n="paneTabPolish">声音润色</button>
+                </div>
+                <button type="button" class="icon-btn" id="btn-close-inspector" aria-label="Close Inspector">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+              </div>
+
+              <div class="pane-scroll" id="pane-cast-body">
+                <div class="pane-cast-actions">
+                  <button type="button" class="mini-btn" id="btn-add-cast-role" data-i18n="btnAddCastRole">+ 新增角色</button>
+                  <button type="button" class="mini-btn" id="btn-go-voices" data-i18n="btnGoCasting">去声优库试听</button>
+                </div>
+                <div class="rail-cast-scroll" id="cast-list"></div>
+                <!-- BREEZE TUNING TRIGGER & ROLE REF-TEXT -->
+                <div class="breeze-params-box hidden" id="breeze-params-box">
+                  <button type="button" class="breeze-tune-trigger breeze-tune-trigger--full" id="btn-lf-breeze-tune" aria-haspopup="dialog" aria-expanded="false" data-i18n-title="breezeTuneTriggerTitle" title="调整 Breeze 引导强度与随机种子">
+                    <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                    <span id="lf-breeze-tune-label">Breeze 微调 · 自动</span>
+                    <svg class="ico ico-xs btt-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="field hidden" id="breeze-reftext-wrap">
+                    <label for="breeze-role-reftext" data-i18n="breezeRefTextEditLabel">参考音台词（校对可提升克隆还原度）</label>
+                    <textarea id="breeze-role-reftext" class="textarea-compact" rows="2"></textarea>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pane-scroll hidden" id="pane-polish-body">
+                <div class="field">
+                  <label for="mastering-preset" data-i18n="masteringPresetLabel">母带预设</label>
+                  <select id="mastering-preset" class="studio-select" aria-label="Sound Polish Preset"></select>
+                </div>
+                <label class="simple-toggle-row">
+                  <span class="simple-toggle-text">
+                    <span class="simple-toggle-title" data-i18n="simpleHpfTitle">防喷麦</span>
+                    <span class="simple-toggle-sub" data-i18n="simpleHpfSub">消除低频噗噗声与开头炸音</span>
+                  </span>
+                  <input type="checkbox" class="toggle-switch" id="fx-hpf-on" checked />
+                </label>
+                <label class="simple-toggle-row">
+                  <span class="simple-toggle-text">
+                    <span class="simple-toggle-title" data-i18n="simpleDeessTitle">柔化齿音</span>
+                    <span class="simple-toggle-sub" data-i18n="simpleDeessSub">减轻刺耳的“嘶、西”高频声</span>
+                  </span>
+                  <input type="checkbox" class="toggle-switch" id="fx-deess-on" checked />
+                </label>
+                <label class="simple-toggle-row">
+                  <span class="simple-toggle-text">
+                    <span class="simple-toggle-title" data-i18n="simpleLevelTitle">音量统一</span>
+                    <span class="simple-toggle-sub" data-i18n="simpleLevelSub">整片音量均衡，适配主流视频平台</span>
+                  </span>
+                  <input type="checkbox" class="toggle-switch" id="fx-level-on" checked />
+                </label>
+                <details class="pro-drawer">
+                  <summary data-i18n="proDrawerTitle">专业调音参数 (EQ / 电平 / FFmpeg)</summary>
+                  <div class="pro-drawer-body">
+                    <div class="eq-canvas-box">
+                      <canvas id="eq-curve" aria-label="Frequency Response Curve"></canvas>
+                    </div>
+                    <div class="param-row">
+                      <div class="param-meta"><span data-i18n="hpfFreqLabel">防喷麦切频</span><span class="param-val" id="val-hpf">85 Hz</span></div>
+                      <input type="range" id="fx-hpf-freq" min="40" max="150" value="85" />
+                    </div>
+                    <div class="param-row">
+                      <div class="param-meta"><span data-i18n="fadeInLabel">开头微淡入</span><span class="param-val" id="val-fadein">40 ms</span></div>
+                      <input type="range" id="fx-fadein" min="0" max="120" value="40" />
+                    </div>
+                    <div class="param-row">
+                      <div class="param-meta"><span data-i18n="deessAmtLabel">消齿音强度</span><span class="param-val" id="val-deess">25%</span></div>
+                      <input type="range" id="fx-deess-amt" min="0" max="80" value="25" />
+                    </div>
+                    <div class="rack-head">
+                      <span class="rack-title">EQ</span>
+                      <label class="switch-label"><input type="checkbox" id="fx-eq-on" /><span data-i18n="enableLabel">启用</span></label>
+                    </div>
+                    <div class="param-row">
+                      <div class="param-meta"><span data-i18n="eqLowLabel">胸腔暖度 (120Hz)</span><span class="param-val" id="val-low">+1.5 dB</span></div>
+                      <input type="range" id="fx-eq-low" min="-4" max="5" step="0.5" value="1.5" />
+                    </div>
+                    <div class="param-row">
+                      <div class="param-meta"><span data-i18n="eqHighLabel">空气感 (10kHz)</span><span class="param-val" id="val-high">-1.0 dB</span></div>
+                      <input type="range" id="fx-eq-high" min="-5" max="4" step="0.5" value="-1.0" />
+                    </div>
+                    <div class="rack-head">
+                      <span class="rack-title" data-i18n="modLoudness">响度目标</span>
+                      <select id="fx-lufs" class="studio-select" aria-label="Target LUFS"></select>
+                    </div>
+                    <div class="rack-head">
+                      <span class="rack-title" data-i18n="ffmpegTitle">导出处理命令</span>
+                      <button type="button" class="mini-btn" id="btn-copy-ffmpeg" data-i18n="copyBtn">复制</button>
+                    </div>
+                    <div class="code-box" id="ffmpeg-preview"></div>
+                  </div>
+                </details>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 2: SFX WORKSHOP (LOCAL STABLE AUDIO 3 SMALL SFX · MLX) ==================== -->
+      <section class="view-panel" id="panel-sfx" role="tabpanel" aria-labelledby="tab-sfx" hidden>
+        <div class="quick-workspace" id="studio-sfx">
+          <div class="quick-input-pane">
+            <div class="qs-cloud-hint hidden" id="sfx-not-ready-banner">
+              <span id="sfx-not-ready-text" data-i18n="sfxNotReadyDefault">本地音效模型尚未下载（Stable Audio 3 Small SFX · ~3.5 GB）</span>
+              <button type="button" class="mini-btn btn-primary" id="btn-sfx-quick-install" data-i18n="sfxQuickInstallBtn">一键下载安装</button>
+            </div>
+            <div class="progress-wrap hidden" id="sfx-quick-progress-wrap">
+              <div class="progress-bar-track"><div class="progress-bar-fill" id="sfx-quick-progress-fill"></div></div>
+              <span class="mono-meta" id="sfx-quick-progress-text">0%</span>
+            </div>
+
+            <div class="qs-card">
+              <div class="qs-step-head">
+                <div class="qs-step-left">
+                  <span class="qs-step-num">01</span>
+                  <span class="qs-step-title" data-i18n="sfxStep1Title">描述想要的音效或氛围</span>
+                </div>
+                <span class="mono-meta">44.1 kHz · Stereo</span>
+              </div>
+              <div class="field">
+                <textarea id="sfx-prompt" rows="3" aria-label="SFX Prompt" data-i18n-placeholder="sfxPromptPlaceholder" placeholder="输入英文或中文场景描述，例如：heavy rain tapping on a car window with distant thunder，或直接点下方场景预设…">Heavy rain tapping on a window with soft distant thunder</textarea>
+              </div>
+              <div class="qs-cue-row" id="sfx-preset-row">
+                <span class="qs-cue-prefix" data-i18n="sfxPresetsPrefix">快捷预设:</span>
+              </div>
+            </div>
+
+            <div class="qs-card">
+              <div class="qs-step-head">
+                <div class="qs-step-left">
+                  <span class="qs-step-num">02</span>
+                  <span class="qs-step-title" data-i18n="sfxStep2Title">设定时长与参数</span>
+                </div>
+                <span class="param-val" id="val-sfx-duration">5.0 s</span>
+              </div>
+              <div class="param-row">
+                <input type="range" id="sfx-duration" min="1" max="30" step="0.5" value="5" aria-label="SFX Duration" />
+                <div class="cfg-quick-row" id="sfx-dur-presets">
+                  <button type="button" class="mini-btn" data-sfx-dur="2" data-i18n="sfxDur2">2s 瞬态</button>
+                  <button type="button" class="mini-btn is-active" data-sfx-dur="5" data-i18n="sfxDur5">5s 动作</button>
+                  <button type="button" class="mini-btn" data-sfx-dur="10" data-i18n="sfxDur10">10s 环境</button>
+                  <button type="button" class="mini-btn" data-sfx-dur="20" data-i18n="sfxDur20">20s 氛围</button>
+                </div>
+              </div>
+
+              <details class="pro-drawer" id="sfx-adv">
+                <summary id="sfx-adv-summary">生成参数 · 8 步 · CFG 1.0 · Seed 随机</summary>
+                <div class="pro-drawer-body">
+                  <div class="param-row">
+                    <div class="param-meta">
+                      <span data-i18n="sfxStepsLabel">采样步数 (Steps)</span>
+                      <span class="param-val" id="val-sfx-steps">8</span>
+                    </div>
+                    <input type="range" id="sfx-steps" min="4" max="24" step="2" value="8" />
+                  </div>
+                  <div class="param-row">
+                    <div class="param-meta">
+                      <span data-i18n="sfxCfgLabel">提示词引导 (CFG Scale)</span>
+                      <span class="param-val" id="val-sfx-cfg">1.0</span>
+                    </div>
+                    <input type="range" id="sfx-cfg" min="1.0" max="6.0" step="0.5" value="1.0" />
+                  </div>
+                  <div class="field">
+                    <label for="sfx-neg-prompt" data-i18n="sfxNegLabel">反向提示词（可选，避免出现的元素）</label>
+                    <input type="text" id="sfx-neg-prompt" data-i18n-placeholder="sfxNegPlaceholder" placeholder="例如：music, speech, vocals, distortion" />
+                  </div>
+                  <div class="field">
+                    <label for="sfx-seed" data-i18n="breezeSeedLabel">随机种子 (Seed，留空为随机)</label>
+                    <input type="number" id="sfx-seed" data-i18n-placeholder="seedPlaceholder" placeholder="留空 = 每次随机" min="0" max="2147483647" />
+                  </div>
+                  <label class="switch-label sfx-toggle-inline">
+                    <input type="checkbox" id="sfx-auto-translate" checked />
+                    <span data-i18n="sfxAutoTranslateLabel">中文描述自动转译为英文声学提示词（需已配置 LLM）</span>
+                  </label>
+                </div>
+              </details>
+            </div>
+
+            <div class="qs-action-row">
+              <button type="button" class="btn btn-primary qs-gen-btn" id="btn-sfx-generate">
+                <svg class="ico ico-sm ico-fill" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                <span data-i18n="sfxGenerateBtn">生成音效</span>
+                <kbd class="kbd-hint">⌘↵</kbd>
+              </button>
+            </div>
+            <div class="gen-progress-bar hidden" id="sfx-gen-progress" role="status" aria-live="polite">
+              <div class="gen-progress-pulse" aria-hidden="true"></div>
+              <span class="mono-meta gen-progress-label" id="sfx-gen-timer">生成音效中 · 0.0s</span>
+              <button type="button" class="mini-btn btn-danger" id="btn-sfx-cancel" data-i18n="btnCancel">取消</button>
+            </div>
+          </div>
+
+          <div class="quick-output-pane">
+            <div class="home-section-head">
+              <div class="home-section-title-wrap">
+                <h2 data-i18n="sfxOutputTitle">音效与试听</h2>
+                <span class="count-pill" id="sfx-takes-badge">0 CLIPS</span>
+              </div>
+              <button type="button" class="btn btn-ghost mini-btn" id="btn-sfx-clear-history">
+                <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <span data-i18n="btnClearHistory">清空记录</span>
+              </button>
+            </div>
+            <div class="qs-output-list" id="sfx-output-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 3: VOICES ==================== -->
+      <section class="view-panel" id="panel-voices" role="tabpanel" aria-labelledby="tab-voices" hidden>
+        <div class="casting-subbar">
+          <div class="view-header-group">
+            <div class="search-input-wrap">
+              <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input type="search" id="voices-search" class="studio-search" data-i18n-placeholder="castingSearchPlaceholder" placeholder="搜索声优 / 风格…" />
+            </div>
+            <select id="voices-lang-filter" class="studio-select" aria-label="Language Filter">
+              <option value="all" data-i18n="filterAllLangs">全部语种</option>
+              <option value="zh-CN" data-i18n="castingFilterZh">中文</option>
+              <option value="en-US" data-i18n="castingFilterEn">English</option>
+            </select>
+            <select id="voices-gender-filter" class="studio-select" aria-label="Gender Filter">
+              <option value="all" data-i18n="filterAllGenders">全部性别</option>
+              <option value="female" data-i18n="castingFilterFemale">女声</option>
+              <option value="male" data-i18n="castingFilterMale">男声</option>
+            </select>
+          </div>
+          <span class="mono-meta" id="voices-result-count"></span>
+        </div>
+
+        <div class="center-scroll">
+          <div class="casting-container">
+            <div class="voices-audition-bar" id="voices-audition-bar">
+              <div class="voices-audition-label">
+                <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                <span data-i18n="auditionLineLabel">试听台词</span>
+              </div>
+              <div class="audition-line-wrap">
+                <input type="text" id="voices-audition-text" class="audition-line-input" data-i18n-placeholder="auditionLinePlaceholder" placeholder="留空播各声优默认试听；输入一句话后，点下方任意声优「试听」将朗读此句…" />
+                <button type="button" class="icon-btn hidden" id="btn-voices-audition-clear" data-i18n-title="auditionClearTitle" title="恢复默认试听" aria-label="Clear Custom Audition Line">
+                  <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+              </div>
+              <span class="badge-scope is-breeze hidden" id="voices-audition-active-badge" data-i18n="auditionActiveBadge">自定义试听生效中</span>
+            </div>
+            <div class="casting-cards" id="voices-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 4: SPEECH PATCH (ADR) ==================== -->
+      <section class="view-panel" id="panel-adr" role="tabpanel" aria-labelledby="tab-adr" hidden>
+        <input type="file" id="adr-file-input" accept="audio/*" hidden />
+        <div class="center-scroll">
+          <div class="adr-console">
+            <!-- EMPTY ONBOARDING STAGE -->
+            <div class="adr-drop-card" id="adr-empty-stage">
+              <div class="adr-drop-icon" aria-hidden="true">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              </div>
+              <h2 class="adr-drop-title" data-i18n="adrDropTitle">像改文档一样，只改录音里说错的那一句</h2>
+              <p class="adr-drop-desc" data-i18n="adrDropDesc">系统会自动把录音转成逐句文字；直接修改错字后，AI 会学习这段录音里的原声，只重念改过的那一句并无缝拼回原音频。</p>
+              <div class="adr-steps-row" aria-label="Workflow Steps">
+                <span class="adr-step-pill" data-i18n="adrStep1">1 导入或录制录音</span>
+                <span class="adr-step-arrow" aria-hidden="true">→</span>
+                <span class="adr-step-pill" data-i18n="adrStep2">2 直接修改错字</span>
+                <span class="adr-step-arrow" aria-hidden="true">→</span>
+                <span class="adr-step-pill" data-i18n="adrStep3">3 点「补录这一句」并导出</span>
+              </div>
+              <div class="adr-lang-bar">
+                <label for="adr-lang-select" class="mono-meta" data-i18n="adrLangLabel">录音语种</label>
+                <select id="adr-lang-select" class="studio-select">
+                  <option value="zh-CN" selected>中文 (zh-CN)</option>
+                  <option value="en-US">English (en-US)</option>
+                  <option value="auto" data-i18n="adrLangAuto">自动检测</option>
+                </select>
+              </div>
+              <div class="adr-drop-actions">
+                <button type="button" class="btn btn-primary" id="btn-adr-import">
+                  <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  <span data-i18n="adrImportBtn">上传录音文件</span>
+                </button>
+                <button type="button" class="btn" id="btn-adr-rec">
+                  <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                  <span data-i18n="adrRecBtn">麦克风现录</span>
+                </button>
+                <button type="button" class="btn btn-ghost" id="btn-adr-demo" data-i18n="adrDemoBtn">载入演示录音试试</button>
+              </div>
+              <div class="mono-meta adr-drop-hint" data-i18n="adrDropHint">支持拖放 WAV / MP3 / M4A / WebM 到此处</div>
+            </div>
+
+            <!-- ACTIVE EDITOR STAGE -->
+            <div class="adr-editor-stage hidden" id="adr-editor-stage">
+              <div class="adr-player-bar">
+                <button type="button" class="btn btn-primary" id="btn-adr-play" aria-disabled="true">
+                  <svg class="ico ico-xs ico-fill" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                  <span data-i18n="adrPlayAllBtn">试听整条</span>
+                </button>
+                <div class="lang-switch" role="group" aria-label="A/B Compare">
+                  <button type="button" class="lang-btn" id="btn-adr-ab-orig" aria-pressed="true" data-i18n="adrOrigBtn">原音</button>
+                  <button type="button" class="lang-btn" id="btn-adr-ab-patched" aria-pressed="false" aria-disabled="true" data-i18n-title="adrAbPatchedTitle" title="修改并补录任意一句后即可 A/B 对比" data-i18n="adrPatchedBtn">修补成品</button>
+                </div>
+                <button type="button" class="mini-btn" id="btn-adr-denoise" aria-disabled="true" data-i18n-title="adrDenoiseTitle" title="对导入录音进行人声降噪">
+                  <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+                  <span data-i18n="adrDenoiseBtn">人声降噪</span>
+                </button>
+                <span class="mono-meta adr-dur-right" id="adr-dur-label">00:00</span>
+              </div>
+
+              <details class="pro-drawer adr-options-drawer" id="adr-options-drawer">
+                <summary id="adr-engine-readout">补录设置 · 自动跟随当前语音引擎</summary>
+                <div class="pro-drawer-body">
+                  <div class="field-grid-2">
+                    <div class="field">
+                      <label for="adr-style" data-i18n="adrStyleLabel">补录语气指令（可选，留空保持自然原声）</label>
+                      <input type="text" id="adr-style" data-i18n-placeholder="adrStylePlaceholder" placeholder="留空即保持原声自然节奏，或输入语气如：语气平稳" />
+                    </div>
+                    <div class="field hidden" id="adr-voice-wrap">
+                      <label for="adr-voice-select" data-i18n="adrGeminiVoiceLabel">Gemini 补录声优</label>
+                      <select id="adr-voice-select" class="studio-select" aria-label="Gemini Voice"></select>
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <div class="adr-tip-row">
+                <span class="mono-meta" data-i18n="adrTipText">提示：点某句「听本句」快速定位错词 → 直接改字 → 点「补录这一句」即可无缝替换</span>
+              </div>
+
+              <div id="adr-lines" class="adr-lines-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 5: ENGINES & SETTINGS ==================== -->
+      <section class="view-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <div class="center-scroll">
+          <div class="engines-grid">
+            <article class="engine-card engine-card--selector" id="active-engine-card">
+              <div class="engine-title-row">
+                <div class="engine-title-left">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                  <h2 data-i18n="activeEngineCardTitle">当前语音引擎</h2>
+                </div>
+                <span class="engine-badge-pill" id="active-engine-status">检测中…</span>
+              </div>
+              <p class="engine-desc" data-i18n="activeEngineCardDesc">统一控制配音台、长篇剧本与录音改词的语音合成引擎，声优列表与参数会自动同步。</p>
+              <div class="engine-picker-grid" id="engine-picker-grid" role="radiogroup" aria-label="Active Voice Engine">
+                <button type="button" class="engine-option-card is-active" data-engine-pick="breeze-tts-2" role="radio" aria-checked="true">
+                  <div class="eoc-head">
+                    <span class="eoc-name">Breeze-TTS-2</span>
+                    <span class="eoc-tag is-local" data-i18n="engineTagLocal">本地 Metal</span>
+                    <span class="eoc-check" aria-hidden="true">
+                      <svg class="ico ico-xs" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+                    </span>
+                  </div>
+                  <p class="eoc-desc" data-i18n="engineOptBreezeDesc">离线零样本克隆 · 中英双语 · 免费无配额</p>
+                </button>
+                <button type="button" class="engine-option-card" data-engine-pick="gemini-3.8-flash-tts" role="radio" aria-checked="false">
+                  <div class="eoc-head">
+                    <span class="eoc-name">Gemini 3.8 Flash</span>
+                    <span class="eoc-tag is-cloud" data-i18n="engineTagCloud">云端表现力</span>
+                    <span class="eoc-key-warn hidden" data-engine-key-warn data-i18n="engineNeedsKeyBadge">需 Key</span>
+                    <span class="eoc-check" aria-hidden="true">
+                      <svg class="ico ico-xs" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+                    </span>
+                  </div>
+                  <p class="eoc-desc" data-i18n="engineOptFlashDesc">强情感戏感 · 30+ 云端声优 · 需 API Key</p>
+                </button>
+              </div>
+            </article>
+
+            <article class="engine-card engine-card--featured">
+              <div class="engine-title-row">
+                <div class="engine-title-left">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></svg>
+                  <h2 data-i18n="breezeEngineTitle">Breeze-TTS-2 · 本地引擎</h2>
+                </div>
+                <div class="engine-badges">
+                  <span class="engine-badge-pill is-emerald" id="breeze-hw-badge">Apple Metal</span>
+                  <span class="engine-badge-pill" id="breeze-run-badge">Idle</span>
+                </div>
+              </div>
+              <p class="engine-desc" data-i18n="breezeCardDesc">基于 audio.cpp (GGUF Q8_0) 的本地中英双语语音引擎。适用范围：配音台（本地零样本克隆 / 造音）、长篇剧本、录音改词（免授权自动克隆本段原声）。</p>
+              <div class="engine-meta-grid">
+                <div class="engine-meta-item"><span class="meta-k" data-i18n="metaServiceProc">服务进程</span><span class="meta-v" id="breeze-bin-status">—</span></div>
+                <div class="engine-meta-item"><span class="meta-k" data-i18n="metaModelWeights">权重模型</span><span class="meta-v" id="breeze-model-status">—</span></div>
+                <div class="engine-meta-item"><span class="meta-k" data-i18n="breezeDeviceLabel">计算设备</span><span class="meta-v" id="breeze-device-status">—</span></div>
+                <div class="engine-meta-item"><span class="meta-k" data-i18n="breezePortLabel">本地端口</span><span class="meta-v" id="breeze-port-status">17868</span></div>
+              </div>
+              <div class="progress-wrap hidden" id="breeze-install-progress">
+                <div class="progress-bar-track"><div class="progress-bar-fill" id="breeze-progress-fill"></div></div>
+                <span class="mono-meta" id="breeze-progress-text">0%</span>
+              </div>
+              <div class="engine-actions-row">
+                <div class="engine-actions-btns">
+                  <button type="button" class="btn btn-primary" id="btn-breeze-start">
+                    <svg class="ico ico-xs" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    <span data-i18n="btnBreezeStart">启动预热</span>
+                  </button>
+                  <button type="button" class="btn" id="btn-breeze-unload">
+                    <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                    <span data-i18n="btnBreezeUnload">卸载释放内存</span>
+                  </button>
+                  <button type="button" class="btn btn-primary hidden" id="btn-breeze-install" data-i18n="btnBreezeInstall">一键下载安装 (~5.1 GB)</button>
+                </div>
+                <p class="license-note">
+                  <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <span data-i18n="breezeLicenseNote">本地离线推理 · 不上传任何音频或文本（权重限研究/非商用）</span>
+                </p>
+              </div>
+            </article>
+
+            <article class="engine-card">
+              <div class="engine-title-row">
+                <div class="engine-title-left">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4"/><path d="M6 6v12"/><path d="M10 3v18"/><path d="M14 8v8"/><path d="M18 5v14"/><path d="M22 10v4"/></svg>
+                  <h2 data-i18n="sfxCardTitle">Stable Audio 3 Small SFX · 本地音效引擎</h2>
+                </div>
+                <div class="engine-badges">
+                  <span class="engine-badge-pill is-emerald" id="sfx-hw-badge">Apple MLX</span>
+                  <span class="engine-badge-pill" id="sfx-run-badge">Idle</span>
+                </div>
+              </div>
+              <p class="engine-desc" data-i18n="sfxCardDesc">独立本地音效引擎（Apple Silicon MLX 加速），仅服务「音效工坊」，与语音引擎完全独立、互不干扰，支持 1–30s 拟音与环境音离线直出。</p>
+              <div class="engine-meta-grid">
+                <div class="engine-meta-item"><span class="meta-k" data-i18n="metaMlxEnv">MLX 环境</span><span class="meta-v" id="sfx-env-status">—</span></div>
+                <div class="engine-meta-item"><span class="meta-k" data-i18n="metaModelWeights">权重模型</span><span class="meta-v" id="sfx-model-status">—</span></div>
+                <div class="engine-meta-item"><span class="meta-k" data-i18n="breezeDeviceLabel">计算设备</span><span class="meta-v" id="sfx-device-status">—</span></div>
+                <div class="engine-meta-item"><span class="meta-k" data-i18n="breezePortLabel">本地端口</span><span class="meta-v" id="sfx-port-status">17869</span></div>
+              </div>
+              <div class="progress-wrap hidden" id="sfx-install-progress">
+                <div class="progress-bar-track"><div class="progress-bar-fill" id="sfx-progress-fill"></div></div>
+                <span class="mono-meta" id="sfx-progress-text">0%</span>
+              </div>
+              <div class="engine-actions-row">
+                <div class="engine-actions-btns">
+                  <button type="button" class="btn btn-primary" id="btn-sfx-start">
+                    <svg class="ico ico-xs" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    <span data-i18n="btnBreezeStart">启动预热</span>
+                  </button>
+                  <button type="button" class="btn" id="btn-sfx-unload">
+                    <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                    <span data-i18n="btnBreezeUnload">卸载释放内存</span>
+                  </button>
+                  <button type="button" class="btn btn-primary hidden" id="btn-sfx-install" data-i18n="btnSfxInstall">一键下载安装 (~3.5 GB)</button>
+                </div>
+                <p class="license-note">
+                  <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <span data-i18n="sfxLicenseNote">Stability Community License · 本地 MLX 推理不上传数据</span>
+                </p>
+              </div>
+            </article>
+
+            <article class="engine-card">
+              <div class="engine-title-row">
+                <div class="engine-title-left">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+                  <h2 data-i18n="generalCloudTitle">通用与云端配置</h2>
+                </div>
+                <span class="engine-badge-pill is-sapphire" id="gemini-key-badge">Cloud API</span>
+              </div>
+              <p class="engine-desc" data-i18n="generalCloudDesc">导出采样率、默认段间停顿、语音识别对齐与界面语言为全站共享设置；Gemini API Key 同时驱动云端 3.8 语音、官方声库与长篇 AI 导演。</p>
+              <div class="field">
+                <div class="field-head">
+                  <label for="cfg-gemini-key" data-i18n="apiKeyLabel">Gemini API Key（可选 · 自动写入本地 .env，不上传第三方）</label>
+                  <span class="mono-meta" id="cfg-gemini-key-hint">未设置</span>
+                </div>
+                <div class="api-key-row">
+                  <input type="password" id="cfg-gemini-key" autocomplete="off" data-i18n-placeholder="apiKeyPlaceholder" placeholder="粘贴你的 GEMINI_API_KEY（无需手动改终端配置）" />
+                  <button type="button" class="btn btn-primary" id="btn-save-gemini-key" data-i18n="btnSave">保存</button>
+                  <button type="button" class="btn hidden" id="btn-clear-gemini-key" data-i18n="btnClear">清除</button>
+                </div>
+              </div>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="cfg-sr" data-i18n="sampleRateLabel">导出采样率</label>
+                  <select id="cfg-sr" class="studio-select">
+                    <option value="24000">24,000 Hz</option>
+                    <option value="48000" selected>48,000 Hz</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfg-default-gap" data-i18n="defaultGapLabel">长篇默认段间停顿</label>
+                  <select id="cfg-default-gap" class="studio-select">
+                    <option value="0">0s</option>
+                    <option value="0.2">0.2s</option>
+                    <option value="0.35" selected>0.35s</option>
+                    <option value="0.6">0.6s</option>
+                    <option value="1">1.0s</option>
+                    <option value="1.5">1.5s</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="cfg-asr-engine" data-i18n="asrEngineLabel">语音识别与字幕对齐引擎</label>
+                <select id="cfg-asr-engine" class="studio-select">
+                  <option value="auto" data-i18n="asrAuto">自动（有 Key 优先 Gemini，离线自动切本地 Whisper）</option>
+                  <option value="gemini_transcribe" data-i18n="asrGemini">Gemini 3.5 Transcribe（云端高准）</option>
+                  <option value="local_whisper" data-i18n="asrWhisper">本地 Whisper（完全离线）</option>
+                </select>
+              </div>
+              <div class="whisper-model-box" id="cfg-whisper-box">
+                <div class="field-head">
+                  <label for="cfg-whisper-model" data-i18n="whisperModelLabel">本地 Whisper 识别模型（按需下载单个版本）</label>
+                  <span class="engine-badge-pill is-emerald" id="cfg-whisper-rec-badge">硬件检测中…</span>
+                </div>
+                <div class="whisper-model-row">
+                  <select id="cfg-whisper-model" class="studio-select" aria-label="Local Whisper Model"></select>
+                  <button type="button" class="btn btn-primary hidden" id="btn-whisper-download" data-i18n="btnWhisperDownload">一键下载</button>
+                  <button type="button" class="btn btn-danger hidden" id="btn-whisper-delete" data-i18n="btnWhisperDelete" title="删除该模型本地缓存以释放磁盘空间">删除缓存</button>
+                </div>
+                <div class="mono-meta" id="cfg-whisper-hint" data-i18n="whisperHintDefault">仅下载你选中的版本，不会自动拉取全部模型占空间。</div>
+                <!-- UNIFIED PROGRESS BAR CLASSES MATCHING BREEZE & SFX -->
+                <div class="progress-wrap hidden" id="whisper-dl-progress">
+                  <div class="progress-bar-track"><div class="progress-bar-fill" id="whisper-dl-fill"></div></div>
+                  <span class="mono-meta" id="whisper-dl-text">0%</span>
+                </div>
+              </div>
+              <div class="engine-actions-row">
+                <div class="engine-actions-btns">
+                  <div class="settings-lang-row">
+                    <span class="meta-k" data-i18n="uiLangLabel">界面语言</span>
+                    <div class="lang-switch" role="group" aria-label="Language">
+                      <button type="button" class="lang-btn" id="lang-zh" aria-pressed="true">中文</button>
+                      <button type="button" class="lang-btn" id="lang-en" aria-pressed="false">English</button>
+                    </div>
+                  </div>
+                </div>
+                <button type="button" class="btn" id="btn-reset-demo" data-i18n="btnResetDemo">恢复默认演示数据</button>
+              </div>
+            </article>
+
+            <article class="engine-card">
+              <details class="pro-drawer">
+                <summary data-i18n="devLlmDrawerTitle">开发者与 AI 导演配置 (LLM / 请求预览)</summary>
+                <div class="pro-drawer-body">
+                  <div class="field-grid-2">
+                    <div class="field">
+                      <label for="cfg-llm-provider" data-i18n="llmProviderLabel">AI 导演模型来源</label>
+                      <select id="cfg-llm-provider" class="studio-select">
+                        <option value="gemini" data-i18n="llmGemini">Gemini API (gemini-4-hydrogen)</option>
+                        <option value="openai_compat" data-i18n="llmOllama">本地 Ollama / OpenAI 兼容</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="cfg-llm-model">LLM Model</label>
+                      <input type="text" id="cfg-llm-model" value="gemini-4-hydrogen" />
+                    </div>
+                  </div>
+                  <div class="field hidden" id="cfg-ollama-wrap">
+                    <label for="cfg-llm-url">OpenAI-Compatible Base URL</label>
+                    <input type="text" id="cfg-llm-url" value="http://localhost:11434/v1" />
+                  </div>
+                  <div class="rack-head">
+                    <span class="rack-title" data-i18n="payloadTitle">实时请求预览</span>
+                    <button type="button" class="mini-btn" id="btn-copy-payload" data-i18n="copyBtn">复制</button>
+                  </div>
+                  <pre class="payload-pre" id="payload-preview"></pre>
+                </div>
+              </details>
+            </article>
+
+            <article class="engine-card engine-card--about" id="app-update-card">
+              <div class="about-row">
+                <div class="about-meta">
+                  <span class="about-brand" data-i18n="aboutBrandTitle">Sonora · 声澜</span>
+                  <span class="version-pill" id="app-version-pill">v1.0.0</span>
+                  <span class="update-status-text" id="app-update-status"></span>
+                </div>
+                <div class="about-actions">
+                  <button type="button" class="btn" id="btn-check-update" data-i18n="btnCheckUpdate">检查更新</button>
+                  <button type="button" class="btn btn-primary hidden" id="btn-apply-update" data-i18n="btnApplyUpdate">立即更新</button>
+                  <a class="btn hidden" id="link-release-page" href="https://github.com/muee91/sonora/releases" target="_blank" rel="noopener noreferrer" data-i18n="linkReleasePage">查看发布页</a>
+                </div>
+              </div>
+              <div class="update-notes hidden" id="app-release-notes"></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 1 UNIFIED PERSISTENT BOTTOM AUDIO PLAYER ==================== -->
+      <footer class="global-player hidden" id="global-player" aria-label="Global Audio Player">
+        <div class="gp-left">
+          <button type="button" class="btn btn-primary gp-play-btn" id="gp-play-btn" aria-disabled="true" aria-label="Play / Pause">
+            <svg class="ico ico-sm ico-fill" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </button>
+          <div class="gp-info">
+            <div class="gp-title" id="gp-title">未播放音频</div>
+            <div class="gp-meta mono-meta" id="gp-meta">选择任意音频即可播放</div>
+          </div>
+        </div>
+
+        <div class="gp-center">
+          <span class="mono-meta gp-time" id="gp-time-cur">00:00</span>
+          <input type="range" id="gp-seek" class="gp-seek" min="0" max="1000" value="0" aria-label="Seek" />
+          <span class="mono-meta gp-time" id="gp-time">00:00</span>
+        </div>
+
+        <div class="gp-right">
+          <select id="gp-rate" class="studio-select" aria-label="Playback Speed">
+            <option value="0.85">0.85x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.15">1.15x</option>
+          </select>
+          <button type="button" class="btn" id="gp-download" aria-disabled="true">
+            <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>WAV</span>
+          </button>
+          <button type="button" class="icon-btn" id="gp-close" aria-label="Close Player" data-i18n-title="gpCloseTitle" title="收起播放条">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ==================== 5 FOCUSED MODALS ==================== -->
+  <dialog id="dialog-new-project" aria-labelledby="np-title">
+    <div class="dialog-head">
+      <h1 id="np-title" data-i18n="newProjTitle">新建长篇剧本</h1>
+      <form method="dialog"><button type="submit" class="icon-btn" value="cancel" aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></form>
+    </div>
+    <form method="dialog" id="form-new-project">
+      <div class="dialog-body">
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="np-name" data-i18n="projNameLabel">项目名称</label>
+            <input type="text" id="np-name" value="新配音项目" autofocus required />
+          </div>
+          <div class="field">
+            <label for="np-voice" data-i18n="npVoiceLabel">初始主声优</label>
+            <select id="np-voice" class="studio-select"></select>
+          </div>
+        </div>
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="np-type" data-i18n="projTypeLabel">配音形式</label>
+            <select id="np-type" class="studio-select">
+              <option value="narration" data-i18n="projTypeNarration">单人旁白</option>
+              <option value="dialogue" data-i18n="projTypeDialogue">多角色对话</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="np-lang" data-i18n="projLangLabel">主要语种</label>
+            <select id="np-lang" class="studio-select">
+              <option value="zh-CN">中文 (zh-CN)</option>
+              <option value="en-US">English (en-US)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <div class="field-head">
+            <label for="np-script" data-i18n="npScriptLabel">粘贴台词或对白剧本（可选）</label>
+            <span class="mono-meta" id="np-script-parse-hint" data-i18n="npScriptParseHint">支持空行分段，或「角色名：台词」自动分角</span>
+          </div>
+          <textarea id="np-script" rows="5" data-i18n-placeholder="npScriptPlaceholder" placeholder="普通旁白：用空行分段&#10;&#10;多角色剧本示例：&#10;旁白：夜色压低了老屋的瓦檐。&#10;主角：没事，我就在偏屋凑合一晚。"></textarea>
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button type="submit" class="btn" value="cancel" formnovalidate data-i18n="btnCancel">取消</button>
+        <button type="submit" class="btn btn-primary" value="create" data-i18n="btnCreateProj">创建项目</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dialog-export" aria-labelledby="exp-title">
+    <div class="dialog-head">
+      <h1 id="exp-title" data-i18n="exportTitle">导出成品</h1>
+      <form method="dialog"><button type="submit" class="icon-btn" value="cancel" aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></form>
+    </div>
+    <div class="dialog-body">
+      <div class="exp-warn-banner hidden" id="exp-stale-warn"></div>
+      <div class="mono-meta" id="exp-summary-meta"></div>
+      <div class="export-row">
+        <div class="export-row-info">
+          <div class="export-row-title" data-i18n="exportMasterTitle">整轨配音成品</div>
+          <select id="exp-master-format" class="studio-select exp-fmt-select" aria-label="Master Format">
+            <option value="wav_voice" selected data-i18n="expFmtWav">WAV 无损 (48kHz)</option>
+            <option value="mp3_voice" data-i18n="expFmtMp3">MP3 高音质 (320kbps)</option>
+          </select>
+        </div>
+        <button type="button" class="btn btn-primary" id="btn-dl-master" data-i18n="exportMasterBtn">导出整轨</button>
+      </div>
+      <div class="export-row">
+        <div class="export-row-info">
+          <div class="export-row-title" data-i18n="exportZipTitle">分段音频 + 整轨 + 字幕 (.zip)</div>
+          <label class="switch-label exp-role-stems-wrap" id="exp-role-stems-wrap">
+            <input type="checkbox" id="exp-role-stems" />
+            <span id="exp-role-stems-label" data-i18n="exportRoleStemsLabel">附带按角色对齐分轨（多角色进剪辑软件调音）</span>
+          </label>
+        </div>
+        <button type="button" class="btn" id="btn-dl-zip" data-i18n="exportZipBtn">导出 ZIP</button>
+      </div>
+      <div class="field">
+        <div class="rack-head">
+          <label for="srt-preview-box" data-i18n="srtPreviewLabel">SRT 字幕预览</label>
+          <button type="button" class="mini-btn" id="btn-align-srt" data-i18n="btnAlignSrt">AI 精准对齐字幕</button>
+        </div>
+        <div class="srt-box" id="srt-preview-box"></div>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="btn" id="btn-dl-srt" data-i18n="btnDownloadSrt">下载 .srt</button>
+      <form method="dialog"><button type="submit" class="btn btn-primary" value="done" data-i18n="btnDone">完成</button></form>
+    </div>
+  </dialog>
+
+  <!-- AUDITION-FIRST REMIX MODAL (RULE #3: HEAR BEFORE SAVING!) -->
+  <dialog id="dialog-remix" aria-labelledby="remix-title">
+    <div class="dialog-head">
+      <h1 id="remix-title" data-i18n="remixTitle">微调现有音色</h1>
+      <form method="dialog"><button type="submit" class="icon-btn" value="cancel" aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></form>
+    </div>
+    <div class="dialog-body">
+      <div class="field"><label data-i18n="remixBaseLabel">基于音色</label><input type="text" id="remix-base-name" readonly /></div>
+      <div class="field-grid-2">
+        <div class="field"><label for="remix-age" data-i18n="remixAgeLabel">年龄感</label><select id="remix-age" class="studio-select"><option value="younger" data-i18n="optYounger">更年轻</option><option value="same" selected data-i18n="optKeep">保持</option><option value="older" data-i18n="optOlder">更成熟</option></select></div>
+        <div class="field"><label for="remix-warmth" data-i18n="remixWarmthLabel">厚薄/暖度</label><select id="remix-warmth" class="studio-select"><option value="lighter" data-i18n="optLighter">更清亮</option><option value="balanced" selected data-i18n="optBalanced">均衡</option><option value="warmer" data-i18n="optWarmer">更厚重</option></select></div>
+      </div>
+      <div class="field-grid-2">
+        <div class="field"><label for="remix-pitch" data-i18n="remixPitchLabel">音高</label><select id="remix-pitch" class="studio-select"><option value="deeper" data-i18n="optDeeper">更低沉</option><option value="same" selected data-i18n="optKeep">保持</option><option value="brighter" data-i18n="optBrighter">更清亮</option></select></div>
+        <div class="field"><label for="remix-pace" data-i18n="remixPaceLabel">语速</label><select id="remix-pace" class="studio-select"><option value="slower" data-i18n="optSlower">更慢</option><option value="same" selected data-i18n="optKeep">保持</option><option value="faster" data-i18n="optFaster">更快</option></select></div>
+      </div>
+      <div class="field"><label for="remix-prompt" data-i18n="remixPromptLabel">微调说明</label><input type="text" id="remix-prompt" placeholder="Slightly softer consonants" /></div>
+
+      <!-- IN-MODAL AUDITION & A/B COMPARE STAGE -->
+      <div class="remix-audition-box" id="remix-audition-box">
+        <div class="remix-audition-head">
+          <button type="button" class="btn" id="btn-remix-preview">
+            <svg class="ico ico-xs ico-fill" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span data-i18n="remixPreviewBtn">试听微调效果</span>
+          </button>
+          <div class="lang-switch hidden" id="remix-ab-group" role="group" aria-label="Remix A/B Compare">
+            <button type="button" class="lang-btn" id="btn-remix-play-orig" aria-pressed="false" data-i18n="adrOrigBtn">原音</button>
+            <button type="button" class="lang-btn" id="btn-remix-play-new" aria-pressed="true" data-i18n="remixNewBtn">微调预览</button>
+          </div>
+        </div>
+        <div class="mono-meta" id="remix-preview-meta" data-i18n="remixPreviewHint">先点「试听微调效果」满意后再保存，不会盲目覆盖原声优。</div>
+      </div>
+
+      <label class="switch-label"><input type="checkbox" id="remix-as-new" /><span data-i18n="remixAsNewLabel">保存为新声优，不覆盖原声优</span></label>
+    </div>
+    <div class="dialog-foot">
+      <form method="dialog"><button type="submit" class="btn" value="cancel" data-i18n="btnCancel">取消</button></form>
+      <button type="button" class="btn btn-primary" id="btn-remix-save" data-i18n="btnSaveRemix">保存新音色</button>
+    </div>
+  </dialog>
+
+  <dialog id="dialog-replicate" aria-labelledby="rep-title">
+    <div class="dialog-head">
+      <h1 id="rep-title" data-i18n="repTitle">Gemini 授权克隆</h1>
+      <form method="dialog"><button type="submit" class="icon-btn" value="cancel" aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></form>
+    </div>
+    <div class="dialog-body">
+      <div class="field-grid-2">
+        <div class="field"><label for="rep-name" data-i18n="repNameLabel">声优名称</label><input type="text" id="rep-name" value="我的云端克隆音色" required /></div>
+        <div class="field"><label for="rep-lang" data-i18n="repLangLabel">语种</label><select id="rep-lang" class="studio-select"><option value="zh-CN" selected>普通话 (zh-CN)</option><option value="en-US">English (en-US)</option></select></div>
+      </div>
+      <div class="field">
+        <label data-i18n="repConsentLabel">授权声明原话（须由同一人清晰朗读）</label>
+        <div class="consent-quote"><span id="rep-consent-phrase">我是此声音的拥有者并授权谷歌使用此声音创建语音合成模型</span><button type="button" class="mini-btn" id="btn-copy-consent" data-i18n="copyBtn">复制</button></div>
+      </div>
+      <div class="rec-row">
+        <span class="meta-k" data-i18n="repSourceLabel">1. 参考干声 (10–30秒)</span>
+        <div class="rec-controls">
+          <button type="button" class="mini-btn" id="btn-rec-src" data-i18n="btnRecord">录制</button>
+          <button type="button" class="mini-btn" id="btn-up-src" data-i18n="btnUpload">上传</button>
+          <input type="file" id="rep-src-file" accept="audio/*" hidden />
+          <span class="mono-meta" id="rep-src-status">—</span>
+        </div>
+      </div>
+      <div class="rec-row">
+        <span class="meta-k" data-i18n="repConsentRecLabel">2. 授权声明录音</span>
+        <div class="rec-controls">
+          <button type="button" class="mini-btn" id="btn-rec-con" data-i18n="btnRecord">录制</button>
+          <button type="button" class="mini-btn" id="btn-up-con" data-i18n="btnUpload">上传</button>
+          <input type="file" id="rep-con-file" accept="audio/*" hidden />
+          <span class="mono-meta" id="rep-con-status">—</span>
+        </div>
+      </div>
+      <label class="switch-label"><input type="checkbox" id="rep-denoise" checked /><span data-i18n="repDenoiseLabel">上传前自动人声降噪（消除高灵敏度麦克风底噪）</span></label>
+    </div>
+    <div class="dialog-foot">
+      <form method="dialog"><button type="submit" class="btn" value="cancel" data-i18n="btnCancel">取消</button></form>
+      <button type="button" class="btn btn-primary" id="btn-rep-submit" data-i18n="repSubmitBtn">开始克隆</button>
+    </div>
+  </dialog>
+
+  <!-- IN-APP DARK CONFIRMATION DIALOG (REPLACES NATIVE window.confirm()) -->
+  <dialog id="dialog-confirm" class="dialog-confirm" aria-labelledby="confirm-title">
+    <div class="dialog-head">
+      <h1 id="confirm-title" data-i18n="confirmDefaultTitle">请确认</h1>
+      <form method="dialog"><button type="submit" class="icon-btn" value="cancel" aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></form>
+    </div>
+    <div class="dialog-body">
+      <p class="confirm-message" id="confirm-message"></p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="btn" id="btn-confirm-cancel" data-i18n="btnCancel">取消</button>
+      <button type="button" class="btn btn-danger" id="btn-confirm-ok" data-i18n="btnConfirmOk">确定</button>
+    </div>
+  </dialog>
+
+  <!-- 1 SHARED ANCHORED BREEZE TUNING POPOVER (SINGLE SOURCE OF TRUTH, AUTO DEFAULT) -->
+  <div class="breeze-tune-popover hidden" id="breeze-tune-popover" role="dialog" aria-label="Breeze Tuning">
+    <div class="btp-head">
+      <span class="btp-title" data-i18n="btpTitle">Breeze 微调</span>
+      <span class="btp-val-pill" id="val-breeze-guidance">自动</span>
+    </div>
+    <div class="btp-presets" role="group" aria-label="Guidance Presets">
+      <button type="button" class="mini-btn is-active" id="btn-breeze-cfg-auto" data-i18n="cfgAutoBtn">自动</button>
+      <button type="button" class="mini-btn" id="btn-breeze-cfg-clone" data-i18n="cfgCloneBtn">1.0 原声</button>
+      <button type="button" class="mini-btn" id="btn-breeze-cfg-balanced" data-i18n="cfgBalancedBtn">2.5 平衡</button>
+      <button type="button" class="mini-btn" id="btn-breeze-cfg-direct" data-i18n="cfgDirectBtn">4.0 戏感</button>
+    </div>
+    <div class="param-row btp-slider-row">
+      <div class="param-meta">
+        <label for="breeze-guidance" data-i18n="sbbGuidanceLabel">引导强度</label>
+        <span class="mono-meta" id="btp-slider-readout">自动</span>
+      </div>
+      <input type="range" id="breeze-guidance" class="btp-slider" min="1.0" max="6.0" step="0.5" value="1.0" aria-label="Guidance Scale" />
+    </div>
+    <div class="btp-seed-row">
+      <label for="breeze-seed" class="btp-seed-label" data-i18n="sbbSeedLabel">Seed</label>
+      <input type="number" id="breeze-seed" class="studio-input btp-seed-input" data-i18n-placeholder="sbbSeedPlaceholder" placeholder="随机" min="0" max="2147483647" />
+      <button type="button" class="mini-btn mini-btn-xs hidden" id="btn-breeze-seed-clear" data-i18n="seedRandomBtn">随机</button>
+    </div>
+    <p class="btp-hint" data-i18n="btpHint">自动模式按场景智能匹配（克隆 1.0 · 语气 2.0 · 造音 4.0），平时无需调整。</p>
+  </div>
+
+  <audio id="global-audio" preload="auto"></audio>
+  <div class="app-toast hidden" id="app-toast" role="status" aria-live="polite"></div>
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
