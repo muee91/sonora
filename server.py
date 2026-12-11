@@ -84,11 +84,15 @@ _UPDATE_CACHE: Optional[Tuple[float, dict]] = None
 _UPDATE_LOCK = threading.Lock()
 
 
-def _subprocess_kwargs() -> Dict[str, Any]:
-    """Hide console windows for background subprocesses on Windows."""
+def _subprocess_kwargs(text: bool = False) -> Dict[str, Any]:
+    """Hide console windows on Windows and force UTF-8 decoding for text subprocesses."""
+    kw: Dict[str, Any] = {}
     if sys.platform == "win32":
-        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
-    return {}
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    if text:
+        kw["encoding"] = "utf-8"
+        kw["errors"] = "replace"
+    return kw
 
 
 def _resolve_ffmpeg() -> Optional[str]:
@@ -320,7 +324,7 @@ def run_ffmpeg(cmd: List[str], err_prefix: str = "FFmpeg failed", cwd: Optional[
     """Run an FFmpeg/FFprobe subprocess and surface stderr on failure."""
     real_cmd = _rewrite_media_cmd(cmd)
     try:
-        return subprocess.run(real_cmd, check=True, capture_output=True, text=True, cwd=cwd, **_subprocess_kwargs())
+        return subprocess.run(real_cmd, check=True, capture_output=True, text=True, cwd=cwd, **_subprocess_kwargs(text=True))
     except FileNotFoundError as exc:
         raise HTTPException(
             status_code=503,
@@ -345,7 +349,7 @@ def measure_wav_lufs(wav_path: Path, target_lufs: float = -16.0) -> Optional[flo
             ],
             capture_output=True,
             text=True,
-            **_subprocess_kwargs(),
+            **_subprocess_kwargs(text=True),
         )
     except FileNotFoundError:
         logger.warning("ffmpeg not found during loudness probe of %s", wav_path)
@@ -411,7 +415,7 @@ def normalize_wav_loudness(
             [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
             capture_output=True,
             text=True,
-            **_subprocess_kwargs(),
+            **_subprocess_kwargs(text=True),
         )
         if res.returncode != 0 or not tmp.is_file():
             logger.warning("normalize_wav_loudness failed for %s: %s", wav_path.name, (res.stderr or "")[-200:])
@@ -444,7 +448,7 @@ def normalize_sfx_wav(
             [ffmpeg_bin, "-hide_banner", "-i", str(wav_path), "-af", "volumedetect", "-f", "null", "-"],
             capture_output=True,
             text=True,
-            **_subprocess_kwargs(),
+            **_subprocess_kwargs(text=True),
         )
     except FileNotFoundError:
         logger.warning("ffmpeg not found during normalize_sfx_wav")
@@ -481,7 +485,7 @@ def normalize_sfx_wav(
             [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
             capture_output=True,
             text=True,
-            **_subprocess_kwargs(),
+            **_subprocess_kwargs(text=True),
         )
         if res.returncode != 0 or not tmp.is_file():
             logger.warning("normalize_sfx_wav failed for %s: %s", wav_path.name, (res.stderr or "")[-200:])
@@ -1752,7 +1756,7 @@ def _run_update_cmd(cmd: List[str], label: str, timeout: int = 60, cwd: Optional
             text=True,
             timeout=timeout,
             check=False,
-            **_subprocess_kwargs(),
+            **_subprocess_kwargs(text=True),
         )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(status_code=500, detail=f"{label} 超时（>{timeout}s）。") from exc
@@ -2272,7 +2276,7 @@ def api_batch_split(req: BatchSplitReq):
         [ffmpeg_bin, "-i", str(master_path), "-af", "silencedetect=noise=-35dB:d=0.6", "-f", "null", "-"],
         capture_output=True,
         text=True,
-        **_subprocess_kwargs(),
+        **_subprocess_kwargs(text=True),
     )
     silences = []
     cur_start = None

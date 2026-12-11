@@ -32,15 +32,19 @@ _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _CACHED_CHIP_NAME: Optional[str] = None
 
 
-def _subprocess_kwargs(new_group: bool = False) -> Dict[str, Any]:
+def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str, Any]:
+    kw: Dict[str, Any] = {}
     if IS_WINDOWS:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         if new_group:
             flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-        return {"creationflags": flags}
-    if new_group:
-        return {"start_new_session": True}
-    return {}
+        kw["creationflags"] = flags
+    elif new_group:
+        kw["start_new_session"] = True
+    if text:
+        kw["encoding"] = "utf-8"
+        kw["errors"] = "replace"
+    return kw
 
 
 def is_apple_silicon() -> bool:
@@ -58,7 +62,7 @@ def has_nvidia_gpu() -> bool:
             text=True,
             timeout=3,
             check=False,
-            **_subprocess_kwargs(),
+            **_subprocess_kwargs(text=True),
         )
         return proc.returncode == 0 and bool((proc.stdout or "").strip())
     except Exception:
@@ -95,7 +99,7 @@ def detect_apple_chip_name() -> str:
                 stderr=subprocess.DEVNULL,
                 text=True,
                 timeout=2,
-                **_subprocess_kwargs(),
+                **_subprocess_kwargs(text=True),
             ).strip()
             if out:
                 _CACHED_CHIP_NAME = out.splitlines()[0].strip()
@@ -182,7 +186,7 @@ def _pid_rss_mb(pid: int) -> float:
             out = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 capture_output=True, text=True, timeout=2, check=False,
-                **_subprocess_kwargs(),
+                **_subprocess_kwargs(text=True),
             )
             m = re.search(r"\"([\d,]+)\s*K\"", out.stdout or "")
             if m:
@@ -304,7 +308,7 @@ class SfxEngineManager:
                     out = subprocess.run(
                         ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                         capture_output=True, text=True, timeout=2, check=False,
-                        **_subprocess_kwargs(),
+                        **_subprocess_kwargs(text=True),
                     )
                     if "python" in (out.stdout or "").lower():
                         verified_win.append(pid)
@@ -600,7 +604,7 @@ class SfxEngineManager:
 
     @staticmethod
     def _run_install_cmd(cmd: List[str], step_label: str, env: Optional[dict] = None) -> None:
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False, **_subprocess_kwargs())
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False, **_subprocess_kwargs(text=True))
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-400:]
             raise RuntimeError(f"{step_label}失败：{tail}")

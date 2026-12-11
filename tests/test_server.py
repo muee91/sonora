@@ -208,16 +208,17 @@ class ServerUnitTests(unittest.TestCase):
         txt_native, _ = breeze_engine.adapt_text_for_breeze("[清嗓子] 大家好", "")
         self.assertEqual(txt_native, "[清嗓子] 大家好")
 
+        ref_path = server.Path("/tmp/ref.wav")
         p = breeze_engine.build_speech_payload(
             "breeze-tts-2-local",
             "你好",
             instructions="warm",
-            ref_audio_path=server.Path("/tmp/ref.wav"),
+            ref_audio_path=ref_path,
             ref_text="参考",
             seed=42,
         )
         self.assertEqual(p["model"], "breeze-tts-2-local")
-        self.assertEqual(p["voice_ref"], {"type": "path", "path": "/tmp/ref.wav"})
+        self.assertEqual(p["voice_ref"], {"type": "path", "path": str(ref_path)})
         self.assertEqual(p["reference_text"], "参考")
         self.assertEqual(p["seed"], 42)
 
@@ -277,13 +278,23 @@ class ServerUnitTests(unittest.TestCase):
     def test_breeze_status_memory_and_adopted_unload(self):
         with tempfile.TemporaryDirectory() as td:
             mgr = breeze_engine.BreezeTTSManager(server.BASE_DIR, server.Path(td))
-            with patch.object(mgr, "is_running", return_value=True), \
-                 patch.object(mgr, "_loopback_request", return_value=(200, {})) as mock_req, \
-                 patch.object(mgr, "_find_managed_pids", side_effect=[[99999], []]), \
-                 patch("os.kill") as mock_kill:
-                mgr.unload()
-            mock_req.assert_called_once()
-            mock_kill.assert_called_once_with(99999, breeze_engine.signal.SIGTERM)
+            if breeze_engine.IS_WINDOWS:
+                with patch.object(mgr, "is_running", return_value=True), \
+                     patch.object(mgr, "_loopback_request", return_value=(200, {})) as mock_req, \
+                     patch.object(mgr, "_find_managed_pids", side_effect=[[99999], []]), \
+                     patch.object(breeze_engine.subprocess, "run") as mock_run:
+                    mgr.unload()
+                mock_req.assert_called_once()
+                mock_run.assert_called_once()
+                self.assertEqual(mock_run.call_args.args[0], ["taskkill", "/PID", "99999", "/T", "/F"])
+            else:
+                with patch.object(mgr, "is_running", return_value=True), \
+                     patch.object(mgr, "_loopback_request", return_value=(200, {})) as mock_req, \
+                     patch.object(mgr, "_find_managed_pids", side_effect=[[99999], []]), \
+                     patch("os.kill") as mock_kill:
+                    mgr.unload()
+                mock_req.assert_called_once()
+                mock_kill.assert_called_once_with(99999, breeze_engine.signal.SIGTERM)
 
     def test_breeze_remix_arena_and_design_without_gemini_key(self):
         fake_wav = b"RIFF" + b"\x00" * 40

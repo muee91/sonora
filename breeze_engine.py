@@ -28,14 +28,18 @@ AUDIOCPP_BIN_NAME = "audiocpp_server.exe" if IS_WINDOWS else "audiocpp_server"
 MAX_LOG_BYTES = 2 * 1024 * 1024
 
 
-def _subprocess_kwargs(new_group: bool = False) -> Dict[str, Any]:
-    """Return cross-platform subprocess kwargs (hides console window on Windows)."""
+def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str, Any]:
+    """Return cross-platform subprocess kwargs (hides console window & enforces UTF-8 on Windows)."""
+    kw: Dict[str, Any] = {}
     if IS_WINDOWS:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         if new_group:
             flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-        return {"creationflags": flags}
-    return {}
+        kw["creationflags"] = flags
+    if text:
+        kw["encoding"] = "utf-8"
+        kw["errors"] = "replace"
+    return kw
 
 AUDIOCPP_VERSION = "v0.9.4"
 AUDIOCPP_MAC_ARM64_URL = (
@@ -462,7 +466,7 @@ class BreezeTTSManager:
                         text=True,
                         timeout=2,
                         check=False,
-                        **_subprocess_kwargs(),
+                        **_subprocess_kwargs(text=True),
                     )
                     if "audiocpp_server" in (out.stdout or "").lower():
                         verified_win.append(pid)
@@ -508,7 +512,7 @@ class BreezeTTSManager:
                     out = subprocess.run(
                         ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                         capture_output=True, text=True, timeout=2, check=False,
-                        **_subprocess_kwargs(),
+                        **_subprocess_kwargs(text=True),
                     )
                     m = re.search(r"\"([\d,]+)\s*K\"", out.stdout or "")
                     if m:
