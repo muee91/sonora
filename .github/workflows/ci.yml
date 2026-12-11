@@ -7,7 +7,11 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -21,16 +25,26 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install system and Python dependencies
+      - name: Install FFmpeg (Ubuntu)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install ffmpeg --no-progress -y
+
+      - name: Install Python dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install -r requirements.txt
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt ruff
 
       - name: Frontend syntax & DOM integrity audit
+        shell: bash
         run: |
           node --check app.js
           node --check i18n.js
-          python3 - <<'PY'
+          python - <<'PY'
           import re, collections
           html = open("index.html", encoding="utf-8").read()
           js = open("app.js", encoding="utf-8").read()
@@ -47,7 +61,47 @@ jobs:
           print(f"OK: {len(html_ids)} HTML IDs, {len(js_ids)} JS refs, {len(ctrl_ids)} wired controls")
           PY
 
-      - name: Backend syntax & unit tests
+      - name: Backend lint, syntax & unit tests
+        shell: bash
         run: |
-          python3 -m py_compile server.py breeze_engine.py sfx_engine.py sfx_worker.py build_macos_app.py tests/test_server.py
-          python3 -m unittest discover -s tests -v
+          ruff check server.py breeze_engine.py sfx_engine.py sfx_worker.py build_macos_app.py build_sidecar.py tests/test_server.py
+          python -m py_compile server.py breeze_engine.py sfx_engine.py sfx_worker.py build_macos_app.py build_sidecar.py tests/test_server.py
+          python -m unittest discover -s tests -v
+
+  tauri-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Stage dummy sidecar placeholder for cargo check
+        shell: bash
+        run: |
+          TRIPLE=$(rustc -vV | awk '/^host:/ {print $2}' | tr -d '\r')
+          EXT=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            EXT=".exe"
+          fi
+          mkdir -p src-tauri/binaries
+          touch "src-tauri/binaries/sonora-backend-${TRIPLE}${EXT}"
+          echo "Staged placeholder: src-tauri/binaries/sonora-backend-${TRIPLE}${EXT}"
+
+      - name: Cargo check (src-tauri)
+        run: cargo check --manifest-path src-tauri/Cargo.toml

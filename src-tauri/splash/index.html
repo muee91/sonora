@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sonora · 声澜</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #0b0d11;
+      color: #e6ebf5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .splash {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      background:
+        radial-gradient(520px 320px at 50% 42%, rgba(245, 166, 35, 0.08), transparent 70%),
+        #0b0d11;
+      padding: 32px;
+      text-align: center;
+    }
+    .badge {
+      width: 64px;
+      height: 64px;
+      border-radius: 18px;
+      background: linear-gradient(145deg, #161b26, #0f131b);
+      border: 1px solid rgba(245, 166, 35, 0.28);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    .bars {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      height: 28px;
+    }
+    .bar {
+      width: 4px;
+      border-radius: 99px;
+      background: #f5a623;
+      animation: pulse 1.15s ease-in-out infinite;
+    }
+    .bar:nth-child(1) { height: 10px; background: #10d998; animation-delay: 0s; }
+    .bar:nth-child(2) { height: 22px; animation-delay: 0.14s; }
+    .bar:nth-child(3) { height: 28px; animation-delay: 0.28s; }
+    .bar:nth-child(4) { height: 20px; animation-delay: 0.42s; }
+    .bar:nth-child(5) { height: 12px; background: #10d998; animation-delay: 0.56s; }
+    @keyframes pulse {
+      0%, 100% { transform: scaleY(0.45); opacity: 0.65; }
+      50% { transform: scaleY(1); opacity: 1; }
+    }
+    .title {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: #f3f6fc;
+    }
+    .subtitle {
+      font-size: 13px;
+      color: rgba(210, 219, 235, 0.7);
+      max-width: 520px;
+      line-height: 1.6;
+      word-break: break-word;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .error-box {
+      display: none;
+      margin-top: 8px;
+      padding: 14px 18px;
+      border-radius: 12px;
+      background: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fca5a5;
+      font-size: 12px;
+      line-height: 1.6;
+      max-width: 560px;
+      text-align: left;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .splash.is-error .bars {
+      animation: none;
+    }
+    .splash.is-error .bar {
+      animation: none;
+      background: #ef4444;
+      opacity: 0.85;
+    }
+    .splash.is-error .error-box {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <main id="splash-root" class="splash" data-tauri-drag-region>
+    <div class="badge" data-tauri-drag-region>
+      <div class="bars" aria-hidden="true">
+        <span class="bar"></span>
+        <span class="bar"></span>
+        <span class="bar"></span>
+        <span class="bar"></span>
+        <span class="bar"></span>
+      </div>
+    </div>
+    <div id="splash-title" class="title" data-tauri-drag-region>正在启动 Sonora 声澜引擎…</div>
+    <div id="splash-subtitle" class="subtitle" data-tauri-drag-region>正在初始化本地音频服务与工作区，请稍候</div>
+    <div id="splash-error" class="error-box"></div>
+  </main>
+  <script>
+    window.__sonoraShowError = function (title, detail) {
+      var root = document.getElementById("splash-root");
+      var titleEl = document.getElementById("splash-title");
+      var subEl = document.getElementById("splash-subtitle");
+      var errEl = document.getElementById("splash-error");
+      if (root) root.classList.add("is-error");
+      if (titleEl) titleEl.textContent = title || "Sonora 启动失败";
+      if (subEl) subEl.textContent = "请检查后端日志或重新启动应用";
+      if (errEl) errEl.textContent = detail || "";
+    };
+  </script>
+</body>
+</html>

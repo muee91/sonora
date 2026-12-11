@@ -6591,23 +6591,42 @@ document.getElementById("lang-zh")?.addEventListener("click", () => setLanguage(
 document.getElementById("lang-en")?.addEventListener("click", () => setLanguage("en"));
 
 /* ==========================================================================
-   NATIVE macOS WKWebView WINDOW DRAG & DOUBLE-CLICK ZOOM
+   DESKTOP WINDOW DRAG & DOUBLE-CLICK ZOOM (macOS WKWebView + Tauri 2)
    ========================================================================== */
 function initDesktopWindowDrag() {
   const INTERACTIVE_SEL = "button, input, select, textarea, a, label, summary, [role='button'], [role='tab'], .breeze-tune-popover, .no-drag";
   const isDragTarget = (el) => Boolean(el && el.closest("[data-drag-region]") && !el.closest(INTERACTIVE_SEL));
 
   document.addEventListener("mousedown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !isDragTarget(e.target)) return;
+    const tauriWin = window.__TAURI__?.window?.getCurrentWindow;
+    if (typeof tauriWin === "function") {
+      // Tauri's built-in handler only catches direct hits on [data-tauri-drag-region];
+      // handle nested non-interactive children here without double-firing on direct hits.
+      if (e.detail === 1 && !e.target.hasAttribute("data-tauri-drag-region")) {
+        e.preventDefault();
+        tauriWin().startDragging().catch(() => {});
+      }
+      return;
+    }
     const handler = window.webkit?.messageHandlers?.windowAction;
-    if (!handler || !isDragTarget(e.target)) return;
+    if (!handler) return;
     e.preventDefault();
     handler.postMessage({ action: "startDrag" });
   });
 
   document.addEventListener("dblclick", (e) => {
+    if (!isDragTarget(e.target)) return;
+    const tauriWin = window.__TAURI__?.window?.getCurrentWindow;
+    if (typeof tauriWin === "function") {
+      if (!e.target.hasAttribute("data-tauri-drag-region")) {
+        e.preventDefault();
+        tauriWin().toggleMaximize().catch(() => {});
+      }
+      return;
+    }
     const handler = window.webkit?.messageHandlers?.windowAction;
-    if (!handler || !isDragTarget(e.target)) return;
+    if (!handler) return;
     e.preventDefault();
     handler.postMessage({ action: "toggleZoom" });
   });
@@ -6616,8 +6635,11 @@ function initDesktopWindowDrag() {
 /* ==========================================================================
    BOOT SEQUENCE
    ========================================================================== */
-if (location.search.includes("desktop=1") || Boolean(window.webkit?.messageHandlers?.saveFile)) {
+if (location.search.includes("desktop=1") || Boolean(window.webkit?.messageHandlers?.saveFile) || Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__)) {
   document.body.classList.add("is-desktop-app");
+  const plat = String(navigator.platform || navigator.userAgent || "");
+  if (/Mac|Darwin/i.test(plat)) document.body.classList.add("is-macos");
+  else if (/Win/i.test(plat)) document.body.classList.add("is-windows");
 }
 initDesktopWindowDrag();
 if (state.studioMode === "sfx") {

@@ -665,7 +665,7 @@ a.btn {
   -webkit-app-region: drag;
 }
 
-body.is-desktop-app .sidebar-brand {
+body.is-desktop-app.is-macos .sidebar-brand {
   padding-top: 28px;
 }
 
@@ -859,7 +859,8 @@ body.is-desktop-app .sidebar-brand {
   box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18);
 }
 
-[data-drag-region] {
+[data-drag-region],
+[data-tauri-drag-region] {
   user-select: none;
   -webkit-user-select: none;
   cursor: default;

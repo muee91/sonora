@@ -1,0 +1,143 @@
+name: Release Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform_label: windows-x64
+            bundles: "nsis,msi"
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            platform_label: macos-arm64
+            bundles: "dmg"
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python runtime & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "pyinstaller>=6.10.0"
+
+      - name: Download static FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg-essentials.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $ffmpegExe = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+          if (-not $ffmpegExe) { throw "Failed to locate ffmpeg.exe in downloaded archive" }
+          $ffmpegDir = Split-Path -Parent $ffmpegExe.FullName
+          $ffmpegDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "SONORA_FFMPEG_BIN=$($ffmpegExe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Prepared static FFmpeg at $($ffmpegExe.FullName)"
+
+      - name: Download static FFmpeg (macOS arm64)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          FF_DIR="${RUNNER_TEMP}/ffmpeg-static"
+          mkdir -p "${FF_DIR}"
+          curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-arm64" -o "${FF_DIR}/ffmpeg"
+          chmod +x "${FF_DIR}/ffmpeg"
+          "${FF_DIR}/ffmpeg" -version | head -n 2
+          if otool -L "${FF_DIR}/ffmpeg" | grep -E '(/opt/homebrew|/usr/local/opt|/usr/local/Cellar)'; then
+            echo "ERROR: Downloaded macOS ffmpeg has non-system dylib dependencies!" >&2
+            otool -L "${FF_DIR}/ffmpeg" >&2
+            exit 1
+          fi
+          echo "${FF_DIR}" >> "${GITHUB_PATH}"
+          echo "SONORA_FFMPEG_BIN=${FF_DIR}/ffmpeg" >> "${GITHUB_ENV}"
+
+      - name: Build Python sidecar & bundle FFmpeg
+        run: python build_sidecar.py --target ${{ matrix.target }} --bundle-ffmpeg
+
+      - name: Verify bundled FFmpeg resources
+        shell: bash
+        run: |
+          mkdir -p src-tauri/resources
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            test -f "src-tauri/resources/ffmpeg.exe"
+          else
+            test -f "src-tauri/resources/ffmpeg"
+            chmod +x "src-tauri/resources/ffmpeg"
+            # Guard against bundling any dynamically-linked Homebrew ffprobe on macOS
+            if [[ -f "src-tauri/resources/ffprobe" ]] && otool -L "src-tauri/resources/ffprobe" | grep -E '(/opt/homebrew|/usr/local/opt|/usr/local/Cellar)'; then
+              echo "Removing non-static Homebrew ffprobe from resources"
+              rm -f "src-tauri/resources/ffprobe"
+            fi
+          fi
+          ls -lh src-tauri/binaries/ src-tauri/resources/
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Tauri CLI v2
+        uses: taiki-e/install-action@cargo-tauri
+
+      - name: Build Tauri 2 native installers
+        working-directory: src-tauri
+        run: cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      - name: Collect installer files
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
+          find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.dmg" \) -exec cp -v {} release-artifacts/ \;
+          ls -lh release-artifacts/
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonora-${{ matrix.platform_label }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-desktop
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh all-artifacts/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: all-artifacts/*

@@ -14,6 +14,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -22,7 +23,19 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+IS_WINDOWS = sys.platform == "win32"
+AUDIOCPP_BIN_NAME = "audiocpp_server.exe" if IS_WINDOWS else "audiocpp_server"
 MAX_LOG_BYTES = 2 * 1024 * 1024
+
+
+def _subprocess_kwargs(new_group: bool = False) -> Dict[str, Any]:
+    """Return cross-platform subprocess kwargs (hides console window on Windows)."""
+    if IS_WINDOWS:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        if new_group:
+            flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        return {"creationflags": flags}
+    return {}
 
 AUDIOCPP_VERSION = "v0.9.4"
 AUDIOCPP_MAC_ARM64_URL = (
@@ -49,8 +62,13 @@ _PROBE_LOCK = threading.Lock()
 
 
 def _default_device_hint() -> dict:
-    if platform.system() == "Darwin" and platform.machine() == "arm64":
+    sys_name = platform.system()
+    if sys_name == "Darwin" and platform.machine() == "arm64":
         return {"backend": "metal", "device": 0, "device_name": "Apple Metal", "devices": []}
+    if sys_name == "Windows":
+        return {"backend": "cpu", "device": 0, "device_name": "Windows CUDA / Vulkan / CPU", "devices": []}
+    if sys_name == "Linux":
+        return {"backend": "cpu", "device": 0, "device_name": "Linux CPU", "devices": []}
     return {"backend": "cpu", "device": 0, "device_name": "CPU", "devices": []}
 
 
@@ -58,8 +76,16 @@ def _has_cjk(text: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff]", text or ""))
 
 
+def _is_executable_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if IS_WINDOWS:
+        return True
+    return os.access(path, os.X_OK)
+
+
 def find_audiocpp_binary(base_dir: Path) -> Optional[Path]:
-    """Locate audiocpp_server binary from env, workspace, VoiceStudio/OmniVoice, or PATH."""
+    """Locate audiocpp_server[.exe] binary from env, workspace, OmniVoice, or PATH."""
     candidates: List[Path] = []
     for env_key in ("BREEZE_AUDIOCPP_BIN", "OMNIVOICE_AUDIOCPP_BIN"):
         val = os.environ.get(env_key, "").strip()
@@ -68,21 +94,22 @@ def find_audiocpp_binary(base_dir: Path) -> Optional[Path]:
     for env_key in ("BREEZE_AUDIOCPP_DIR", "OMNIVOICE_AUDIOCPP_DIR"):
         val = os.environ.get(env_key, "").strip()
         if val:
-            candidates.append(Path(val) / "audiocpp_server")
+            candidates.append(Path(val) / AUDIOCPP_BIN_NAME)
 
-    candidates.append(base_dir / "models" / "breeze" / "bin" / "audiocpp_server")
-    omni_root = Path.home() / "Library" / "Application Support" / "OmniVoice" / "engines" / "audio-cpp"
-    candidates.append(omni_root / "0.9.4" / "darwin-arm64" / "audiocpp_server")
-    if omni_root.is_dir():
-        for p in sorted(omni_root.glob("*/darwin-arm64/audiocpp_server"), reverse=True):
-            candidates.append(p)
+    candidates.append(base_dir / "models" / "breeze" / "bin" / AUDIOCPP_BIN_NAME)
+    if platform.system() == "Darwin":
+        omni_root = Path.home() / "Library" / "Application Support" / "OmniVoice" / "engines" / "audio-cpp"
+        candidates.append(omni_root / "0.9.4" / "darwin-arm64" / "audiocpp_server")
+        if omni_root.is_dir():
+            for p in sorted(omni_root.glob("*/darwin-arm64/audiocpp_server"), reverse=True):
+                candidates.append(p)
 
-    which_bin = shutil.which("audiocpp_server")
+    which_bin = shutil.which(AUDIOCPP_BIN_NAME)
     if which_bin:
         candidates.append(Path(which_bin))
 
     for cand in candidates:
-        if cand.is_file() and os.access(cand, os.X_OK):
+        if _is_executable_file(cand):
             return cand
     return None
 
@@ -219,6 +246,7 @@ def probe_devices(binary: Path) -> dict:
                 errors="replace",
                 timeout=5,
                 check=False,
+                **_subprocess_kwargs(),
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 parsed = parse_devices_output(proc.stdout)
@@ -420,6 +448,28 @@ class BreezeTTSManager:
                     candidates.append(int(raw))
         except Exception:
             pass
+        if IS_WINDOWS:
+            verified_win: List[int] = []
+            seen_win: set[int] = set()
+            for pid in candidates:
+                if pid <= 0 or pid in seen_win:
+                    continue
+                seen_win.add(pid)
+                try:
+                    out = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2,
+                        check=False,
+                        **_subprocess_kwargs(),
+                    )
+                    if "audiocpp_server" in (out.stdout or "").lower():
+                        verified_win.append(pid)
+                except Exception:
+                    pass
+            return verified_win
+
         try:
             out = subprocess.run(
                 ["lsof", f"-tiTCP:{self._port}", "-sTCP:LISTEN"],
@@ -451,6 +501,21 @@ class BreezeTTSManager:
         pids = self._find_managed_pids()
         if not pids:
             return 0
+        if IS_WINDOWS:
+            total_kb = 0
+            for pid in pids:
+                try:
+                    out = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True, text=True, timeout=2, check=False,
+                        **_subprocess_kwargs(),
+                    )
+                    m = re.search(r"\"([\d,]+)\s*K\"", out.stdout or "")
+                    if m:
+                        total_kb += int(m.group(1).replace(",", ""))
+                except Exception:
+                    pass
+            return int(round(total_kb / 1024)) if total_kb > 0 else 0
         total_kb = 0
         for pid in pids:
             try:
@@ -609,6 +674,7 @@ class BreezeTTSManager:
                     stdout=log_fh,
                     stderr=subprocess.STDOUT,
                     cwd=str(binary.parent),
+                    **_subprocess_kwargs(new_group=True),
                 )
             finally:
                 log_fh.close()
@@ -700,10 +766,16 @@ class BreezeTTSManager:
                     proc.kill()
             for pid in self._find_managed_pids():
                 try:
-                    os.kill(pid, signal.SIGTERM)
+                    if IS_WINDOWS:
+                        subprocess.run(
+                            ["taskkill", "/PID", str(pid), "/T", "/F"],
+                            capture_output=True, check=False, timeout=5, **_subprocess_kwargs(),
+                        )
+                    else:
+                        os.kill(pid, signal.SIGTERM)
                 except OSError:
                     pass
-            if self._find_managed_pids():
+            if not IS_WINDOWS and self._find_managed_pids():
                 deadline = time.monotonic() + 3.0
                 while time.monotonic() < deadline and self._find_managed_pids():
                     time.sleep(0.15)
@@ -764,31 +836,54 @@ class BreezeTTSManager:
         try:
             models_dir = self.base_dir / "models" / "breeze"
             if not find_audiocpp_binary(self.base_dir):
-                if not (platform.system() == "Darwin" and platform.machine() == "arm64"):
+                if platform.system() == "Darwin" and platform.machine() == "arm64":
+                    tgz_path = models_dir / "audio-macos-arm64-metal.tar.gz"
+                    self._download_with_progress(AUDIOCPP_MAC_ARM64_URL, tgz_path, "audiocpp_server")
+                    digest = hashlib.sha256(tgz_path.read_bytes()).hexdigest()
+                    if digest != AUDIOCPP_MAC_ARM64_SHA256:
+                        tgz_path.unlink(missing_ok=True)
+                        raise RuntimeError("audiocpp_server SHA-256 verification failed.")
+                    bin_dir = models_dir / "bin"
+                    bin_dir.mkdir(parents=True, exist_ok=True)
+                    with tarfile.open(tgz_path, "r:gz") as tf:
+                        for member in tf.getmembers():
+                            if member.name.startswith("/") or ".." in Path(member.name).parts:
+                                continue
+                            tf.extract(member, bin_dir, filter="data")
+                    for srv in bin_dir.rglob("audiocpp_server"):
+                        if srv != bin_dir / "audiocpp_server" and srv.is_file():
+                            shutil.copy2(srv, bin_dir / "audiocpp_server")
+                    srv_bin = bin_dir / "audiocpp_server"
+                    if srv_bin.is_file():
+                        srv_bin.chmod(0o755)
+                    tgz_path.unlink(missing_ok=True)
+                elif platform.system() == "Windows":
+                    win_url = os.environ.get("AUDIOCPP_WIN_URL", "").strip()
+                    if not win_url:
+                        raise RuntimeError(
+                            "Windows 暂未提供内置自动下载的 audiocpp_server.exe。请将编译好的 audiocpp_server.exe 放入 "
+                            f"'{models_dir / 'bin'}'，或设置环境变量 BREEZE_AUDIOCPP_BIN / AUDIOCPP_WIN_URL；"
+                            "也可以直接在「引擎与设置」使用云端 Gemini 3.8 Flash。"
+                        )
+                    import zipfile
+                    dl_path = models_dir / "audio-win.zip"
+                    self._download_with_progress(win_url, dl_path, "audiocpp_server.exe")
+                    bin_dir = models_dir / "bin"
+                    bin_dir.mkdir(parents=True, exist_ok=True)
+                    with zipfile.ZipFile(dl_path, "r") as zf:
+                        for member in zf.infolist():
+                            if member.filename.startswith("/") or ".." in Path(member.filename).parts:
+                                continue
+                            zf.extract(member, bin_dir)
+                    for srv in bin_dir.rglob("audiocpp_server.exe"):
+                        if srv != bin_dir / "audiocpp_server.exe" and srv.is_file():
+                            shutil.copy2(srv, bin_dir / "audiocpp_server.exe")
+                    dl_path.unlink(missing_ok=True)
+                else:
                     raise RuntimeError(
                         "One-click audiocpp_server binary download currently supports macOS Apple Silicon (arm64) only. "
                         "Build audio.cpp for your platform and set BREEZE_AUDIOCPP_BIN."
                     )
-                tgz_path = models_dir / "audio-macos-arm64-metal.tar.gz"
-                self._download_with_progress(AUDIOCPP_MAC_ARM64_URL, tgz_path, "audiocpp_server")
-                digest = hashlib.sha256(tgz_path.read_bytes()).hexdigest()
-                if digest != AUDIOCPP_MAC_ARM64_SHA256:
-                    tgz_path.unlink(missing_ok=True)
-                    raise RuntimeError("audiocpp_server SHA-256 verification failed.")
-                bin_dir = models_dir / "bin"
-                bin_dir.mkdir(parents=True, exist_ok=True)
-                with tarfile.open(tgz_path, "r:gz") as tf:
-                    for member in tf.getmembers():
-                        if member.name.startswith("/") or ".." in Path(member.name).parts:
-                            continue
-                        tf.extract(member, bin_dir, filter="data")
-                for srv in bin_dir.rglob("audiocpp_server"):
-                    if srv != bin_dir / "audiocpp_server" and srv.is_file():
-                        shutil.copy2(srv, bin_dir / "audiocpp_server")
-                srv_bin = bin_dir / "audiocpp_server"
-                if srv_bin.is_file():
-                    srv_bin.chmod(0o755)
-                tgz_path.unlink(missing_ok=True)
 
             if not find_breeze_model(self.base_dir):
                 gguf_path = models_dir / "breeze-tts-2-q8_0.gguf"

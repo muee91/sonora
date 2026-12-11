@@ -41,9 +41,39 @@ for _ca_var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GRPC_D
     if _ca_val and not Path(_ca_val).is_file():
         os.environ.pop(_ca_var, None)
 
-BASE_DIR = Path(__file__).resolve().parent
-ENV_FILE = BASE_DIR / ".env"
-VERSION_FILE = BASE_DIR / "VERSION"
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+
+
+def _resolve_bundle_dir() -> Path:
+    env_res = os.environ.get("SONORA_RESOURCE_DIR", "").strip()
+    if env_res:
+        return Path(env_res).resolve()
+    meipass = getattr(sys, "_MEIPASS", None)
+    if IS_FROZEN and meipass:
+        return Path(meipass).resolve()
+    return Path(__file__).resolve().parent
+
+
+def _resolve_data_dir() -> Path:
+    env_data = os.environ.get("SONORA_DATA_DIR", "").strip()
+    if env_data:
+        return Path(env_data).resolve()
+    if IS_FROZEN:
+        if sys.platform == "win32":
+            base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+            return (base / "Sonora").resolve()
+        if sys.platform == "darwin":
+            return (Path.home() / "Library" / "Application Support" / "Sonora").resolve()
+        return (Path.home() / ".local" / "share" / "Sonora").resolve()
+    return Path(__file__).resolve().parent
+
+
+APP_BUNDLE_DIR = _resolve_bundle_dir()
+DATA_DIR = _resolve_data_dir()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+BASE_DIR = APP_BUNDLE_DIR
+ENV_FILE = DATA_DIR / ".env"
+VERSION_FILE = APP_BUNDLE_DIR / "VERSION"
 _ENV_LOCK = threading.Lock()
 _REF_LOCKS_GUARD = threading.Lock()
 _REF_LOCKS: Dict[str, threading.Lock] = {}
@@ -52,6 +82,59 @@ _UPDATE_CHECK_TTL_SEC = 600.0
 _UPDATE_CACHE_LOCK = threading.Lock()
 _UPDATE_CACHE: Optional[Tuple[float, dict]] = None
 _UPDATE_LOCK = threading.Lock()
+
+
+def _subprocess_kwargs() -> Dict[str, Any]:
+    """Hide console windows for background subprocesses on Windows."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+def _resolve_ffmpeg() -> Optional[str]:
+    """Locate ffmpeg[.exe] from SONORA_FFMPEG_BIN, bundled executable dir, PATH, or Homebrew."""
+    bin_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    env_bin = os.environ.get("SONORA_FFMPEG_BIN", "").strip()
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file():
+            return str(p)
+    exe_dir = Path(sys.executable).resolve().parent
+    for cand in (
+        exe_dir / bin_name,
+        exe_dir / "resources" / bin_name,
+        APP_BUNDLE_DIR / bin_name,
+        APP_BUNDLE_DIR / "resources" / bin_name,
+        DATA_DIR / "bin" / bin_name,
+    ):
+        if cand.is_file():
+            return str(cand)
+    found = shutil.which(bin_name) or shutil.which("ffmpeg")
+    if found:
+        return found
+    if sys.platform == "darwin":
+        for cand in (Path("/opt/homebrew/bin/ffmpeg"), Path("/usr/local/bin/ffmpeg")):
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
+def _resolve_ffprobe() -> Optional[str]:
+    """Locate ffprobe[.exe] beside resolved ffmpeg, bundled dir, PATH, or Homebrew."""
+    bin_name = "ffprobe.exe" if sys.platform == "win32" else "ffprobe"
+    ffmpeg_path = _resolve_ffmpeg()
+    if ffmpeg_path:
+        sib = Path(ffmpeg_path).resolve().parent / bin_name
+        if sib.is_file():
+            return str(sib)
+    found = shutil.which(bin_name) or shutil.which("ffprobe")
+    if found:
+        return found
+    if sys.platform == "darwin":
+        for cand in (Path("/opt/homebrew/bin/ffprobe"), Path("/usr/local/bin/ffprobe")):
+            if cand.is_file():
+                return str(cand)
+    return None
 
 
 def _read_app_version(version_path: Optional[Path] = None) -> str:
@@ -136,10 +219,11 @@ def _write_dotenv_key(key_name: str, value: str, env_path: Optional[Path] = None
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(content)
             os.replace(tmp_path, target)
-            try:
-                os.chmod(target, 0o600)
-            except OSError:
-                pass
+            if sys.platform != "win32":
+                try:
+                    os.chmod(target, 0o600)
+                except OSError:
+                    pass
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
@@ -147,20 +231,20 @@ def _write_dotenv_key(key_name: str, value: str, env_path: Optional[Path] = None
 
 _load_dotenv_file()
 
-DEMO_DIR = BASE_DIR / "demo_audio"
-WORK_DIR = BASE_DIR / "workspace_audio"
+DEMO_DIR = APP_BUNDLE_DIR / "demo_audio"
+WORK_DIR = DATA_DIR / "workspace_audio"
 TAKES_DIR = WORK_DIR / "takes"
 VOICES_DIR = WORK_DIR / "voices"
 EXPORTS_DIR = WORK_DIR / "exports"
 ADR_DIR = WORK_DIR / "adr"
 SFX_DIR = WORK_DIR / "sfx"
-DENOISE_MODEL_PATH = BASE_DIR / "models" / "denoise" / "rnnoise.rnnn"
+DENOISE_MODEL_PATH = DATA_DIR / "models" / "denoise" / "rnnoise.rnnn"
 
 for d in (TAKES_DIR, VOICES_DIR, EXPORTS_DIR, ADR_DIR, SFX_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
-breeze_manager = BreezeTTSManager(BASE_DIR, WORK_DIR / "breeze")
-sfx_manager = SfxEngineManager(BASE_DIR, WORK_DIR / "sfx_engine")
+breeze_manager = BreezeTTSManager(DATA_DIR, WORK_DIR / "breeze")
+sfx_manager = SfxEngineManager(DATA_DIR, WORK_DIR / "sfx_engine", bundle_dir=APP_BUNDLE_DIR)
 
 GEMINI_API_BASE = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
 API_REVISION = os.environ.get("GEMINI_API_REVISION", "2026-05-20").strip()
@@ -201,8 +285,9 @@ def _read_upload_limited(upload: UploadFile, max_bytes: int = MAX_UPLOAD_AUDIO_B
 
 
 def _ffmpeg_concat_quote(path: Path) -> str:
-    """Escape a filesystem path for FFmpeg concat demuxer file lines."""
-    escaped = path.as_posix().replace("'", "'\\''")
+    """Escape a filesystem path (POSIX or Windows) for FFmpeg concat demuxer file lines."""
+    normalized = str(path.resolve()).replace("\\", "/")
+    escaped = normalized.replace("'", "'\\''")
     return f"file '{escaped}'"
 
 
@@ -216,10 +301,26 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
+def _rewrite_media_cmd(cmd: List[str]) -> List[str]:
+    if not cmd:
+        return cmd
+    head = cmd[0]
+    if head == "ffmpeg":
+        resolved = _resolve_ffmpeg()
+        if resolved:
+            return [resolved, *cmd[1:]]
+    elif head == "ffprobe":
+        resolved = _resolve_ffprobe()
+        if resolved:
+            return [resolved, *cmd[1:]]
+    return cmd
+
+
 def run_ffmpeg(cmd: List[str], err_prefix: str = "FFmpeg failed", cwd: Optional[str] = None) -> subprocess.CompletedProcess:
     """Run an FFmpeg/FFprobe subprocess and surface stderr on failure."""
+    real_cmd = _rewrite_media_cmd(cmd)
     try:
-        return subprocess.run(cmd, check=True, capture_output=True, text=True, cwd=cwd)
+        return subprocess.run(real_cmd, check=True, capture_output=True, text=True, cwd=cwd, **_subprocess_kwargs())
     except FileNotFoundError as exc:
         raise HTTPException(
             status_code=503,
@@ -234,15 +335,17 @@ def measure_wav_lufs(wav_path: Path, target_lufs: float = -16.0) -> Optional[flo
     """Measure integrated loudness (LUFS) of a WAV file via FFmpeg loudnorm."""
     if not wav_path.is_file():
         return None
+    ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
     try:
         probe = subprocess.run(
             [
-                "ffmpeg", "-hide_banner", "-i", str(wav_path),
+                ffmpeg_bin, "-hide_banner", "-i", str(wav_path),
                 "-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11:print_format=json",
                 "-f", "null", "-",
             ],
             capture_output=True,
             text=True,
+            **_subprocess_kwargs(),
         )
     except FileNotFoundError:
         logger.warning("ffmpeg not found during loudness probe of %s", wav_path)
@@ -285,7 +388,7 @@ def denoise_wav_file(src: Path, dst: Path, strength: str = "standard") -> str:
     run_ffmpeg(
         ["ffmpeg", "-y", "-i", str(src), "-af", af, "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(dst)],
         err_prefix="Audio denoising failed",
-        cwd=str(BASE_DIR),
+        cwd=str(DATA_DIR),
     )
     return label
 
@@ -302,11 +405,13 @@ def normalize_wav_loudness(
         return 0.0
     tmp = wav_path.with_name(f".{wav_path.stem}.{uuid.uuid4().hex[:6]}.norm.wav")
     af = f"volume={gain:.2f}dB,alimiter=limit=-1.2dB:attack=5:release=50:level=false"
+    ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
     try:
         res = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
+            [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
             capture_output=True,
             text=True,
+            **_subprocess_kwargs(),
         )
         if res.returncode != 0 or not tmp.is_file():
             logger.warning("normalize_wav_loudness failed for %s: %s", wav_path.name, (res.stderr or "")[-200:])
@@ -333,11 +438,13 @@ def normalize_sfx_wav(
     """
     if not wav_path.is_file():
         return None
+    ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
     try:
         vol_probe = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-i", str(wav_path), "-af", "volumedetect", "-f", "null", "-"],
+            [ffmpeg_bin, "-hide_banner", "-i", str(wav_path), "-af", "volumedetect", "-f", "null", "-"],
             capture_output=True,
             text=True,
+            **_subprocess_kwargs(),
         )
     except FileNotFoundError:
         logger.warning("ffmpeg not found during normalize_sfx_wav")
@@ -371,9 +478,10 @@ def normalize_sfx_wav(
     af = f"volume={gain:.2f}dB,alimiter=limit=-1.2dB:attack=3:release=40:level=false"
     try:
         res = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
+            [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
             capture_output=True,
             text=True,
+            **_subprocess_kwargs(),
         )
         if res.returncode != 0 or not tmp.is_file():
             logger.warning("normalize_sfx_wav failed for %s: %s", wav_path.name, (res.stderr or "")[-200:])
@@ -450,12 +558,31 @@ def _detect_host_hardware() -> dict:
     global _HOST_HW_CACHE
     if _HOST_HW_CACHE is not None:
         return dict(_HOST_HW_CACHE)
-    import platform
     ram_gb = 16
     try:
         if platform.system() == "Darwin":
             mem_bytes = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2).strip())
             ram_gb = max(4, round(mem_bytes / (1024 ** 3)))
+        elif platform.system() == "Windows":
+            import ctypes
+
+            class _MemStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                ram_gb = max(4, round(stat.ullTotalPhys / (1024 ** 3)))
         elif Path("/proc/meminfo").is_file():
             for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
                 if line.startswith("MemTotal:"):
@@ -688,10 +815,11 @@ def http_json(
 
 
 def probe_duration(path: Path) -> float:
+    ffprobe_bin = _resolve_ffprobe() or "ffprobe"
     try:
         out = subprocess.check_output(
             [
-                "ffprobe",
+                ffprobe_bin,
                 "-v",
                 "error",
                 "-show_entries",
@@ -701,6 +829,7 @@ def probe_duration(path: Path) -> float:
                 str(path),
             ],
             stderr=subprocess.DEVNULL,
+            **_subprocess_kwargs(),
         ).decode().strip()
         return round(float(out), 3)
     except Exception:
@@ -718,8 +847,11 @@ def resolve_local_audio(audio_url: Optional[str]) -> Path:
     if clean.startswith("workspace_audio/"):
         rel = clean[len("workspace_audio/"):]
         p = (WORK_DIR / rel).resolve()
+    elif clean.startswith("demo_audio/"):
+        rel = clean[len("demo_audio/"):]
+        p = (DEMO_DIR / rel).resolve()
     else:
-        p = (BASE_DIR / clean).resolve()
+        p = (APP_BUNDLE_DIR / clean).resolve()
     allowed_roots = (
         DEMO_DIR.resolve(),
         TAKES_DIR.resolve(),
@@ -1183,11 +1315,13 @@ def decode_audio_16k_float32(audio_path: Path):
     """Decode any audio file to 16kHz mono float32 numpy array via ffmpeg (bypasses PyAV)."""
     import numpy as np
 
+    ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
     try:
         proc = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(audio_path), "-ar", "16000", "-ac", "1", "-f", "s16le", "-"],
+            [ffmpeg_bin, "-v", "error", "-i", str(audio_path), "-ar", "16000", "-ac", "1", "-f", "s16le", "-"],
             capture_output=True,
             check=True,
+            **_subprocess_kwargs(),
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=503, detail="未找到 ffmpeg，无法解码音频进行本地识别。") from exc
@@ -1285,11 +1419,13 @@ def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "a
     )
 
 
-allowed_origins = [
+_SERVER_PORT = int(os.environ.get("PORT", "8788") or "8788")
+_default_origins = f"http://127.0.0.1:8788,http://localhost:8788,http://127.0.0.1:{_SERVER_PORT},http://localhost:{_SERVER_PORT}"
+allowed_origins = list(dict.fromkeys(
     o.strip()
-    for o in os.environ.get("ALLOWED_ORIGINS", "http://127.0.0.1:8788,http://localhost:8788").split(",")
+    for o in os.environ.get("ALLOWED_ORIGINS", _default_origins).split(",")
     if o.strip()
-]
+))
 
 
 @asynccontextmanager
@@ -1557,7 +1693,7 @@ def api_health():
         "github_repo": GITHUB_REPO,
         "has_gemini_key": has_key,
         "masked_gemini_key": _mask_secret(raw_key),
-        "ffmpeg_ready": bool(shutil.which("ffmpeg")),
+        "ffmpeg_ready": bool(_resolve_ffmpeg()),
         "whisper_ready": whisper_ready,
         "whisper": get_whisper_status(),
         "gemini_transcribe_ready": has_key,
@@ -1616,6 +1752,7 @@ def _run_update_cmd(cmd: List[str], label: str, timeout: int = 60, cwd: Optional
             text=True,
             timeout=timeout,
             check=False,
+            **_subprocess_kwargs(),
         )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(status_code=500, detail=f"{label} 超时（>{timeout}s）。") from exc
@@ -1692,7 +1829,7 @@ def _fetch_latest_github_version(repo: str, current_version: str) -> dict:
 def api_app_check_update(force: bool = Query(False)):
     """Check GitHub for newer Sonora versions with a 10-minute TTL cache."""
     global _UPDATE_CACHE
-    can_one_click = (BASE_DIR / ".git").exists() and shutil.which("git") is not None
+    can_one_click = (not IS_FROZEN) and (BASE_DIR / ".git").exists() and shutil.which("git") is not None
     current_version = _read_app_version()
     now = time.monotonic()
 
@@ -1747,10 +1884,10 @@ def api_app_update():
     if not _UPDATE_LOCK.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="正在执行更新，请等待当前更新完成。")
     try:
-        if not (BASE_DIR / ".git").exists() or shutil.which("git") is None:
+        if IS_FROZEN or not (BASE_DIR / ".git").exists() or shutil.which("git") is None:
             raise HTTPException(
                 status_code=400,
-                detail="当前安装目录不是 Git 仓库（或未安装 git），请前往 GitHub Release 页面手动下载更新。",
+                detail="当前为独立安装包（或非 Git 仓库），请前往 GitHub Release 页面下载新版安装包更新。",
             )
 
         dirty = _run_update_cmd(
@@ -2130,10 +2267,12 @@ def api_batch_split(req: BatchSplitReq):
             "segments": [{"id": req.segments[0]["id"], "audio_url": f"/workspace_audio/takes/{master_name}", "duration": total_dur}],
         }
 
+    ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
     proc = subprocess.run(
-        ["ffmpeg", "-i", str(master_path), "-af", "silencedetect=noise=-35dB:d=0.6", "-f", "null", "-"],
+        [ffmpeg_bin, "-i", str(master_path), "-af", "silencedetect=noise=-35dB:d=0.6", "-f", "null", "-"],
         capture_output=True,
         text=True,
+        **_subprocess_kwargs(),
     )
     silences = []
     cur_start = None
@@ -3823,8 +3962,8 @@ def serve_favicon():
 
 def _serve_frontend_asset(route_path: str):
     fname, media_type = _SAFE_FRONTEND_FILES[route_path]
-    target = (BASE_DIR / fname).resolve()
-    if not target.is_file() or not target.is_relative_to(BASE_DIR.resolve()):
+    target = (APP_BUNDLE_DIR / fname).resolve()
+    if not target.is_file() or not target.is_relative_to(APP_BUNDLE_DIR.resolve()):
         raise HTTPException(status_code=404, detail="Frontend asset not found.")
     return FileResponse(target, media_type=media_type)
 
@@ -3862,4 +4001,9 @@ app.mount("/workspace_audio/sfx", StaticFiles(directory=str(SFX_DIR)), name="wor
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=8788)
+    import multiprocessing
+
+    multiprocessing.freeze_support()
+    _host = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
+    _port = int(os.environ.get("PORT", "8788") or "8788")
+    uvicorn.run(app, host=_host, port=_port)

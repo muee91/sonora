@@ -1009,6 +1009,52 @@ class ServerUnitTests(unittest.TestCase):
             self.assertFalse(res["app_rebuilt"])
             self.assertTrue(res["restart_required"])
 
+    def test_cross_platform_frozen_paths_concat_and_sfx_windows(self):
+        import sfx_engine
+
+        # 1. Windows concat path normalization converts backslashes to forward slashes
+        quoted = server._ffmpeg_concat_quote(server.Path("/tmp/a'b/c.wav"))
+        self.assertNotIn("\\", quoted.replace("\\'", ""))
+        self.assertIn("'\\''", quoted)
+
+        # 2. Frozen sidecar disables one-click git update
+        with patch.object(server, "IS_FROZEN", True):
+            with server._UPDATE_CACHE_LOCK:
+                server._UPDATE_CACHE = None
+            with patch.object(server, "_fetch_latest_github_version", return_value={
+                "latest_version": "1.0.0",
+                "release_url": "https://github.com/muee91/sonora/releases/tag/v1.0.0",
+                "release_notes": "",
+                "published_at": "",
+                "source": "github_release",
+            }):
+                chk = server.api_app_check_update(force=True)
+            self.assertFalse(chk["can_one_click_update"])
+            with self.assertRaises(HTTPException) as upd_ctx:
+                server.api_app_update()
+            self.assertEqual(upd_ctx.exception.status_code, 400)
+
+        # 3. SONORA_DATA_DIR & SONORA_RESOURCE_DIR env override resolution
+        with tempfile.TemporaryDirectory() as td:
+            with patch.dict(os.environ, {"SONORA_DATA_DIR": td, "SONORA_RESOURCE_DIR": td}):
+                self.assertEqual(server._resolve_data_dir(), server.Path(td).resolve())
+                self.assertEqual(server._resolve_bundle_dir(), server.Path(td).resolve())
+
+        # 4. sfx_engine Windows Scripts/python.exe & Lib/site-packages/diffusers discovery
+        with tempfile.TemporaryDirectory() as td:
+            root = server.Path(td)
+            win_py = root / "models" / "sfx" / ".venv" / "Scripts" / "python.exe"
+            win_py.parent.mkdir(parents=True, exist_ok=True)
+            win_py.write_text("", encoding="utf-8")
+            (root / "models" / "sfx" / ".venv" / "Lib" / "site-packages" / "diffusers").mkdir(parents=True, exist_ok=True)
+            with (
+                patch.object(sfx_engine, "IS_WINDOWS", True),
+                patch.object(sfx_engine, "is_apple_silicon", return_value=False),
+            ):
+                found = sfx_engine.find_sfx_python(root)
+                self.assertEqual(found, win_py)
+                self.assertTrue(sfx_engine.check_sfx_env_ready(root))
+
 
 if __name__ == "__main__":
     unittest.main()

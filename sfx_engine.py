@@ -1,4 +1,4 @@
-"""Managed local Stable Audio 3 Small SFX engine powered by MLX (Apple Silicon)."""
+"""Managed local Stable Audio SFX engine (MLX on Apple Silicon, PyTorch/Diffusers on Windows/Linux)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,11 @@ import http.client
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -17,8 +19,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+IS_WINDOWS = sys.platform == "win32"
 SFX_MODEL_ID = "mlx-community/stable-audio-3-small-sfx"
 SFX_MODEL_CACHE_DIRNAME = "models--mlx-community--stable-audio-3-small-sfx"
+SFX_TORCH_MODEL_ID = os.environ.get("SFX_TORCH_MODEL_ID", "stabilityai/stable-audio-open-small").strip()
 DEFAULT_SFX_PORT = 17869
 MAX_LOG_BYTES = 2 * 1024 * 1024
 
@@ -28,8 +32,41 @@ _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _CACHED_CHIP_NAME: Optional[str] = None
 
 
+def _subprocess_kwargs(new_group: bool = False) -> Dict[str, Any]:
+    if IS_WINDOWS:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        if new_group:
+            flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        return {"creationflags": flags}
+    if new_group:
+        return {"start_new_session": True}
+    return {}
+
+
 def is_apple_silicon() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
+
+
+def has_nvidia_gpu() -> bool:
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return False
+    try:
+        proc = subprocess.run(
+            [smi, "-L"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+            **_subprocess_kwargs(),
+        )
+        return proc.returncode == 0 and bool((proc.stdout or "").strip())
+    except Exception:
+        return False
+
+
+def active_sfx_model_id() -> str:
+    return SFX_MODEL_ID if is_apple_silicon() else SFX_TORCH_MODEL_ID
 
 
 def detect_apple_chip_name() -> str:
@@ -51,19 +88,44 @@ def detect_apple_chip_name() -> str:
             pass
         _CACHED_CHIP_NAME = "Apple Silicon"
         return _CACHED_CHIP_NAME
-    _CACHED_CHIP_NAME = platform.machine() or "CPU"
+    if has_nvidia_gpu():
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+                **_subprocess_kwargs(),
+            ).strip()
+            if out:
+                _CACHED_CHIP_NAME = out.splitlines()[0].strip()
+                return _CACHED_CHIP_NAME
+        except Exception:
+            pass
+    _CACHED_CHIP_NAME = platform.processor() or platform.machine() or "CPU"
     return _CACHED_CHIP_NAME
 
 
+def _is_executable_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if IS_WINDOWS:
+        return True
+    return os.access(path, os.X_OK)
+
+
 def find_sfx_python(base_dir: Path) -> Optional[Path]:
-    """Locate the isolated MLX SFX venv python binary."""
-    env_py = os.environ.get("SFX_MLX_PYTHON", "").strip()
+    """Locate the isolated SFX venv python binary (Windows Scripts/python.exe or POSIX bin/python)."""
+    env_py = os.environ.get("SFX_MLX_PYTHON", "").strip() or os.environ.get("SFX_PYTHON", "").strip()
     if env_py:
         p = Path(env_py)
-        if p.is_file() and os.access(p, os.X_OK):
+        if _is_executable_file(p):
             return p
-    cand = base_dir / "models" / "sfx" / ".venv" / "bin" / "python"
-    if cand.is_file() and os.access(cand, os.X_OK):
+    if IS_WINDOWS:
+        cand = base_dir / "models" / "sfx" / ".venv" / "Scripts" / "python.exe"
+    else:
+        cand = base_dir / "models" / "sfx" / ".venv" / "bin" / "python"
+    if _is_executable_file(cand):
         return cand
     return None
 
@@ -72,26 +134,37 @@ def check_sfx_env_ready(base_dir: Path) -> bool:
     py = find_sfx_python(base_dir)
     if py is None:
         return False
-    # Fast filesystem check for mlx_audio package in site-packages to avoid slow subprocess on every status poll
+    # Fast filesystem check for backend package in site-packages to avoid slow subprocess on every status poll
     venv_root = py.parent.parent
+    pkg_name = "mlx_audio" if is_apple_silicon() else "diffusers"
+    if IS_WINDOWS:
+        win_sp = venv_root / "Lib" / "site-packages" / pkg_name
+        if win_sp.is_dir():
+            return True
     lib_dir = venv_root / "lib"
     if lib_dir.is_dir():
-        for sp in lib_dir.glob("python*/site-packages/mlx_audio"):
+        for sp in lib_dir.glob(f"python*/site-packages/{pkg_name}"):
             if sp.is_dir():
                 return True
     return False
 
 
 def find_sfx_model_snapshot() -> Tuple[Optional[Path], float]:
-    """Locate cached mlx-community/stable-audio-3-small-sfx snapshot and size in GB."""
+    """Locate cached SFX model snapshot (MLX or PyTorch/Diffusers) and size in GB."""
     hf_home = Path(os.environ.get("HF_HOME", str(Path.home() / ".cache" / "huggingface")))
-    snaps_dir = hf_home / "hub" / SFX_MODEL_CACHE_DIRNAME / "snapshots"
+    model_id = active_sfx_model_id()
+    cache_dirname = f"models--{model_id.replace('/', '--')}"
+    snaps_dir = hf_home / "hub" / cache_dirname / "snapshots"
     if not snaps_dir.is_dir():
         return None, 0.0
     for snap in sorted(snaps_dir.iterdir(), reverse=True):
-        main_w = snap / "model.safetensors"
-        t5_w = snap / "t5gemma-b-b-ul2" / "model.safetensors"
-        if main_w.is_file() and t5_w.is_file():
+        if is_apple_silicon():
+            main_w = snap / "model.safetensors"
+            t5_w = snap / "t5gemma-b-b-ul2" / "model.safetensors"
+            valid = main_w.is_file() and t5_w.is_file()
+        else:
+            valid = (snap / "model_index.json").is_file() or any(snap.rglob("*.safetensors"))
+        if valid:
             total_bytes = 0
             for f in snap.rglob("*"):
                 if f.is_file():
@@ -104,6 +177,19 @@ def find_sfx_model_snapshot() -> Tuple[Optional[Path], float]:
 
 
 def _pid_rss_mb(pid: int) -> float:
+    if IS_WINDOWS:
+        try:
+            out = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, timeout=2, check=False,
+                **_subprocess_kwargs(),
+            )
+            m = re.search(r"\"([\d,]+)\s*K\"", out.stdout or "")
+            if m:
+                return round(int(m.group(1).replace(",", "")) / 1024.0, 1)
+        except Exception:
+            pass
+        return 0.0
     try:
         out = subprocess.run(
             ["ps", "-o", "rss=", "-p", str(pid)],
@@ -116,10 +202,11 @@ def _pid_rss_mb(pid: int) -> float:
 
 
 class SfxEngineManager:
-    """Manages isolated MLX Stable Audio 3 Small SFX worker lifecycle, install, and inference."""
+    """Manages isolated Stable Audio SFX worker lifecycle, install, and inference."""
 
-    def __init__(self, base_dir: Path, work_dir: Path) -> None:
+    def __init__(self, base_dir: Path, work_dir: Path, bundle_dir: Optional[Path] = None) -> None:
         self.base_dir = base_dir
+        self.bundle_dir = bundle_dir or base_dir
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -206,6 +293,25 @@ class SfxEngineManager:
                     candidates.append(int(raw))
         except Exception:
             pass
+        if IS_WINDOWS:
+            verified_win: List[int] = []
+            seen_win: set[int] = set()
+            for pid in candidates:
+                if pid <= 0 or pid in seen_win:
+                    continue
+                seen_win.add(pid)
+                try:
+                    out = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True, text=True, timeout=2, check=False,
+                        **_subprocess_kwargs(),
+                    )
+                    if "python" in (out.stdout or "").lower():
+                        verified_win.append(pid)
+                except Exception:
+                    pass
+            return verified_win
+
         try:
             out = subprocess.run(
                 ["lsof", f"-tiTCP:{self._port}", "-sTCP:LISTEN"],
@@ -268,18 +374,20 @@ class SfxEngineManager:
         if model_loaded and peak_gb > 0 and mem_mb < peak_gb * 1024 * 0.5:
             # Metal unified allocations may not fully show in RSS on macOS
             mem_mb = round(max(mem_mb, peak_gb * 1024), 1)
+        apple_si = is_apple_silicon()
+        backend_name = "mlx-metal" if apple_si else ("torch-cuda" if has_nvidia_gpu() else "torch-cpu")
         res = {
-            "supported": is_apple_silicon(),
-            "ready": bool(is_apple_silicon() and env_ready and model_ready),
+            "supported": True,
+            "ready": bool(env_ready and model_ready),
             "env_ready": env_ready,
             "model_ready": model_ready,
             "model_size_gb": size_gb,
-            "model_id": SFX_MODEL_ID,
+            "model_id": active_sfx_model_id(),
             "running": running,
             "model_loaded": model_loaded,
             "memory_mb": round(mem_mb, 1),
             "port": self._port,
-            "backend": "mlx-metal" if is_apple_silicon() else "unsupported",
+            "backend": backend_name,
             "device_name": detect_apple_chip_name(),
             "install": inst_copy,
         }
@@ -287,8 +395,6 @@ class SfxEngineManager:
         return res
 
     def ensure_running(self, warmup: bool = False) -> dict:
-        if not is_apple_silicon():
-            raise RuntimeError("Stable Audio 3 MLX 仅支持 Apple Silicon (M 系列芯片) Mac。")
         with self._lock:
             health = self._probe_worker_health()
             if health is None:
@@ -297,9 +403,11 @@ class SfxEngineManager:
                     raise RuntimeError("本地音效环境尚未安装，请先点击「一键下载安装」。")
                 snap, _ = find_sfx_model_snapshot()
                 if snap is None:
-                    raise RuntimeError("Stable Audio 3 Small SFX 模型权重尚未下载，请先点击「一键下载安装」。")
+                    raise RuntimeError("Stable Audio SFX 模型权重尚未下载，请先点击「一键下载安装」。")
 
-                worker_script = self.base_dir / "sfx_worker.py"
+                worker_script = self.bundle_dir / "sfx_worker.py"
+                if not worker_script.is_file():
+                    worker_script = self.base_dir / "sfx_worker.py"
                 if not worker_script.is_file():
                     raise RuntimeError(f"找不到音效服务脚本: {worker_script}")
 
@@ -320,7 +428,7 @@ class SfxEngineManager:
                             "--port",
                             str(self._port),
                             "--model",
-                            SFX_MODEL_ID,
+                            active_sfx_model_id(),
                             "--allowed-out-dir",
                             str(sfx_out_dir),
                         ],
@@ -328,7 +436,7 @@ class SfxEngineManager:
                         stdout=log_fh,
                         stderr=subprocess.STDOUT,
                         env=env,
-                        start_new_session=True,
+                        **_subprocess_kwargs(new_group=True),
                     )
                 finally:
                     log_fh.close()
@@ -409,12 +517,18 @@ class SfxEngineManager:
             pids = self._find_managed_pids()
             for pid in pids:
                 try:
-                    os.kill(pid, signal.SIGTERM)
+                    if IS_WINDOWS:
+                        subprocess.run(
+                            ["taskkill", "/PID", str(pid), "/T", "/F"],
+                            capture_output=True, check=False, timeout=5, **_subprocess_kwargs(),
+                        )
+                    else:
+                        os.kill(pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
                 except Exception:
                     pass
-            if pids:
+            if pids and not IS_WINDOWS:
                 deadline = time.time() + 4.0
                 while time.time() < deadline:
                     if not self._find_managed_pids():
@@ -467,57 +581,89 @@ class SfxEngineManager:
         found = shutil.which("uv")
         if found:
             return found
-        for cand in (
-            Path.home() / ".local" / "bin" / "uv",
-            Path("/opt/homebrew/bin/uv"),
-            Path("/usr/local/bin/uv"),
-        ):
-            if cand.is_file() and os.access(cand, os.X_OK):
+        if IS_WINDOWS:
+            cands = (
+                Path.home() / ".local" / "bin" / "uv.exe",
+                Path(os.environ.get("LOCALAPPDATA", "")) / "uv" / "uv.exe",
+                Path.home() / ".cargo" / "bin" / "uv.exe",
+            )
+        else:
+            cands = (
+                Path.home() / ".local" / "bin" / "uv",
+                Path("/opt/homebrew/bin/uv"),
+                Path("/usr/local/bin/uv"),
+            )
+        for cand in cands:
+            if _is_executable_file(cand):
                 return str(cand)
         return None
 
     @staticmethod
     def _run_install_cmd(cmd: List[str], step_label: str, env: Optional[dict] = None) -> None:
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False, **_subprocess_kwargs())
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-400:]
             raise RuntimeError(f"{step_label}失败：{tail}")
 
     def _install_worker(self) -> None:
         try:
-            if not is_apple_silicon():
-                raise RuntimeError("当前设备非 Apple Silicon Mac，暂不支持 MLX 引擎。")
-
             uv_bin = self._find_uv_binary()
             if not uv_bin:
-                raise RuntimeError("未检测到 uv，请先安装 uv (curl -LsSf https://astral.sh/uv/install.sh | sh)。")
+                hint = (
+                    "powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\""
+                    if IS_WINDOWS
+                    else "curl -LsSf https://astral.sh/uv/install.sh | sh"
+                )
+                raise RuntimeError(f"未检测到 uv，请先安装 uv ({hint})。")
 
             venv_dir = self.base_dir / "models" / "sfx" / ".venv"
-            py_bin = venv_dir / "bin" / "python"
+            py_bin = venv_dir / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
+            model_id = active_sfx_model_id()
 
             if not check_sfx_env_ready(self.base_dir):
-                self._set_install("running", "venv", 15, "正在创建独立 Python 3.12 MLX 环境…")
+                self._set_install("running", "venv", 15, "正在创建独立 Python 3.12 音效环境…")
                 venv_dir.parent.mkdir(parents=True, exist_ok=True)
                 self._run_install_cmd([uv_bin, "venv", "--python", "3.12", str(venv_dir)], "创建 Python 3.12 虚拟环境")
-                self._set_install("running", "deps", 35, "正在安装 mlx-audio 与 Metal 运行时…")
-                self._run_install_cmd(
-                    [
-                        uv_bin, "pip", "install", "--python", str(py_bin),
-                        "mlx-audio>=0.4.3", "soundfile", "scipy", "fastapi", "uvicorn",
-                    ],
-                    "安装 mlx-audio 依赖",
-                )
+                if is_apple_silicon():
+                    self._set_install("running", "deps", 35, "正在安装 mlx-audio 与 Metal 运行时…")
+                    self._run_install_cmd(
+                        [
+                            uv_bin, "pip", "install", "--python", str(py_bin),
+                            "mlx-audio>=0.4.3", "soundfile", "scipy", "fastapi", "uvicorn",
+                        ],
+                        "安装 mlx-audio 依赖",
+                    )
+                else:
+                    use_cuda = has_nvidia_gpu()
+                    self._set_install(
+                        "running",
+                        "deps",
+                        30,
+                        f"正在安装 PyTorch ({'CUDA' if use_cuda else 'CPU'}) 与 Diffusers 音效运行时…",
+                    )
+                    torch_cmd = [uv_bin, "pip", "install", "--python", str(py_bin), "torch", "torchaudio"]
+                    if use_cuda:
+                        torch_cmd += ["--index-url", "https://download.pytorch.org/whl/cu124"]
+                    self._run_install_cmd(torch_cmd, "安装 PyTorch 运行时")
+                    self._run_install_cmd(
+                        [
+                            uv_bin, "pip", "install", "--python", str(py_bin),
+                            "diffusers", "transformers", "accelerate", "safetensors", "einops",
+                            "scipy", "soundfile", "fastapi", "uvicorn", "huggingface-hub",
+                        ],
+                        "安装 Diffusers 音效依赖",
+                    )
 
             snap, _ = find_sfx_model_snapshot()
             if snap is None:
-                self._set_install("running", "weights", 55, "正在从 HuggingFace 下载 Stable Audio 3 Small SFX (~3.5 GB)…")
+                self._set_install("running", "weights", 55, f"正在从 HuggingFace 下载 {model_id} 权重…")
                 dl_code = (
                     "from huggingface_hub import snapshot_download; "
-                    f"snapshot_download({SFX_MODEL_ID!r})"
+                    f"snapshot_download({model_id!r})"
                 )
                 dl_env = os.environ.copy()
                 dl_env["HF_HUB_DISABLE_XET"] = "1"
-                self._run_install_cmd([str(py_bin), "-c", dl_code], "下载 Stable Audio 3 权重", env=dl_env)
+                self._run_install_cmd([str(py_bin), "-c", dl_code], "下载 Stable Audio 权重", env=dl_env)
 
             snap2, size_gb = find_sfx_model_snapshot()
             if snap2 is None:
