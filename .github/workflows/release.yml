@@ -42,9 +42,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $ProgressPreference = 'SilentlyContinue'
           $zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg-essentials.zip"
           $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath
+          curl.exe -fsSL --retry 3 --retry-delay 5 -o $zipPath "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download static FFmpeg archive" }
           Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
           $ffmpegExe = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
           if (-not $ffmpegExe) { throw "Failed to locate ffmpeg.exe in downloaded archive" }
@@ -59,9 +61,9 @@ jobs:
         run: |
           FF_DIR="${RUNNER_TEMP}/ffmpeg-static"
           mkdir -p "${FF_DIR}"
-          curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-arm64" -o "${FF_DIR}/ffmpeg"
+          curl -fsSL --retry 3 --retry-delay 5 "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-arm64" -o "${FF_DIR}/ffmpeg"
           chmod +x "${FF_DIR}/ffmpeg"
-          "${FF_DIR}/ffmpeg" -version | head -n 2
+          "${FF_DIR}/ffmpeg" -version | sed -n '1,2p'
           if otool -L "${FF_DIR}/ffmpeg" | grep -E '(/opt/homebrew|/usr/local/opt|/usr/local/Cellar)'; then
             echo "ERROR: Downloaded macOS ffmpeg has non-system dylib dependencies!" >&2
             otool -L "${FF_DIR}/ffmpeg" >&2
@@ -105,6 +107,8 @@ jobs:
 
       - name: Build Tauri 2 native installers
         working-directory: src-tauri
+        env:
+          CI: "true"
         run: cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
       - name: Collect installer files
@@ -113,6 +117,7 @@ jobs:
           mkdir -p release-artifacts
           BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
           find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.dmg" \) -exec cp -v {} release-artifacts/ \;
+          test -n "$(ls -A release-artifacts)"
           ls -lh release-artifacts/
 
       - name: Upload installer artifacts
@@ -139,5 +144,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
           generate_release_notes: true
           files: all-artifacts/*

@@ -878,9 +878,10 @@ class ServerUnitTests(unittest.TestCase):
             server._WHISPER_ACTIVE_ID = prev_active
 
     def test_app_version_health_and_semver(self):
-        self.assertEqual(server._read_app_version(), "1.0.0")
+        expected_ver = (server.APP_BUNDLE_DIR / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(server._read_app_version(), expected_ver)
         h = server.api_health()
-        self.assertEqual(h["version"], "1.0.0")
+        self.assertEqual(h["version"], expected_ver)
         self.assertEqual(h["github_repo"], server.GITHUB_REPO)
         self.assertEqual(server._parse_semver("v1.2.3"), (1, 2, 3))
         self.assertEqual(server._parse_semver("2.0"), (2, 0, 0))
@@ -909,7 +910,7 @@ class ServerUnitTests(unittest.TestCase):
         with server._UPDATE_CACHE_LOCK:
             server._UPDATE_CACHE = None
         rel_json = (
-            '{"tag_name":"v1.2.0","html_url":"https://github.com/muee91/sonora/releases/tag/v1.2.0",'
+            '{"tag_name":"v9.2.0","html_url":"https://github.com/muee91/sonora/releases/tag/v9.2.0",'
             '"body":"New features","published_at":"2026-12-12T00:00:00Z"}'
         )
         with patch.object(server.urllib.request, "urlopen", return_value=FakeResp(rel_json)) as mock_open:
@@ -917,9 +918,9 @@ class ServerUnitTests(unittest.TestCase):
             r2 = server.api_app_check_update(force=False)
         self.assertTrue(r1["ok"])
         self.assertTrue(r1["has_update"])
-        self.assertEqual(r1["latest_version"], "1.2.0")
+        self.assertEqual(r1["latest_version"], "9.2.0")
         self.assertEqual(r1["source"], "github_release")
-        self.assertEqual(r2["latest_version"], "1.2.0")
+        self.assertEqual(r2["latest_version"], "9.2.0")
         self.assertEqual(mock_open.call_count, 1)
 
         # 2. HTTP 404 on releases/latest -> fallback to raw main/VERSION
@@ -928,19 +929,19 @@ class ServerUnitTests(unittest.TestCase):
                 raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
             if "github.com/" in req.full_url:
                 raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
-            return FakeResp("1.0.5\n")
+            return FakeResp("9.0.5\n")
 
         with patch.object(server.urllib.request, "urlopen", side_effect=fake_404_then_raw):
             r_raw = server.api_app_check_update(force=True)
         self.assertTrue(r_raw["ok"])
         self.assertTrue(r_raw["has_update"])
-        self.assertEqual(r_raw["latest_version"], "1.0.5")
+        self.assertEqual(r_raw["latest_version"], "9.0.5")
         self.assertEqual(r_raw["source"], "raw_version")
 
         # 2b. HTTP 403 rate limit on api.github.com -> fallback to releases/latest redirect
         class FakeRedirectResp(FakeResp):
             def geturl(self):
-                return "https://github.com/muee91/sonora/releases/tag/v1.3.0"
+                return "https://github.com/muee91/sonora/releases/tag/v9.3.0"
 
         def fake_403_then_redirect(req, timeout=5):
             if "api.github.com" in req.full_url:
@@ -951,9 +952,9 @@ class ServerUnitTests(unittest.TestCase):
             r_red = server.api_app_check_update(force=True)
         self.assertTrue(r_red["ok"])
         self.assertTrue(r_red["has_update"])
-        self.assertEqual(r_red["latest_version"], "1.3.0")
+        self.assertEqual(r_red["latest_version"], "9.3.0")
         self.assertEqual(r_red["source"], "github_release_redirect")
-        self.assertEqual(r_red["release_url"], "https://github.com/muee91/sonora/releases/tag/v1.3.0")
+        self.assertEqual(r_red["release_url"], "https://github.com/muee91/sonora/releases/tag/v9.3.0")
 
         # 3. Offline / network error returns HTTP 200 payload with ok=False
         with patch.object(server.urllib.request, "urlopen", side_effect=OSError("Network unreachable")):
