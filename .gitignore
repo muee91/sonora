@@ -20,6 +20,8 @@ src-tauri/resources/ffmpeg.exe
 src-tauri/resources/ffprobe
 src-tauri/resources/ffprobe.exe
 models/breeze/
+models/audiocpp/
+models/llm/
 models/sfx/
 models/denoise/*.rnnn
 workspace_audio/takes/*
@@ -28,6 +30,11 @@ workspace_audio/adr/*
 workspace_audio/voices/*
 workspace_audio/sfx/*
 workspace_audio/bgm/*
+workspace_audio/vc/
+workspace_audio/songs/
+workspace_audio/covers/
+workspace_audio/audiocpp_addons/
+workspace_audio/llm/
 workspace_audio/breeze/
 workspace_audio/sfx_engine/
 workspace_audio/studio_state.json

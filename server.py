@@ -1,8 +1,10 @@
+import asyncio
 import base64
 from contextlib import asynccontextmanager
 import difflib
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import logging
 import math
@@ -34,14 +36,10 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 import uvicorn
 
+from audiocpp_addons import AudioCppAddonManager, group_qwen3_words_to_segments
 from breeze_engine import BreezeTTSManager, adapt_text_for_breeze
-from sfx_engine import (
-    SfxEngineManager,
-    _compute_download_progress,
-    _format_download_message,
-    _measure_hf_blobs_bytes,
-    _resolve_hf_repo_total_bytes,
-)
+from local_llm_engine import LocalLlmManager
+from sfx_engine import SfxEngineManager
 
 logger = logging.getLogger("sonora")
 
@@ -252,6 +250,9 @@ VOICES_DIR = WORK_DIR / "voices"
 EXPORTS_DIR = WORK_DIR / "exports"
 ADR_DIR = WORK_DIR / "adr"
 SFX_DIR = WORK_DIR / "sfx"
+SONGS_DIR = WORK_DIR / "songs"
+COVERS_DIR = WORK_DIR / "covers"
+VC_DIR = WORK_DIR / "vc"
 STUDIO_STATE_FILE = WORK_DIR / "studio_state.json"
 _STATE_LOCK = threading.Lock()
 MAX_STUDIO_STATE_BYTES = 20 * 1024 * 1024
@@ -267,11 +268,15 @@ _LEGACY_WEBKIT_BUNDLES = (
 )
 DENOISE_MODEL_PATH = DATA_DIR / "models" / "denoise" / "rnnoise.rnnn"
 
-for d in (TAKES_DIR, VOICES_DIR, EXPORTS_DIR, ADR_DIR, SFX_DIR):
+for d in (TAKES_DIR, VOICES_DIR, EXPORTS_DIR, ADR_DIR, SFX_DIR, SONGS_DIR, COVERS_DIR, VC_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 breeze_manager = BreezeTTSManager(DATA_DIR, WORK_DIR / "breeze")
 sfx_manager = SfxEngineManager(DATA_DIR, WORK_DIR / "sfx_engine", bundle_dir=APP_BUNDLE_DIR)
+addon_manager = AudioCppAddonManager(DATA_DIR, WORK_DIR / "audiocpp_addons", breeze_manager=breeze_manager)
+local_llm_manager = LocalLlmManager(DATA_DIR, WORK_DIR / "llm")
+sfx_manager.set_addon_manager(addon_manager)
+breeze_manager.set_pre_upgrade_hook(addon_manager.shutdown)
 
 GEMINI_API_BASE = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
 API_REVISION = os.environ.get("GEMINI_API_REVISION", "2026-05-20").strip()
@@ -279,9 +284,6 @@ DEFAULT_GEMINI_TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-
 DEFAULT_GEMINI_TTS_LITE_MODEL = os.environ.get("GEMINI_TTS_LITE_MODEL", "gemini-3.8-flash-lite-tts").strip()
 DEFAULT_GEMINI_LLM_MODEL = os.environ.get("GEMINI_LLM_MODEL", "gemini-4-hydrogen").strip()
 MAX_INLINE_AUDIO_BYTES = 14 * 1024 * 1024
-
-_WHISPER_MODEL = None
-_WHISPER_LOCK = threading.RLock()
 
 
 def gemini_headers(key: str, json_body: bool = True) -> Dict[str, str]:
@@ -535,336 +537,19 @@ def convert_to_48k_stereo(src: Path, dst: Path) -> None:
 
 BREEZE_MAX_REF_SEC = 30.0
 
-WHISPER_MODEL_CATALOG = [
-    {
-        "id": "small",
-        "repo_id": "Systran/faster-whisper-small",
-        "label_zh": "Whisper Small · 轻量快速",
-        "size_gb": 0.48,
-        "min_ram_gb": 8,
-        "desc_zh": "体积小、响应快，适合 8–16 GB 内存或基础粗识别",
-    },
-    {
-        "id": "large-v3-turbo",
-        "repo_id": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
-        "label_zh": "Whisper Large-v3-Turbo · 均衡高准",
-        "size_gb": 1.62,
-        "min_ram_gb": 16,
-        "desc_zh": "中文准确率与标点断句显著提升且速度很快，16 GB+ 内存首选",
-    },
-    {
-        "id": "large-v3",
-        "repo_id": "Systran/faster-whisper-large-v3",
-        "label_zh": "Whisper Large-v3 · 最高精度",
-        "size_gb": 3.09,
-        "min_ram_gb": 32,
-        "desc_zh": "最高识别精度，适合 32 GB+ 内存处理复杂口音与专有名词",
-    },
-]
-WHISPER_MODEL_MAP = {m["id"]: m for m in WHISPER_MODEL_CATALOG}
-_WHISPER_ACTIVE_ID: Optional[str] = None
-_WHISPER_LOADED_ID: Optional[str] = None
-_WHISPER_STATUS_CACHE: Optional[Tuple[float, dict]] = None
-_WHISPER_DL_LOCK = threading.Lock()
-_WHISPER_DL_STATE: dict = {
-    "state": "idle",
-    "model_id": "",
-    "percent": 0,
-    "downloaded_mb": 0.0,
-    "total_mb": 0.0,
-    "speed_mbps": 0.0,
-    "message": "",
-    "error": "",
-}
-_HOST_HW_CACHE: Optional[dict] = None
-
-
-def _invalidate_whisper_status_cache() -> None:
-    global _WHISPER_STATUS_CACHE
-    _WHISPER_STATUS_CACHE = None
-
-
-def _detect_host_hardware() -> dict:
-    global _HOST_HW_CACHE
-    if _HOST_HW_CACHE is not None:
-        return dict(_HOST_HW_CACHE)
-    ram_gb = 16
-    try:
-        if platform.system() == "Darwin":
-            mem_bytes = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2).strip())
-            ram_gb = max(4, round(mem_bytes / (1024 ** 3)))
-        elif platform.system() == "Windows":
-            import ctypes
-
-            class _MemStatusEx(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", ctypes.c_ulong),
-                    ("dwMemoryLoad", ctypes.c_ulong),
-                    ("ullTotalPhys", ctypes.c_ulonglong),
-                    ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong),
-                    ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong),
-                    ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
-
-            stat = _MemStatusEx()
-            stat.dwLength = ctypes.sizeof(_MemStatusEx)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                ram_gb = max(4, round(stat.ullTotalPhys / (1024 ** 3)))
-        elif Path("/proc/meminfo").is_file():
-            for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
-                if line.startswith("MemTotal:"):
-                    kb = int(line.split()[1])
-                    ram_gb = max(4, round(kb / (1024 ** 2)))
-                    break
-    except Exception:
-        pass
-    from sfx_engine import detect_apple_chip_name, is_apple_silicon
-    chip = detect_apple_chip_name()
-    apple_si = is_apple_silicon()
-    if ram_gb < 12:
-        rec = "small"
-        reason = f"检测到 {chip} · {ram_gb} GB 内存，推荐轻量版 Small (~0.48 GB)，避免内存吃紧。"
-    else:
-        rec = "large-v3-turbo"
-        mem_kind = "统一内存" if apple_si else "内存"
-        reason = f"检测到 {chip} · {ram_gb} GB {mem_kind}，推荐 Large-v3-Turbo (~1.6 GB)，中文准确率大幅提升且速度很快。"
-    _HOST_HW_CACHE = {
-        "chip": chip,
-        "ram_gb": ram_gb,
-        "is_apple_silicon": apple_si,
-        "recommended_model": rec,
-        "recommendation_reason": reason,
-    }
-    return dict(_HOST_HW_CACHE)
-
-
-def _whisper_repo_cache_dir(repo_id: str) -> Path:
-    hf_home = Path(os.environ.get("HF_HOME", str(Path.home() / ".cache" / "huggingface")))
-    return hf_home / "hub" / f"models--{repo_id.replace('/', '--')}"
-
-
-def _find_whisper_model_cache(repo_id: str) -> Tuple[Optional[Path], float]:
-    cache_dir = _whisper_repo_cache_dir(repo_id)
-    snaps_dir = cache_dir / "snapshots"
-    if not snaps_dir.is_dir():
-        return None, 0.0
-    for snap in sorted(snaps_dir.iterdir(), reverse=True):
-        if (snap / "model.bin").is_file():
-            total_bytes = 0
-            # Sum unique real files (blobs) so symlinked snapshots aren't undercounted
-            seen_inodes = set()
-            for f in snap.rglob("*"):
-                if f.is_file():
-                    try:
-                        st = f.stat()
-                        key = (st.st_dev, st.st_ino)
-                        if key not in seen_inodes:
-                            seen_inodes.add(key)
-                            total_bytes += st.st_size
-                    except OSError:
-                        pass
-            return snap, round(total_bytes / (1024 ** 3), 2)
-    return None, 0.0
-
-
-def get_active_whisper_model_id() -> str:
-    global _WHISPER_ACTIVE_ID
-    with _WHISPER_LOCK:
-        if _WHISPER_ACTIVE_ID and _WHISPER_ACTIVE_ID in WHISPER_MODEL_MAP:
-            return _WHISPER_ACTIVE_ID
-        env_id = os.environ.get("WHISPER_MODEL", "").strip()
-        if env_id in WHISPER_MODEL_MAP:
-            _WHISPER_ACTIVE_ID = env_id
-            return _WHISPER_ACTIVE_ID
-        hw = _detect_host_hardware()
-        rec = hw["recommended_model"]
-        # Prefer recommended model if already downloaded, else any already-downloaded model, else recommended
-        if _find_whisper_model_cache(WHISPER_MODEL_MAP[rec]["repo_id"])[0] is not None:
-            _WHISPER_ACTIVE_ID = rec
-            return _WHISPER_ACTIVE_ID
-        for m in WHISPER_MODEL_CATALOG:
-            if _find_whisper_model_cache(m["repo_id"])[0] is not None:
-                _WHISPER_ACTIVE_ID = m["id"]
-                return _WHISPER_ACTIVE_ID
-        _WHISPER_ACTIVE_ID = rec
-        return _WHISPER_ACTIVE_ID
-
-
-def get_whisper_status(force: bool = False) -> dict:
-    global _WHISPER_STATUS_CACHE
-    with _WHISPER_DL_LOCK:
-        dl = dict(_WHISPER_DL_STATE)
-    now = time.monotonic()
-    if (
-        not force
-        and dl.get("state") != "running"
-        and _WHISPER_STATUS_CACHE is not None
-        and (now - _WHISPER_STATUS_CACHE[0]) < 2.5
-    ):
-        cached = dict(_WHISPER_STATUS_CACHE[1])
-        cached["download"] = dl
-        return cached
-
-    hw = _detect_host_hardware()
-    active_id = get_active_whisper_model_id()
-    pkg_ready = importlib.util.find_spec("faster_whisper") is not None
-    models = []
-    for m in WHISPER_MODEL_CATALOG:
-        snap, actual_gb = _find_whisper_model_cache(m["repo_id"])
-        models.append({
-            "id": m["id"],
-            "repo_id": m["repo_id"],
-            "label_zh": m["label_zh"],
-            "desc_zh": m["desc_zh"],
-            "size_gb": actual_gb if snap is not None and actual_gb > 0 else m["size_gb"],
-            "est_size_gb": m["size_gb"],
-            "min_ram_gb": m["min_ram_gb"],
-            "downloaded": snap is not None,
-            "recommended": m["id"] == hw["recommended_model"],
-            "active": m["id"] == active_id,
-        })
-    active_entry = next((m for m in models if m["id"] == active_id), models[0])
-    res = {
-        "package_ready": pkg_ready,
-        "active_model": active_id,
-        "active_downloaded": bool(active_entry["downloaded"]),
-        "recommended_model": hw["recommended_model"],
-        "recommendation_reason": hw["recommendation_reason"],
-        "hardware": {
-            "chip": hw["chip"],
-            "ram_gb": hw["ram_gb"],
-            "is_apple_silicon": hw["is_apple_silicon"],
-        },
-        "models": models,
-        "download": dl,
-    }
-    _WHISPER_STATUS_CACHE = (now, dict(res))
-    return res
-
-
-def _download_whisper_model_bg(model_id: str) -> None:
-    global _WHISPER_ACTIVE_ID, _WHISPER_MODEL, _WHISPER_LOADED_ID
-    from collections import deque
-
-    spec = WHISPER_MODEL_MAP[model_id]
-    repo_id = spec["repo_id"]
-    allow_patterns = ["config.json", "model.bin", "tokenizer.json", "vocabulary.*", "preprocessor_config.json"]
-    fallback_bytes = int(float(spec["size_gb"]) * (1024 ** 3))
-    try:
-        total_bytes = _resolve_hf_repo_total_bytes(repo_id, fallback_bytes, allow_patterns=allow_patterns)
-        total_mb = round(total_bytes / (1024.0 * 1024.0), 1)
-        with _WHISPER_DL_LOCK:
-            _WHISPER_DL_STATE.update({
-                "state": "running",
-                "model_id": model_id,
-                "percent": 5,
-                "downloaded_mb": 0.0,
-                "total_mb": total_mb,
-                "speed_mbps": 0.0,
-                "message": _format_download_message(spec["label_zh"], 0.0, total_mb, 0.0),
-                "error": "",
-            })
-        _invalidate_whisper_status_cache()
-
-        os.environ["HF_HUB_DISABLE_XET"] = "1"
-        from huggingface_hub import snapshot_download
-
-        stop_evt = threading.Event()
-        samples = deque()
-
-        def _watch_blobs() -> None:
-            while not stop_evt.is_set():
-                dl_bytes = _measure_hf_blobs_bytes(repo_id)
-                prog = _compute_download_progress(
-                    dl_bytes, total_bytes, samples, time.monotonic(), min_pct=5, max_pct=99
-                )
-                with _WHISPER_DL_LOCK:
-                    _WHISPER_DL_STATE.update({
-                        "state": "running",
-                        "model_id": model_id,
-                        "percent": prog["percent"],
-                        "downloaded_mb": prog["downloaded_mb"],
-                        "total_mb": prog["total_mb"],
-                        "speed_mbps": prog["speed_mbps"],
-                        "message": _format_download_message(
-                            spec["label_zh"], prog["downloaded_mb"], prog["total_mb"], prog["speed_mbps"]
-                        ),
-                        "error": "",
-                    })
-                _invalidate_whisper_status_cache()
-                stop_evt.wait(0.4)
-
-        watcher = threading.Thread(target=_watch_blobs, daemon=True, name=f"whisper-dl-watch-{model_id}")
-        watcher.start()
-        try:
-            snapshot_download(
-                repo_id=repo_id,
-                allow_patterns=allow_patterns,
-            )
-        finally:
-            stop_evt.set()
-            watcher.join(timeout=2.0)
-
-        with _WHISPER_LOCK:
-            _WHISPER_ACTIVE_ID = model_id
-            if _WHISPER_LOADED_ID != model_id:
-                _WHISPER_MODEL = None
-                _WHISPER_LOADED_ID = None
-        _, actual_gb = _find_whisper_model_cache(repo_id)
-        final_mb = round(actual_gb * 1024.0, 1) if actual_gb > 0 else total_mb
-        with _WHISPER_DL_LOCK:
-            _WHISPER_DL_STATE.update({
-                "state": "done",
-                "model_id": model_id,
-                "percent": 100,
-                "downloaded_mb": final_mb,
-                "total_mb": final_mb,
-                "speed_mbps": 0.0,
-                "message": f"{spec['label_zh']} 已下载并设为当前本地识别模型。",
-                "error": "",
-            })
-        _invalidate_whisper_status_cache()
-    except Exception as exc:
-        with _WHISPER_DL_LOCK:
-            _WHISPER_DL_STATE.update({
-                "state": "error",
-                "model_id": model_id,
-                "percent": 0,
-                "speed_mbps": 0.0,
-                "message": f"下载失败: {exc}",
-                "error": str(exc),
-            })
-        _invalidate_whisper_status_cache()
-
-
-def get_whisper_model(model_id: Optional[str] = None):
-    """Thread-safe lazy loader for the active local faster-whisper model (never bulk-downloads)."""
-    global _WHISPER_MODEL, _WHISPER_LOADED_ID
-    target_id = model_id if (model_id in WHISPER_MODEL_MAP) else get_active_whisper_model_id()
-    spec = WHISPER_MODEL_MAP[target_id]
-    snap, _ = _find_whisper_model_cache(spec["repo_id"])
-    if snap is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"本地识别模型「{spec['label_zh']}」尚未下载，请先在「引擎与设置」点击一键下载，或切换为已下载版本。",
-        )
-    if _WHISPER_MODEL is None or _WHISPER_LOADED_ID != target_id:
-        with _WHISPER_LOCK:
-            if _WHISPER_MODEL is None or _WHISPER_LOADED_ID != target_id:
-                from faster_whisper import WhisperModel
-                _WHISPER_MODEL = WhisperModel(str(snap), device="cpu", compute_type="int8", local_files_only=True)
-                _WHISPER_LOADED_ID = target_id
-    return _WHISPER_MODEL
-
 
 def get_gemini_key(override: Optional[str] = None) -> str:
     key = (override or os.environ.get("GEMINI_API_KEY") or "").strip()
     if not key:
         raise HTTPException(status_code=400, detail="GEMINI_API_KEY is not set in environment.")
     return key
+
+
+_LOOPBACK_HTTP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _is_loopback_host(hostname: Optional[str]) -> bool:
+    return (hostname or "").strip().lower() in {"localhost", "127.0.0.1", "::1"}
 
 
 def http_json(
@@ -876,8 +561,10 @@ def http_json(
 ) -> dict:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    parsed_host = urllib.parse.urlparse(url).hostname
+    opener = _LOOPBACK_HTTP_OPENER.open if _is_loopback_host(parsed_host) else urllib.request.urlopen
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as e:
@@ -933,6 +620,9 @@ def resolve_local_audio(audio_url: Optional[str]) -> Path:
         VOICES_DIR.resolve(),
         ADR_DIR.resolve(),
         SFX_DIR.resolve(),
+        SONGS_DIR.resolve(),
+        COVERS_DIR.resolve(),
+        VC_DIR.resolve(),
     )
     if not any(p.is_relative_to(root) for root in allowed_roots):
         raise HTTPException(status_code=403, detail=f"Access denied for audio path: {audio_url}")
@@ -1093,20 +783,41 @@ def gemini_tts_call(
 
 
 def _validate_openai_compat_url(raw_url: str) -> str:
-    parsed = urllib.parse.urlparse(raw_url)
+    parsed = urllib.parse.urlparse((raw_url or "").strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(status_code=400, detail="Invalid OpenAI-compatible base_url.")
+    host = parsed.hostname.strip().lower()
+    if _is_loopback_host(host):
+        return raw_url.strip().rstrip("/")
     allow_remote = os.environ.get("ALLOW_REMOTE_LLM_BASE_URL") == "1"
-    if not allow_remote and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        raise HTTPException(
-            status_code=400,
-            detail="Remote OpenAI-compatible base_url is blocked by default. Use localhost/127.0.0.1 or set ALLOW_REMOTE_LLM_BASE_URL=1.",
-        )
-    return raw_url.rstrip("/")
+    if not allow_remote:
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_link_local
+                or ip_obj.is_loopback
+                or ip_obj.is_reserved
+                or ip_obj.is_multicast
+                or ip_obj.is_unspecified
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Private or link-local OpenAI-compatible base_url is blocked by SSRF guard.",
+                )
+        except ValueError:
+            pass
+        if parsed.scheme != "https":
+            raise HTTPException(
+                status_code=400,
+                detail="Remote OpenAI-compatible base_url must use https:// (or localhost/127.0.0.1 for local Ollama/LM Studio).",
+            )
+    return raw_url.strip().rstrip("/")
 
 
 def _parse_json_response(raw_text: str) -> dict:
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw_text or "").strip(), flags=re.S)
+    cleaned = re.sub(r"<think>.*?</think>", "", (raw_text or "").strip(), flags=re.S | re.I).strip()
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.S | re.I).strip()
     try:
         return json.loads(cleaned)
     except json.JSONDecodeError:
@@ -1165,6 +876,48 @@ DIRECTOR_PLAN_SCHEMA: dict = {
 }
 
 
+def _resolve_gemini_llm_key(override: Optional[str] = None) -> str:
+    """Resolve Gemini key cleanly, ignoring stale 3rd-party sk-... keys in llm_config."""
+    cand = (override or "").strip()
+    if cand.startswith("AIza"):
+        return cand
+    return (os.environ.get("GEMINI_API_KEY") or "").strip()
+
+
+def _resolve_gemini_llm_model(raw_model: Optional[str] = None) -> str:
+    """Resolve Gemini LLM model, ignoring stale 3rd-party model IDs (e.g. deepseek-chat)."""
+    mdl = (raw_model or "").strip()
+    if mdl and mdl.lower().startswith("gemini"):
+        return mdl
+    return DEFAULT_GEMINI_LLM_MODEL
+
+
+def _resolve_openai_compat_key(override: Optional[str] = None, base_url: str = "") -> str:
+    cand = (override or "").strip()
+    if cand:
+        return cand
+    if base_url:
+        try:
+            if _is_loopback_host(urllib.parse.urlparse(base_url).hostname):
+                return ""
+        except Exception:
+            pass
+    return os.environ.get("OPENAI_COMPAT_API_KEY", "").strip()
+
+
+def _resolve_llm_provider(cfg: dict) -> str:
+    """Resolve effective LLM provider, seamlessly falling back to local Qwen3.5-4B when Gemini has no key."""
+    provider = str(cfg.get("provider") or "gemini").strip() or "gemini"
+    if provider == "local_llm":
+        return "local_llm"
+    if provider == "openai_compat":
+        return "openai_compat"
+    has_gemini_key = bool(_resolve_gemini_llm_key(cfg.get("api_key")))
+    if not has_gemini_key and local_llm_manager.is_installed():
+        return "local_llm"
+    return "gemini"
+
+
 def call_llm_json(
     prompt: str,
     system_prompt: str,
@@ -1172,13 +925,32 @@ def call_llm_json(
     json_schema: Optional[dict] = None,
 ) -> dict:
     cfg = llm_config or {}
-    provider = cfg.get("provider", "gemini")
+    provider = _resolve_llm_provider(cfg)
+    if provider == "local_llm":
+        if not local_llm_manager.is_installed():
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 本地模型管理」一键下载（2.6 GB，免 Key 离线可用）。",
+            )
+        try:
+            return local_llm_manager.chat_json(
+                prompt,
+                system_prompt=system_prompt,
+                json_schema=json_schema,
+                timeout=120.0,
+            )
+        except TimeoutError as exc:
+            raise HTTPException(status_code=504, detail=f"内置 Qwen3.5-4B 推理超时：{exc}") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     if provider == "openai_compat":
         base_url = _validate_openai_compat_url(cfg.get("base_url") or "http://localhost:11434/v1")
         model = cfg.get("model") or "qwen2.5:7b"
         headers = {"Content-Type": "application/json"}
-        if cfg.get("api_key"):
-            headers["Authorization"] = f"Bearer {cfg['api_key']}"
+        api_key = _resolve_openai_compat_key(cfg.get("api_key"), base_url)
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         sys_msg = system_prompt
         if json_schema:
             sys_msg = (
@@ -1205,8 +977,10 @@ def call_llm_json(
         if not isinstance(raw_text, str) or not raw_text.strip():
             raise HTTPException(status_code=502, detail="OpenAI-compatible LLM returned empty message content.")
     else:
-        key = get_gemini_key(cfg.get("api_key"))
-        model = cfg.get("model") or DEFAULT_GEMINI_LLM_MODEL
+        key = _resolve_gemini_llm_key(cfg.get("api_key"))
+        if not key:
+            raise HTTPException(status_code=400, detail="GEMINI_API_KEY is not set in environment.")
+        model = _resolve_gemini_llm_model(cfg.get("model"))
         payload: Dict[str, Any] = {
             "model": model,
             "system_instruction": system_prompt,
@@ -1234,6 +1008,81 @@ def call_llm_json(
         raw_text = "".join(chunks)
 
     return _parse_json_response(raw_text)
+
+
+def call_llm_text(
+    prompt: str,
+    system_prompt: str = "",
+    llm_config: Optional[dict] = None,
+) -> str:
+    cfg = llm_config or {}
+    provider = _resolve_llm_provider(cfg)
+    if provider == "local_llm":
+        if not local_llm_manager.is_installed():
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 本地模型管理」一键下载（2.6 GB，免 Key 离线可用）。",
+            )
+        try:
+            return local_llm_manager.chat_text(prompt, system_prompt=system_prompt, timeout=120.0)
+        except TimeoutError as exc:
+            raise HTTPException(status_code=504, detail=f"内置 Qwen3.5-4B 推理超时：{exc}") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if provider == "openai_compat":
+        base_url = _validate_openai_compat_url(cfg.get("base_url") or "http://localhost:11434/v1")
+        model = cfg.get("model") or "qwen2.5:7b"
+        headers = {"Content-Type": "application/json"}
+        api_key = _resolve_openai_compat_key(cfg.get("api_key"), base_url)
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        messages: List[Dict[str, str]] = []
+        if system_prompt and system_prompt.strip():
+            messages.append({"role": "system", "content": system_prompt.strip()})
+        messages.append({"role": "user", "content": prompt})
+        res = http_json(
+            f"{base_url}/chat/completions",
+            payload={"model": model, "messages": messages},
+            headers=headers,
+            timeout=90,
+        )
+        choices = res.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise HTTPException(status_code=502, detail="OpenAI-compatible LLM returned no choices.")
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        raw_text = msg.get("content") if isinstance(msg, dict) else None
+        cleaned = re.sub(r"<think>.*?</think>", "", str(raw_text or ""), flags=re.S | re.I).strip()
+        if not cleaned:
+            raise HTTPException(status_code=502, detail="OpenAI-compatible LLM returned empty message content.")
+        return cleaned
+
+    key = _resolve_gemini_llm_key(cfg.get("api_key"))
+    if not key:
+        raise HTTPException(status_code=400, detail="GEMINI_API_KEY is not set in environment.")
+    model = _resolve_gemini_llm_model(cfg.get("model"))
+    payload: Dict[str, Any] = {
+        "model": model,
+        "system_instruction": system_prompt,
+        "input": [{"type": "user_input", "content": [{"type": "text", "text": prompt}]}],
+        "store": False,
+    }
+    res = http_json(
+        f"{GEMINI_API_BASE}/interactions",
+        payload=payload,
+        headers=gemini_headers(key),
+        timeout=90,
+    )
+    chunks = []
+    for step in res.get("steps", []):
+        if step.get("type") == "model_output":
+            for item in step.get("content", []):
+                if item.get("type") == "text" and item.get("text"):
+                    chunks.append(item["text"])
+    text = "".join(chunks).strip()
+    if not text:
+        raise HTTPException(status_code=502, detail="Gemini LLM returned empty text.")
+    return text
 
 
 def _map_transcribe_lang(language: str) -> List[str]:
@@ -1406,28 +1255,6 @@ def decode_audio_16k_float32(audio_path: Path):
     return np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
 
 
-def _run_local_whisper(audio_path: Path, language: str = "zh-CN") -> List[dict]:
-    arr = decode_audio_16k_float32(audio_path)
-    lang = "zh" if (language or "").lower().startswith("zh") else "en"
-    prompt = "以下是普通话简体中文对话，请准确断句并添加标点符号。" if lang == "zh" else None
-    with _WHISPER_LOCK:
-        model = get_whisper_model()
-        segs_gen, _ = model.transcribe(arr, language=lang, vad_filter=True, initial_prompt=prompt)
-        segs = [
-            {"start": round(s.start, 3), "end": round(s.end, 3), "text": s.text.strip()}
-            for s in segs_gen
-            if s.text.strip()
-        ]
-        if not segs:
-            segs_gen, _ = model.transcribe(arr, language=lang, vad_filter=False, initial_prompt=prompt)
-            segs = [
-                {"start": round(s.start, 3), "end": round(s.end, 3), "text": s.text.strip()}
-                for s in segs_gen
-                if s.text.strip()
-            ]
-    return segs
-
-
 _ASR_TLS = threading.local()
 
 
@@ -1452,45 +1279,84 @@ def transcribe_audio_with_warning(
     return segs, used_engine, _pop_last_asr_warning()
 
 
-def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "auto") -> Tuple[List[dict], str]:
-    """Unified ASR router supporting gemini-3.5-transcribe and local faster-whisper."""
-    _ASR_TLS.last_warning = ""
-    has_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
-    has_whisper = importlib.util.find_spec("faster_whisper") is not None
+def _run_qwen3_asr(audio_path: Path, language: str = "zh-CN") -> List[dict]:
+    """Run local audio.cpp v0.9.8 Qwen3-ASR + Qwen3-ForcedAligner for dialect-aware word timestamps."""
+    tmp_16k = ADR_DIR / f".qwen3_asr_{uuid.uuid4().hex[:8]}.wav"
+    try:
+        run_ffmpeg(
+            [
+                "ffmpeg", "-y", "-i", str(audio_path),
+                "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_16k),
+            ],
+            err_prefix="Qwen3-ASR 16kHz conversion failed",
+        )
+        res = addon_manager.run_qwen3_asr(tmp_16k, language=language, return_timestamps=True)
+    finally:
+        tmp_16k.unlink(missing_ok=True)
+    words = res.get("words") if isinstance(res.get("words"), list) else []
+    sr = int(res.get("sample_rate") or 16000)
+    fallback_text = str(res.get("text") or "").strip()
+    return group_qwen3_words_to_segments(
+        words,
+        sample_rate=sr,
+        fallback_text=fallback_text,
+        fallback_duration=probe_duration(audio_path),
+    )
 
-    if engine == "gemini_transcribe":
+
+def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "auto") -> Tuple[List[dict], str]:
+    """Unified local-first ASR router: Qwen3-ASR (+ForcedAligner) -> Gemini Transcribe."""
+    _ASR_TLS.last_warning = ""
+    eff_engine = "qwen3_asr" if (engine or "").strip() == "local_whisper" else ((engine or "auto").strip() or "auto")
+    has_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    has_qwen3 = addon_manager.is_any_asr_installed()
+
+    if eff_engine == "gemini_transcribe":
         return transcribe_with_gemini(audio_path, language), "gemini_transcribe"
 
-    if engine == "local_whisper":
-        return _run_local_whisper(audio_path, language), "local_whisper"
+    if eff_engine == "qwen3_asr":
+        if not has_qwen3:
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装本地 Qwen3-ASR + 字级对齐模型，请前往「引擎与设置 → 本地模型管理」一键下载安装。",
+            )
+        try:
+            return _run_qwen3_asr(audio_path, language), "qwen3_asr"
+        except HTTPException:
+            raise
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=f"Qwen3-ASR 识别失败：{exc}") from exc
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Qwen3-ASR 识别失败：{exc}") from exc
 
-    gemini_err = ""
+    # Local-first auto order: Qwen3-ASR -> Gemini Transcribe
+    qwen3_err = ""
+    if has_qwen3:
+        try:
+            return _run_qwen3_asr(audio_path, language), "qwen3_asr"
+        except Exception as q_exc:
+            qwen3_err = _format_exc_detail(q_exc)
+            logger.warning("Qwen3-ASR failed in auto mode, trying Gemini fallback: %s", qwen3_err)
+            if not has_key:
+                raise HTTPException(status_code=503, detail=f"Qwen3-ASR 识别失败：{qwen3_err}") from q_exc
+
     if has_key:
         try:
-            return transcribe_with_gemini(audio_path, language), "gemini_transcribe"
-        except Exception as exc:
-            gemini_err = _format_exc_detail(exc)
-            logger.warning("Gemini Transcribe failed in auto mode, trying local_whisper fallback: %s", gemini_err)
-            if not has_whisper:
-                raise
-
-    if has_whisper:
-        try:
-            segs = _run_local_whisper(audio_path, language)
-            if gemini_err:
-                _ASR_TLS.last_warning = f"云端 Gemini 识别失败（{gemini_err}），已自动回退本地 Whisper。"
-            return segs, "local_whisper"
-        except Exception as w_exc:
-            if gemini_err:
+            segs = transcribe_with_gemini(audio_path, language)
+            if qwen3_err:
+                _ASR_TLS.last_warning = f"本地 Qwen3-ASR 识别失败（{qwen3_err}），已自动回退云端 Gemini。"
+            return segs, "gemini_transcribe"
+        except Exception as g_exc:
+            if qwen3_err:
                 raise HTTPException(
                     status_code=502,
-                    detail=f"云端 Gemini 识别失败（{gemini_err}），且本地 Whisper 回退也失败（{_format_exc_detail(w_exc)}）。",
-                ) from w_exc
+                    detail=f"本地 Qwen3-ASR 识别失败（{qwen3_err}），且云端 Gemini 回退也失败（{_format_exc_detail(g_exc)}）。",
+                ) from g_exc
             raise
 
     raise HTTPException(
         status_code=400,
-        detail="No ASR engine available: set GEMINI_API_KEY for gemini-3.5-transcribe or install faster-whisper.",
+        detail="尚未安装本地 Qwen3-ASR 识别模型，也未配置 Gemini API Key。请前往「引擎与设置 → 本地模型管理」一键下载 Qwen3-ASR + 对齐，或配置 Gemini API Key。",
     )
 
 
@@ -1503,11 +1369,26 @@ allowed_origins = list(dict.fromkeys(
 ))
 
 
+def _shutdown_all_local_engines(fast: bool = True) -> None:
+    """Shut down Breeze, audio.cpp addons, SFX, and local LLM workers in parallel within the desktop quit window."""
+    threads = [
+        threading.Thread(target=breeze_manager.shutdown, kwargs={"fast": fast}, daemon=True),
+        threading.Thread(target=addon_manager.shutdown, kwargs={"fast": fast}, daemon=True),
+        threading.Thread(target=sfx_manager.shutdown, kwargs={"fast": fast}, daemon=True),
+        threading.Thread(target=local_llm_manager.shutdown, kwargs={"fast": fast}, daemon=True),
+    ]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + (1.6 if fast else 6.0)
+    for t in threads:
+        rem = max(0.05, deadline - time.monotonic())
+        t.join(timeout=rem)
+
+
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
     yield
-    breeze_manager.shutdown()
-    sfx_manager.shutdown()
+    _shutdown_all_local_engines(fast=True)
 
 
 app = FastAPI(title="Sonora Backend", version=APP_VERSION, lifespan=_app_lifespan)
@@ -1759,22 +1640,42 @@ class AdrPatchReq(BaseModel):
 def api_health():
     raw_key = os.environ.get("GEMINI_API_KEY", "").strip()
     has_key = bool(raw_key)
-    whisper_ready = importlib.util.find_spec("faster_whisper") is not None
+    raw_llm_key = os.environ.get("OPENAI_COMPAT_API_KEY", "").strip()
     breeze_status = breeze_manager.get_status()
     sfx_status = sfx_manager.get_status()
+    addons_status = addon_manager.get_status()
+    local_llm_status = local_llm_manager.get_status()
+    qwen3_ready = addon_manager.is_any_asr_installed()
     return {
         "ok": True,
         "version": APP_VERSION,
         "github_repo": GITHUB_REPO,
         "has_gemini_key": has_key,
         "masked_gemini_key": _mask_secret(raw_key),
+        "has_llm_api_key": bool(raw_llm_key),
+        "llm_api_key_masked": _mask_secret(raw_llm_key),
         "ffmpeg_ready": bool(_resolve_ffmpeg()),
-        "whisper_ready": whisper_ready,
-        "whisper": get_whisper_status(),
         "gemini_transcribe_ready": has_key,
-        "asr_default": "gemini_transcribe" if has_key else ("local_whisper" if whisper_ready else "none"),
+        "qwen3_asr_ready": qwen3_ready,
+        "asr_model": str(addons_status.get("asr_model") or "qwen3_asr"),
+        "voice_isolator_ready": addon_manager.is_installed("voice_isolator"),
+        "vc_ready": addon_manager.is_installed("cosyvoice3_vc"),
+        "song_ready": bool(addons_status.get("song_ready")),
+        "soulx_ready": bool(addons_status.get("soulx_ready")),
+        "yingmusic_ready": bool(addons_status.get("yingmusic_ready")),
+        "cover_ready": bool(addons_status.get("cover_ready")),
+        "song_model": str(addons_status.get("song_model") or "ace_step"),
+        "cover_model": str(addons_status.get("cover_model") or "soulx_singer_svc"),
+        "asr_default": (
+            "qwen3_asr"
+            if qwen3_ready
+            else ("gemini_transcribe" if has_key else "none")
+        ),
         "breeze_ready": breeze_status["ready"],
         "breeze": breeze_status,
+        "addons": addons_status,
+        "local_llm_ready": bool(local_llm_status["ready"]),
+        "local_llm": local_llm_status,
         "sfx_ready": sfx_status["ready"],
         "sfx": sfx_status,
         "tts_models": [DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_LITE_MODEL, "breeze-tts-2"],
@@ -2157,6 +2058,42 @@ def _recover_legacy_wkwebview_state(webkit_root: Optional[Path] = None) -> Tuple
     return best[1], best[2]
 
 
+def _scrub_state_secrets(state: Any, migrate_to_env: bool = False) -> Tuple[Any, bool]:
+    """Never persist or return plaintext 3rd-party llm.api_key in studio_state.json; optionally migrate once to .env."""
+    if not isinstance(state, dict):
+        return state, False
+    llm = state.get("llm")
+    if not isinstance(llm, dict):
+        return state, False
+    legacy_key = str(llm.get("api_key") or "").strip()
+    if not legacy_key:
+        if "api_key" in llm and llm["api_key"] != "":
+            out_state = dict(state)
+            out_llm = dict(llm)
+            out_llm["api_key"] = ""
+            out_state["llm"] = out_llm
+            return out_state, True
+        return state, False
+
+    if (
+        migrate_to_env
+        and not os.environ.get("OPENAI_COMPAT_API_KEY", "").strip()
+        and re.fullmatch(r"[A-Za-z0-9_\-\.:+/=]+", legacy_key)
+    ):
+        try:
+            _write_dotenv_key("OPENAI_COMPAT_API_KEY", legacy_key)
+            with _ENV_LOCK:
+                os.environ["OPENAI_COMPAT_API_KEY"] = legacy_key
+        except Exception as exc:
+            logger.warning("Failed migrating legacy llm.api_key into .env: %s", exc)
+
+    out_state = dict(state)
+    out_llm = dict(llm)
+    out_llm["api_key"] = ""
+    out_state["llm"] = out_llm
+    return out_state, True
+
+
 @app.get("/api/state")
 def api_get_state():
     """Return persistent server-side studio state, auto-recovering once from legacy macOS WKWebView storage."""
@@ -2165,9 +2102,15 @@ def api_get_state():
             try:
                 parsed = json.loads(STUDIO_STATE_FILE.read_text(encoding="utf-8"))
                 if isinstance(parsed, dict):
+                    scrubbed, changed = _scrub_state_secrets(parsed, migrate_to_env=True)
+                    if changed:
+                        _atomic_write_bytes(
+                            STUDIO_STATE_FILE,
+                            json.dumps(scrubbed, ensure_ascii=False).encode("utf-8"),
+                        )
                     return {
                         "ok": True,
-                        "state": parsed,
+                        "state": scrubbed,
                         "recovered_from_legacy": False,
                         "source": "disk",
                     }
@@ -2176,11 +2119,12 @@ def api_get_state():
 
         recovered, source = _recover_legacy_wkwebview_state()
         if recovered is not None:
-            payload = json.dumps(recovered, ensure_ascii=False, indent=2).encode("utf-8")
+            scrubbed, _ = _scrub_state_secrets(recovered, migrate_to_env=True)
+            payload = json.dumps(scrubbed, ensure_ascii=False, indent=2).encode("utf-8")
             _atomic_write_bytes(STUDIO_STATE_FILE, payload)
             return {
                 "ok": True,
-                "state": recovered,
+                "state": scrubbed,
                 "recovered_from_legacy": True,
                 "source": source,
             }
@@ -2194,8 +2138,9 @@ def api_get_state():
 
 @app.put("/api/state")
 def api_put_state(req: StudioStateReq):
-    """Atomically persist studio state JSON to server disk (outside HTTP mounts)."""
-    payload = json.dumps(req.state, ensure_ascii=False).encode("utf-8")
+    """Atomically persist studio state JSON to server disk (outside HTTP mounts), scrubbing plaintext LLM keys."""
+    clean_state, _ = _scrub_state_secrets(req.state, migrate_to_env=False)
+    payload = json.dumps(clean_state, ensure_ascii=False).encode("utf-8")
     if len(payload) > MAX_STUDIO_STATE_BYTES:
         raise HTTPException(status_code=413, detail="Studio state payload exceeds 20MB limit.")
     with _STATE_LOCK:
@@ -2226,6 +2171,28 @@ def api_set_gemini_key(req: GeminiKeyReq):
         "ok": True,
         "has_gemini_key": bool(val),
         "masked_gemini_key": _mask_secret(val),
+    }
+
+
+@app.post("/api/settings/llm-key")
+def api_set_llm_key(req: GeminiKeyReq):
+    """Save or clear 3rd-party OpenAI-compatible OPENAI_COMPAT_API_KEY in local .env (0600)."""
+    val = req.api_key.strip()
+    if val and not re.fullmatch(r"[A-Za-z0-9_\-\.:+/=]+", val):
+        raise HTTPException(
+            status_code=400,
+            detail="API Key 格式不合法（不能包含空格、引号、换行或 Shell 特殊字符）。",
+        )
+    _write_dotenv_key("OPENAI_COMPAT_API_KEY", val)
+    with _ENV_LOCK:
+        if val:
+            os.environ["OPENAI_COMPAT_API_KEY"] = val
+        else:
+            os.environ.pop("OPENAI_COMPAT_API_KEY", None)
+    return {
+        "ok": True,
+        "has_llm_api_key": bool(val),
+        "llm_api_key_masked": _mask_secret(val),
     }
 
 
@@ -3478,6 +3445,7 @@ def api_adr_import(
                 "text": txt,
                 "orig_text": txt,
                 "patched": False,
+                "words": list(s.get("words") or []),
             })
 
     return {
@@ -3488,6 +3456,99 @@ def api_adr_import(
         "audio_url": f"/workspace_audio/adr/{src_48k.name}",
         "duration": probe_duration(src_48k),
         "segments": segments,
+    }
+
+
+def _fmt_ass_ts(sec: float) -> str:
+    total_cs = max(0, int(round(max(0.0, float(sec)) * 100.0)))
+    cs = total_cs % 100
+    total_s = total_cs // 100
+    s = total_s % 60
+    m = (total_s // 60) % 60
+    h = total_s // 3600
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _escape_ass_text(text: str) -> str:
+    return (text or "").replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
+
+
+class AdrExportSubtitlesReq(BaseModel):
+    segments: List[dict]
+    format: Literal["srt", "ass"] = "srt"
+
+
+@app.post("/api/adr/export-subtitles")
+def api_adr_export_subtitles(req: AdrExportSubtitlesReq):
+    """Export ADR segments as standard .srt or word-level karaoke .ass (consuming Qwen3-ForcedAligner words[])."""
+    if req.format == "srt":
+        blocks: List[str] = []
+        idx = 1
+        for seg in req.segments:
+            txt = str(seg.get("text") or "").strip()
+            if not txt:
+                continue
+            s = max(0.0, float(seg.get("start") or 0.0))
+            e = max(s + 0.05, float(seg.get("end") or (s + 1.0)))
+            blocks.append(f"{idx}\n{fmt_srt_ts(s)} --> {fmt_srt_ts(e)}\n{txt}")
+            idx += 1
+        return {
+            "ok": True,
+            "format": "srt",
+            "filename": f"sonora_adr_{int(time.time())}.srt",
+            "content": "\n\n".join(blocks),
+        }
+
+    header = [
+        "[Script Info]",
+        "Title: Sonora ADR Karaoke Subtitles",
+        "ScriptType: v4.00+",
+        "PlayResX: 1920",
+        "PlayResY: 1080",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        "Style: Default,PingFang SC,56,&H0018B3F5,&H00FFFFFF,&H0012151C,&H80000000,1,0,0,0,100,100,0,0,1,2.5,1,2,40,40,48,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    events: List[str] = []
+    for seg in req.segments:
+        txt = str(seg.get("text") or "").strip()
+        if not txt:
+            continue
+        s = max(0.0, float(seg.get("start") or 0.0))
+        e = max(s + 0.05, float(seg.get("end") or (s + 1.0)))
+        words = seg.get("words") if isinstance(seg.get("words"), list) else []
+        if words:
+            parts: List[str] = []
+            prev_end = s
+            for w in words:
+                if not isinstance(w, dict):
+                    continue
+                w_txt = str(w.get("text") or w.get("word") or "").strip()
+                if not w_txt:
+                    continue
+                ws = max(prev_end, float(w.get("start") or prev_end))
+                we = max(ws + 0.02, float(w.get("end") or (ws + 0.1)))
+                gap_cs = int(round(max(0.0, ws - prev_end) * 100.0))
+                if gap_cs >= 5:
+                    parts.append(f"{{\\k{gap_cs}}}")
+                dur_cs = max(2, int(round((we - ws) * 100.0)))
+                parts.append(f"{{\\kf{dur_cs}}}{_escape_ass_text(w_txt)}")
+                prev_end = we
+            line_text = "".join(parts) if parts else _escape_ass_text(txt)
+        else:
+            line_text = _escape_ass_text(txt)
+        events.append(f"Dialogue: 0,{_fmt_ass_ts(s)},{_fmt_ass_ts(e)},Default,,0,0,0,,{line_text}")
+
+    return {
+        "ok": True,
+        "format": "ass",
+        "filename": f"sonora_adr_{int(time.time())}.ass",
+        "content": "\n".join(header + events),
     }
 
 
@@ -3738,9 +3799,1264 @@ def api_breeze_test(req: BreezeTestReq):
     }
 
 
+class AddonInstallReq(BaseModel):
+    addon_id: str = Field(..., min_length=1, max_length=64)
+
+
+@app.get("/api/local/addons/status")
+def api_addons_status():
+    return {"ok": True, **addon_manager.get_status()}
+
+
+@app.post("/api/local/addons/install")
+def api_addons_install(req: AddonInstallReq):
+    try:
+        addon_manager.start_install(req.addon_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True, "addon_id": req.addon_id, **addon_manager.get_status(force=True)}
+
+
+@app.post("/api/local/addons/cancel")
+def api_addons_cancel(req: AddonInstallReq):
+    try:
+        return addon_manager.cancel_install(req.addon_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/local/addons/unload")
+def api_addons_unload():
+    return {"ok": True, **addon_manager.unload()}
+
+
+class AsrModelSelectReq(BaseModel):
+    model_id: Literal["qwen3_asr", "qwen3_asr_1_7b"]
+
+
+@app.post("/api/local/addons/select-asr-model")
+def api_addons_select_asr_model(req: AsrModelSelectReq):
+    try:
+        st = addon_manager.select_asr_model(req.model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **st}
+
+
+class SongModelSelectReq(BaseModel):
+    model_id: Literal["ace_step", "heartmula"]
+
+
+@app.post("/api/local/addons/select-song-model")
+def api_addons_select_song_model(req: SongModelSelectReq):
+    try:
+        st = addon_manager.select_song_model(req.model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **st}
+
+
+class CoverModelSelectReq(BaseModel):
+    model_id: Literal["soulx_singer_svc", "yingmusic_singer_plus"]
+
+
+@app.post("/api/local/addons/select-cover-model")
+def api_addons_select_cover_model(req: CoverModelSelectReq):
+    try:
+        st = addon_manager.select_cover_model(req.model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **st}
+
+
+@app.delete("/api/local/addons/{addon_id}")
+def api_addons_delete(addon_id: str):
+    try:
+        st = addon_manager.delete_addon(addon_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"删除扩展模型失败: {exc}") from exc
+    return {"ok": True, **st}
+
+
+@app.get("/api/local/llm/status")
+def api_local_llm_status():
+    return {"ok": True, **local_llm_manager.get_status()}
+
+
+@app.post("/api/local/llm/install")
+def api_local_llm_install():
+    local_llm_manager.start_install()
+    return {"ok": True, **local_llm_manager.get_status(force=True)}
+
+
+@app.post("/api/local/llm/cancel")
+def api_local_llm_cancel():
+    return local_llm_manager.cancel_install()
+
+
+@app.post("/api/local/llm/warmup")
+def api_local_llm_warmup():
+    if not local_llm_manager.is_installed():
+        raise HTTPException(
+            status_code=400,
+            detail="尚未安装内置离线 Qwen3.5-4B 模型，请先点击「一键下载」。",
+        )
+    try:
+        st = local_llm_manager.warmup()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"ok": True, **st}
+
+
+@app.post("/api/local/llm/unload")
+def api_local_llm_unload():
+    return {"ok": True, **local_llm_manager.unload()}
+
+
+@app.delete("/api/local/llm/model")
+def api_local_llm_delete():
+    try:
+        st = local_llm_manager.delete_model()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"删除本地 LLM 模型失败: {exc}") from exc
+    return {"ok": True, **st}
+
+
+def _probe_loopback_json(url: str, timeout: float = 1.2) -> Optional[dict]:
+    req = urllib.request.Request(url, headers={"User-Agent": "Sonora/2.0"}, method="GET")
+    try:
+        with _LOOPBACK_HTTP_OPENER.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else {}
+            return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+@app.get("/api/llm/discover-local")
+def api_llm_discover_local():
+    """Probe local Ollama (:11434) and LM Studio (:1234) in parallel with a fast 1.2s timeout."""
+    ollama_models: List[Dict[str, str]] = []
+    lmstudio_models: List[Dict[str, str]] = []
+
+    def _probe_ollama() -> None:
+        data = _probe_loopback_json("http://127.0.0.1:11434/api/tags", timeout=1.2)
+        if not data:
+            return
+        for item in data.get("models") or []:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("model") or "").strip()
+                if name:
+                    ollama_models.append({"name": name, "base_url": "http://127.0.0.1:11434/v1"})
+
+    def _probe_lmstudio() -> None:
+        data = _probe_loopback_json("http://127.0.0.1:1234/v1/models", timeout=1.2)
+        if not data:
+            return
+        for item in data.get("data") or []:
+            if isinstance(item, dict):
+                name = str(item.get("id") or "").strip()
+                if name:
+                    lmstudio_models.append({"name": name, "base_url": "http://127.0.0.1:1234/v1"})
+
+    t1 = threading.Thread(target=_probe_ollama, daemon=True)
+    t2 = threading.Thread(target=_probe_lmstudio, daemon=True)
+    t1.start()
+    t2.start()
+    t1.join(timeout=1.6)
+    t2.join(timeout=1.6)
+    return {
+        "ok": True,
+        "ollama": ollama_models,
+        "lmstudio": lmstudio_models,
+    }
+
+
+class LlmModelsReq(BaseModel):
+    provider: str = Field(default="openai_compat", max_length=32)
+    base_url: str = Field(default="", max_length=512)
+    api_key: str = Field(default="", max_length=512)
+
+
+class LlmTestReq(BaseModel):
+    provider: str = Field(default="openai_compat", max_length=32)
+    base_url: str = Field(default="", max_length=512)
+    api_key: str = Field(default="", max_length=512)
+    model: str = Field(default="", max_length=256)
+
+
+def _llm_raw_request(
+    url: str,
+    payload: Optional[dict] = None,
+    method: str = "GET",
+    headers: Optional[dict] = None,
+    timeout: float = 12.0,
+) -> Any:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    parsed_host = urllib.parse.urlparse(url).hostname
+    opener = _LOOPBACK_HTTP_OPENER.open if _is_loopback_host(parsed_host) else urllib.request.urlopen
+    with opener(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+
+def _is_timeout_exc(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, TimeoutError):
+        return True
+    return "timed out" in str(exc).lower()
+
+
+def _extract_model_ids(payload: Any) -> List[str]:
+    items: List[Any] = []
+    if isinstance(payload, dict):
+        if isinstance(payload.get("data"), list):
+            items = payload["data"]
+        elif isinstance(payload.get("models"), list):
+            items = payload["models"]
+    elif isinstance(payload, list):
+        items = payload
+    seen: set[str] = set()
+    out: List[str] = []
+    for item in items:
+        mid = ""
+        if isinstance(item, str):
+            mid = item.strip()
+        elif isinstance(item, dict):
+            mid = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            out.append(mid)
+    out.sort(key=str.lower)
+    return out
+
+
+@app.post("/api/llm/models")
+def api_llm_models(req: LlmModelsReq):
+    """Fetch available model IDs from OpenAI-compatible, Gemini, or built-in local LLM."""
+    provider = (req.provider or "openai_compat").strip().lower()
+
+    if provider == "local_llm":
+        installed = local_llm_manager.is_installed()
+        models = ["Qwen3.5-4B-Q4_K_M"] if installed else []
+        return {
+            "ok": True,
+            "provider": "local_llm",
+            "models": models,
+            "installed": installed,
+            "count": len(models),
+        }
+
+    if provider == "gemini":
+        api_key = _resolve_gemini_llm_key(req.api_key)
+        if not api_key:
+            raise HTTPException(
+                status_code=400,
+                detail="尚未配置 Gemini API Key，请先配置 Key 后再拉取模型列表。",
+            )
+        url = f"{GEMINI_API_BASE}/models?key={urllib.parse.quote(api_key, safe='')}&pageSize=100"
+        try:
+            data = _llm_raw_request(url, method="GET", headers={"User-Agent": "Sonora/2.0"}, timeout=12.0)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (400, 401, 403):
+                raise HTTPException(status_code=400, detail="API Key 无效或无权限，请检查 Gemini API Key 是否正确") from exc
+            if exc.code == 429:
+                raise HTTPException(status_code=502, detail="Gemini 接口限流或额度不足（HTTP 429），请稍后重试") from exc
+            raise HTTPException(status_code=502, detail=f"拉取 Gemini 模型列表失败（HTTP {exc.code}）") from exc
+        except Exception as exc:
+            if _is_timeout_exc(exc):
+                raise HTTPException(status_code=502, detail="拉取模型列表超时，请检查网络或服务地址") from exc
+            raise HTTPException(status_code=502, detail=f"无法连接 Gemini 接口：{exc}") from exc
+
+        raw_models = data.get("models") if isinstance(data, dict) else []
+        filtered: List[str] = []
+        seen_g: set[str] = set()
+        for m in raw_models or []:
+            if not isinstance(m, dict):
+                continue
+            methods = m.get("supportedGenerationMethods") or []
+            if methods and "generateContent" not in methods:
+                continue
+            name = str(m.get("name") or "").strip()
+            if name.startswith("models/"):
+                name = name[len("models/") :]
+            if name and name not in seen_g:
+                seen_g.add(name)
+                filtered.append(name)
+        filtered.sort(key=lambda s: (0 if s.lower().startswith("gemini-") else 1, s.lower()))
+        return {
+            "ok": True,
+            "provider": "gemini",
+            "models": filtered,
+            "count": len(filtered),
+        }
+
+    if provider != "openai_compat":
+        raise HTTPException(status_code=400, detail=f"不支持的 LLM 提供商：{provider}")
+
+    raw_base = (req.base_url or "").strip()
+    if not raw_base:
+        raise HTTPException(
+            status_code=400,
+            detail="请先填写 Base URL（例如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1）。",
+        )
+    base_url = _validate_openai_compat_url(raw_base)
+    headers = {"User-Agent": "Sonora/2.0"}
+    api_key = _resolve_openai_compat_key(req.api_key, base_url)
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    candidates: List[str] = [f"{base_url}/models"]
+    if not base_url.lower().endswith("/v1"):
+        candidates.append(f"{base_url}/v1/models")
+    parsed_base = urllib.parse.urlparse(base_url)
+    if _is_loopback_host(parsed_base.hostname) and parsed_base.port == 11434:
+        candidates.append(f"{parsed_base.scheme}://{parsed_base.netloc}/api/tags")
+
+    last_404 = False
+    for idx, cand_url in enumerate(candidates):
+        try:
+            data = _llm_raw_request(cand_url, method="GET", headers=headers, timeout=12.0)
+            models = _extract_model_ids(data)
+            return {
+                "ok": True,
+                "provider": "openai_compat",
+                "models": models,
+                "count": len(models),
+            }
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                last_404 = True
+                if idx + 1 < len(candidates):
+                    continue
+                raise HTTPException(
+                    status_code=400,
+                    detail="未找到 /models 接口，请检查 Base URL 是否包含 /v1",
+                ) from exc
+            if exc.code in (401, 403):
+                raise HTTPException(
+                    status_code=400,
+                    detail="API Key 无效或无权限，请检查 Key 是否正确",
+                ) from exc
+            if exc.code == 429:
+                raise HTTPException(
+                    status_code=502,
+                    detail="额度不足或触发限流（HTTP 429），请稍后重试",
+                ) from exc
+            raise HTTPException(
+                status_code=502,
+                detail=f"拉取模型列表失败（HTTP {exc.code}）",
+            ) from exc
+        except Exception as exc:
+            if _is_timeout_exc(exc):
+                raise HTTPException(
+                    status_code=502,
+                    detail="拉取模型列表超时，请检查网络或服务地址",
+                ) from exc
+            raise HTTPException(
+                status_code=502,
+                detail=f"连接被拒绝或服务未启动，请检查 Base URL 与本地/远程服务状态（{exc}）",
+            ) from exc
+
+    if last_404:
+        raise HTTPException(status_code=400, detail="未找到 /models 接口，请检查 Base URL 是否包含 /v1")
+    return {"ok": True, "provider": "openai_compat", "models": [], "count": 0}
+
+
+@app.post("/api/llm/test")
+def api_llm_test(req: LlmTestReq):
+    """Send a minimal connectivity probe to the configured LLM and return latency_ms + reply."""
+    provider = (req.provider or "openai_compat").strip().lower()
+    t0 = time.perf_counter()
+
+    if provider == "local_llm":
+        if not local_llm_manager.is_installed():
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「语音与模型」一键下载。",
+            )
+        try:
+            reply = local_llm_manager.chat_text("Reply with OK only.", system_prompt="Reply briefly.", timeout=90.0)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"内置 Qwen3.5-4B 测试失败：{exc}") from exc
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": True,
+            "provider": "local_llm",
+            "model": "Qwen3.5-4B-Q4_K_M",
+            "latency_ms": latency_ms,
+            "reply": reply.strip()[:60],
+        }
+
+    if provider == "gemini":
+        api_key = _resolve_gemini_llm_key(req.api_key)
+        if not api_key:
+            raise HTTPException(status_code=400, detail="尚未配置 Gemini API Key，请先配置 Key 后再测试连接。")
+        model = _resolve_gemini_llm_model(req.model)
+        payload: Dict[str, Any] = {
+            "model": model,
+            "system_instruction": "Reply briefly.",
+            "input": [{"type": "user_input", "content": [{"type": "text", "text": "Reply with OK only."}]}],
+            "store": False,
+        }
+        try:
+            res = _llm_raw_request(
+                f"{GEMINI_API_BASE}/interactions",
+                payload=payload,
+                method="POST",
+                headers=gemini_headers(api_key),
+                timeout=30.0,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise HTTPException(status_code=400, detail="Gemini API Key 无效或无权限（HTTP 401/403）") from exc
+            if exc.code == 404:
+                raise HTTPException(status_code=400, detail=f"模型不存在或接口地址有误（HTTP 404：{model}）") from exc
+            if exc.code == 429:
+                raise HTTPException(status_code=502, detail="Gemini 额度不足或触发限流（HTTP 429）") from exc
+            raise HTTPException(status_code=502, detail=f"Gemini 测试失败（HTTP {exc.code}）") from exc
+        except Exception as exc:
+            if _is_timeout_exc(exc):
+                raise HTTPException(status_code=502, detail="连接 Gemini 超时，请检查网络或代理设置") from exc
+            raise HTTPException(status_code=502, detail=f"无法连接 Gemini 接口：{exc}") from exc
+
+        chunks = []
+        for step in (res.get("steps") or []) if isinstance(res, dict) else []:
+            if isinstance(step, dict) and step.get("type") == "model_output":
+                for item in step.get("content") or []:
+                    if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                        chunks.append(str(item["text"]))
+        reply = "".join(chunks).strip() or "OK"
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": True,
+            "provider": "gemini",
+            "model": model,
+            "latency_ms": latency_ms,
+            "reply": reply[:60],
+        }
+
+    if provider != "openai_compat":
+        raise HTTPException(status_code=400, detail=f"不支持的 LLM 提供商：{provider}")
+
+    raw_base = (req.base_url or "").strip()
+    if not raw_base:
+        raise HTTPException(status_code=400, detail="请先填写 Base URL 后再测试连接。")
+    base_url = _validate_openai_compat_url(raw_base)
+    model = (req.model or "").strip()
+    if not model:
+        raise HTTPException(status_code=400, detail="请先填写或拉取选择模型名称后再测试连接。")
+
+    headers = {"Content-Type": "application/json", "User-Agent": "Sonora/2.0"}
+    api_key = _resolve_openai_compat_key(req.api_key, base_url)
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    try:
+        res = _llm_raw_request(
+            f"{base_url}/chat/completions",
+            payload={
+                "model": model,
+                "messages": [{"role": "user", "content": "Reply with OK only."}],
+                "max_tokens": 16,
+            },
+            method="POST",
+            headers=headers,
+            timeout=30.0,
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise HTTPException(status_code=400, detail="API Key 无效或无权限（HTTP 401/403）") from exc
+        if exc.code == 404:
+            raise HTTPException(status_code=400, detail=f"模型不存在或 URL 有误（HTTP 404：{model}）") from exc
+        if exc.code == 429:
+            raise HTTPException(status_code=502, detail="额度不足或触发限流（HTTP 429）") from exc
+        err_tail = exc.read().decode("utf-8", errors="ignore")[:200]
+        raise HTTPException(status_code=502, detail=f"服务返回错误（HTTP {exc.code}）：{err_tail}") from exc
+    except Exception as exc:
+        if _is_timeout_exc(exc):
+            raise HTTPException(status_code=502, detail="测试连接超时，请检查网络或服务地址") from exc
+        raise HTTPException(status_code=502, detail=f"连接被拒绝或服务未启动：{exc}") from exc
+
+    choices = res.get("choices") if isinstance(res, dict) else None
+    if not isinstance(choices, list) or not choices:
+        raise HTTPException(status_code=502, detail="上游服务未返回有效回复（choices 为空）")
+    msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+    raw_reply = ""
+    if isinstance(msg, dict):
+        raw_reply = str(msg.get("content") or msg.get("reasoning_content") or "")
+    reply = re.sub(r"<think>.*?</think>", "", raw_reply, flags=re.S | re.I).strip() or "OK"
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "ok": True,
+        "provider": "openai_compat",
+        "model": model,
+        "latency_ms": latency_ms,
+        "reply": reply[:60],
+    }
+
+
+@app.post("/api/music/song/upload-source")
+def api_music_song_upload_source(source_audio: UploadFile = File(...)):
+    """Upload and normalize a source song WAV (48kHz stereo) for ACE-Step cover/repaint routes."""
+    uploaded_bytes = _read_upload_limited(source_audio)
+    uid = uuid.uuid4().hex[:6]
+    ts = int(time.time())
+    raw_tmp = SONGS_DIR / f".src_raw_{uid}.bin"
+    out_wav = SONGS_DIR / f"src_{ts}_{uid}.wav"
+    try:
+        raw_tmp.write_bytes(uploaded_bytes)
+        run_ffmpeg(
+            ["ffmpeg", "-y", "-i", str(raw_tmp), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(out_wav)],
+            err_prefix="Failed to prepare uploaded source song",
+        )
+        dur = probe_duration(out_wav)
+        return {
+            "ok": True,
+            "audio_url": f"/workspace_audio/songs/{out_wav.name}",
+            "duration": round(dur, 3),
+        }
+    except Exception:
+        out_wav.unlink(missing_ok=True)
+        raise
+    finally:
+        raw_tmp.unlink(missing_ok=True)
+
+
+SONG_AI_COMPOSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "style_prompt": {"type": "string"},
+        "lyrics": {"type": "string"},
+        "bpm": {"type": "integer"},
+        "keyscale": {"type": "string"},
+        "timesignature": {"type": "string"},
+        "duration_sec": {"type": "integer"},
+    },
+    "required": ["style_prompt", "lyrics", "bpm", "keyscale", "timesignature", "duration_sec"],
+}
+
+
+class SongAiComposeReq(BaseModel):
+    idea: str = Field(..., min_length=1, max_length=1200)
+    language: str = Field(default="zh", max_length=32)
+    instrumental: bool = False
+    model_id: str = Field(default="ace_step", max_length=32)
+    llm: Optional[dict] = None
+    llm_provider: Optional[str] = None
+    llm_model: Optional[str] = None
+    llm_base_url: Optional[str] = None
+    llm_api_key: Optional[str] = None
+
+
+@app.post("/api/music/song/ai-compose")
+def api_music_song_ai_compose(req: SongAiComposeReq):
+    """Expand a 1-sentence song inspiration into structured style_prompt, lyrics, BPM, key & duration via LLM."""
+    idea = req.idea.strip()
+    if not idea:
+        raise HTTPException(status_code=400, detail="请先输入一句歌曲灵感描述。")
+
+    llm_cfg = dict(req.llm or {})
+    if req.llm_provider:
+        llm_cfg["provider"] = req.llm_provider.strip()
+    if req.llm_model:
+        llm_cfg["model"] = req.llm_model.strip()
+    if req.llm_base_url:
+        llm_cfg["base_url"] = req.llm_base_url.strip()
+    if req.llm_api_key:
+        llm_cfg["api_key"] = req.llm_api_key.strip()
+
+    provider = str(llm_cfg.get("provider") or "gemini").strip()
+    has_gemini_key = bool(_resolve_gemini_llm_key(llm_cfg.get("api_key")))
+    has_local_llm = local_llm_manager.is_installed()
+    if provider == "local_llm" and not has_local_llm:
+        raise HTTPException(
+            status_code=400,
+            detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 本地模型管理」一键下载（2.6 GB，免 Key 离线可用）。",
+        )
+    if provider not in ("openai_compat", "local_llm") and not has_gemini_key and not has_local_llm:
+        raise HTTPException(
+            status_code=400,
+            detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」一键下载内置离线 Qwen3.5-4B（2.6 GB 免 Key），或接入本机 Ollama / DeepSeek / Gemini API Key。",
+        )
+
+    lang_hint = (req.language or "zh").strip().lower()
+    is_hm = (req.model_id or "").strip().lower() == "heartmula"
+    inst_mode = bool(req.instrumental and not is_hm)
+
+    sys_prompt = (
+        "You are an award-winning music producer and lyricist for local AI song generation (ACE-Step 1.5 / HeartMuLa). "
+        "Return strict JSON matching the schema with: "
+        "1) `style_prompt`: concise comma-separated English musical style tags covering genre, mood, instruments, vocal texture & production (e.g. 'warm indie folk ballad, acoustic guitar, soft piano, intimate gentle female vocal, rainy night atmosphere'). "
+        "2) `lyrics`: if instrumental=true, return exactly '[Instrumental]'; otherwise write vivid, singable structured lyrics with section tags `[verse]`, `[chorus]`, `[bridge]`, `[outro]` in the requested language. "
+        "3) `bpm`: integer between 64 and 168. "
+        "4) `keyscale`: standard musical key like 'C major', 'G major', 'A minor', 'D minor', 'F major', 'E minor'. "
+        "5) `timesignature`: one of '4', '3', '6', '2'. "
+        "6) `duration_sec`: recommended integer duration (60, 90, 120, or 180)."
+    )
+    user_prompt = (
+        f"Song idea: {idea}\n"
+        f"Target lyric language: {lang_hint}\n"
+        f"Instrumental only: {'true' if inst_mode else 'false'}\n"
+        f"Target engine: {'HeartMuLa 3B (comma tags + structured lyrics)' if is_hm else 'ACE-Step 1.5 Turbo'}"
+    )
+    try:
+        parsed = call_llm_json(user_prompt, sys_prompt, llm_config=llm_cfg, json_schema=SONG_AI_COMPOSE_SCHEMA)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AI 灵感编曲失败：{exc}") from exc
+
+    style_out = str(parsed.get("style_prompt") or "").strip() or idea
+    lyrics_out = "[Instrumental]" if inst_mode else (str(parsed.get("lyrics") or "").strip() or f"[verse]\n{idea}")
+    try:
+        bpm_out = max(50, min(200, int(parsed.get("bpm") or 96)))
+    except Exception:
+        bpm_out = 96
+    key_out = str(parsed.get("keyscale") or "C major").strip()[:32]
+    ts_raw = str(parsed.get("timesignature") or "4").strip()
+    ts_out = ts_raw[0] if ts_raw and ts_raw[0] in ("2", "3", "4", "6") else "4"
+    try:
+        dur_out = max(30, min(300, int(parsed.get("duration_sec") or 120)))
+    except Exception:
+        dur_out = 120
+
+    return {
+        "ok": True,
+        "style_prompt": style_out,
+        "lyrics": lyrics_out,
+        "bpm": bpm_out,
+        "keyscale": key_out,
+        "timesignature": ts_out,
+        "duration_sec": dur_out,
+        "instrumental": inst_mode,
+    }
+
+
+class MusicSongReq(BaseModel):
+    lyrics: str = Field(default="", max_length=6000)
+    style_prompt: str = Field(..., min_length=1, max_length=1200)
+    model_id: Literal["auto", "ace_step", "heartmula"] = "auto"
+    route: Literal["text2music", "cover", "repaint", "complete"] = "text2music"
+    instrumental: bool = False
+    language: Optional[str] = Field(default="", max_length=32)
+    duration_sec: float = Field(default=60.0, ge=-1.0, le=360.0)
+    bpm: Optional[int] = Field(default=None, ge=40, le=240)
+    keyscale: Optional[str] = Field(default=None, max_length=32)
+    timesignature: Optional[str] = Field(default=None, max_length=16)
+    negative_prompt: Optional[str] = Field(default=None, max_length=600)
+    seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
+    retake_variance: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    reference_voice_audio_url: Optional[str] = Field(default=None, max_length=512)
+    source_song_url: Optional[str] = Field(default=None, max_length=512)
+    audio_cover_strength: float = Field(default=0.85, ge=0.0, le=1.0)
+    repainting_start: Optional[float] = Field(default=None, ge=0.0)
+    repainting_end: Optional[float] = Field(default=None, ge=0.0)
+    repaint_mode: Optional[Literal["balanced", "conservative", "aggressive"]] = None
+    repaint_strength: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    infinite_mode: bool = False
+    temperature: float = Field(default=1.0, ge=0.5, le=1.5)
+
+
+@app.post("/api/music/song")
+async def api_music_song(req: MusicSongReq):
+    """Full vocal song generation powered by audio.cpp v0.9.8 (ACE-Step 1.5 Turbo or HeartMuLa 3B)."""
+    lyrics = req.lyrics.strip()
+    style_prompt = req.style_prompt.strip()
+    if not style_prompt:
+        raise HTTPException(status_code=400, detail="请填写曲风描述。")
+
+    try:
+        used_model = addon_manager.resolve_effective_song_model(req.model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if used_model == "heartmula" and req.instrumental:
+        raise HTTPException(status_code=400, detail="HeartMuLa 3B 不支持纯音乐模式，请填写歌词或切换为 ACE-Step 1.5。")
+    if not req.instrumental and not lyrics:
+        raise HTTPException(status_code=400, detail="请填写歌词（或开启 ACE-Step 纯音乐模式）。")
+
+    ref_src: Optional[Path] = None
+    if req.reference_voice_audio_url and req.reference_voice_audio_url.strip():
+        ref_src = resolve_local_audio(req.reference_voice_audio_url.strip())
+
+    song_src: Optional[Path] = None
+    if req.source_song_url and req.source_song_url.strip():
+        song_src = resolve_local_audio(req.source_song_url.strip())
+
+    if used_model == "ace_step" and req.route in ("cover", "repaint") and song_src is None:
+        raise HTTPException(status_code=400, detail=f"ACE-Step {req.route} 模式需要先选择或上传原曲音频。")
+
+    def _run_song_sync() -> dict:
+        uid = uuid.uuid4().hex[:6]
+        ts = int(time.time())
+        fname = f"song_{ts}_{uid}.wav"
+        out_wav = SONGS_DIR / fname
+        tmp_ref: Optional[Path] = None
+        tmp_src: Optional[Path] = None
+        t0 = time.monotonic()
+        try:
+            if ref_src is not None and used_model == "ace_step" and not req.instrumental:
+                tmp_ref = SONGS_DIR / f".song_ref_{uid}.wav"
+                run_ffmpeg(
+                    ["ffmpeg", "-y", "-i", str(ref_src), "-t", "30", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(tmp_ref)],
+                    err_prefix="Failed to prepare song timbre reference audio",
+                )
+            src_for_ace: Optional[Path] = None
+            if song_src is not None and used_model == "ace_step" and req.route in ("cover", "repaint", "complete"):
+                tmp_src = SONGS_DIR / f".song_src_{uid}.wav"
+                run_ffmpeg(
+                    ["ffmpeg", "-y", "-i", str(song_src), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(tmp_src)],
+                    err_prefix="Failed to prepare source song audio",
+                )
+                src_for_ace = tmp_src
+
+            if used_model == "ace_step":
+                wav_bytes, sr = addon_manager.generate_song_ace_step(
+                    lyrics=lyrics,
+                    style_prompt=style_prompt,
+                    duration_sec=req.duration_sec,
+                    language=req.language,
+                    bpm=req.bpm,
+                    keyscale=req.keyscale,
+                    timesignature=req.timesignature,
+                    negative_prompt=req.negative_prompt,
+                    seed=req.seed,
+                    reference_audio_path=tmp_ref,
+                    route=req.route,
+                    source_song_path=src_for_ace,
+                    cover_strength=req.audio_cover_strength,
+                    repainting_start=req.repainting_start,
+                    repainting_end=req.repainting_end,
+                    repaint_mode=req.repaint_mode,
+                    repaint_strength=req.repaint_strength,
+                    instrumental=req.instrumental,
+                    retake_variance=req.retake_variance,
+                    timeout=600,
+                )
+            else:
+                hm_dur = 60.0 if req.duration_sec <= 0 else req.duration_sec
+                wav_bytes, sr = addon_manager.generate_song_heartmula(
+                    lyrics=lyrics,
+                    tags=style_prompt,
+                    duration_sec=hm_dur,
+                    seed=req.seed,
+                    infinite_mode=req.infinite_mode,
+                    temperature=req.temperature,
+                    timeout=600,
+                )
+            out_wav.write_bytes(wav_bytes)
+            dur = probe_duration(out_wav) or (float(req.duration_sec) if req.duration_sec > 0 else 60.0)
+            return {
+                "ok": True,
+                "audio_url": f"/workspace_audio/songs/{fname}",
+                "model_id": used_model,
+                "route": req.route if used_model == "ace_step" else "text2music",
+                "instrumental": bool(req.instrumental and used_model == "ace_step"),
+                "duration": round(dur, 3),
+                "sample_rate": int(sr or 48000),
+                "elapsed_sec": round(time.monotonic() - t0, 2),
+            }
+        except Exception:
+            out_wav.unlink(missing_ok=True)
+            raise
+        finally:
+            if tmp_ref is not None:
+                tmp_ref.unlink(missing_ok=True)
+            if tmp_src is not None:
+                tmp_src.unlink(missing_ok=True)
+
+    try:
+        return await asyncio.to_thread(_run_song_sync)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Song generation error: {exc}") from exc
+
+
+def _parse_bool_form(val: str, default: bool = True) -> bool:
+    s = (val or "").strip().lower()
+    if not s:
+        return default
+    return s in ("1", "true", "yes", "on")
+
+
+@app.post("/api/music/cover")
+async def api_music_cover(
+    source_audio: Optional[UploadFile] = File(None),
+    source_audio_url: str = Form(""),
+    target_voice_audio_url: str = Form(""),
+    target_voice_id: str = Form(""),
+    mode: str = Form("svc"),
+    lyrics: str = Form(""),
+    reference_text: str = Form(""),
+    lyric_alignment: str = Form("sentence_level"),
+    preserve_accompaniment: str = Form("true"),
+    auto_pitch_shift: str = Form("true"),
+    pitch_shift: int = Form(0),
+    vocal_gain_db: float = Form(0.0),
+    num_steps: int = Form(32),
+    guidance_scale: float = Form(3.0),
+    seed: Optional[str] = Form(None),
+):
+    """AI Singing Cover powered by audio.cpp v0.9.8 (SoulX-Singer SVC or YingMusic-Singer+ Lyric Cover + BS-RoFormer)."""
+    eff_mode = (mode or "svc").strip().lower()
+    if eff_mode not in ("svc", "lyric_cover"):
+        raise HTTPException(status_code=400, detail=f"不支持的翻唱模式：{eff_mode}（仅支持 svc 或 lyric_cover）。")
+
+    if eff_mode == "svc":
+        if not addon_manager.is_installed("soulx_singer_svc"):
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装 SoulX-Singer AI 翻唱模型（含 BS-RoFormer 伴奏分离），请前往「引擎与设置 -> 语音与模型」下载安装。",
+            )
+    else:
+        if not addon_manager.is_installed("yingmusic_singer_plus"):
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装 YingMusic-Singer+ 改词翻唱模型（含 BS-RoFormer 伴奏分离），请前往「引擎与设置 -> 语音与模型」下载安装。",
+            )
+        if not (lyrics or "").strip():
+            raise HTTPException(status_code=400, detail="改词填词模式需要填写新歌词。")
+        if not (reference_text or "").strip():
+            raise HTTPException(status_code=400, detail="改词填词模式需要提供目标声优参考音频的对应文本。")
+
+    if pitch_shift < -24 or pitch_shift > 24:
+        raise HTTPException(status_code=400, detail="变调微调 pitch_shift 需在 -24 到 24 半音之间。")
+    if vocal_gain_db < -6.0 or vocal_gain_db > 6.0:
+        raise HTTPException(status_code=400, detail="人声混音增益 vocal_gain_db 需在 -6 到 6 dB 之间。")
+    if num_steps < 1 or num_steps > 60:
+        raise HTTPException(status_code=400, detail="推理步数 num_steps 需在 1 到 60 之间。")
+    if guidance_scale < 0.0 or guidance_scale > 8.0:
+        raise HTTPException(status_code=400, detail="引导强度 guidance_scale 需在 0 到 8 之间。")
+
+    parsed_seed: Optional[int] = None
+    if seed is not None and str(seed).strip():
+        try:
+            parsed_seed = int(str(seed).strip())
+            if parsed_seed < 0 or parsed_seed > 2147483647:
+                raise ValueError("out of range")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="随机种子 seed 格式无效。") from exc
+
+    ref_src, ref_label = _resolve_vc_target_audio(target_voice_audio_url, target_voice_id)
+    preserve_acc = _parse_bool_form(preserve_accompaniment, default=True)
+    auto_pitch = _parse_bool_form(auto_pitch_shift, default=True)
+
+    uid = uuid.uuid4().hex[:8]
+    uploaded_bytes: Optional[bytes] = None
+    src_url_clean = (source_audio_url or "").strip()
+    existing_src_path: Optional[Path] = None
+    if source_audio is not None:
+        uploaded_bytes = _read_upload_limited(source_audio)
+    elif src_url_clean:
+        existing_src_path = resolve_local_audio(src_url_clean)
+    else:
+        raise HTTPException(status_code=400, detail="请上传原曲音频（source_audio）或提供 source_audio_url。")
+
+    def _run_cover_sync() -> dict:
+        t0 = time.monotonic()
+        raw_tmp: Optional[Path] = None
+        persisted_src_wav = COVERS_DIR / f"cover_src_{uid}.wav"
+        out_mix_wav = COVERS_DIR / f"cover_{uid}.wav"
+        out_vocals_wav = COVERS_DIR / f"cover_vocals_{uid}.wav"
+        try:
+            if uploaded_bytes is not None:
+                raw_tmp = COVERS_DIR / f".cover_raw_{uid}.bin"
+                raw_tmp.write_bytes(uploaded_bytes)
+                run_ffmpeg(
+                    ["ffmpeg", "-y", "-i", str(raw_tmp), "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(persisted_src_wav)],
+                    err_prefix="Failed to prepare cover source audio",
+                )
+                src_for_svc = persisted_src_wav
+                returned_src_url = f"/workspace_audio/covers/{persisted_src_wav.name}"
+            else:
+                assert existing_src_path is not None
+                src_for_svc = existing_src_path
+                returned_src_url = src_url_clean
+
+            if eff_mode == "lyric_cover":
+                res = addon_manager.singing_lyric_cover_yingmusic(
+                    source_audio_path=src_for_svc,
+                    target_voice_path=ref_src,
+                    lyrics=lyrics,
+                    reference_text=reference_text,
+                    lyric_alignment=lyric_alignment,
+                    preserve_accompaniment=preserve_acc,
+                    vocal_gain_db=vocal_gain_db,
+                    num_inference_steps=num_steps,
+                    guidance_scale=guidance_scale,
+                    seed=parsed_seed,
+                    ffmpeg_fn=run_ffmpeg,
+                    timeout=600,
+                )
+            else:
+                res = addon_manager.singing_voice_convert(
+                    source_audio_path=src_for_svc,
+                    target_voice_path=ref_src,
+                    preserve_accompaniment=preserve_acc,
+                    auto_pitch_shift=auto_pitch,
+                    pitch_shift=pitch_shift,
+                    num_steps=num_steps,
+                    guidance_scale=guidance_scale,
+                    seed=parsed_seed,
+                    vocal_gain_db=vocal_gain_db,
+                    ffmpeg_fn=run_ffmpeg,
+                    timeout=600,
+                )
+            out_mix_wav.write_bytes(res["mixed_bytes"])
+            out_vocals_wav.write_bytes(res["vocals_only_bytes"])
+            inst_url: Optional[str] = None
+            inst_bytes = res.get("instrumental_bytes")
+            if inst_bytes:
+                inst_wav = COVERS_DIR / f"inst_{int(time.time())}_{uid}.wav"
+                inst_wav.write_bytes(inst_bytes)
+                inst_url = f"/workspace_audio/covers/{inst_wav.name}"
+            dur = probe_duration(out_mix_wav)
+            return {
+                "ok": True,
+                "mode": eff_mode,
+                "audio_url": f"/workspace_audio/covers/{out_mix_wav.name}",
+                "vocals_only_url": f"/workspace_audio/covers/{out_vocals_wav.name}",
+                "instrumental_url": inst_url,
+                "source_audio_url": returned_src_url,
+                "separated": bool(res["separated"]),
+                "duration": round(dur, 3),
+                "elapsed_sec": round(time.monotonic() - t0, 2),
+                "target_voice_id": (target_voice_id or "").strip() or ref_label,
+            }
+        except Exception:
+            out_mix_wav.unlink(missing_ok=True)
+            out_vocals_wav.unlink(missing_ok=True)
+            if uploaded_bytes is not None:
+                persisted_src_wav.unlink(missing_ok=True)
+            raise
+        finally:
+            if raw_tmp is not None:
+                raw_tmp.unlink(missing_ok=True)
+
+    try:
+        return await asyncio.to_thread(_run_cover_sync)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"AI singing cover error: {exc}") from exc
+
+
+class CoverRemixReq(BaseModel):
+    vocals_only_url: str = Field(..., min_length=1, max_length=512)
+    instrumental_url: str = Field(..., min_length=1, max_length=512)
+    vocal_gain_db: float = Field(default=0.0, ge=-12.0, le=12.0)
+
+
+@app.post("/api/music/cover/remix")
+def api_music_cover_remix(req: CoverRemixReq):
+    """Applio-style instant stem remix (zero GPU re-run): mixes converted vocals + instrumental with target dB."""
+    voc_path = resolve_local_audio(req.vocals_only_url.strip())
+    inst_path = resolve_local_audio(req.instrumental_url.strip())
+    gain = max(-12.0, min(12.0, float(req.vocal_gain_db)))
+    uid = uuid.uuid4().hex[:6]
+    out_wav = COVERS_DIR / f"remix_{int(time.time())}_{uid}.wav"
+    fc = (
+        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={gain:.2f}dB[v];"
+        f"[1:a]aresample=44100,aformat=channel_layouts=stereo[inst];"
+        f"[v][inst]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]"
+    )
+    try:
+        run_ffmpeg(
+            [
+                "ffmpeg", "-y",
+                "-i", str(voc_path),
+                "-i", str(inst_path),
+                "-filter_complex", fc,
+                "-map", "[out]",
+                "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                str(out_wav),
+            ],
+            err_prefix="Instant cover stem remix failed",
+        )
+        dur = probe_duration(out_wav)
+        return {
+            "ok": True,
+            "audio_url": f"/workspace_audio/covers/{out_wav.name}",
+            "duration": round(dur, 3),
+            "vocal_gain_db": round(gain, 2),
+        }
+    except Exception:
+        out_wav.unlink(missing_ok=True)
+        raise
+
+
+def _wav_rms_pcm16(path: Path) -> float:
+    import array
+    import wave
+
+    try:
+        with wave.open(str(path), "rb") as wf:
+            if wf.getsampwidth() != 2:
+                return 0.0
+            raw = wf.readframes(wf.getnframes())
+        if not raw:
+            return 0.0
+        samples = array.array("h")
+        samples.frombytes(raw)
+        if not samples:
+            return 0.0
+        # Stride subsample for speed on long clips
+        step = max(1, len(samples) // 200000)
+        sq = 0.0
+        cnt = 0
+        for v in samples[::step]:
+            sq += float(v) * float(v)
+            cnt += 1
+        return math.sqrt(sq / max(1, cnt)) / 32768.0
+    except Exception:
+        return 0.0
+
+
+def _match_wav_rms(target_wav: Path, ref_wav: Path, max_gain_db: float = 9.0) -> None:
+    """Match target_wav RMS loudness to ref_wav (bounded +-max_gain_db) for seamless equal-loudness A/B audition."""
+    ref_rms = _wav_rms_pcm16(ref_wav)
+    tgt_rms = _wav_rms_pcm16(target_wav)
+    if ref_rms < 1e-4 or tgt_rms < 1e-4:
+        return
+    gain_db = 20.0 * math.log10(ref_rms / tgt_rms)
+    gain_db = max(-max_gain_db, min(max_gain_db, gain_db))
+    if abs(gain_db) < 0.35:
+        return
+    tmp = target_wav.with_suffix(".rms.wav")
+    try:
+        run_ffmpeg(
+            [
+                "ffmpeg", "-y", "-i", str(target_wav),
+                "-af", f"volume={gain_db:.2f}dB,alimiter=limit=0.95",
+                "-c:a", "pcm_s16le", str(tmp),
+            ],
+            err_prefix="VC loudness match failed",
+        )
+        os.replace(tmp, target_wav)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+
+
+def _apply_loop_crossfade_wav(wav_path: Path, fade_ms: int = 200) -> bool:
+    """Apply an equal-power tail-to-head crossfade to a PCM16 WAV for click-free seamless looping."""
+    import array
+    import wave
+
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            nch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            sr = wf.getframerate()
+            nframes = wf.getnframes()
+            if sw != 2 or sr <= 0 or nch <= 0:
+                return False
+            fade_frames = int(round(sr * (fade_ms / 1000.0)))
+            if fade_frames < 16 or nframes < fade_frames * 3:
+                return False
+            raw = wf.readframes(nframes)
+        samples = array.array("h")
+        samples.frombytes(raw)
+        out_frames = nframes - fade_frames
+        out = array.array("h", samples[: out_frames * nch])
+        tail_offset = out_frames * nch
+        half_pi = math.pi * 0.5
+        for i in range(fade_frames):
+            t = i / float(max(1, fade_frames - 1))
+            w_head = math.sin(t * half_pi)
+            w_tail = math.cos(t * half_pi)
+            base_h = i * nch
+            base_t = tail_offset + base_h
+            for c in range(nch):
+                val = int(round(out[base_h + c] * w_head + samples[base_t + c] * w_tail))
+                out[base_h + c] = -32768 if val < -32768 else (32767 if val > 32767 else val)
+        tmp = wav_path.with_suffix(".loop.wav")
+        with wave.open(str(tmp), "wb") as wout:
+            wout.setnchannels(nch)
+            wout.setsampwidth(2)
+            wout.setframerate(sr)
+            wout.writeframes(out.tobytes())
+        os.replace(tmp, wav_path)
+        return True
+    except Exception:
+        return False
+
+
+def _resolve_vc_target_audio(target_voice_audio_url: str, target_voice_id: str) -> Tuple[Path, str]:
+    url_val = (target_voice_audio_url or "").strip()
+    vid_val = (target_voice_id or "").strip()
+    if url_val:
+        return resolve_local_audio(url_val), url_val
+    m = re.fullmatch(r"breeze_preset_(0[1-9])", vid_val)
+    if m:
+        rel = f"demo_audio/casting/v{m.group(1)}.wav"
+        return resolve_local_audio(rel), f"/{rel}"
+    raise HTTPException(
+        status_code=400,
+        detail="请提供有效的目标音色音频（target_voice_audio_url 或内置声优 ID breeze_preset_01..09）。",
+    )
+
+
+@app.post("/api/vc/convert")
+def api_vc_convert(
+    source_audio: Optional[UploadFile] = File(None),
+    source_audio_url: str = Form(""),
+    target_voice_audio_url: str = Form(""),
+    target_voice_id: str = Form(""),
+    speed: float = Form(1.0),
+    num_inference_steps: int = Form(10),
+    seed: Optional[str] = Form(None),
+    preclean: str = Form("false"),
+):
+    """Speech-to-Speech Voice Conversion powered by audio.cpp v0.9.8 CosyVoice3."""
+    if not addon_manager.is_installed("cosyvoice3_vc"):
+        raise HTTPException(
+            status_code=400,
+            detail="尚未安装 CosyVoice3 原声换音色模型，请前往「引擎与设置 -> 语音与模型」下载安装。",
+        )
+    if speed < 0.5 or speed > 2.0:
+        raise HTTPException(status_code=400, detail="语速倍率 speed 需在 0.5 到 2.0 之间。")
+    if num_inference_steps < 1 or num_inference_steps > 30:
+        raise HTTPException(status_code=400, detail="精修步数 num_inference_steps 需在 1 到 30 之间。")
+
+    parsed_seed: Optional[int] = None
+    if seed is not None and str(seed).strip():
+        try:
+            parsed_seed = int(str(seed).strip())
+            if parsed_seed < 0 or parsed_seed > 2147483647:
+                raise ValueError("out of range")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="随机种子 seed 格式无效。") from exc
+
+    do_preclean = _parse_bool_form(preclean, default=False)
+    ref_src, ref_label = _resolve_vc_target_audio(target_voice_audio_url, target_voice_id)
+
+    uid = uuid.uuid4().hex[:8]
+    raw_src_tmp: Optional[Path] = None
+    persisted_src_wav: Optional[Path] = None
+    src_24k = TAKES_DIR / f".vc_src_{uid}.wav"
+    src_clean_tmp = TAKES_DIR / f".vc_clean_{uid}.wav"
+    src_48k_tmp = TAKES_DIR / f".vc_48k_{uid}.wav"
+    ref_24k = TAKES_DIR / f".vc_ref_{uid}.wav"
+    out_wav = TAKES_DIR / f"vc_{uid}.wav"
+    src_label = (source_audio_url or "").strip()
+    returned_src_url = src_label
+    t0 = time.monotonic()
+    try:
+        if source_audio is not None:
+            raw_src_tmp = TAKES_DIR / f".vc_raw_{uid}.bin"
+            raw_src_tmp.write_bytes(_read_upload_limited(source_audio))
+            src_in = raw_src_tmp
+            persisted_src_wav = VC_DIR / f"vc_src_{uid}.wav"
+            src_24k = persisted_src_wav
+            returned_src_url = f"/workspace_audio/vc/{persisted_src_wav.name}"
+        elif src_label:
+            src_in = resolve_local_audio(src_label)
+        else:
+            raise HTTPException(status_code=400, detail="请上传原音频文件（source_audio）或提供 source_audio_url。")
+
+        run_ffmpeg(
+            ["ffmpeg", "-y", "-i", str(src_in), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(src_24k)],
+            err_prefix="Failed to prepare VC source audio",
+        )
+        vc_input = src_24k
+        if do_preclean:
+            cleaned_base = src_24k
+            if addon_manager.is_installed("voice_isolator"):
+                try:
+                    run_ffmpeg(
+                        ["ffmpeg", "-y", "-i", str(src_24k), "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(src_48k_tmp)],
+                        err_prefix="VC preclean 48k prep failed",
+                    )
+                    iso_bytes = addon_manager.run_voice_isolation(src_48k_tmp)
+                    src_48k_tmp.write_bytes(iso_bytes)
+                    cleaned_base = src_48k_tmp
+                except Exception as exc:
+                    logger.warning("VC preclean Voice Isolator failed, falling back to FFmpeg denoise: %s", exc)
+            af_chain = (
+                "silenceremove=start_periods=1:start_silence=0.1:start_threshold=-45dB:stop_periods=-1:stop_silence=0.25:stop_threshold=-45dB"
+                if cleaned_base == src_48k_tmp
+                else "highpass=f=70,afftdn=nf=-25,silenceremove=start_periods=1:start_silence=0.1:start_threshold=-45dB:stop_periods=-1:stop_silence=0.25:stop_threshold=-45dB"
+            )
+            try:
+                run_ffmpeg(
+                    ["ffmpeg", "-y", "-i", str(cleaned_base), "-af", af_chain, "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(src_clean_tmp)],
+                    err_prefix="VC preclean filter failed",
+                )
+                if src_clean_tmp.is_file() and probe_duration(src_clean_tmp) >= 0.2:
+                    vc_input = src_clean_tmp
+            except Exception as exc:
+                logger.warning("VC preclean trim skipped: %s", exc)
+
+        run_ffmpeg(
+            ["ffmpeg", "-y", "-i", str(ref_src), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_24k)],
+            err_prefix="Failed to prepare VC target voice reference",
+        )
+        try:
+            wav_bytes = addon_manager.run_voice_conversion(
+                vc_input,
+                ref_24k,
+                speed=float(speed),
+                num_inference_steps=int(num_inference_steps),
+                seed=parsed_seed,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        out_wav.write_bytes(wav_bytes)
+        normalize_wav_loudness(out_wav)
+        _match_wav_rms(out_wav, vc_input, max_gain_db=9.0)
+    except Exception:
+        out_wav.unlink(missing_ok=True)
+        if persisted_src_wav is not None:
+            persisted_src_wav.unlink(missing_ok=True)
+        raise
+    finally:
+        if raw_src_tmp is not None:
+            raw_src_tmp.unlink(missing_ok=True)
+        if persisted_src_wav is None:
+            src_24k.unlink(missing_ok=True)
+        src_clean_tmp.unlink(missing_ok=True)
+        src_48k_tmp.unlink(missing_ok=True)
+        ref_24k.unlink(missing_ok=True)
+
+    elapsed_sec = round(time.monotonic() - t0, 2)
+    audio_url = f"/workspace_audio/takes/{out_wav.name}"
+    return {
+        "ok": True,
+        "audio": audio_url,
+        "audio_url": audio_url,
+        "duration": probe_duration(out_wav),
+        "elapsed_sec": elapsed_sec,
+        "source_audio_url": returned_src_url,
+        "source_audio": returned_src_url,
+        "target_voice": (target_voice_id or "").strip() or ref_label,
+        "speed": round(float(speed), 2),
+        "model": "cosyvoice3-vc",
+    }
+
+
 class DenoiseAudioReq(BaseModel):
     audio_url: str
     strength: Literal["standard", "strong"] = "standard"
+    mode: Literal["auto", "voice_isolator", "ffmpeg_only"] = "auto"
     language_code: str = "zh-CN"
     re_transcribe: bool = False
     asr_engine: str = "auto"
@@ -3748,22 +5064,62 @@ class DenoiseAudioReq(BaseModel):
 
 @app.post("/api/audio/denoise")
 def api_audio_denoise(req: DenoiseAudioReq):
-    """Non-destructively denoise a local/workspace audio file and optionally re-transcribe."""
+    """Non-destructively denoise audio via audio.cpp Voice Isolator (48kHz) when installed, with FFmpeg fallback."""
     src = resolve_local_audio(req.audio_url)
+    use_vi = req.mode != "ffmpeg_only" and addon_manager.is_installed("voice_isolator")
+    if req.mode == "voice_isolator" and not addon_manager.is_installed("voice_isolator"):
+        raise HTTPException(
+            status_code=400,
+            detail="尚未安装 Voice Isolator 48kHz 降噪模型，请前往「引擎与设置 -> 语音与模型」下载安装。",
+        )
+
+    engine = "ffmpeg"
+    method = ""
+    fallback_note = ""
     dst = VOICES_DIR / f"clean_{req.strength}_{uuid.uuid4().hex[:8]}.wav"
-    method = denoise_wav_file(src, dst, req.strength)
+
+    if use_vi:
+        tmp_48k = VOICES_DIR / f".vi_in_{uuid.uuid4().hex[:8]}.wav"
+        try:
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(src), "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_48k)],
+                err_prefix="Failed to prepare 48kHz audio for Voice Isolator",
+            )
+            isolated_wav = addon_manager.run_voice_isolation(tmp_48k)
+            dst = VOICES_DIR / f"clean_vi_{uuid.uuid4().hex[:8]}.wav"
+            dst.write_bytes(isolated_wav)
+            normalize_wav_loudness(dst)
+            engine = "voice_isolator"
+            method = "Voice Isolator 48kHz 神经人声分离"
+        except Exception as exc:
+            dst.unlink(missing_ok=True)
+            if req.mode == "voice_isolator":
+                raise HTTPException(status_code=503, detail=f"Voice Isolator 降噪失败：{exc}") from exc
+            fallback_note = f"Voice Isolator 运行异常（{_format_exc_detail(exc)[:100]}），已回退 FFmpeg 降噪。"
+            logger.warning("Voice Isolator failed in auto mode; falling back to FFmpeg: %s", exc)
+            dst = VOICES_DIR / f"clean_{req.strength}_{uuid.uuid4().hex[:8]}.wav"
+            method = denoise_wav_file(src, dst, req.strength)
+            engine = "ffmpeg"
+        finally:
+            tmp_48k.unlink(missing_ok=True)
+    else:
+        method = denoise_wav_file(src, dst, req.strength)
+        engine = "ffmpeg"
 
     resolved_ref = ""
     used_asr = ""
-    asr_warning = ""
+    asr_warning = fallback_note
     if req.re_transcribe:
         try:
-            segs, used_asr, asr_warning = transcribe_audio_with_warning(
+            segs, used_asr, trans_warn = transcribe_audio_with_warning(
                 dst, req.language_code, req.asr_engine or "auto"
             )
             resolved_ref = " ".join(s["text"].strip() for s in segs if s.get("text")).strip()
+            if trans_warn:
+                asr_warning = f"{asr_warning} {trans_warn}".strip()
         except Exception as exc:
-            asr_warning = _format_exc_detail(exc)
+            err_txt = _format_exc_detail(exc)
+            asr_warning = f"{asr_warning} {err_txt}".strip()
             logger.warning("Denoise re-transcribe failed: %s", exc)
 
     return {
@@ -3771,6 +5127,7 @@ def api_audio_denoise(req: DenoiseAudioReq):
         "orig_audio": req.audio_url,
         "clean_audio": f"/workspace_audio/voices/{dst.name}",
         "strength": req.strength,
+        "engine": engine,
         "method": method,
         "duration": probe_duration(dst),
         "ref_text": resolved_ref,
@@ -3805,90 +5162,6 @@ def api_audio_transcribe(req: TranscribeAudioReq):
         "asr_warning": asr_warning,
         "segments": segs,
     }
-
-
-class WhisperModelReq(BaseModel):
-    model_id: str
-
-
-@app.get("/api/local/whisper/status")
-def api_whisper_status():
-    return {"ok": True, **get_whisper_status()}
-
-
-@app.post("/api/local/whisper/select")
-def api_whisper_select(req: WhisperModelReq):
-    global _WHISPER_ACTIVE_ID, _WHISPER_MODEL, _WHISPER_LOADED_ID
-    mid = (req.model_id or "").strip()
-    if mid not in WHISPER_MODEL_MAP:
-        raise HTTPException(status_code=400, detail=f"Unknown Whisper model: {mid}")
-    with _WHISPER_LOCK:
-        _WHISPER_ACTIVE_ID = mid
-        if _WHISPER_LOADED_ID != mid:
-            _WHISPER_MODEL = None
-            _WHISPER_LOADED_ID = None
-    _invalidate_whisper_status_cache()
-    return {"ok": True, **get_whisper_status(force=True)}
-
-
-@app.post("/api/local/whisper/download")
-def api_whisper_download(req: WhisperModelReq):
-    mid = (req.model_id or "").strip()
-    if mid not in WHISPER_MODEL_MAP:
-        raise HTTPException(status_code=400, detail=f"Unknown Whisper model: {mid}")
-    spec = WHISPER_MODEL_MAP[mid]
-    if _find_whisper_model_cache(spec["repo_id"])[0] is not None:
-        return api_whisper_select(req)
-    with _WHISPER_DL_LOCK:
-        if _WHISPER_DL_STATE.get("state") == "running":
-            running_mid = _WHISPER_DL_STATE.get("model_id") or ""
-            if running_mid and running_mid != mid:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"正在下载 {running_mid}，请等待当前下载完成后再下载 {mid}。",
-                )
-            return {"ok": True, **get_whisper_status(force=True)}
-        est_total_mb = round(float(spec["size_gb"]) * 1024.0, 1)
-        _WHISPER_DL_STATE.update({
-            "state": "running",
-            "model_id": mid,
-            "percent": 5,
-            "downloaded_mb": 0.0,
-            "total_mb": est_total_mb,
-            "speed_mbps": 0.0,
-            "message": f"准备下载 {spec['label_zh']}…",
-            "error": "",
-        })
-    _invalidate_whisper_status_cache()
-    t = threading.Thread(target=_download_whisper_model_bg, args=(mid,), daemon=True)
-    t.start()
-    return {"ok": True, **get_whisper_status(force=True)}
-
-
-@app.delete("/api/local/whisper/model/{model_id}")
-def api_whisper_delete(model_id: str):
-    global _WHISPER_ACTIVE_ID, _WHISPER_MODEL, _WHISPER_LOADED_ID
-    mid = (model_id or "").strip()
-    if mid not in WHISPER_MODEL_MAP:
-        raise HTTPException(status_code=400, detail=f"Unknown Whisper model: {mid}")
-    with _WHISPER_DL_LOCK:
-        if _WHISPER_DL_STATE.get("state") == "running" and _WHISPER_DL_STATE.get("model_id") == mid:
-            raise HTTPException(status_code=409, detail="该模型正在下载中，请稍后再试。")
-    cache_dir = _whisper_repo_cache_dir(WHISPER_MODEL_MAP[mid]["repo_id"])
-    with _WHISPER_LOCK:
-        if _WHISPER_LOADED_ID == mid:
-            _WHISPER_MODEL = None
-            _WHISPER_LOADED_ID = None
-        if cache_dir.is_dir():
-            try:
-                shutil.rmtree(cache_dir)
-            except OSError as exc:
-                raise HTTPException(status_code=500, detail=f"删除模型缓存失败: {exc}") from exc
-        if _WHISPER_ACTIVE_ID == mid:
-            _WHISPER_ACTIVE_ID = None
-    get_active_whisper_model_id()
-    _invalidate_whisper_status_cache()
-    return {"ok": True, **get_whisper_status(force=True)}
 
 
 @app.post("/api/local/breeze/upload-ref")
@@ -4036,13 +5309,14 @@ SFX_PROMPT_SCHEMA = {
 class SfxGenerateReq(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1200)
     negative_prompt: Optional[str] = Field(default=None, max_length=600)
-    duration: float = Field(default=8.0, ge=1.0, le=120.0)
+    duration: float = Field(default=8.0, ge=1.0, le=380.0)
     steps: int = Field(default=12, ge=4, le=32)
     cfg_scale: float = Field(default=2.5, ge=1.0, le=7.0)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
     track_type: Literal["sfx", "music", "instrument"] = "sfx"
     auto_translate: bool = False
     normalize: bool = True
+    loop_crossfade: bool = False
     llm: Optional[dict] = None
 
 
@@ -4067,9 +5341,16 @@ def _translate_sfx_prompt_if_needed(
         return cleaned, False, ""
 
     cfg = llm_cfg or {}
-    provider = cfg.get("provider", "gemini")
-    has_key = bool((cfg.get("api_key") or os.environ.get("GEMINI_API_KEY") or "").strip())
-    if provider == "gemini" and not has_key:
+    provider = str(cfg.get("provider") or "gemini").strip()
+    has_key = bool(_resolve_gemini_llm_key(cfg.get("api_key")))
+    has_local_llm = local_llm_manager.is_installed()
+    if provider == "local_llm" and not has_local_llm:
+        return (
+            cleaned,
+            False,
+            "尚未下载内置离线 Qwen3.5-4B，已直接使用中文原文生成",
+        )
+    if provider == "gemini" and not has_key and not has_local_llm:
         return (
             cleaned,
             False,
@@ -4186,6 +5467,9 @@ def api_sfx_generate(req: SfxGenerateReq):
     if req.normalize and not worker_normalized:
         sfx_gain_db = normalize_sfx_wav(out_wav) or 0.0
     did_normalize = bool(worker_normalized or (req.normalize and sfx_gain_db != 0.0))
+    did_crossfade = False
+    if req.loop_crossfade and out_wav.is_file():
+        did_crossfade = _apply_loop_crossfade_wav(out_wav, fade_ms=200)
     dur = probe_duration(out_wav) or float(res.get("duration") or req.duration)
     active_mid = sfx_manager.get_active_model_id()
     return {
@@ -4205,6 +5489,7 @@ def api_sfx_generate(req: SfxGenerateReq):
         "negative_prompt": (req.negative_prompt or "").strip(),
         "track_type": str(res.get("track_type") or req.track_type),
         "normalized": did_normalize,
+        "loop_crossfade": did_crossfade,
         "translated": translated,
         "translation_note": translation_note,
         "model_id": active_mid,
@@ -4226,13 +5511,13 @@ async def _no_cache_ui_assets(request, call_next):
 
 
 _FAVICON_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-    '<rect width="64" height="64" rx="16" fill="#12161f"/>'
-    '<circle cx="32" cy="32" r="21" fill="#f5a623"/>'
-    '<rect x="27" y="18" width="10" height="18" rx="5" fill="#0e1118"/>'
-    '<path d="M21 31a11 11 0 0 0 22 0" fill="none" stroke="#0e1118" stroke-width="3.5" stroke-linecap="round"/>'
-    '<rect x="30.5" y="41" width="3" height="7" fill="#0e1118"/>'
-    '<rect x="24" y="47" width="16" height="3" rx="1.5" fill="#0e1118"/>'
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">'
+    '<rect width="64" height="64" rx="16" fill="#0E1118"/>'
+    "<path d='M14 33.5C25.5 33.5 27.5 18.2 42.5 18.2' stroke='#F59E0B' stroke-width='4.6' stroke-linecap='round'/>"
+    "<path d='M14 39.5C28 39.5 30.8 24.2 49.5 24.2' stroke='#F97316' stroke-width='4.6' stroke-linecap='round'/>"
+    "<path d='M21 45.5C34 45.5 36.5 30.2 49.5 30.2' stroke='#FB7144' stroke-width='4.6' stroke-linecap='round'/>"
+    "<path d='M20.8 39.2C25.6 38.2 28.6 33.2 31.8 29' stroke='#F8FAFC' stroke-width='2.4' stroke-linecap='round'/>"
+    "<circle cx='34.8' cy='26.4' r='1.6' fill='#F8FAFC'/>"
     "</svg>"
 )
 
@@ -4289,6 +5574,8 @@ def serve_frontend_asset(file_path: str):
         media_type = "text/css; charset=utf-8"
     elif ext == ".svg":
         media_type = "image/svg+xml"
+    elif ext == ".png":
+        media_type = "image/png"
     else:
         media_type, _ = mimetypes.guess_type(str(target))
     return FileResponse(target, media_type=media_type)
@@ -4299,6 +5586,9 @@ app.mount("/workspace_audio/takes", StaticFiles(directory=str(TAKES_DIR)), name=
 app.mount("/workspace_audio/voices", StaticFiles(directory=str(VOICES_DIR)), name="workspace_voices")
 app.mount("/workspace_audio/adr", StaticFiles(directory=str(ADR_DIR)), name="workspace_adr")
 app.mount("/workspace_audio/sfx", StaticFiles(directory=str(SFX_DIR)), name="workspace_sfx")
+app.mount("/workspace_audio/songs", StaticFiles(directory=str(SONGS_DIR)), name="workspace_songs")
+app.mount("/workspace_audio/covers", StaticFiles(directory=str(COVERS_DIR)), name="workspace_covers")
+app.mount("/workspace_audio/vc", StaticFiles(directory=str(VC_DIR)), name="workspace_vc")
 
 
 if __name__ == "__main__":

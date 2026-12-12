@@ -5,6 +5,7 @@ import {
   Check,
   Download,
   FileAudio,
+  FileText,
   Languages,
   Loader2,
   Mic,
@@ -14,6 +15,7 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Subtitles,
   Upload,
 } from 'lucide-react'
 import {
@@ -53,6 +55,7 @@ export function AdrView({
   const [monitorMode, setMonitorMode] = useState<AdrMonitorMode>('patched')
   const [isImporting, setIsImporting] = useState(false)
   const [isDenoising, setIsDenoising] = useState(false)
+  const [exportingSub, setExportingSub] = useState<'srt' | 'ass' | null>(null)
   const [patchingMap, setPatchingMap] = useState<Record<string, boolean>>({})
   const [patchStyle, setPatchStyle] = useState('')
   const [selectedCloudVoiceId, setSelectedCloudVoiceId] = useState('')
@@ -129,6 +132,14 @@ export function AdrView({
   const masterTrackId = adrSession ? `adr-master-${adrSession.sessionId}-${monitorMode}` : ''
   const isMasterActive = Boolean(masterTrackId && player.track?.id === masterTrackId)
   const isMasterPlaying = isMasterActive && player.isPlaying
+  const isSessionAudioActive = Boolean(
+    adrSession &&
+      player.track?.id &&
+      (player.track.id === masterTrackId ||
+        player.track.id.startsWith(`adr-master-${adrSession.sessionId}-`) ||
+        player.track.id.startsWith(`adr-seg-${adrSession.sessionId}-`)),
+  )
+  const activePlayTime = isSessionAudioActive ? player.currentTime : -1
 
   const buildMasterTrack = (session: AdrSession, mode: AdrMonitorMode): AudioTrack => {
     const url =
@@ -299,6 +310,7 @@ export function AdrView({
         clean_audio: string
         duration?: number
         method?: string
+        engine?: string
         asr_warning?: string
       }>('/api/audio/denoise', {
         audio_url: adrSession.origAudioUrl,
@@ -324,6 +336,13 @@ export function AdrView({
       playUiSound('success', soundEnabled)
       if (res.asr_warning) {
         onNotify(res.asr_warning, 'warning')
+      } else if (res.engine === 'voice_isolator') {
+        onNotify(
+          isZh
+            ? '人声隔离完成 (Voice Isolator 48kHz)'
+            : 'Vocal isolation applied (Voice Isolator 48kHz)',
+          'success',
+        )
       } else {
         onNotify(
           isZh
@@ -529,6 +548,56 @@ export function AdrView({
     }
   }
 
+  const handleExportSubtitles = async (format: 'srt' | 'ass') => {
+    if (!adrSession || segments.length === 0 || exportingSub) return
+    setExportingSub(format)
+    playUiSound('tap', soundEnabled)
+    try {
+      const res = await apiPost<{
+        ok: boolean
+        format: string
+        filename: string
+        content: string
+      }>('/api/adr/export-subtitles', {
+        segments: adrSession.segments,
+        format,
+      })
+      const fname = res.filename || `sonora_adr_${adrSession.sessionId}.${format}`
+      const blob = new Blob([res.content || ''], { type: 'text/plain;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = fname
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh ? `已导出字幕文件 ${fname}` : `Exported subtitle ${fname}`,
+        'success',
+      )
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(isZh ? `导出字幕失败：${msg}` : `Subtitle export failed: ${msg}`, 'error')
+    } finally {
+      setExportingSub(null)
+    }
+  }
+
+  const handleSeekWord = (startSec: number) => {
+    if (!adrSession) return
+    playUiSound('tick', soundEnabled)
+    if (isMasterActive) {
+      onSeek(startSec)
+      if (!player.isPlaying) {
+        onTogglePlay()
+      }
+    } else {
+      onPlayTrack(buildMasterTrack(adrSession, monitorMode), startSec)
+    }
+  }
+
   return (
     <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
       <div className="max-w-5xl mx-auto space-y-5">
@@ -588,13 +657,14 @@ export function AdrView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <PillButton
               variant="secondary"
               size="sm"
               disabled={isImporting || isRecording}
               soundEnabled={soundEnabled}
               onClick={() => fileInputRef.current?.click()}
+              className="px-2.5 text-[11.5px] whitespace-nowrap"
             >
               {isImporting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -610,6 +680,7 @@ export function AdrView({
               disabled={isImporting}
               soundEnabled={soundEnabled}
               onClick={handleToggleMic}
+              className="px-2.5 text-[11.5px] whitespace-nowrap"
             >
               {isRecording ? (
                 <>
@@ -632,21 +703,60 @@ export function AdrView({
               disabled={isImporting || isRecording}
               soundEnabled={soundEnabled}
               onClick={() => runAdrImport({ demoPath: '/demo_audio/takes/01_part1.wav' })}
+              className="px-2.5 text-[11.5px] whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              <span>{isZh ? '载入示例录音' : 'Load Demo'}</span>
+              <span>{isZh ? '示例录音' : 'Demo'}</span>
             </PillButton>
 
             {adrSession && (
-              <PillButton
-                variant="primary"
-                size="sm"
-                soundEnabled={soundEnabled}
-                onClick={handleExportMaster}
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{isZh ? '导出 WAV' : 'Export WAV'}</span>
-              </PillButton>
+              <>
+                <PillButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={exportingSub !== null || segments.length === 0}
+                  soundEnabled={soundEnabled}
+                  onClick={() => void handleExportSubtitles('srt')}
+                  className="px-2.5 text-[11.5px] whitespace-nowrap"
+                >
+                  {exportingSub === 'srt' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5 text-amber-300" />
+                  )}
+                  <span>{isZh ? '导出 SRT' : 'SRT'}</span>
+                </PillButton>
+                <PillButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={exportingSub !== null || segments.length === 0}
+                  soundEnabled={soundEnabled}
+                  onClick={() => void handleExportSubtitles('ass')}
+                  title={
+                    isZh
+                      ? '导出字级卡拉 OK 字幕（Qwen3-ForcedAligner 字级时间轴）'
+                      : 'Export word-level karaoke ASS subtitles'
+                  }
+                  className="px-2.5 text-[11.5px] whitespace-nowrap"
+                >
+                  {exportingSub === 'ass' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Subtitles className="w-3.5 h-3.5 text-emerald-300" />
+                  )}
+                  <span>{isZh ? '导出 ASS' : 'ASS'}</span>
+                </PillButton>
+                <PillButton
+                  variant="primary"
+                  size="sm"
+                  soundEnabled={soundEnabled}
+                  onClick={handleExportMaster}
+                  className="px-2.5 text-[11.5px] whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isZh ? '导出 WAV' : 'Export WAV'}</span>
+                </PillButton>
+              </>
             )}
           </div>
         </div>
@@ -656,6 +766,7 @@ export function AdrView({
           {adrSession ? (
             <SlidingTabs<AdrMonitorMode>
               layoutId="adr-ab-toggle"
+              size="sm"
               value={monitorMode}
               onChange={(next) => {
                 setMonitorMode(next)
@@ -771,13 +882,15 @@ export function AdrView({
                         playUiSound('tick', soundEnabled)
                         handleMasterSeek(seg.start)
                       }}
-                      className={`h-6 px-2 rounded-full border text-[10.5px] font-mono-tabular flex items-center justify-between truncate transition-colors cursor-pointer ${toneCls}`}
+                      className={`h-6 px-2 rounded-full border text-[10.5px] font-mono-tabular flex items-center justify-between gap-1.5 overflow-hidden transition-colors cursor-pointer ${toneCls}`}
                       title={`${formatTimecode(seg.start)} – ${formatTimecode(seg.end)}`}
                     >
-                      <span>#{String(idx + 1).padStart(2, '0')}</span>
-                      <span className="hidden sm:inline opacity-80">
-                        {formatTimecode(seg.start)}
-                      </span>
+                      <span className="shrink-0">#{String(idx + 1).padStart(2, '0')}</span>
+                      {widthPct >= 14 && (
+                        <span className="hidden xl:inline opacity-80 truncate">
+                          {formatTimecode(seg.start)}
+                        </span>
+                      )}
                     </button>
                   )
                 })}
@@ -801,8 +914,8 @@ export function AdrView({
               <p className="text-[14px] font-medium text-[#e6e9f1]">
                 {isImporting
                   ? isZh
-                    ? '正在调用 Whisper 执行句级时间轴对齐…'
-                    : 'Running Whisper sentence-level alignment…'
+                    ? '正在执行句级时间轴对齐…'
+                    : 'Aligning sentence-level timestamps…'
                   : isZh
                     ? '拖拽 WAV / MP3 / M4A 录音到这里，或点击上方载入示例'
                     : 'Drag & drop WAV / MP3 / M4A here, or load the demo recording above'}
@@ -984,6 +1097,46 @@ export function AdrView({
                         </PillButton>
                       </div>
                     </div>
+
+                    {/* Word-Level Karaoke Timeline (strictly gated on Qwen3-ForcedAligner seg.words[]) */}
+                    {seg.words && seg.words.length > 0 && (
+                      <div className="space-y-1.5 pt-0.5">
+                        <div className="flex items-center justify-between text-[10.5px] text-[#757e92] px-0.5">
+                          <span>
+                            {isZh
+                              ? '字级对齐时间轴（点击任意字词跳转定位）'
+                              : 'Word-level alignment (click any word to seek)'}
+                          </span>
+                          <span className="font-mono-tabular">
+                            {seg.words.length} {isZh ? '词' : 'words'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 p-2 rounded-xl bg-[#0b0d12]/70 border border-white/[0.06]">
+                          {seg.words.map((w, wIdx) => {
+                            const isWordActive =
+                              isSessionAudioActive &&
+                              player.isPlaying &&
+                              activePlayTime >= w.start &&
+                              activePlayTime <= w.end
+                            return (
+                              <button
+                                key={`${seg.id}-w-${wIdx}`}
+                                type="button"
+                                onClick={() => handleSeekWord(w.start)}
+                                title={`${formatTimecode(w.start)} – ${formatTimecode(w.end)}`}
+                                className={`px-1.5 py-0.5 rounded-md border text-[12.5px] leading-snug transition-colors cursor-pointer ${
+                                  isWordActive
+                                    ? 'bg-amber-400/25 border-amber-400/65 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.22)]'
+                                    : 'bg-white/[0.03] border-white/[0.07] text-[#c7cddb] hover:bg-amber-500/12 hover:border-amber-400/35 hover:text-amber-200'
+                                }`}
+                              >
+                                {w.text}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Editable Transcript Textarea */}
                     <div className="space-y-1.5">

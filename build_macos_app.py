@@ -33,83 +33,55 @@ LSREGISTER = (
 
 
 def render_app_icon(icns_path: Path) -> None:
-    """Render a 1024x1024 studio icon and compile it into AppIcon.icns."""
-    size = 1024
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+    """Install/compile AppIcon.icns directly from the canonical Sonora brand icon asset."""
+    prebuilt_icns = PROJECT_DIR / "src-tauri" / "icons" / "icon.icns"
+    brand_png = PROJECT_DIR / "assets" / "brand" / "sonora-app-icon-1024.png"
 
-    # Outer obsidian squircle
-    pad = 44
-    draw.rounded_rectangle(
-        [pad, pad, size - pad, size - pad],
-        radius=210,
-        fill=(18, 22, 31, 255),
-        outline=(51, 60, 80, 255),
-        width=10,
-    )
-
-    # Inner amber tungsten badge
-    badge_pad = 156
-    draw.ellipse(
-        [badge_pad, badge_pad, size - badge_pad, size - badge_pad],
-        fill=(245, 166, 35, 255),
-        outline=(255, 190, 77, 255),
-        width=12,
-    )
-
-    # Condenser microphone silhouette (dark obsidian)
-    dark = (14, 17, 24, 255)
-    cx = size // 2
-    # Mic capsule
-    draw.rounded_rectangle([cx - 68, 290, cx + 68, 535], radius=68, fill=dark)
-    # Mic cradle arc
-    draw.arc([cx - 125, 385, cx + 125, 615], start=0, end=180, fill=dark, width=26)
-    # Mic stand stem & base
-    draw.rectangle([cx - 13, 605, cx + 13, 705], fill=dark)
-    draw.rounded_rectangle([cx - 86, 695, cx + 86, 725], radius=14, fill=dark)
-
-    # Emerald waveform accents
-    emerald = (16, 217, 152, 255)
-    for dx, half_h in ((-188, 56), (-154, 92), (154, 92), (188, 56)):
-        draw.rounded_rectangle(
-            [cx + dx - 10, 470 - half_h, cx + dx + 10, 470 + half_h],
-            radius=10,
-            fill=emerald,
-        )
-
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_dir = Path(tmp)
-        base_png = tmp_dir / "icon_1024.png"
-        iconset_dir = tmp_dir / "AppIcon.iconset"
-        iconset_dir.mkdir(parents=True, exist_ok=True)
-        img.save(base_png, "PNG")
-
-        sizes = [
-            (16, "icon_16x16.png"),
-            (32, "icon_16x16@2x.png"),
-            (32, "icon_32x32.png"),
-            (64, "icon_32x32@2x.png"),
-            (128, "icon_128x128.png"),
-            (256, "icon_128x128@2x.png"),
-            (256, "icon_256x256.png"),
-            (512, "icon_256x256@2x.png"),
-            (512, "icon_512x512.png"),
-            (1024, "icon_512x512@2x.png"),
-        ]
-        for px, fname in sizes:
+    if brand_png.is_file():
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            iconset_dir = tmp_dir / "AppIcon.iconset"
+            iconset_dir.mkdir(parents=True, exist_ok=True)
+            sizes = [
+                (16, "icon_16x16.png"),
+                (32, "icon_16x16@2x.png"),
+                (32, "icon_32x32.png"),
+                (64, "icon_32x32@2x.png"),
+                (128, "icon_128x128.png"),
+                (256, "icon_128x128@2x.png"),
+                (256, "icon_256x256.png"),
+                (512, "icon_256x256@2x.png"),
+                (512, "icon_512x512.png"),
+                (1024, "icon_512x512@2x.png"),
+            ]
+            with Image.open(brand_png) as src:
+                base = src.convert("RGBA")
+                for px, fname in sizes:
+                    base.resize((px, px), Image.Resampling.LANCZOS).save(iconset_dir / fname, "PNG")
             subprocess.run(
-                ["sips", "-z", str(px), str(px), str(base_png), "--out", str(iconset_dir / fname)],
+                ["iconutil", "-c", "icns", str(iconset_dir), "-o", str(icns_path)],
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+        return
 
-        subprocess.run(
-            ["iconutil", "-c", "icns", str(iconset_dir), "-o", str(icns_path)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    if prebuilt_icns.is_file():
+        shutil.copy2(prebuilt_icns, icns_path)
+        return
+
+    # Minimal vector fallback if brand asset is absent
+    size = 1024
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    pad = 58
+    draw.rounded_rectangle([pad, pad, size - pad, size - pad], radius=218, fill=(11, 13, 20, 255))
+    with tempfile.TemporaryDirectory() as tmp:
+        iconset_dir = Path(tmp) / "AppIcon.iconset"
+        iconset_dir.mkdir(parents=True, exist_ok=True)
+        for px, fname in [(512, "icon_512x512.png"), (1024, "icon_512x512@2x.png")]:
+            img.resize((px, px), Image.Resampling.LANCZOS).save(iconset_dir / fname, "PNG")
+        subprocess.run(["iconutil", "-c", "icns", str(iconset_dir), "-o", str(icns_path)], check=True)
 
 
 def build_app() -> None:

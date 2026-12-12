@@ -4,6 +4,8 @@ LEGACY_PID_FILE="$HOME/Library/Logs/GeminiVoiceStudio.pid"
 PORT=8788
 BREEZE_PORT="${BREEZE_PORT:-17868}"
 SFX_PORT="${SFX_PORT:-17869}"
+AUDIOCPP_ADDON_PORT="${AUDIOCPP_ADDON_PORT:-17871}"
+LOCAL_LLM_PORT="${LOCAL_LLM_PORT:-17872}"
 
 stop_pid_if_matches() {
   local pid="$1"
@@ -48,3 +50,5 @@ stop_listening_port "$PORT" "server.py" "Sonora"
 sleep 0.5
 stop_listening_port "$BREEZE_PORT" "audiocpp_server" "Breeze-TTS-2 engine"
 stop_listening_port "$SFX_PORT" "sfx_worker.py" "Stable Audio SFX worker"
+stop_listening_port "$AUDIOCPP_ADDON_PORT" "audiocpp_server" "audio.cpp Addons engine"
+stop_listening_port "$LOCAL_LLM_PORT" "llama-server" "Local LLM (Qwen3.5-4B) engine"

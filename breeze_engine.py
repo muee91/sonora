@@ -37,18 +37,34 @@ def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str,
         if new_group:
             flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         kw["creationflags"] = flags
+    elif new_group:
+        kw["start_new_session"] = True
     if text:
         kw["encoding"] = "utf-8"
         kw["errors"] = "replace"
     return kw
 
-AUDIOCPP_VERSION = "v0.9.4"
+AUDIOCPP_VERSION = "v0.9.8"
 AUDIOCPP_MAC_ARM64_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.4/"
-    "audio-v0.9.4-bin-macos-arm64-metal.tar.gz"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8/"
+    "audio-v0.9.8-bin-macos-arm64-metal.tar.gz"
 )
 AUDIOCPP_MAC_ARM64_SHA256 = (
-    "5722c4f33e56114345965c0dee472a9239218f7499ace6393bba6a951a41b86a"
+    "1382a6e0f0127e252b6fd2a9ceb1c7456d631b302b2c99ce7e1ef4183bb4b371"
+)
+AUDIOCPP_WIN_VULKAN_URL = (
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8/"
+    "audio-v0.9.8-bin-windows-x64-vulkan-portable.zip"
+)
+AUDIOCPP_WIN_VULKAN_SHA256 = (
+    "555af5f016e8bd7a00ec1f5d804f641fe48b52e757e9273b7eecebf3a43c35d4"
+)
+AUDIOCPP_WIN_CPU_URL = (
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8/"
+    "audio-v0.9.8-bin-windows-x64-cpu-portable.zip"
+)
+AUDIOCPP_WIN_CPU_SHA256 = (
+    "4dde346d0000d354b86f774dc6220f06f2fde572dea4e55e254dfb47c61e5b1f"
 )
 
 HF_MODEL_REPO = "audio-cpp/audio.cpp-gguf"
@@ -63,7 +79,61 @@ DEFAULT_MODEL_ID = "breeze-tts-2-local"
 
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _DEVICE_PROBE_CACHE: Dict[Tuple[str, int], dict] = {}
+_BINARY_VERSION_CACHE: Dict[Tuple[str, int], str] = {}
 _PROBE_LOCK = threading.Lock()
+
+
+def parse_version_tuple(ver: str) -> Tuple[int, int, int]:
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver or "")
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def is_binary_at_least(ver: str, min_ver: str = AUDIOCPP_VERSION) -> bool:
+    return parse_version_tuple(ver) >= parse_version_tuple(min_ver)
+
+
+def probe_binary_version(binary: Optional[Path]) -> str:
+    """Return audiocpp_server version string (e.g. 'v0.9.8'), cached by (path, mtime)."""
+    if binary is None or not binary.is_file():
+        return ""
+    try:
+        resolved = binary.resolve()
+        cache_key = (str(resolved), resolved.stat().st_mtime_ns)
+    except OSError:
+        return ""
+    with _PROBE_LOCK:
+        cached = _BINARY_VERSION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    detected = ""
+    try:
+        proc = subprocess.run(
+            [str(resolved), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+            **_subprocess_kwargs(text=True),
+        )
+        combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+        m = re.search(r"v?(\d+\.\d+\.\d+)", combined)
+        if m:
+            detected = f"v{m.group(1)}"
+    except Exception:
+        pass
+    if not detected:
+        # Fallback: infer from parent directory name (e.g. .../audio-cpp/0.9.4/darwin-arm64/audiocpp_server)
+        for part in reversed(resolved.parts):
+            m = re.fullmatch(r"v?(\d+\.\d+\.\d+)", part)
+            if m:
+                detected = f"v{m.group(1)}"
+                break
+    with _PROBE_LOCK:
+        _BINARY_VERSION_CACHE[cache_key] = detected
+    return detected
 
 
 def _default_device_hint() -> dict:
@@ -90,7 +160,11 @@ def _is_executable_file(path: Path) -> bool:
 
 
 def find_audiocpp_binary(base_dir: Path) -> Optional[Path]:
-    """Locate audiocpp_server[.exe] binary from env, workspace, OmniVoice, or PATH."""
+    """Locate audiocpp_server[.exe] binary from managed bin (>= v0.9.8), env, workspace, OmniVoice, or PATH."""
+    managed_bin = base_dir / "models" / "breeze" / "bin" / AUDIOCPP_BIN_NAME
+    if _is_executable_file(managed_bin) and is_binary_at_least(probe_binary_version(managed_bin), AUDIOCPP_VERSION):
+        return managed_bin
+
     candidates: List[Path] = []
     for env_key in ("BREEZE_AUDIOCPP_BIN", "OMNIVOICE_AUDIOCPP_BIN"):
         val = os.environ.get(env_key, "").strip()
@@ -101,9 +175,10 @@ def find_audiocpp_binary(base_dir: Path) -> Optional[Path]:
         if val:
             candidates.append(Path(val) / AUDIOCPP_BIN_NAME)
 
-    candidates.append(base_dir / "models" / "breeze" / "bin" / AUDIOCPP_BIN_NAME)
+    candidates.append(managed_bin)
     if platform.system() == "Darwin":
         omni_root = Path.home() / "Library" / "Application Support" / "OmniVoice" / "engines" / "audio-cpp"
+        candidates.append(omni_root / "0.9.8" / "darwin-arm64" / "audiocpp_server")
         candidates.append(omni_root / "0.9.4" / "darwin-arm64" / "audiocpp_server")
         if omni_root.is_dir():
             for p in sorted(omni_root.glob("*/darwin-arm64/audiocpp_server"), reverse=True):
@@ -338,6 +413,7 @@ class BreezeTTSManager:
         self._model_id: str = DEFAULT_MODEL_ID
         self._device_info: Optional[dict] = None
         self._probe_started: bool = False
+        self._pre_upgrade_hook: Optional[Any] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
         self._install_state: Dict[str, Any] = {
             "state": "idle",
@@ -353,6 +429,10 @@ class BreezeTTSManager:
 
     def invalidate_status_cache(self) -> None:
         self._status_cache = None
+
+    def set_pre_upgrade_hook(self, hook: Optional[Any]) -> None:
+        """Register a callback invoked before swapping the shared audiocpp_server binary."""
+        self._pre_upgrade_hook = hook
 
     @staticmethod
     def _truncate_log_if_large(log_path: Path) -> None:
@@ -590,9 +670,12 @@ class BreezeTTSManager:
                 size_gb = round(model.resolve().stat().st_size / (1024 ** 3), 2)
             except OSError:
                 pass
+        binary_ver = probe_binary_version(binary) if binary else ""
         res = {
             "ready": bool(ext or (binary and model)),
             "binary_ready": bool(binary),
+            "binary_version": binary_ver,
+            "binary_target_version": AUDIOCPP_VERSION,
             "model_ready": bool(model),
             "running": running,
             "model_loaded": (self._query_model_loaded() if running else False),
@@ -761,14 +844,16 @@ class BreezeTTSManager:
                         pass
                 self.shutdown()
 
-    def shutdown(self) -> None:
+    def shutdown(self, fast: bool = False) -> None:
+        wait_sec = 1.0 if fast else 5.0
+        kill_wait = 0.8 if fast else 3.0
         with self._lock:
             proc = self._proc
             self._proc = None
             if proc is not None and proc.poll() is None:
                 proc.terminate()
                 try:
-                    proc.wait(timeout=5)
+                    proc.wait(timeout=wait_sec)
                 except subprocess.TimeoutExpired:
                     proc.kill()
             for pid in self._find_managed_pids():
@@ -783,9 +868,9 @@ class BreezeTTSManager:
                 except OSError:
                     pass
             if not IS_WINDOWS and self._find_managed_pids():
-                deadline = time.monotonic() + 3.0
+                deadline = time.monotonic() + kill_wait
                 while time.monotonic() < deadline and self._find_managed_pids():
-                    time.sleep(0.15)
+                    time.sleep(0.1)
                 for pid in self._find_managed_pids():
                     try:
                         os.kill(pid, signal.SIGKILL)
@@ -815,7 +900,13 @@ class BreezeTTSManager:
         t = threading.Thread(target=self._run_install, daemon=True)
         t.start()
 
-    def _download_with_progress(self, url: str, dest: Path, stage: str) -> None:
+    def _download_with_progress(
+        self,
+        url: str,
+        dest: Path,
+        stage: str,
+        progress_cb: Optional[Any] = None,
+    ) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_suffix(dest.suffix + ".part")
         req = urllib.request.Request(url, headers={"User-Agent": "Sonora/2.0"})
@@ -847,79 +938,182 @@ class BreezeTTSManager:
                     pct = int((downloaded * 100) / total) if total > 0 else 0
                     dl_mb = round(downloaded / (1024.0 * 1024.0), 1)
                     tot_mb = round(total / (1024.0 * 1024.0), 1)
-                    if tot_mb >= 1024.0:
-                        size_str = f"{dl_mb / 1024.0:.2f} / {tot_mb / 1024.0:.2f} GB"
-                    elif tot_mb > 0:
-                        size_str = f"{dl_mb:.0f} / {tot_mb:.0f} MB"
-                    else:
-                        size_str = f"{dl_mb:.1f} MB"
+
+                    def _fmt_mb(v: float) -> str:
+                        if v >= 1024.0:
+                            return f"{v / 1024.0:.2f} GB"
+                        return f"{v:.1f} MB" if v < 100.0 else f"{v:.0f} MB"
+
+                    size_str = f"{_fmt_mb(dl_mb)} / {_fmt_mb(tot_mb)}" if tot_mb > 0.0 else _fmt_mb(dl_mb)
                     spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
-                    with self._lock:
-                        self._install_state.update({
-                            "state": "running",
-                            "stage": stage,
-                            "percent": pct,
-                            "downloaded_mb": dl_mb,
-                            "total_mb": tot_mb,
-                            "speed_mbps": speed_mbps,
-                            "message": f"正在下载 {stage}… {size_str}{spd_str}",
-                            "error": "",
-                        })
-                        self.invalidate_status_cache()
+                    if progress_cb is not None:
+                        progress_cb(pct, dl_mb, tot_mb, speed_mbps, f"正在下载 {stage}… {size_str}{spd_str}")
+                    else:
+                        with self._lock:
+                            self._install_state.update({
+                                "state": "running",
+                                "stage": stage,
+                                "percent": pct,
+                                "downloaded_mb": dl_mb,
+                                "total_mb": tot_mb,
+                                "speed_mbps": speed_mbps,
+                                "message": f"正在下载 {stage}… {size_str}{spd_str}",
+                                "error": "",
+                            })
+                            self.invalidate_status_cache()
         os.replace(part, dest)
 
-    def _run_install(self) -> None:
-        try:
-            models_dir = self.base_dir / "models" / "breeze"
-            if not find_audiocpp_binary(self.base_dir):
-                if platform.system() == "Darwin" and platform.machine() == "arm64":
-                    tgz_path = models_dir / "audio-macos-arm64-metal.tar.gz"
-                    self._download_with_progress(AUDIOCPP_MAC_ARM64_URL, tgz_path, "audiocpp_server")
-                    digest = hashlib.sha256(tgz_path.read_bytes()).hexdigest()
-                    if digest != AUDIOCPP_MAC_ARM64_SHA256:
-                        tgz_path.unlink(missing_ok=True)
-                        raise RuntimeError("audiocpp_server SHA-256 verification failed.")
-                    bin_dir = models_dir / "bin"
-                    bin_dir.mkdir(parents=True, exist_ok=True)
-                    with tarfile.open(tgz_path, "r:gz") as tf:
-                        for member in tf.getmembers():
-                            if member.name.startswith("/") or ".." in Path(member.name).parts:
-                                continue
-                            tf.extract(member, bin_dir, filter="data")
-                    for srv in bin_dir.rglob("audiocpp_server"):
-                        if srv != bin_dir / "audiocpp_server" and srv.is_file():
-                            shutil.copy2(srv, bin_dir / "audiocpp_server")
-                    srv_bin = bin_dir / "audiocpp_server"
-                    if srv_bin.is_file():
-                        srv_bin.chmod(0o755)
-                    tgz_path.unlink(missing_ok=True)
-                elif platform.system() == "Windows":
-                    win_url = os.environ.get("AUDIOCPP_WIN_URL", "").strip()
-                    if not win_url:
-                        raise RuntimeError(
-                            "Windows 暂未提供内置自动下载的 audiocpp_server.exe。请将编译好的 audiocpp_server.exe 放入 "
-                            f"'{models_dir / 'bin'}'，或设置环境变量 BREEZE_AUDIOCPP_BIN / AUDIOCPP_WIN_URL；"
-                            "也可以直接在「引擎与设置」使用云端 Gemini 3.8 Flash。"
-                        )
-                    import zipfile
-                    dl_path = models_dir / "audio-win.zip"
-                    self._download_with_progress(win_url, dl_path, "audiocpp_server.exe")
-                    bin_dir = models_dir / "bin"
-                    bin_dir.mkdir(parents=True, exist_ok=True)
+    @staticmethod
+    def _atomic_swap_tree(stage_dir: Path, bin_dir: Path) -> None:
+        """Atomically swap staged files/dirs into bin_dir using os.replace (never truncating live Mach-O inodes)."""
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        for item in list(stage_dir.iterdir()):
+            dest = bin_dir / item.name
+            if item.is_dir():
+                backup = bin_dir / f".{item.name}.old_{os.getpid()}"
+                if backup.exists():
+                    shutil.rmtree(backup, ignore_errors=True)
+                if dest.exists():
+                    os.replace(dest, backup)
+                try:
+                    os.replace(item, dest)
+                except Exception:
+                    if backup.exists() and not dest.exists():
+                        os.replace(backup, dest)
+                    raise
+                if backup.exists():
+                    shutil.rmtree(backup, ignore_errors=True)
+            else:
+                os.replace(item, dest)
+
+    def _install_audiocpp_binary(self, progress_cb: Optional[Any] = None) -> Path:
+        """Download, SHA-256 verify, and atomically stage+swap audiocpp_server v0.9.8 into models/breeze/bin."""
+        models_dir = self.base_dir / "models" / "breeze"
+        bin_dir = models_dir / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        sys_name = platform.system()
+        mach = platform.machine()
+
+        if sys_name == "Darwin" and mach == "arm64":
+            tgz_path = models_dir / f"audio-{AUDIOCPP_VERSION}-bin-macos-arm64-metal.tar.gz"
+            self._download_with_progress(
+                AUDIOCPP_MAC_ARM64_URL, tgz_path, f"audiocpp_server {AUDIOCPP_VERSION}", progress_cb=progress_cb
+            )
+            digest = hashlib.sha256(tgz_path.read_bytes()).hexdigest()
+            if digest != AUDIOCPP_MAC_ARM64_SHA256:
+                tgz_path.unlink(missing_ok=True)
+                raise RuntimeError(f"audiocpp_server {AUDIOCPP_VERSION} SHA-256 verification failed.")
+            stage_dir = models_dir / f".bin_stage_{os.getpid()}_{int(time.time() * 1000)}"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                with tarfile.open(tgz_path, "r:gz") as tf:
+                    for member in tf.getmembers():
+                        if member.name.startswith("/") or ".." in Path(member.name).parts:
+                            continue
+                        tf.extract(member, stage_dir, filter="data")
+                # Hoist audiocpp_server + companion shared libraries into stage_dir root
+                for srv in stage_dir.rglob("audiocpp_server"):
+                    if srv.is_file() and srv.parent != stage_dir:
+                        for sib in list(srv.parent.iterdir()):
+                            if sib.is_file() and (sib.name == "audiocpp_server" or sib.suffix in (".dylib", ".metallib")):
+                                shutil.copy2(sib, stage_dir / sib.name)
+                        break
+                staged_bin = stage_dir / "audiocpp_server"
+                if not staged_bin.is_file():
+                    raise RuntimeError(f"audiocpp_server not found inside {AUDIOCPP_VERSION} archive.")
+                staged_bin.chmod(0o755)
+                self._atomic_swap_tree(stage_dir, bin_dir)
+            finally:
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                tgz_path.unlink(missing_ok=True)
+            srv_bin = bin_dir / "audiocpp_server"
+            srv_bin.chmod(0o755)
+            return srv_bin
+
+        if sys_name == "Windows":
+            import zipfile
+
+            env_url = os.environ.get("AUDIOCPP_WIN_URL", "").strip()
+            win_pref = os.environ.get("AUDIOCPP_WIN_BACKEND", "vulkan").strip().lower()
+            if env_url:
+                candidates = [(env_url, "", "audiocpp_server.exe")]
+            elif win_pref == "cpu":
+                candidates = [(AUDIOCPP_WIN_CPU_URL, AUDIOCPP_WIN_CPU_SHA256, f"audiocpp_server {AUDIOCPP_VERSION} (CPU)")]
+            else:
+                candidates = [
+                    (AUDIOCPP_WIN_VULKAN_URL, AUDIOCPP_WIN_VULKAN_SHA256, f"audiocpp_server {AUDIOCPP_VERSION} (Vulkan)"),
+                    (AUDIOCPP_WIN_CPU_URL, AUDIOCPP_WIN_CPU_SHA256, f"audiocpp_server {AUDIOCPP_VERSION} (CPU)"),
+                ]
+            last_err: Optional[Exception] = None
+            for url, expected_sha, label in candidates:
+                dl_path = models_dir / f"audio-{AUDIOCPP_VERSION}-win.zip"
+                stage_dir = models_dir / f".bin_stage_{os.getpid()}_{int(time.time() * 1000)}"
+                try:
+                    self._download_with_progress(url, dl_path, label, progress_cb=progress_cb)
+                    if expected_sha:
+                        digest = hashlib.sha256(dl_path.read_bytes()).hexdigest()
+                        if digest != expected_sha:
+                            dl_path.unlink(missing_ok=True)
+                            raise RuntimeError(f"{label} SHA-256 verification failed.")
+                    stage_dir.mkdir(parents=True, exist_ok=True)
                     with zipfile.ZipFile(dl_path, "r") as zf:
                         for member in zf.infolist():
                             if member.filename.startswith("/") or ".." in Path(member.filename).parts:
                                 continue
-                            zf.extract(member, bin_dir)
-                    for srv in bin_dir.rglob("audiocpp_server.exe"):
-                        if srv != bin_dir / "audiocpp_server.exe" and srv.is_file():
-                            shutil.copy2(srv, bin_dir / "audiocpp_server.exe")
+                            zf.extract(member, stage_dir)
+                    for srv in stage_dir.rglob("audiocpp_server.exe"):
+                        if srv.is_file() and srv.parent != stage_dir:
+                            for sib in list(srv.parent.iterdir()):
+                                if sib.is_file() and (sib.name.lower() == "audiocpp_server.exe" or sib.suffix.lower() == ".dll"):
+                                    shutil.copy2(sib, stage_dir / sib.name)
+                            break
+                    if not (stage_dir / "audiocpp_server.exe").is_file():
+                        raise RuntimeError(f"audiocpp_server.exe not found inside {AUDIOCPP_VERSION} zip.")
+                    self._atomic_swap_tree(stage_dir, bin_dir)
                     dl_path.unlink(missing_ok=True)
-                else:
-                    raise RuntimeError(
-                        "One-click audiocpp_server binary download currently supports macOS Apple Silicon (arm64) only. "
-                        "Build audio.cpp for your platform and set BREEZE_AUDIOCPP_BIN."
-                    )
+                    return bin_dir / "audiocpp_server.exe"
+                except Exception as exc:
+                    dl_path.unlink(missing_ok=True)
+                    last_err = exc
+                finally:
+                    shutil.rmtree(stage_dir, ignore_errors=True)
+            raise RuntimeError(f"Windows audiocpp_server {AUDIOCPP_VERSION} 安装失败：{last_err}")
+
+        raise RuntimeError(
+            f"One-click audiocpp_server {AUDIOCPP_VERSION} download supports macOS Apple Silicon (arm64) and Windows x64. "
+            "Build audio.cpp for your platform and set BREEZE_AUDIOCPP_BIN."
+        )
+
+    def _stop_all_before_binary_swap(self) -> None:
+        if self.is_running():
+            self.shutdown()
+        hook = self._pre_upgrade_hook
+        if callable(hook):
+            try:
+                hook()
+            except Exception:
+                pass
+
+    def ensure_binary_v098(self, progress_cb: Optional[Any] = None) -> Path:
+        """Ensure audiocpp_server >= v0.9.8 is installed locally, upgrading older v0.9.4 cleanly."""
+        with self._infer_lock:
+            existing = find_audiocpp_binary(self.base_dir)
+            if existing is not None and is_binary_at_least(probe_binary_version(existing), AUDIOCPP_VERSION):
+                return existing
+            self._stop_all_before_binary_swap()
+            new_bin = self._install_audiocpp_binary(progress_cb=progress_cb)
+            self._device_info = None
+            self.invalidate_status_cache()
+            return new_bin
+
+    def _run_install(self) -> None:
+        try:
+            models_dir = self.base_dir / "models" / "breeze"
+            with self._infer_lock:
+                existing_bin = find_audiocpp_binary(self.base_dir)
+                if existing_bin is None or not is_binary_at_least(probe_binary_version(existing_bin), AUDIOCPP_VERSION):
+                    self._stop_all_before_binary_swap()
+                    self._install_audiocpp_binary()
 
             if not find_breeze_model(self.base_dir):
                 gguf_path = models_dir / "breeze-tts-2-q8_0.gguf"

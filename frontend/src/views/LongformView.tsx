@@ -122,40 +122,44 @@ export function LongformView({
       previewAudio?: string
       persona?: string
       lang: string
+      incompatible?: boolean
     }[] = []
-    state.localBreezeVoices.forEach((lv) => {
-      list.push({
-        id: lv.id,
-        label: `${lv.name} (${isZh ? '我的声优' : 'My Voice'})`,
-        refAudio: lv.refAudio,
-        refText: lv.refText,
-        previewAudio: lv.previewAudio || lv.refAudio,
-        persona: lv.persona,
-        lang: lv.lang || 'zh-CN',
+    if (isBreeze) {
+      state.localBreezeVoices.forEach((lv) => {
+        list.push({
+          id: lv.id,
+          label: `${lv.name} (${isZh ? '我的声优' : 'My Voice'})`,
+          refAudio: lv.refAudio,
+          refText: lv.refText,
+          previewAudio: lv.previewAudio || lv.refAudio,
+          persona: lv.persona,
+          lang: lv.lang || 'zh-CN',
+        })
       })
-    })
-    CASTING_POOL.filter((p) => p.isLocalPreset).forEach((p) => {
-      list.push({
-        id: p.id,
-        label: `${isZh ? p.nameZh : p.nameEn} (PRESET ${p.num})`,
-        refAudio: p.audio || undefined,
-        refText: '',
-        previewAudio: p.audio || undefined,
-        persona: p.persona,
-        lang: p.lang,
+      CASTING_POOL.filter((p) => p.isLocalPreset).forEach((p) => {
+        list.push({
+          id: p.id,
+          label: `${isZh ? p.nameZh : p.nameEn} (PRESET ${p.num})`,
+          refAudio: p.audio || undefined,
+          refText: '',
+          previewAudio: p.audio || undefined,
+          persona: p.persona,
+          lang: p.lang,
+        })
       })
-    })
-    cloudVoices.forEach((cv) => {
-      const vid = cv.voice_id || cv.id
-      list.push({
-        id: vid,
-        label: `${cv.display_name || cv.name || vid} (Gemini)`,
-        previewAudio: cv.preview_url,
-        lang: cv.language_code || cv.language_codes?.[0] || 'zh-CN',
+    } else {
+      cloudVoices.forEach((cv) => {
+        const vid = cv.voice_id || cv.id
+        list.push({
+          id: vid,
+          label: `${cv.display_name || cv.name || vid} (Gemini)`,
+          previewAudio: cv.preview_url,
+          lang: cv.language_code || cv.language_codes?.[0] || 'zh-CN',
+        })
       })
-    })
+    }
     return list
-  }, [state.localBreezeVoices, cloudVoices, isZh])
+  }, [isBreeze, state.localBreezeVoices, cloudVoices, isZh])
 
   const totalDuration = useMemo(() => {
     return project.segments.reduce((acc, seg) => {
@@ -455,18 +459,24 @@ export function LongformView({
   const handleAddCastRole = () => {
     playUiSound('pop', soundEnabled)
     const idx = project.cast.length
-    const preset = CASTING_POOL[idx % 9]
+    const picked = allVoiceChoices[idx % Math.max(1, allVoiceChoices.length)]
+    const fallbackPreset = CASTING_POOL[idx % 9]
+    const cleanLabel = picked
+      ? picked.label.replace(/\s*\([^)]*\)\s*$/, '').trim()
+      : isBreeze
+        ? fallbackPreset.nameZh.slice(0, 4)
+        : 'Kore'
     const newRole: ProjectRole = {
       roleId: `role_${Date.now()}`,
-      roleNameZh: `角色 ${idx + 1} · ${preset.nameZh.slice(0, 4)}`,
-      roleNameEn: `Role ${idx + 1} · #${preset.num}`,
-      voiceId: preset.id,
+      roleNameZh: `角色 ${idx + 1} · ${cleanLabel.slice(0, 8)}`,
+      roleNameEn: `Role ${idx + 1} · ${cleanLabel.slice(0, 12)}`,
+      voiceId: picked?.id || (isBreeze ? fallbackPreset.id : 'Kore'),
       color: ROLE_COLORS[idx % ROLE_COLORS.length],
-      lang: preset.lang,
-      previewAudio: preset.audio || undefined,
-      refAudio: preset.audio || undefined,
-      refText: '',
-      persona: preset.persona,
+      lang: picked?.lang || (isBreeze ? fallbackPreset.lang : 'en-US'),
+      previewAudio: picked?.previewAudio || (isBreeze ? fallbackPreset.audio || undefined : undefined),
+      refAudio: picked?.refAudio || (isBreeze ? fallbackPreset.audio || undefined : undefined),
+      refText: picked?.refText || '',
+      persona: picked?.persona || (isBreeze ? fallbackPreset.persona : ''),
     }
     onUpdateProject({ ...project, cast: [...project.cast, newRole] })
   }
@@ -1031,6 +1041,11 @@ export function LongformView({
                         }}
                         className="w-full h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45"
                       >
+                        {!allVoiceChoices.some((v) => v.id === role.voiceId) && (
+                          <option value={role.voiceId}>
+                            {`${role.voiceId} (${isZh ? '不兼容当前引擎' : 'Incompatible with active engine'})`}
+                          </option>
+                        )}
                         {allVoiceChoices.map((v) => (
                           <option key={v.id} value={v.id}>
                             {v.label}

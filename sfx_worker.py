@@ -46,7 +46,7 @@ _TORCH_DEVICE = "cpu"
 _MODEL_ID = DEFAULT_MODEL_ID
 _ALLOWED_OUT_DIR: Optional[Path] = None
 _SAMPLE_RATE = 44100
-_MAX_DURATION = 120
+_MAX_DURATION = 380
 _LAST_PEAK_MEM_GB = 0.0
 
 
@@ -74,7 +74,8 @@ def _ensure_model_loaded():
         model = load_model(_MODEL_ID)
         _MODEL = model
         _SAMPLE_RATE = int(getattr(model, "sample_rate", 44100) or 44100)
-        _MAX_DURATION = int(getattr(model, "max_duration", 120) or 120)
+        default_cap = 380 if "medium" in (_MODEL_ID or "").lower() else 120
+        _MAX_DURATION = int(getattr(model, "max_duration", default_cap) or default_cap)
         mx.clear_cache()
         return _MODEL
 
@@ -95,7 +96,7 @@ def _ensure_model_loaded():
     pipe = pipe.to(_TORCH_DEVICE)
     _MODEL = pipe
     _SAMPLE_RATE = int(getattr(getattr(pipe, "vae", None), "sampling_rate", 44100) or 44100)
-    _MAX_DURATION = 47
+    _MAX_DURATION = 11 if "open-small" in (_MODEL_ID or "").lower() else 47
     return _MODEL
 
 
@@ -131,7 +132,7 @@ def normalize_audio_peak(wav_np: np.ndarray, normalize: bool = True) -> Tuple[np
 class GenerateReq(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1200)
     negative_prompt: Optional[str] = Field(default=None, max_length=600)
-    duration: float = Field(default=5.0, ge=0.5, le=120.0)
+    duration: float = Field(default=5.0, ge=0.5, le=380.0)
     steps: int = Field(default=8, ge=1, le=64)
     cfg_scale: float = Field(default=1.0, ge=1.0, le=15.0)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)

@@ -27,7 +27,12 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "medium",
         "repo_id": "mlx-community/stable-audio-3-medium",
+        "gguf_filename": "stable-audio-3-medium-q8_0.gguf",
+        "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf",
+        "gguf_size_bytes": 3582601408,
+        "gguf_size_gb": 3.58,
         "size_gb": 5.83,
+        "max_duration": 380,
         "recommended": True,
         "capabilities": ["sfx", "music", "instrument"],
         "label_zh": "Stable Audio 3 Medium · 全能主力",
@@ -38,7 +43,12 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "small-sfx",
         "repo_id": "mlx-community/stable-audio-3-small-sfx",
+        "gguf_filename": "stable-audio-3-small-sfx-q8_0.gguf",
+        "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-q8_0.gguf",
+        "gguf_size_bytes": 1683576512,
+        "gguf_size_gb": 1.68,
         "size_gb": 3.49,
+        "max_duration": 120,
         "recommended": False,
         "capabilities": ["sfx"],
         "label_zh": "Stable Audio 3 Small-SFX · 轻量拟音",
@@ -49,7 +59,12 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "small-music",
         "repo_id": "mlx-community/stable-audio-3-small-music",
+        "gguf_filename": "stable-audio-3-small-music-q8_0.gguf",
+        "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-q8_0.gguf",
+        "gguf_size_bytes": 1683576608,
+        "gguf_size_gb": 1.68,
         "size_gb": 3.49,
+        "max_duration": 120,
         "recommended": False,
         "capabilities": ["music", "instrument"],
         "label_zh": "Stable Audio 3 Small-Music · 轻量配乐",
@@ -109,11 +124,11 @@ def has_nvidia_gpu() -> bool:
 
 
 def active_sfx_model_id(model_key: Optional[str] = None) -> str:
+    key = (model_key or DEFAULT_SFX_MODEL_KEY).strip()
+    spec = SFX_MODEL_MAP.get(key) or SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]
     if is_apple_silicon():
-        key = (model_key or DEFAULT_SFX_MODEL_KEY).strip()
-        spec = SFX_MODEL_MAP.get(key) or SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]
         return str(spec["repo_id"])
-    return SFX_TORCH_MODEL_ID
+    return f"audio-cpp/audio.cpp-gguf/{spec['gguf_filename']}"
 
 
 def detect_apple_chip_name() -> str:
@@ -288,13 +303,18 @@ def _compute_download_progress(
     }
 
 
+def _format_size_mb(mb: float) -> str:
+    val = max(0.0, float(mb))
+    if val >= 1024.0:
+        return f"{val / 1024.0:.2f} GB"
+    return f"{val:.1f} MB" if val < 100.0 else f"{val:.0f} MB"
+
+
 def _format_download_message(label: str, downloaded_mb: float, total_mb: float, speed_mbps: float) -> str:
-    if total_mb >= 1024.0:
-        size_part = f"{downloaded_mb / 1024.0:.2f} / {total_mb / 1024.0:.2f} GB"
-    elif total_mb > 0.0:
-        size_part = f"{downloaded_mb:.0f} / {total_mb:.0f} MB"
+    if total_mb > 0.0:
+        size_part = f"{_format_size_mb(downloaded_mb)} / {_format_size_mb(total_mb)}"
     else:
-        size_part = f"{downloaded_mb:.1f} MB"
+        size_part = _format_size_mb(downloaded_mb)
     speed_part = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
     return f"正在下载 {label}… {size_part}{speed_part}"
 
@@ -365,11 +385,18 @@ def _pid_rss_mb(pid: int) -> float:
 class SfxEngineManager:
     """Manages isolated Stable Audio SFX worker lifecycle, install, and inference."""
 
-    def __init__(self, base_dir: Path, work_dir: Path, bundle_dir: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        base_dir: Path,
+        work_dir: Path,
+        bundle_dir: Optional[Path] = None,
+        addon_manager: Optional[Any] = None,
+    ) -> None:
         self.base_dir = base_dir
         self.bundle_dir = bundle_dir or base_dir
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        self.addon_manager = addon_manager
         self._lock = threading.RLock()
         self._proc: Optional[subprocess.Popen] = None
         self._port: int = self._resolve_port()
@@ -389,6 +416,20 @@ class SfxEngineManager:
 
     def invalidate_status_cache(self) -> None:
         self._status_cache = None
+
+    def set_addon_manager(self, addon_manager: Any) -> None:
+        self.addon_manager = addon_manager
+
+    def gguf_model_path(self, model_key: str) -> Path:
+        spec = SFX_MODEL_MAP.get(model_key) or SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]
+        return self.base_dir / "models" / "sfx" / "gguf" / str(spec["gguf_filename"])
+
+    def _scan_gguf_model(self, model_key: str) -> Tuple[Optional[Path], float, float]:
+        p = self.gguf_model_path(model_key)
+        if p.is_file() and p.stat().st_size > 0:
+            sz = p.stat().st_size
+            return p, round(sz / (1024 ** 3), 2), round(sz / (1024 ** 2), 1)
+        return None, 0.0, 0.0
 
     @staticmethod
     def _truncate_log_if_large(log_path: Path) -> None:
@@ -462,13 +503,20 @@ class SfxEngineManager:
                 and self._install_state.get("model_id") == mid
             ):
                 raise RuntimeError(f"模型 {mid} 正在下载中，请稍后再试。")
-            target_repo = SFX_MODEL_MAP[mid]["repo_id"] if is_apple_silicon() else SFX_TORCH_MODEL_ID
-            health = self._probe_worker_health()
-            if health is not None and (health.get("model_id") or "") == target_repo:
-                self.unload()
-            cache_dir = _hf_repo_cache_dir(target_repo)
-            if cache_dir.is_dir():
-                shutil.rmtree(cache_dir)
+            if is_apple_silicon():
+                target_repo = SFX_MODEL_MAP[mid]["repo_id"]
+                health = self._probe_worker_health()
+                if health is not None and (health.get("model_id") or "") == target_repo:
+                    self.unload()
+                cache_dir = _hf_repo_cache_dir(target_repo)
+                if cache_dir.is_dir():
+                    shutil.rmtree(cache_dir)
+            else:
+                if self.addon_manager is not None and getattr(self.addon_manager, "_loaded_model_id", "") == "addon-stable-audio":
+                    self.addon_manager.unload()
+                p = self.gguf_model_path(mid)
+                p.unlink(missing_ok=True)
+                p.with_suffix(p.suffix + ".part").unlink(missing_ok=True)
             self.invalidate_status_cache()
         return self.get_status(force=True)
 
@@ -585,8 +633,13 @@ class SfxEngineManager:
             cached["install"] = inst_copy
             return cached
 
-        env_ready = check_sfx_env_ready(self.base_dir)
         apple_si = is_apple_silicon()
+        if apple_si:
+            env_ready = check_sfx_env_ready(self.base_dir)
+        else:
+            from breeze_engine import AUDIOCPP_VERSION, find_audiocpp_binary, is_binary_at_least, probe_binary_version
+            _bin = find_audiocpp_binary(self.base_dir)
+            env_ready = bool(_bin is not None and is_binary_at_least(probe_binary_version(_bin), AUDIOCPP_VERSION))
         active_mid = self.get_active_model_id()
         active_repo = self.get_active_repo_id()
 
@@ -594,23 +647,18 @@ class SfxEngineManager:
         installed_models: List[str] = []
         active_snap = None
         active_size_gb = 0.0
-        torch_snap: Optional[Path] = None
-        torch_sz_gb = 0.0
-        torch_sz_mb = 0.0
-        if not apple_si:
-            torch_snap, torch_sz_gb, torch_sz_mb = _scan_hf_repo_snapshot(SFX_TORCH_MODEL_ID)
 
         for spec in SFX_MODEL_CATALOG:
             mid = spec["id"]
+            model_max_dur = int(spec.get("max_duration", 120))
             if apple_si:
                 repo = spec["repo_id"]
                 snap, sz_gb, sz_mb = _scan_hf_repo_snapshot(repo)
+                display_size_gb = spec["size_gb"]
             else:
-                repo = SFX_TORCH_MODEL_ID
-                if mid == active_mid:
-                    snap, sz_gb, sz_mb = torch_snap, torch_sz_gb, torch_sz_mb
-                else:
-                    snap, sz_gb, sz_mb = None, 0.0, 0.0
+                repo = f"audio-cpp/audio.cpp-gguf/{spec['gguf_filename']}"
+                snap, sz_gb, sz_mb = self._scan_gguf_model(mid)
+                display_size_gb = spec["gguf_size_gb"]
             is_inst = snap is not None
             if is_inst:
                 installed_models.append(mid)
@@ -624,7 +672,8 @@ class SfxEngineManager:
                 "label_en": spec["label_en"],
                 "desc_zh": spec["desc_zh"],
                 "desc_en": spec["desc_en"],
-                "size_gb": spec["size_gb"],
+                "size_gb": display_size_gb,
+                "max_duration": model_max_dur,
                 "installed": is_inst,
                 "size_mb": sz_mb,
                 "recommended": spec["recommended"],
@@ -632,16 +681,29 @@ class SfxEngineManager:
             })
 
         active_model_ready = active_snap is not None
-        health = self._probe_worker_health()
-        running = health is not None
-        model_loaded = bool(health.get("model_loaded")) if health else False
-        pids = self._find_managed_pids() if running else []
-        mem_mb = sum(_pid_rss_mb(p) for p in pids) if pids else 0.0
-        peak_gb = float(health.get("peak_memory_gb", 0.0)) if health else 0.0
-        if model_loaded and peak_gb > 0 and mem_mb < peak_gb * 1024 * 0.5:
-            # Metal unified allocations may not fully show in RSS on macOS
-            mem_mb = round(max(mem_mb, peak_gb * 1024), 1)
-        backend_name = "mlx-metal" if apple_si else ("torch-cuda" if has_nvidia_gpu() else "torch-cpu")
+        if apple_si:
+            health = self._probe_worker_health()
+            running = health is not None
+            model_loaded = bool(health.get("model_loaded")) if health else False
+            active_max_dur = int(
+                (health.get("max_duration") if health and health.get("max_duration") else None)
+                or next((m["max_duration"] for m in models_status if m["id"] == active_mid), 120)
+            )
+            pids = self._find_managed_pids() if running else []
+            mem_mb = sum(_pid_rss_mb(p) for p in pids) if pids else 0.0
+            peak_gb = float(health.get("peak_memory_gb", 0.0)) if health else 0.0
+            if model_loaded and peak_gb > 0 and mem_mb < peak_gb * 1024 * 0.5:
+                mem_mb = round(max(mem_mb, peak_gb * 1024), 1)
+            loaded_mid = (health.get("model_id") or "") if health else ""
+            backend_name = "mlx-metal"
+        else:
+            ast = self.addon_manager.get_status() if self.addon_manager is not None else {}
+            running = bool(ast.get("running") and ast.get("loaded_model_id") == "addon-stable-audio")
+            model_loaded = running
+            active_max_dur = int(next((m["max_duration"] for m in models_status if m["id"] == active_mid), 380))
+            mem_mb = float(ast.get("memory_mb") or 0.0) if running else 0.0
+            loaded_mid = active_repo if running else ""
+            backend_name = "audiocpp-gguf"
         res = {
             "supported": True,
             "ready": bool(env_ready and active_model_ready),
@@ -649,12 +711,13 @@ class SfxEngineManager:
             "model_ready": active_model_ready,
             "active_model_id": active_mid,
             "active_model_ready": active_model_ready,
+            "max_duration": active_max_dur,
             "any_model_installed": bool(installed_models),
             "installed_models": installed_models,
             "models": models_status,
             "model_size_gb": active_size_gb,
             "model_id": active_repo,
-            "loaded_model_id": (health.get("model_id") or "") if health else "",
+            "loaded_model_id": loaded_mid,
             "running": running,
             "model_loaded": model_loaded,
             "memory_mb": round(mem_mb, 1),
@@ -765,6 +828,46 @@ class SfxEngineManager:
         track_type: str = "sfx",
         normalize: bool = True,
     ) -> dict:
+        if not is_apple_silicon():
+            if self.addon_manager is None:
+                raise RuntimeError("Stable Audio 3 GGUF 引擎尚未连接 audio.cpp 管理器。")
+            active_mid = self.get_active_model_id()
+            spec = SFX_MODEL_MAP.get(active_mid) or SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]
+            gguf_path = self.gguf_model_path(active_mid)
+            if not gguf_path.is_file() or gguf_path.stat().st_size <= 0:
+                raise RuntimeError(f"当前选中的 {spec['label_zh']} GGUF 权重尚未下载，请前往「引擎与设置」一键下载。")
+            t0 = time.perf_counter()
+            from sfx_worker import format_track_prompt
+            eff_prompt = format_track_prompt(prompt, track_type)
+            max_dur = float(spec.get("max_duration", 120))
+            dur = max(0.5, min(float(duration), max_dur))
+            wav_bytes, sr = self.addon_manager.generate_stable_audio_gguf(
+                gguf_path=gguf_path,
+                prompt=eff_prompt,
+                duration_sec=dur,
+                negative_prompt=(negative_prompt or "").strip(),
+                steps=int(steps),
+                cfg_scale=float(cfg_scale),
+                seed=seed,
+                timeout=480 if dur > 60.0 else 240,
+            )
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(wav_bytes)
+            self.invalidate_status_cache()
+            return {
+                "ok": True,
+                "out_path": str(out_path),
+                "sample_rate": sr,
+                "duration": round(dur, 3),
+                "elapsed_sec": round(time.perf_counter() - t0, 2),
+                "seed": seed,
+                "cfg_scale": float(cfg_scale),
+                "steps": int(steps),
+                "effective_prompt": eff_prompt,
+                "track_type": (track_type or "sfx").strip().lower(),
+                "normalized": False,
+            }
+
         self.ensure_running(warmup=False)
         payload: Dict[str, Any] = {
             "prompt": prompt,
@@ -791,11 +894,13 @@ class SfxEngineManager:
         self.invalidate_status_cache()
         return res
 
-    def unload(self) -> dict:
+    def unload(self, fast: bool = False) -> dict:
         """Unload weights and stop the worker process completely so macOS reclaims Metal memory."""
+        http_timeout = 0.5 if fast else 5
+        wait_sec = 1.0 if fast else 4.0
         with self._lock:
             try:
-                self._loopback_request("/unload", payload={}, method="POST", timeout=5)
+                self._loopback_request("/unload", payload={}, method="POST", timeout=http_timeout)
             except Exception:
                 pass
             pids = self._find_managed_pids()
@@ -813,11 +918,11 @@ class SfxEngineManager:
                 except Exception:
                     pass
             if pids and not IS_WINDOWS:
-                deadline = time.time() + 4.0
+                deadline = time.time() + wait_sec
                 while time.time() < deadline:
                     if not self._find_managed_pids():
                         break
-                    time.sleep(0.15)
+                    time.sleep(0.1)
                 for pid in self._find_managed_pids():
                     try:
                         os.kill(pid, signal.SIGKILL)
@@ -829,11 +934,13 @@ class SfxEngineManager:
             except Exception:
                 pass
             self.invalidate_status_cache()
+        if fast:
+            return {"ok": True, "running": False, "model_loaded": False}
         return self.get_status(force=True)
 
-    def shutdown(self) -> None:
+    def shutdown(self, fast: bool = False) -> None:
         try:
-            self.unload()
+            self.unload(fast=fast)
         except Exception:
             pass
 
@@ -934,11 +1041,90 @@ class SfxEngineManager:
             tail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-400:]
             raise RuntimeError(f"{step_label}失败：{tail}")
 
+    def _download_gguf_with_resume(self, url: str, dest: Path, expected_bytes: int, label: str, mid: str) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_suffix(dest.suffix + ".part")
+        existing = part.stat().st_size if part.is_file() else 0
+        if expected_bytes > 0 and existing == expected_bytes:
+            os.replace(part, dest)
+            return
+        headers = {"User-Agent": "Sonora/2.0"}
+        if existing > 0:
+            headers["Range"] = f"bytes={existing}-"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            content_len = int(resp.headers.get("Content-Length") or 0)
+            if status == 206 and existing > 0:
+                mode = "ab"
+                downloaded = existing
+                total_bytes = max(expected_bytes, existing + content_len)
+            else:
+                mode = "wb"
+                downloaded = 0
+                total_bytes = content_len or expected_bytes
+            samples: Deque[Tuple[float, int]] = deque([(time.monotonic(), downloaded)])
+            last_update = 0.0
+            with open(part, mode) as fh:
+                while True:
+                    chunk = resp.read(1024 * 256)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    downloaded += len(chunk)
+                    now = time.monotonic()
+                    if (now - last_update) < 0.15 and (total_bytes <= 0 or downloaded < total_bytes):
+                        continue
+                    last_update = now
+                    prog = _compute_download_progress(downloaded, total_bytes, samples, now, min_pct=10, max_pct=98)
+                    self._set_install(
+                        "running",
+                        "weights",
+                        prog["percent"],
+                        _format_download_message(label, prog["downloaded_mb"], prog["total_mb"], prog["speed_mbps"]),
+                        mid,
+                        downloaded_mb=prog["downloaded_mb"],
+                        total_mb=prog["total_mb"],
+                        speed_mbps=prog["speed_mbps"],
+                        error="",
+                    )
+        os.replace(part, dest)
+
     def _install_worker(self, target_model_key: Optional[str] = None) -> None:
         mid = (target_model_key or self.get_active_model_id()).strip()
         if mid not in SFX_MODEL_MAP:
             mid = DEFAULT_SFX_MODEL_KEY
         try:
+            label = SFX_MODEL_MAP[mid]["label_zh"]
+            if not is_apple_silicon():
+                # Windows / Linux: use official audio.cpp v0.9.8 Stable Audio 3 GGUF (380s Medium / 120s Small)
+                from breeze_engine import AUDIOCPP_VERSION, find_audiocpp_binary, is_binary_at_least, probe_binary_version
+                existing_bin = find_audiocpp_binary(self.base_dir)
+                if existing_bin is None or not is_binary_at_least(probe_binary_version(existing_bin), AUDIOCPP_VERSION):
+                    breeze_mgr = getattr(self.addon_manager, "breeze_manager", None) if self.addon_manager else None
+                    if breeze_mgr is not None:
+                        def _bin_cb(pct: int, dl_mb: float, tot_mb: float, spd: float, msg: str) -> None:
+                            self._set_install(
+                                "running", "runtime", max(2, min(10, int(round(2 + pct * 0.08)))),
+                                msg, mid, downloaded_mb=dl_mb, total_mb=tot_mb, speed_mbps=spd, error="",
+                            )
+                        breeze_mgr.ensure_binary_v098(progress_cb=_bin_cb)
+                    else:
+                        raise RuntimeError(f"请先安装 audiocpp_server {AUDIOCPP_VERSION}。")
+                dest = self.gguf_model_path(mid)
+                if not dest.is_file() or dest.stat().st_size <= 0:
+                    spec = SFX_MODEL_MAP[mid]
+                    self._download_gguf_with_resume(
+                        str(spec["gguf_url"]), dest, int(spec["gguf_size_bytes"]), label, mid
+                    )
+                _, size_gb, final_mb = self._scan_gguf_model(mid)
+                self._set_install(
+                    "done", "done", 100,
+                    f"{label} 安装完成 ({size_gb} GB)，可立即生成。",
+                    mid, downloaded_mb=final_mb, total_mb=final_mb, speed_mbps=0.0, error="",
+                )
+                return
+
             uv_bin = self._find_uv_binary()
             if not uv_bin:
                 hint = (

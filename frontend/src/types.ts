@@ -1,10 +1,77 @@
 import type React from 'react'
 
 export type Locale = 'zh' | 'en'
-export type WorkspaceTab = 'studio' | 'sfx' | 'adr' | 'voices' | 'settings'
-export type StudioSubMode = 'quick' | 'longform'
+export type ThemeMode = 'dark' | 'light' | 'system'
+export type WorkspaceTab = 'studio' | 'song' | 'sfx' | 'adr' | 'voices' | 'settings'
+export type TabId = WorkspaceTab
+export type StudioSubMode = 'quick' | 'vc' | 'longform'
+export type StudioMode = StudioSubMode
+export type SongSubMode = 'song' | 'cover'
+export type MusicSubMode = 'sfx' | 'song' | 'cover'
+export type SongModelId = 'ace_step' | 'heartmula'
+export type AsrModelId = 'qwen3_asr' | 'qwen3_asr_1_7b'
+export type CoverModelId = 'soulx_singer_svc' | 'yingmusic_singer_plus'
 export type QuickVoiceMode = 'preset' | 'clone' | 'design'
 export type EngineId = 'breeze-tts-2' | 'gemini-3.8-flash-tts'
+export type AsrEngine = 'auto' | 'qwen3_asr' | 'gemini_transcribe'
+export type AddonId =
+  | 'cosyvoice3_vc'
+  | 'voice_isolator'
+  | 'qwen3_asr'
+  | 'qwen3_asr_1_7b'
+  | 'ace_step'
+  | 'heartmula'
+  | 'soulx_singer_svc'
+  | 'yingmusic_singer_plus'
+
+export interface AddonModelInfo {
+  id: AddonId
+  family: string
+  task: string
+  label_zh: string
+  label_en: string
+  desc_zh: string
+  desc_en: string
+  size_gb: number
+  installed: boolean
+  size_mb?: number
+  partial_mb?: number
+  ready: boolean
+  loaded?: boolean
+  install?: AddonsInstallState | null
+}
+
+export interface AddonsInstallState {
+  state: 'idle' | 'queued' | 'running' | 'downloading' | 'cancelled' | 'done' | 'error' | string
+  addon_id?: string
+  percent?: number
+  downloaded_mb?: number
+  total_mb?: number
+  speed_mbps?: number
+  eta_sec?: number | null
+  message?: string
+  error?: string
+}
+
+export interface AddonsStatus {
+  binary_ready: boolean
+  binary_version?: string
+  binary_target_version?: string
+  binary_v098_ready?: boolean
+  running: boolean
+  memory_mb?: number
+  loaded_model_id?: string
+  installed_addons?: string[]
+  asr_model?: AsrModelId
+  song_model?: SongModelId
+  cover_model?: CoverModelId
+  addons: AddonModelInfo[]
+  install?: AddonsInstallState
+  installs?: Record<string, AddonsInstallState>
+  active_downloads?: number
+  queued_downloads?: number
+  total_speed_mbps?: number
+}
 
 export interface BreezeInstallState {
   state: 'idle' | 'running' | 'downloading' | 'done' | 'error' | string
@@ -19,6 +86,8 @@ export interface BreezeInstallState {
 export interface BreezeStatus {
   ready: boolean
   binary_ready?: boolean
+  binary_version?: string
+  binary_target_version?: string
   model_ready?: boolean
   running: boolean
   model_loaded?: boolean
@@ -48,6 +117,7 @@ export interface SfxModelInfo {
   size_mb?: number
   recommended?: boolean
   capabilities: SfxTrackType[]
+  max_duration?: number
 }
 
 export interface SfxStatus {
@@ -62,6 +132,7 @@ export interface SfxStatus {
   any_model_installed?: boolean
   installed_models?: string[]
   models?: SfxModelInfo[]
+  max_duration?: number
   running: boolean
   model_loaded?: boolean
   memory_mb?: number
@@ -71,40 +142,24 @@ export interface SfxStatus {
   install?: BreezeInstallState
 }
 
-export interface WhisperModelInfo {
-  id: string
-  repo_id?: string
-  label_zh: string
-  label_en?: string
-  desc_zh: string
-  desc_en?: string
-  size_gb: number
-  downloaded: boolean
-  actual_gb?: number
+export interface LocalLlmStatus {
+  binary_ready: boolean
+  binary_version?: string
+  installed: boolean
+  ready: boolean
+  running: boolean
+  memory_mb?: number
+  model_size_gb?: number
+  partial_mb?: number
+  model_label_zh?: string
+  model_label_en?: string
+  install?: AddonsInstallState | null
 }
 
-export interface WhisperStatus {
-  package_ready: boolean
-  active_model: string
-  active_downloaded: boolean
-  recommended_model?: string
-  recommendation_reason?: string
-  hardware?: {
-    chip?: string
-    ram_gb?: number
-    is_apple_silicon?: boolean
-  }
-  models: WhisperModelInfo[]
-  download?: {
-    state: 'idle' | 'running' | 'downloading' | 'done' | 'error' | string
-    model_id?: string
-    percent?: number
-    downloaded_mb?: number
-    total_mb?: number
-    speed_mbps?: number
-    message?: string
-    error?: string
-  }
+export interface LocalLlmDiscoverResponse {
+  ok: boolean
+  ollama: Array<{ name: string; base_url: string }>
+  lmstudio: Array<{ name: string; base_url: string }>
 }
 
 export interface BackendHealth {
@@ -114,15 +169,28 @@ export interface BackendHealth {
   github_repo?: string
   has_gemini_key: boolean
   masked_gemini_key?: string
+  has_llm_api_key?: boolean
+  llm_api_key_masked?: string
   ffmpeg_ready: boolean
-  whisper_ready: boolean
-  whisper?: WhisperStatus | null
   gemini_transcribe_ready?: boolean
   asr_default?: string
   breeze_ready: boolean
   breeze?: BreezeStatus | null
   sfx_ready: boolean
   sfx?: SfxStatus | null
+  vc_ready?: boolean
+  voice_isolator_ready?: boolean
+  qwen3_asr_ready?: boolean
+  asr_model?: AsrModelId
+  song_ready?: boolean
+  cover_ready?: boolean
+  soulx_ready?: boolean
+  yingmusic_ready?: boolean
+  song_model?: SongModelId
+  cover_model?: CoverModelId
+  addons?: AddonsStatus | null
+  local_llm_ready?: boolean
+  local_llm?: LocalLlmStatus | null
 }
 
 export interface UpdateInfo {
@@ -172,11 +240,12 @@ export interface SfxSettings {
   autoTranslate: boolean
   trackType: SfxTrackType
   normalize: boolean
+  loopCrossfade?: boolean
   sfxNativeZhMigrated?: boolean
 }
 
 export interface LlmConfig {
-  provider: 'gemini' | 'openai_compat'
+  provider: 'local_llm' | 'gemini' | 'openai_compat'
   model: string
   base_url: string
   api_key?: string
@@ -265,6 +334,74 @@ export interface SfxHistoryItem {
   trackType?: SfxTrackType
   modelId?: string
   normalized?: boolean
+  loopCrossfade?: boolean
+}
+
+export interface VcHistoryItem {
+  id: string
+  audioUrl: string
+  sourceAudioUrl: string
+  targetVoiceId: string
+  targetVoiceName: string
+  duration: number
+  speed: number
+  steps?: number
+  seed?: number
+  preclean?: boolean
+  elapsedSec?: number
+  createdAt: string
+  isSaved?: boolean
+}
+
+export interface SongHistoryItem {
+  id: string
+  audioUrl: string
+  stylePrompt: string
+  lyrics: string
+  modelId: string
+  language: string
+  duration: number
+  route?: 'text2music' | 'cover' | 'repaint' | 'complete'
+  instrumental?: boolean
+  bpm?: number | null
+  keyscale?: string
+  timesignature?: string
+  negativePrompt?: string
+  infiniteMode?: boolean
+  temperature?: number
+  seed?: number | null
+  targetVoiceName?: string
+  elapsedSec?: number
+  createdAt: string
+}
+
+export interface CoverHistoryItem {
+  id: string
+  audioUrl: string
+  vocalsOnlyUrl?: string
+  instrumentalUrl?: string
+  sourceAudioUrl: string
+  targetVoiceId: string
+  targetVoiceName: string
+  mode?: 'svc' | 'lyric_cover'
+  lyrics?: string
+  modelId?: string
+  separated: boolean
+  autoPitchShift: boolean
+  pitchShift: number
+  vocalGainDb: number
+  numSteps?: number
+  guidanceScale?: number
+  seed?: number | null
+  duration: number
+  elapsedSec?: number
+  createdAt: string
+}
+
+export interface AdrWord {
+  text: string
+  start: number
+  end: number
 }
 
 export interface AdrSegment {
@@ -275,6 +412,7 @@ export interface AdrSegment {
   text: string
   orig_text: string
   patched: boolean
+  words?: AdrWord[]
 }
 
 export interface AdrSession {
@@ -338,13 +476,16 @@ export interface Project {
 
 export interface AppState {
   lang: Locale
+  theme: ThemeMode
   activeTab: WorkspaceTab
   studioMode: StudioSubMode
+  songSubMode: SongSubMode
+  musicSubMode: MusicSubMode
   activeProjectId: string
   model: EngineId
   sampleRate: 24000 | 44100 | 48000
   defaultGapSec: number
-  asrEngine: 'auto' | 'local_whisper' | 'gemini_transcribe'
+  asrEngine: AsrEngine
   adrLanguage: 'zh-CN' | 'en-US' | 'auto'
   sidebarCompact: boolean
   inspectorOpen: boolean
@@ -355,12 +496,16 @@ export interface AppState {
   playbackVolume: number
   localBreezeVoices: LocalVoice[]
   quickHistory: QuickTake[]
+  vcHistory: VcHistoryItem[]
   sfxHistory: SfxHistoryItem[]
+  songHistory: SongHistoryItem[]
+  coverHistory: CoverHistoryItem[]
   sfx: SfxSettings
   breeze: BreezeSettings
   llm: LlmConfig
   projects: Project[]
   fx: FxConfig
+  adrSession?: AdrSession | null
 }
 
 export interface AudioTrack {
@@ -369,10 +514,11 @@ export interface AudioTrack {
   title: string
   subtitle: string
   duration: number
-  source: 'quick' | 'longform' | 'voice' | 'sfx' | 'adr'
+  source: 'quick' | 'vc' | 'longform' | 'voice' | 'sfx' | 'song' | 'cover' | 'adr'
   meta?: string
   startTime?: number
   stopAt?: number
+  loop?: boolean
   onEnded?: () => void
 }
 
@@ -439,6 +585,9 @@ export interface SharedViewProps {
   confirmDialog: (opts: ConfirmOptions) => Promise<boolean>
   onOpenSettings: (focusKey?: boolean) => void
   onOpenReplicate: () => void
+  incomingSong?: { audioUrl: string; title: string } | null
+  onClearIncomingSong?: () => void
+  onSendSongToCover?: (audioUrl: string, title: string) => void
 }
 
 export interface VoicesViewProps extends SharedViewProps {

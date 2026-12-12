@@ -287,8 +287,8 @@ export function ExportModal({
               ) : (
                 <p className="text-[11.5px] text-[#6d7588]">
                   {isZh
-                    ? '点击「生成预览」使用本地 Whisper 或云端 ASR 自动对齐生成 SRT 字幕。'
-                    : 'Click Preview SRT to generate time-aligned subtitles.'}
+                    ? '点击「生成预览」使用本地 Qwen3-ASR 或云端 Gemini 识别自动对齐生成 SRT 字幕。'
+                    : 'Click Preview SRT — uses local Qwen3-ASR or cloud Gemini for time-aligned subtitles.'}
                 </p>
               )}
             </div>

@@ -1,0 +1,1397 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { AnimatePresence, motion } from 'framer-motion'
+import {
+  ArrowLeftRight,
+  BookmarkCheck,
+  BookmarkPlus,
+  ChevronDown,
+  Dices,
+  Download,
+  Loader2,
+  Mic,
+  Play,
+  RefreshCw,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+  Upload,
+} from 'lucide-react'
+import {
+  BEUI_SPRING_SNAPPY,
+  ConcentricCard,
+  PillButton,
+  WaveformPlayer,
+  playUiSound,
+} from '../components/beui'
+import { apiPostForm, downloadAudioFile } from '../lib/api'
+import { normalizeAudioUrl } from '../lib/audio'
+import { CASTING_POOL } from '../lib/storage'
+import type { LocalVoice, SharedViewProps, VcHistoryItem } from '../types'
+
+const VC_POPOVER_W = 324
+const VC_POPOVER_H = 336
+
+const VC_STEP_PRESETS = [
+  { id: 'fast', steps: 10, labelZh: '极速 10 步', labelEn: 'Fast 10' },
+  { id: 'balanced', steps: 16, labelZh: '均衡 16 步', labelEn: 'Balanced 16' },
+  { id: 'fine', steps: 25, labelZh: '精修 25 步', labelEn: 'Fine 25' },
+]
+
+interface LocalTargetVoice {
+  id: string
+  name: string
+  code: string
+  badge: string
+  group: 'mine' | 'preset'
+  lang: string
+  desc: string
+  accent: string
+  refAudio: string
+  dur: number
+}
+
+export function VoiceConvertView({
+  locale,
+  state,
+  setState,
+  backend,
+  player,
+  onPlayTrack,
+  onTogglePlay,
+  onSeek,
+  onNotify,
+  confirmDialog,
+  onOpenSettings,
+}: SharedViewProps) {
+  const isZh = locale === 'zh'
+  const soundEnabled = state.uiSound
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // Local target voices with real local refAudio/previewAudio (user saved + presets 01-09)
+  const targetVoices = useMemo<LocalTargetVoice[]>(() => {
+    const mine: LocalTargetVoice[] = state.localBreezeVoices
+      .filter((lv) => Boolean(lv.refAudio || lv.previewAudio))
+      .map((lv) => ({
+        id: lv.id,
+        name: lv.name,
+        code: (lv.name || 'MY').slice(0, 2).toUpperCase(),
+        badge: lv.source === 'design' ? 'DESIGN' : lv.source === 'remix' ? 'REMIX' : 'CLONE',
+        group: 'mine',
+        lang: lv.lang || 'zh-CN',
+        desc: lv.desc || lv.refText || (isZh ? '我的本地克隆音色' : 'My local voice'),
+        accent: '#10b981',
+        refAudio: lv.refAudio || lv.previewAudio || '',
+        dur: lv.dur || 6,
+      }))
+
+    const presets: LocalTargetVoice[] = CASTING_POOL.filter(
+      (p) => p.isLocalPreset && Boolean(p.audio),
+    ).map((p) => ({
+      id: p.id,
+      name: isZh ? p.nameZh : p.nameEn,
+      code: p.num,
+      badge: `PRESET · ${p.num}`,
+      group: 'preset',
+      lang: p.lang,
+      desc: isZh ? p.descZh : p.descEn,
+      accent: '#f59e0b',
+      refAudio: p.audio || '',
+      dur: p.dur || 15,
+    }))
+
+    return [...mine, ...presets]
+  }, [state.localBreezeVoices, isZh])
+
+  const [targetVoiceId, setTargetVoiceId] = useState<string>(() => targetVoices[0]?.id || 'breeze_preset_06')
+
+  const activeTarget = useMemo<LocalTargetVoice | null>(() => {
+    return targetVoices.find((v) => v.id === targetVoiceId) ?? targetVoices[0] ?? null
+  }, [targetVoices, targetVoiceId])
+
+  useEffect(() => {
+    if (activeTarget && activeTarget.id !== targetVoiceId) {
+      setTargetVoiceId(activeTarget.id)
+    }
+  }, [activeTarget, targetVoiceId])
+
+  // Source audio (file upload or live MediaRecorder)
+  const [sourceBlob, setSourceBlob] = useState<Blob | null>(null)
+  const [sourceName, setSourceName] = useState<string>('')
+  const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string>('')
+  const [sourceDuration, setSourceDuration] = useState<number>(0)
+  const [dragging, setDragging] = useState(false)
+  const [recording, setRecording] = useState(false)
+  const [recElapsed, setRecElapsed] = useState(0)
+  const [speed, setSpeed] = useState<number>(1.0)
+  const [numInferenceSteps, setNumInferenceSteps] = useState<number>(10)
+  const [preclean, setPreclean] = useState<boolean>(false)
+  const [seed, setSeed] = useState<string>('')
+  const [tuneOpen, setTuneOpen] = useState(false)
+  const [popCoords, setPopCoords] = useState({ top: 0, left: 0, flipped: false })
+  const tuneBtnRef = useRef<HTMLButtonElement>(null)
+  const tuneDialogRef = useRef<HTMLDivElement>(null)
+
+  // Conversion request state
+  const [converting, setConverting] = useState(false)
+  const [convElapsed, setConvElapsed] = useState(0)
+  const convAbortRef = useRef<AbortController | null>(null)
+  const convTimerRef = useRef<number | null>(null)
+
+  // Per-card A/B mode ('converted' | 'source')
+  const [abModeById, setAbModeById] = useState<Record<string, 'converted' | 'source'>>({})
+
+  // Mic refs
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const mediaStreamRef = useRef<MediaStream | null>(null)
+  const recChunksRef = useRef<Blob[]>([])
+  const recTimerRef = useRef<number | null>(null)
+  const previewUrlRef = useRef<string>('')
+
+  const vcReady = Boolean(
+    backend.vc_ready ||
+      backend.addons?.addons?.find((a) => a.id === 'cosyvoice3_vc')?.ready,
+  )
+
+  const cleanupMicStream = () => {
+    if (recTimerRef.current) {
+      window.clearInterval(recTimerRef.current)
+      recTimerRef.current = null
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop())
+      mediaStreamRef.current = null
+    }
+  }
+
+  const stopRecording = (abortOnly = false) => {
+    const rec = mediaRecorderRef.current
+    mediaRecorderRef.current = null
+    if (rec && rec.state !== 'inactive') {
+      if (abortOnly) {
+        rec.onstop = null
+        rec.ondataavailable = null
+      }
+      try {
+        rec.stop()
+      } catch {
+        // ignore
+      }
+    }
+    if (abortOnly || !rec) {
+      cleanupMicStream()
+    }
+    setRecording(false)
+  }
+
+  useEffect(() => {
+    return () => {
+      stopRecording(true)
+      convAbortRef.current?.abort()
+      if (convTimerRef.current) window.clearInterval(convTimerRef.current)
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current)
+        previewUrlRef.current = ''
+      }
+    }
+  }, [])
+
+  // Portal popover positioning for 换声微调
+  const updatePopPos = useCallback(() => {
+    const btn = tuneBtnRef.current
+    if (!btn) return
+    const rect = btn.getBoundingClientRect()
+    const pad = 12
+    const left = Math.max(pad, Math.min(window.innerWidth - VC_POPOVER_W - pad, rect.left))
+    const spaceBelow = window.innerHeight - rect.bottom - pad
+    const flipped = spaceBelow < VC_POPOVER_H && rect.top > spaceBelow
+    const rawTop = flipped ? rect.top - VC_POPOVER_H - 8 : rect.bottom + 8
+    const top = Math.max(pad, Math.min(window.innerHeight - VC_POPOVER_H - pad, rawTop))
+    setPopCoords({ top, left, flipped })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!tuneOpen) return
+    updatePopPos()
+    window.addEventListener('resize', updatePopPos)
+    window.addEventListener('scroll', updatePopPos, true)
+    return () => {
+      window.removeEventListener('resize', updatePopPos)
+      window.removeEventListener('scroll', updatePopPos, true)
+    }
+  }, [tuneOpen, updatePopPos])
+
+  useEffect(() => {
+    if (!tuneOpen) return
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (tuneBtnRef.current?.contains(target) || tuneDialogRef.current?.contains(target)) return
+      setTuneOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTuneOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [tuneOpen])
+
+  const loadSourceBlob = useCallback((blob: Blob, name: string) => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current)
+    }
+    const objUrl = URL.createObjectURL(blob)
+    previewUrlRef.current = objUrl
+    setSourceBlob(blob)
+    setSourceName(name)
+    setSourcePreviewUrl(objUrl)
+
+    const probe = new Audio()
+    probe.preload = 'metadata'
+    probe.src = objUrl
+    probe.onloadedmetadata = () => {
+      if (Number.isFinite(probe.duration) && probe.duration > 0) {
+        setSourceDuration(Number(probe.duration.toFixed(2)))
+      }
+    }
+  }, [])
+
+  const handleToggleMic = async () => {
+    if (recording) {
+      stopRecording(false)
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      onNotify(
+        isZh
+          ? '当前环境不支持麦克风录制，请改用音频文件上传。'
+          : 'Microphone recording unavailable; upload an audio file instead.',
+        'warning',
+      )
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      mediaStreamRef.current = stream
+      recChunksRef.current = []
+      const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(
+        (m) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m),
+      )
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream)
+      mediaRecorderRef.current = recorder
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recChunksRef.current.push(ev.data)
+      }
+      recorder.onstop = () => {
+        const mime = recorder.mimeType || preferredMime || 'audio/mp4'
+        const blob = new Blob(recChunksRef.current, { type: mime })
+        cleanupMicStream()
+        setRecording(false)
+        if (blob.size > 0) {
+          const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm'
+          loadSourceBlob(blob, isZh ? `现场念词录音.${ext}` : `live_take.${ext}`)
+          playUiSound('success', soundEnabled)
+        }
+      }
+      const startedAt = performance.now()
+      setRecElapsed(0)
+      recTimerRef.current = window.setInterval(() => {
+        setRecElapsed((performance.now() - startedAt) / 1000)
+      }, 100)
+      recorder.start(250)
+      setRecording(true)
+      playUiSound('pop', soundEnabled)
+    } catch (err) {
+      cleanupMicStream()
+      onNotify(
+        isZh
+          ? `麦克风权限或录制失败：${err instanceof Error ? err.message : String(err)}`
+          : `Mic error: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      )
+    }
+  }
+
+  const handleConvert = useCallback(
+    async (override?: {
+      sourceBlob?: Blob
+      sourceName?: string
+      sourcePreviewUrl?: string
+      sourceDuration?: number
+      targetVoice?: LocalTargetVoice
+      seedOverride?: number
+      speedOverride?: number
+      stepsOverride?: number
+      precleanOverride?: boolean
+    }) => {
+      if (converting) return
+      if (!vcReady) {
+        onNotify(
+          isZh
+            ? '请先在「引擎与设置 → 本地模型管理」下载 CosyVoice3 原声换声模型'
+            : 'Install CosyVoice3 Voice Swap in Settings first',
+          'warning',
+        )
+        return
+      }
+      const useBlob = override?.sourceBlob ?? sourceBlob
+      const useName = override?.sourceName ?? sourceName
+      const usePreview = override?.sourcePreviewUrl ?? sourcePreviewUrl
+      const useDur = override?.sourceDuration ?? sourceDuration
+      const useTarget = override?.targetVoice ?? activeTarget
+      const useSpeed = override?.speedOverride ?? speed
+      const useSteps = override?.stepsOverride ?? numInferenceSteps
+      const usePreclean = override?.precleanOverride ?? preclean
+
+      if (!useBlob) {
+        onNotify(isZh ? '请先上传原音频或现场念词录制一段人声' : 'Upload or record source audio first', 'warning')
+        return
+      }
+      if (!useTarget) {
+        onNotify(isZh ? '请先选择一个目标音色' : 'Select a target voice first', 'warning')
+        return
+      }
+
+      const ctrl = new AbortController()
+      convAbortRef.current = ctrl
+      setConverting(true)
+      const t0 = performance.now()
+      setConvElapsed(0)
+      convTimerRef.current = window.setInterval(() => {
+        setConvElapsed((performance.now() - t0) / 1000)
+      }, 80)
+      playUiSound('spark', soundEnabled)
+
+      try {
+        const parsedSeed =
+          override?.seedOverride != null
+            ? override.seedOverride
+            : seed.trim() === ''
+              ? null
+              : Number.parseInt(seed.trim(), 10)
+        const validSeed = parsedSeed != null && Number.isFinite(parsedSeed) && parsedSeed >= 0 ? parsedSeed : null
+
+        const fd = new FormData()
+        fd.append('source_audio', useBlob, useName || 'source.wav')
+        fd.append('target_voice_audio_url', useTarget.refAudio)
+        fd.append('target_voice_id', useTarget.id)
+        fd.append('speed', String(useSpeed))
+        fd.append('num_inference_steps', String(useSteps))
+        fd.append('preclean', usePreclean ? 'true' : 'false')
+        if (validSeed != null) {
+          fd.append('seed', String(validSeed))
+        }
+
+        const res = await apiPostForm<{
+          ok: boolean
+          audio?: string
+          audio_url?: string
+          duration: number
+          elapsed_sec?: number
+          source_audio?: string
+          source_audio_url?: string
+          target_voice?: string
+          speed?: number
+          num_inference_steps?: number
+          seed?: number
+          preclean?: boolean
+        }>('/api/vc/convert', fd, { signal: ctrl.signal })
+
+        const outUrl = res.audio_url || res.audio || ''
+        const resolvedSourceUrl =
+          res.source_audio_url ||
+          (res.source_audio && res.source_audio.startsWith('/') ? res.source_audio : '') ||
+          usePreview
+        const newItem: VcHistoryItem = {
+          id: `vc-${Date.now()}`,
+          audioUrl: outUrl,
+          sourceAudioUrl: resolvedSourceUrl,
+          targetVoiceId: useTarget.id,
+          targetVoiceName: useTarget.name,
+          duration: res.duration || useDur || 4,
+          speed: res.speed ?? useSpeed,
+          steps: res.num_inference_steps ?? useSteps,
+          seed: res.seed ?? validSeed ?? undefined,
+          preclean: res.preclean ?? usePreclean,
+          elapsedSec: res.elapsed_sec,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        }
+
+        setState((prev) => ({
+          ...prev,
+          vcHistory: [newItem, ...prev.vcHistory].slice(0, 30),
+        }))
+        playUiSound('success', soundEnabled)
+        onPlayTrack({
+          id: `${newItem.id}-converted`,
+          url: newItem.audioUrl,
+          title: `${useTarget.name} · ${isZh ? '换声成品' : 'Swapped'}`,
+          subtitle: useName || (isZh ? '原声换声' : 'Voice Swap'),
+          duration: newItem.duration,
+          source: 'vc',
+        })
+        onNotify(
+          isZh
+            ? `换声完成（${(res.elapsed_sec ?? (performance.now() - t0) / 1000).toFixed(1)}s）`
+            : `Voice swap complete`,
+          'success',
+        )
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') {
+          onNotify(isZh ? '已取消本次换声' : 'Conversion cancelled')
+        } else {
+          onNotify(err instanceof Error ? err.message : String(err), 'error')
+        }
+      } finally {
+        if (convTimerRef.current) {
+          window.clearInterval(convTimerRef.current)
+          convTimerRef.current = null
+        }
+        convAbortRef.current = null
+        setConverting(false)
+      }
+    },
+    [
+      converting,
+      vcReady,
+      sourceBlob,
+      sourceName,
+      sourcePreviewUrl,
+      sourceDuration,
+      activeTarget,
+      speed,
+      numInferenceSteps,
+      preclean,
+      seed,
+      soundEnabled,
+      isZh,
+      setState,
+      onPlayTrack,
+      onNotify,
+    ],
+  )
+
+  const handleRerollTake = useCallback(
+    async (item: VcHistoryItem) => {
+      if (converting) return
+      if (!item.sourceAudioUrl) {
+        onNotify(isZh ? '该记录缺少原音频，请重新上传后换声' : 'Missing source audio for re-roll', 'warning')
+        return
+      }
+      const pickedTarget = targetVoices.find((v) => v.id === item.targetVoiceId) ?? activeTarget
+      if (!pickedTarget) {
+        onNotify(isZh ? '未找到对应目标音色' : 'Target voice not found', 'warning')
+        return
+      }
+      try {
+        const resp = await fetch(normalizeAudioUrl(item.sourceAudioUrl))
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+        const blob = await resp.blob()
+        const freshSeed = Math.floor(10000 + Math.random() * 89999)
+        await handleConvert({
+          sourceBlob: blob,
+          sourceName: `reroll_${item.id}.wav`,
+          sourcePreviewUrl: item.sourceAudioUrl,
+          sourceDuration: item.duration,
+          targetVoice: pickedTarget,
+          seedOverride: freshSeed,
+          speedOverride: item.speed || 1.0,
+          stepsOverride: item.steps ?? numInferenceSteps,
+          precleanOverride: item.preclean ?? preclean,
+        })
+      } catch (err) {
+        onNotify(
+          isZh
+            ? `载入原音频失败：${err instanceof Error ? err.message : String(err)}`
+            : `Failed to reload source audio: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        )
+      }
+    },
+    [converting, targetVoices, activeTarget, handleConvert, numInferenceSteps, preclean, isZh, onNotify],
+  )
+
+  // Global ⌘↵ trigger when on Voice Convert view (guarded against open modals/popovers)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+        e.preventDefault()
+        handleConvert()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [handleConvert])
+
+  const handleSaveAsVoice = (item: VcHistoryItem) => {
+    if (item.isSaved) return
+    const created: LocalVoice = {
+      id: `breeze_vc_${Date.now()}`,
+      name: `${item.targetVoiceName} · ${isZh ? '换声' : 'Swapped'}`,
+      lang: state.lang === 'en' ? 'en-US' : 'zh-CN',
+      refAudio: item.audioUrl,
+      origRefAudio: item.audioUrl,
+      refText: '',
+      previewAudio: item.audioUrl,
+      dur: item.duration,
+      desc: isZh ? '由原声换声保存的音色样本' : 'Saved from Voice Swap take',
+      source: 'saved_take',
+    }
+    setState((prev) => ({
+      ...prev,
+      localBreezeVoices: [created, ...prev.localBreezeVoices],
+      vcHistory: prev.vcHistory.map((it) => (it.id === item.id ? { ...it, isSaved: true } : it)),
+    }))
+    playUiSound('success', soundEnabled)
+    onNotify(isZh ? '已保存至声优库「我的声优」' : 'Saved to My Voices', 'success')
+  }
+
+  const handleClearHistory = async () => {
+    const ok = await confirmDialog({
+      title: isZh ? '清空换声试听记录？' : 'Clear Voice Swap history?',
+      message: isZh
+        ? '仅清空本页列表记录，已保存到声优库的音色不受影响。'
+        : 'Clears the Voice Swap list; saved voices stay intact.',
+      okLabel: isZh ? '清空记录' : 'Clear',
+      danger: true,
+    })
+    if (!ok) return
+    setState((prev) => ({ ...prev, vcHistory: [] }))
+    onNotify(isZh ? '已清空换声记录' : 'Cleared history')
+  }
+
+  const myGroup = targetVoices.filter((v) => v.group === 'mine')
+  const presetGroup = targetVoices.filter((v) => v.group === 'preset')
+  const isSourcePlaying = Boolean(sourcePreviewUrl && player.track?.id === 'vc-source-preview')
+  const hasCustomVcTune = numInferenceSteps !== 10 || preclean || Boolean(seed.trim())
+
+  const vcTunePopover = (
+    <AnimatePresence>
+      {tuneOpen && (
+        <motion.div
+          ref={tuneDialogRef}
+          role="dialog"
+          aria-label={isZh ? '换声微调' : 'Voice Swap Tuning'}
+          initial={{ opacity: 0, y: popCoords.flipped ? -6 : 6, scale: 0.97 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: popCoords.flipped ? -4 : 4, scale: 0.97 }}
+          transition={BEUI_SPRING_SNAPPY}
+          style={{
+            position: 'fixed',
+            top: popCoords.top,
+            left: popCoords.left,
+            width: VC_POPOVER_W,
+          }}
+          className="z-[80] max-h-[calc(100vh-24px)] overflow-y-auto rounded-3xl bg-[#13161f]/98 backdrop-blur-2xl border border-white/[0.11] p-4 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.88),inset_0_1px_0_0_rgba(255,255,255,0.08)] no-drag space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-[13px] font-semibold text-[#f4f5f8]">
+                {isZh ? '换声微调' : 'Voice Swap Tuning'}
+              </div>
+              <div className="text-[11px] text-[#7f8798]">
+                {isZh ? 'Flow 步数档位、源音频预清理与随机种子' : 'Flow step presets, source pre-clean & seed'}
+              </div>
+            </div>
+            {hasCustomVcTune && (
+              <button
+                type="button"
+                onClick={() => {
+                  playUiSound('tap', soundEnabled)
+                  setNumInferenceSteps(10)
+                  setPreclean(false)
+                  setSeed('')
+                }}
+                className="text-[11px] text-[#8d95a7] hover:text-white cursor-pointer"
+              >
+                {isZh ? '重置' : 'Reset'}
+              </button>
+            )}
+          </div>
+
+          <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 space-y-2">
+            <div className="flex items-center justify-between text-[11.5px]">
+              <span className="text-[#8d95a7]">
+                {isZh ? '精修步数 (Flow Steps)' : 'Flow Steps'}
+              </span>
+              <span className="font-mono-tabular font-semibold text-amber-300">
+                {numInferenceSteps}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {VC_STEP_PRESETS.map((p) => {
+                const active = numInferenceSteps === p.steps
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      playUiSound('tick', soundEnabled)
+                      setNumInferenceSteps(p.steps)
+                    }}
+                    className={`h-7 px-2 rounded-full text-[11px] font-medium border transition-colors cursor-pointer truncate ${
+                      active
+                        ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                        : 'bg-[#141722] border-white/[0.07] text-[#9aa1b2] hover:text-[#e5e8f0]'
+                    }`}
+                  >
+                    {isZh ? p.labelZh : p.labelEn}
+                  </button>
+                )
+              })}
+            </div>
+            <input
+              type="range"
+              min={10}
+              max={25}
+              step={1}
+              value={numInferenceSteps}
+              aria-label={isZh ? '精修步数' : 'Refinement Steps'}
+              onChange={(e) => setNumInferenceSteps(Number(e.target.value))}
+              onDoubleClick={() => {
+                playUiSound('tick', soundEnabled)
+                setNumInferenceSteps(10)
+              }}
+              className="w-full beui-slider"
+            />
+          </div>
+
+          <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[12px] font-medium text-[#e7eaf2]">
+                {isZh ? '源音频预清理（去静音/降噪）' : 'Pre-Clean Source Audio'}
+              </div>
+              <div className="text-[10.5px] text-[#757e92]">
+                {isZh ? '自动降底噪、切首尾静音并等响度对齐' : 'Denoise, trim silence & loudness-match A/B'}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label={isZh ? '源音频预清理' : 'Pre-Clean Source Audio'}
+              checked={preclean}
+              onChange={(e) => {
+                playUiSound('switch', soundEnabled)
+                setPreclean(e.target.checked)
+              }}
+              className="accent-amber-400 w-4 h-4 rounded cursor-pointer shrink-0"
+            />
+          </div>
+
+          <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-2.5">
+            <label className="block text-[11px] text-[#8d95a7] mb-1">
+              {isZh ? '随机种子 (Seed)' : 'Random Seed'}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={0}
+                value={seed}
+                onChange={(e) => setSeed(e.target.value)}
+                placeholder={isZh ? '留空随机抽卡' : 'Random each run'}
+                className="flex-1 h-8 px-3 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+              />
+              <button
+                type="button"
+                title={isZh ? '随机锁定一个种子' : 'Lock random seed'}
+                onClick={() => {
+                  playUiSound('tick', soundEnabled)
+                  setSeed(String(Math.floor(10000 + Math.random() * 89999)))
+                }}
+                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[#1b1f2b] border border-white/[0.09] text-[#b4bac8] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer"
+              >
+                <Dices className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  )
+
+  return (
+    <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
+      <div className="max-w-[1360px] mx-auto flex flex-col gap-4 lg:h-full lg:min-h-0">
+        {backend.checked && !vcReady && (
+          <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
+            <span>
+              {isZh
+                ? '需要安装 CosyVoice3 原声换声模型 (2.1 GB)'
+                : 'CosyVoice3 Voice Swap model required (2.1 GB)'}
+            </span>
+            <PillButton
+              size="xs"
+              variant="primary"
+              soundEnabled={soundEnabled}
+              onClick={() => onOpenSettings(false)}
+            >
+              {isZh ? '前往引擎与设置下载' : 'Download in Settings'}
+            </PillButton>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
+          {/* ==================== LEFT COLUMN: FLUSH FULL-HEIGHT VC COMPOSER ==================== */}
+          <div className="lg:col-span-7 flex flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto scrollbar-hidden">
+
+          {/* CARD 1: TARGET VOICE */}
+          <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5">
+            <div className="flex items-center justify-between gap-2.5 mb-3">
+              <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                {isZh ? '目标音色' : 'Target Voice'}
+              </h2>
+              <span className="text-[11.5px] text-[#7c8497]">
+                {isZh ? '保留原音频语气、停顿与情绪' : 'Preserves source cadence & emotion'}
+              </span>
+            </div>
+
+            {activeTarget && (
+              <div className="p-3 rounded-2xl bg-[#161922] border border-white/[0.08] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-bold text-[#08090d]"
+                    style={{
+                      background: `linear-gradient(145deg, ${activeTarget.accent}, ${activeTarget.accent}cc)`,
+                    }}
+                  >
+                    {activeTarget.code}
+                  </div>
+                  <select
+                    aria-label={isZh ? '选择目标音色' : 'Select Target Voice'}
+                    value={activeTarget.id}
+                    onChange={(e) => {
+                      playUiSound('tick', soundEnabled)
+                      setTargetVoiceId(e.target.value)
+                    }}
+                    className="flex-1 min-w-0 h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13.5px] font-medium text-[#f4f5f8] focus:outline-none focus:border-amber-400/45 transition-colors cursor-pointer"
+                  >
+                    {myGroup.length > 0 && (
+                      <optgroup label={isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}>
+                        {myGroup.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name} · {v.badge}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={isZh ? '内置预设 (01–09)' : 'Built-in Presets'}>
+                      {presetGroup.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} · {v.badge}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <PillButton
+                    variant="secondary"
+                    size="sm"
+                    sound="pop"
+                    soundEnabled={soundEnabled}
+                    onClick={() =>
+                      onPlayTrack({
+                        id: `vc-target-${activeTarget.id}`,
+                        url: activeTarget.refAudio,
+                        title: activeTarget.name,
+                        subtitle: isZh ? '目标音色试听' : 'Target Voice Preview',
+                        duration: activeTarget.dur,
+                        source: 'voice',
+                      })
+                    }
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
+                    <span>{isZh ? '试听' : 'Audition'}</span>
+                  </PillButton>
+                </div>
+                {activeTarget.desc && (
+                  <p className="text-[12px] text-[#8d95a7] pl-[46px] line-clamp-1">
+                    {activeTarget.desc}
+                  </p>
+                )}
+              </div>
+            )}
+          </ConcentricCard>
+
+          {/* CARD 2: SOURCE AUDIO / LIVE MIC (expands flush to bottom edge) */}
+          <ConcentricCard
+            level="outer"
+            padding="none"
+            className="lg:flex-1 lg:min-h-0 flex flex-col p-4 sm:p-5"
+          >
+            <div className="shrink-0 flex items-center justify-between gap-2.5 mb-3">
+              <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                {isZh ? '原音频 / 现场念词' : 'Source Audio / Live Read'}
+              </h2>
+              <span className="text-[11.5px] text-[#7c8497]">
+                {isZh ? '免写文字 · 支持长音频自动分段' : 'No transcript needed · Auto-chunks long audio'}
+              </span>
+            </div>
+
+            {/* Expanding Dropzone OR Loaded Source Preview */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault()
+                setDragging(true)
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault()
+                setDragging(false)
+                const file = e.dataTransfer.files?.[0]
+                if (file) {
+                  loadSourceBlob(file, file.name)
+                  playUiSound('pop', soundEnabled)
+                }
+              }}
+              className={`lg:flex-1 lg:min-h-[168px] flex flex-col justify-center rounded-2xl border border-dashed transition-colors p-5 mb-4 ${
+                dragging
+                  ? 'bg-amber-500/10 border-amber-400/55'
+                  : 'bg-[#0b0d12] border-white/[0.11]'
+              }`}
+            >
+              {sourceBlob && sourcePreviewUrl && !recording ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                      <span className="text-[13.5px] font-medium text-[#f4f5f8] truncate">
+                        {sourceName}
+                      </span>
+                      {sourceDuration > 0 && (
+                        <span className="font-mono-tabular text-[11px] text-[#7c8497] shrink-0">
+                          {sourceDuration.toFixed(1)}s
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <PillButton
+                        size="xs"
+                        variant="secondary"
+                        soundEnabled={soundEnabled}
+                        onClick={handleToggleMic}
+                      >
+                        <Mic className="w-3 h-3" />
+                        <span>{isZh ? '重录' : 'Re-record'}</span>
+                      </PillButton>
+                      <PillButton
+                        size="xs"
+                        variant="secondary"
+                        soundEnabled={soundEnabled}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>{isZh ? '重选' : 'Replace'}</span>
+                      </PillButton>
+                    </div>
+                  </div>
+                  <WaveformPlayer
+                    audioUrl={sourcePreviewUrl}
+                    duration={sourceDuration || 5}
+                    isActive={isSourcePlaying}
+                    isPlaying={isSourcePlaying && player.isPlaying}
+                    currentTime={isSourcePlaying ? player.currentTime : 0}
+                    soundEnabled={soundEnabled}
+                    onPlayPause={() =>
+                      isSourcePlaying
+                        ? onTogglePlay()
+                        : onPlayTrack({
+                            id: 'vc-source-preview',
+                            url: sourcePreviewUrl,
+                            title: sourceName || (isZh ? '原音频预览' : 'Source Audio'),
+                            subtitle: isZh ? '待换声原音' : 'Source Input',
+                            duration: sourceDuration || 5,
+                            source: 'vc',
+                          })
+                    }
+                    onSeek={(t) =>
+                      isSourcePlaying
+                        ? onSeek(t)
+                        : onPlayTrack(
+                            {
+                              id: 'vc-source-preview',
+                              url: sourcePreviewUrl,
+                              title: sourceName || (isZh ? '原音频预览' : 'Source Audio'),
+                              subtitle: isZh ? '待换声原音' : 'Source Input',
+                              duration: sourceDuration || 5,
+                              source: 'vc',
+                            },
+                            t,
+                          )
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="text-center space-y-3 py-2">
+                  <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center mx-auto text-amber-400">
+                    {recording ? (
+                      <span className="w-3 h-3 rounded-full bg-rose-500 animate-ping" />
+                    ) : (
+                      <ArrowLeftRight className="w-5 h-5" />
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#e7eaf2]">
+                      {recording
+                        ? isZh
+                          ? `正在现场念词录制… ${recElapsed.toFixed(1)}s`
+                          : `Recording live read… ${recElapsed.toFixed(1)}s`
+                        : isZh
+                          ? '拖入人声音频文件，或直接按下麦克风现场念词'
+                          : 'Drop a vocal file here or record a live read'}
+                    </div>
+                    <p className="text-[12px] text-[#757e92] mt-1">
+                      {isZh
+                        ? '支持 WAV / MP3 / M4A / FLAC / OGG，原声情绪与节奏将完整迁移至目标音色'
+                        : 'Supports WAV / MP3 / M4A / FLAC / OGG — transfers your exact cadence to the target voice'}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    <PillButton
+                      size="sm"
+                      variant={recording ? 'danger' : 'secondary'}
+                      soundEnabled={soundEnabled}
+                      onClick={handleToggleMic}
+                    >
+                      {recording ? (
+                        <Square className="w-3.5 h-3.5 fill-current" />
+                      ) : (
+                        <Mic className="w-3.5 h-3.5 text-amber-400" />
+                      )}
+                      <span>
+                        {recording
+                          ? isZh
+                            ? '停止录制'
+                            : 'Stop Recording'
+                          : isZh
+                            ? '现场念词录制'
+                            : 'Record Live'}
+                      </span>
+                    </PillButton>
+                    {!recording && (
+                      <PillButton
+                        size="sm"
+                        variant="secondary"
+                        soundEnabled={soundEnabled}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{isZh ? '选择音频文件' : 'Choose Audio'}</span>
+                      </PillButton>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg"
+                hidden
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) {
+                    loadSourceBlob(file, file.name)
+                    playUiSound('pop', soundEnabled)
+                  }
+                  e.target.value = ''
+                }}
+              />
+            </div>
+
+            {/* Compact Speed Control + Portal 换声微调 + Bottom CTA */}
+            <div className="shrink-0 pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
+                <div
+                  className="flex items-center gap-2"
+                  title={isZh ? '输出语速微调（双击滑块重置 1.0x）' : 'Output speed (double-click to reset 1.0x)'}
+                >
+                  <span className="text-[12px] text-[#8d95a7]">{isZh ? '语速' : 'Speed'}</span>
+                  <input
+                    type="range"
+                    min={0.8}
+                    max={1.2}
+                    step={0.05}
+                    value={speed}
+                    aria-label={isZh ? '换声语速' : 'Voice Swap Speed'}
+                    onChange={(e) => setSpeed(Number(e.target.value))}
+                    onDoubleClick={() => {
+                      playUiSound('tick', soundEnabled)
+                      setSpeed(1.0)
+                    }}
+                    className="w-24 beui-slider"
+                  />
+                  <span className="font-mono-tabular text-[11.5px] text-[#cfd5e2] w-9">
+                    {speed.toFixed(2).replace(/0$/, '')}x
+                  </span>
+                </div>
+
+                <button
+                  ref={tuneBtnRef}
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-expanded={tuneOpen}
+                  onClick={() => {
+                    playUiSound('tap', soundEnabled)
+                    setTuneOpen((v) => !v)
+                  }}
+                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                    tuneOpen || hasCustomVcTune
+                      ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
+                      : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.07] hover:text-white'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400/90" />
+                  <span>{isZh ? '换声微调' : 'Tuning'}</span>
+                  {numInferenceSteps > 10 && (
+                    <span className="font-mono-tabular text-[10.5px] text-amber-300">
+                      {numInferenceSteps}{isZh ? '步' : 'st'}
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-[#7f8798] transition-transform ${
+                      tuneOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {converting ? (
+                <div className="ml-auto flex items-center gap-3 h-11 pl-4 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                  <span className="font-mono-tabular text-[12px] font-medium text-amber-200">
+                    {isZh ? '换声中' : 'Converting'} · {convElapsed.toFixed(1)}s
+                  </span>
+                  <PillButton
+                    size="xs"
+                    variant="danger"
+                    soundEnabled={soundEnabled}
+                    onClick={() => convAbortRef.current?.abort()}
+                  >
+                    {isZh ? '取消' : 'Cancel'}
+                  </PillButton>
+                </div>
+              ) : (
+                <PillButton
+                  variant="primary"
+                  size="lg"
+                  sound="spark"
+                  soundEnabled={soundEnabled}
+                  disabled={!sourceBlob || !activeTarget || recording}
+                  onClick={() => handleConvert()}
+                  className="ml-auto min-w-[168px]"
+                >
+                  <ArrowLeftRight className="w-4 h-4" />
+                  <span>{isZh ? '开始换声' : 'Swap Voice'}</span>
+                  <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full bg-black/18 text-[#0b0d12]/80">
+                    ⌘↵
+                  </kbd>
+                </PillButton>
+              )}
+            </div>
+          </ConcentricCard>
+        </div>
+
+        {/* ==================== RIGHT COLUMN: FULL-HEIGHT VC OUTPUT CARD ==================== */}
+        <div className="lg:col-span-5 lg:h-full lg:min-h-0 flex flex-col">
+          <ConcentricCard
+            level="outer"
+            padding="none"
+            className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
+          >
+            <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-white/[0.06]">
+              <div className="flex items-center gap-2.5">
+                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  {isZh ? '换声试听' : 'Swapped Takes'}
+                </h2>
+                <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0] border border-white/[0.07]">
+                  {state.vcHistory.length}
+                </span>
+              </div>
+              {state.vcHistory.length > 0 && (
+                <PillButton
+                  variant="ghost"
+                  size="xs"
+                  soundEnabled={soundEnabled}
+                  onClick={handleClearHistory}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>{isZh ? '清空' : 'Clear'}</span>
+                </PillButton>
+              )}
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3 subtle-scroll">
+              {state.vcHistory.length === 0 ? (
+                <div className="py-12 px-5 rounded-2xl bg-[#0b0d12] border border-dashed border-white/[0.09] text-center">
+                  <ArrowLeftRight className="w-7 h-7 text-amber-400/60 mx-auto mb-2.5" />
+                  <div className="text-[13.5px] font-medium text-[#d5dae6]">
+                    {isZh ? '还没有换声记录' : 'No voice swaps yet'}
+                  </div>
+                  <p className="text-[12px] text-[#767f92] mt-1.5 leading-relaxed">
+                    {isZh
+                      ? '上传一段人声或现场念词，选定目标音色后按 ⌘↵，即可无缝换声并 A/B 对比原声。'
+                      : 'Upload or record a vocal, pick a target voice, and press ⌘↵ to swap with instant A/B comparison.'}
+                  </p>
+                </div>
+              ) : (
+                <AnimatePresence initial={false}>
+                  {state.vcHistory.map((item, idx) => {
+                    const abMode = abModeById[item.id] ?? 'converted'
+                    const playUrl =
+                      abMode === 'source' && item.sourceAudioUrl
+                        ? item.sourceAudioUrl
+                        : item.audioUrl
+                    const playTrackId = `${item.id}-${abMode}`
+                    const isThisActive = player.track?.id === playTrackId
+
+                    return (
+                      <motion.div
+                        key={item.id}
+                        layout
+                        initial={{ opacity: 0, y: -12, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.96 }}
+                        transition={BEUI_SPRING_SNAPPY}
+                        className={`p-4 rounded-2xl border transition-colors ${
+                          isThisActive
+                            ? 'bg-[#171b26] border-amber-400/35 ring-1 ring-amber-400/15'
+                            : 'bg-[#141720] border-white/[0.07] hover:border-white/[0.12]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2.5">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <span className="text-[13px] font-semibold text-[#f4f5f8] truncate">
+                              {item.targetVoiceName}
+                            </span>
+                            {idx === 0 && (
+                              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/25">
+                                LATEST
+                              </span>
+                            )}
+                            {item.speed !== 1 && (
+                              <span className="font-mono-tabular text-[10.5px] text-[#7c8497]">
+                                {item.speed.toFixed(2).replace(/0$/, '')}x
+                              </span>
+                            )}
+                            {item.steps != null && item.steps > 10 && (
+                              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-full bg-white/[0.06] text-[#b4bac9] border border-white/[0.08]">
+                                {item.steps} {isZh ? '步' : 'steps'}
+                              </span>
+                            )}
+                            {item.preclean && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-400/25">
+                                {isZh ? '预清理' : 'Clean'}
+                              </span>
+                            )}
+                            {item.seed != null && (
+                              <span className="font-mono-tabular text-[10px] text-[#7c8497]">
+                                #{item.seed}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Inline A/B Toggle (原声 A / 换声 B) with Seamless Playhead Sync */}
+                          {item.sourceAudioUrl && (
+                            <div className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.08] shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playUiSound('switch', soundEnabled)
+                                  const sameCardPlaying =
+                                    player.track?.id === `${item.id}-converted` ||
+                                    player.track?.id === `${item.id}-source`
+                                  const syncSeek =
+                                    sameCardPlaying && player.currentTime > 0.05
+                                      ? player.currentTime
+                                      : undefined
+                                  setAbModeById((m) => ({ ...m, [item.id]: 'source' }))
+                                  onPlayTrack(
+                                    {
+                                      id: `${item.id}-source`,
+                                      url: item.sourceAudioUrl,
+                                      title: `${item.targetVoiceName} · ${isZh ? '原声 A' : 'Source A'}`,
+                                      subtitle: isZh ? '原声对比' : 'A/B Source',
+                                      duration: item.duration,
+                                      source: 'vc',
+                                    },
+                                    syncSeek,
+                                  )
+                                }}
+                                className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                                  abMode === 'source'
+                                    ? 'bg-white/[0.12] text-white'
+                                    : 'text-[#7c8497] hover:text-[#cfd5e2]'
+                                }`}
+                              >
+                                {isZh ? '原声 A' : 'Orig A'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playUiSound('switch', soundEnabled)
+                                  const sameCardPlaying =
+                                    player.track?.id === `${item.id}-source` ||
+                                    player.track?.id === `${item.id}-converted`
+                                  const syncSeek =
+                                    sameCardPlaying && player.currentTime > 0.05
+                                      ? player.currentTime
+                                      : undefined
+                                  setAbModeById((m) => ({ ...m, [item.id]: 'converted' }))
+                                  onPlayTrack(
+                                    {
+                                      id: `${item.id}-converted`,
+                                      url: item.audioUrl,
+                                      title: `${item.targetVoiceName} · ${isZh ? '换声 B' : 'Swap B'}`,
+                                      subtitle: isZh ? '换声成品' : 'Swapped Output',
+                                      duration: item.duration,
+                                      source: 'vc',
+                                    },
+                                    syncSeek,
+                                  )
+                                }}
+                                className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                                  abMode === 'converted'
+                                    ? 'bg-amber-400/20 text-amber-200'
+                                    : 'text-[#7c8497] hover:text-[#cfd5e2]'
+                                }`}
+                              >
+                                {isZh ? '换声 B' : 'Swap B'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <WaveformPlayer
+                          audioUrl={playUrl}
+                          duration={item.duration}
+                          accent={abMode === 'source' ? 'emerald' : 'amber'}
+                          isActive={isThisActive}
+                          isPlaying={isThisActive && player.isPlaying}
+                          currentTime={isThisActive ? player.currentTime : 0}
+                          soundEnabled={soundEnabled}
+                          onPlayPause={() =>
+                            isThisActive
+                              ? onTogglePlay()
+                              : onPlayTrack({
+                                  id: playTrackId,
+                                  url: playUrl,
+                                  title: `${item.targetVoiceName} · ${
+                                    abMode === 'source'
+                                      ? isZh
+                                        ? '原声 A'
+                                        : 'Source A'
+                                      : isZh
+                                        ? '换声 B'
+                                        : 'Swap B'
+                                  }`,
+                                  subtitle: isZh ? '原声换声' : 'Voice Swap',
+                                  duration: item.duration,
+                                  source: 'vc',
+                                })
+                          }
+                          onSeek={(t) =>
+                            isThisActive
+                              ? onSeek(t)
+                              : onPlayTrack(
+                                  {
+                                    id: playTrackId,
+                                    url: playUrl,
+                                    title: item.targetVoiceName,
+                                    subtitle: isZh ? '原声换声' : 'Voice Swap',
+                                    duration: item.duration,
+                                    source: 'vc',
+                                  },
+                                  t,
+                                )
+                          }
+                        />
+
+                        <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-white/[0.06]">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {item.sourceAudioUrl && (
+                              <PillButton
+                                size="xs"
+                                variant="ghost"
+                                disabled={converting}
+                                soundEnabled={soundEnabled}
+                                onClick={() => handleRerollTake(item)}
+                              >
+                                <Dices className="w-3 h-3 text-amber-300" />
+                                <span>{isZh ? '再换一版' : 'Re-roll'}</span>
+                              </PillButton>
+                            )}
+                            <PillButton
+                              size="xs"
+                              variant={item.isSaved ? 'emerald' : 'ghost'}
+                              soundEnabled={soundEnabled}
+                              onClick={() => handleSaveAsVoice(item)}
+                            >
+                              {item.isSaved ? (
+                                <>
+                                  <BookmarkCheck className="w-3 h-3" />
+                                  <span>{isZh ? '已存声优' : 'Saved'}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <BookmarkPlus className="w-3 h-3" />
+                                  <span>{isZh ? '存为声优' : 'Save Voice'}</span>
+                                </>
+                              )}
+                            </PillButton>
+                            <PillButton
+                              size="xs"
+                              variant="ghost"
+                              soundEnabled={soundEnabled}
+                              onClick={() =>
+                                downloadAudioFile(item.audioUrl, `sonora_vc_${item.id}.wav`).catch(
+                                  (err) =>
+                                    onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                )
+                              }
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>WAV</span>
+                            </PillButton>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {item.createdAt && (
+                              <span className="font-mono-tabular text-[11px] text-[#687082]">
+                                {item.createdAt}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                playUiSound('tap', soundEnabled)
+                                setState((prev) => ({
+                                  ...prev,
+                                  vcHistory: prev.vcHistory.filter((it) => it.id !== item.id),
+                                }))
+                              }}
+                              aria-label="Delete take"
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-[#687082] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </motion.div>
+                    )
+                  })}
+                </AnimatePresence>
+              )}
+            </div>
+          </ConcentricCard>
+        </div>
+        </div>
+      </div>
+
+      {typeof document !== 'undefined' ? createPortal(vcTunePopover, document.body) : vcTunePopover}
+    </div>
+  )
+}

@@ -8,6 +8,7 @@ import {
   Download,
   Loader2,
   Mic,
+  Pause,
   Play,
   RefreshCw,
   ShieldCheck,
@@ -114,6 +115,7 @@ export function QuickStudioView({
   const [cloneRefLabel, setCloneRefLabel] = useState<string>('')
   const [cloneRefText, setCloneRefText] = useState<string>('')
   const [cloneDenoised, setCloneDenoised] = useState<boolean>(false)
+  const [cloneDenoiseEngine, setCloneDenoiseEngine] = useState<string>('')
   const [cloneDenoiseStrength, setCloneDenoiseStrength] = useState<'standard' | 'strong'>('standard')
   const [cloneDenoising, setCloneDenoising] = useState<boolean>(false)
   const [cloneRetranscribing, setCloneRetranscribing] = useState<boolean>(false)
@@ -125,9 +127,11 @@ export function QuickStudioView({
   const recChunksRef = useRef<Blob[]>([])
 
   // Voice Design & 4-Way Cast Arena state
-  const [designLangGender, setDesignLangGender] = useState('zh-CN|male')
-  const [designPersona, setDesignPersona] = useState(
-    '30岁左右沉稳温和的普通话男声，吐字清晰柔和、适合纪录片旁白与深度专栏。',
+  const [designLangGender, setDesignLangGender] = useState(() => (isZh ? 'zh-CN|male' : 'en-US|male'))
+  const [designPersona, setDesignPersona] = useState(() =>
+    isZh
+      ? '30岁左右沉稳温和的普通话男声，吐字清晰柔和、适合纪录片旁白与深度专栏。'
+      : 'Calm, warm 30-year-old studio narrator with clear diction suited for documentaries.',
   )
   const [designName, setDesignName] = useState('')
   const [arenaLoading, setArenaLoading] = useState(false)
@@ -369,6 +373,7 @@ export function QuickStudioView({
       setCloneRefLabel(`${filename} (${(res.duration || 0).toFixed(1)}s)`)
       setCloneRefText(res.ref_text || '')
       setCloneDenoised(false)
+      setCloneDenoiseEngine('')
       playUiSound('success', soundEnabled)
       if (res.asr_warning) {
         onNotify(res.asr_warning, 'warning')
@@ -445,6 +450,7 @@ export function QuickStudioView({
     if (cloneDenoised) {
       setCloneRefAudio(cloneOrigAudio)
       setCloneDenoised(false)
+      setCloneDenoiseEngine('')
       onNotify(isZh ? '已切回原始参考音' : 'Switched back to raw reference')
       return
     }
@@ -454,6 +460,7 @@ export function QuickStudioView({
         ok: boolean
         clean_audio: string
         ref_text?: string
+        engine?: string
         asr_warning?: string
       }>('/api/audio/denoise', {
         audio_url: cloneOrigAudio,
@@ -464,10 +471,20 @@ export function QuickStudioView({
       })
       setCloneRefAudio(res.clean_audio)
       setCloneDenoised(true)
+      setCloneDenoiseEngine(res.engine || 'ffmpeg')
       if (res.ref_text) setCloneRefText(res.ref_text)
       playUiSound('success', soundEnabled)
       if (res.asr_warning) onNotify(res.asr_warning, 'warning')
-      else onNotify(isZh ? '人声降噪完成，可点试听对比原音' : 'Denoise complete', 'success')
+      else if (res.engine === 'voice_isolator') {
+        onNotify(
+          isZh
+            ? '人声隔离完成 (Voice Isolator 48kHz)'
+            : 'Voice isolation complete (Voice Isolator 48kHz)',
+          'success',
+        )
+      } else {
+        onNotify(isZh ? '人声降噪完成，可点试听对比原音' : 'Denoise complete', 'success')
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -606,7 +623,7 @@ export function QuickStudioView({
           createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           refAudio: res.ref_audio || res.preview_url,
           refText: res.ref_text || cleanText,
-          isSaved: !res.local,
+          isSaved: Boolean(res.local),
         }
 
         if (res.local) {
@@ -823,7 +840,7 @@ export function QuickStudioView({
     if (take.isSaved) return
     const created: LocalVoice = {
       id: `breeze_take_${Date.now()}`,
-      name: `${take.voiceName} · 收藏`,
+      name: `${take.voiceName} · ${isZh ? '收藏' : 'Saved'}`,
       lang: state.lang === 'en' ? 'en-US' : 'zh-CN',
       refAudio: take.audioUrl,
       origRefAudio: take.audioUrl,
@@ -839,7 +856,16 @@ export function QuickStudioView({
       quickHistory: prev.quickHistory.map((t) => (t.id === take.id ? { ...t, isSaved: true } : t)),
     }))
     playUiSound('success', soundEnabled)
-    onNotify(isZh ? '已保存至声优库「我的声优」' : 'Saved to My Voices', 'success')
+    onNotify(
+      isBreeze
+        ? isZh
+          ? '已保存至声优库「我的声优」'
+          : 'Saved to My Voices'
+        : isZh
+          ? '已保存到「我的声优」（本地 Breeze 克隆，切回 Breeze 可用）'
+          : 'Saved to My Voices (Local Breeze clone)',
+      'success',
+    )
   }
 
   const handleDeleteTake = (takeId: string) => {
@@ -1095,15 +1121,19 @@ export function QuickStudioView({
                         <div className="text-[11px] text-[#757e92]">
                           {cloneRefAudio
                             ? cloneDenoised
-                              ? isZh
-                                ? `已开启 ${cloneDenoiseStrength === 'strong' ? '强力双阶' : '标准 FFT'} 降噪`
-                                : `Denoised (${cloneDenoiseStrength})`
+                              ? cloneDenoiseEngine === 'voice_isolator'
+                                ? isZh
+                                  ? '已开启 Voice Isolator 48kHz 人声隔离'
+                                  : 'Voice Isolator 48kHz active'
+                                : isZh
+                                  ? `已开启 ${cloneDenoiseStrength === 'strong' ? '强力双阶' : '标准 FFT'} 降噪`
+                                  : `Denoised (${cloneDenoiseStrength})`
                               : isZh
                                 ? '24kHz 单声道参考音就绪'
                                 : '24kHz mono reference ready'
                             : isZh
-                              ? '自动转码 24kHz · 自动 Whisper 校对台词'
-                              : 'Auto 24kHz normalize + Whisper transcript'}
+                              ? '自动转码 24kHz · 自动语音识别校对台词'
+                              : 'Auto-transcode 24kHz · Auto ASR verification'}
                         </div>
                       </div>
                     </div>
@@ -1159,30 +1189,53 @@ export function QuickStudioView({
 
                       {cloneRefAudio && (
                         <>
-                          <PillButton
-                            size="xs"
-                            variant="secondary"
-                            soundEnabled={soundEnabled}
-                            onClick={() =>
-                              onPlayTrack({
-                                id: `clone-ref-${cloneRefAudio}`,
-                                url: cloneRefAudio,
-                                title: isZh ? '参考音频试听' : 'Reference Audio',
-                                subtitle: cloneDenoised
-                                  ? isZh
-                                    ? '降噪后参考音'
-                                    : 'Denoised Reference'
-                                  : isZh
-                                    ? '原始参考音'
-                                    : 'Raw Reference',
-                                duration: cloneRefDur || 6,
-                                source: 'voice',
-                              })
-                            }
-                          >
-                            <Play className="w-3 h-3 fill-current text-amber-400" />
-                            <span>{isZh ? '试听' : 'Play'}</span>
-                          </PillButton>
+                          {(() => {
+                            const refTrackId = `clone-ref-${cloneRefAudio}`
+                            const refIsActive = player.track?.id === refTrackId
+                            const refIsPlaying = refIsActive && player.isPlaying
+                            return (
+                              <PillButton
+                                size="xs"
+                                variant="secondary"
+                                soundEnabled={soundEnabled}
+                                onClick={() => {
+                                  if (refIsActive) {
+                                    onTogglePlay()
+                                  } else {
+                                    onPlayTrack({
+                                      id: refTrackId,
+                                      url: cloneRefAudio,
+                                      title: isZh ? '参考音频试听' : 'Reference Audio',
+                                      subtitle: cloneDenoised
+                                        ? isZh
+                                          ? '降噪后参考音'
+                                          : 'Denoised Reference'
+                                        : isZh
+                                          ? '原始参考音'
+                                          : 'Raw Reference',
+                                      duration: cloneRefDur || 6,
+                                      source: 'voice',
+                                    })
+                                  }
+                                }}
+                              >
+                                {refIsPlaying ? (
+                                  <Pause className="w-3 h-3 fill-current text-amber-400" />
+                                ) : (
+                                  <Play className="w-3 h-3 fill-current text-amber-400" />
+                                )}
+                                <span>
+                                  {refIsPlaying
+                                    ? isZh
+                                      ? '暂停'
+                                      : 'Pause'
+                                    : isZh
+                                      ? '试听'
+                                      : 'Play'}
+                                </span>
+                              </PillButton>
+                            )
+                          })()}
                           <PillButton
                             size="xs"
                             variant={cloneDenoised ? 'emerald' : 'secondary'}
@@ -1299,8 +1352,12 @@ export function QuickStudioView({
                         onChange={(e) => setDesignLangGender(e.target.value)}
                         className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
                       >
-                        <option value="zh-CN|male">普通话 (zh-CN) · 男声</option>
-                        <option value="zh-CN|female">普通话 (zh-CN) · 女声</option>
+                        <option value="zh-CN|male">
+                          {isZh ? '普通话 (zh-CN) · 男声' : 'Mandarin (zh-CN) · Male'}
+                        </option>
+                        <option value="zh-CN|female">
+                          {isZh ? '普通话 (zh-CN) · 女声' : 'Mandarin (zh-CN) · Female'}
+                        </option>
                         <option value="en-US|male">English (en-US) · Male</option>
                         <option value="en-US|female">English (en-US) · Female</option>
                       </select>
@@ -1474,9 +1531,10 @@ export function QuickStudioView({
                     whileTap={{ scale: 0.94 }}
                     transition={BEUI_SPRING_TACTILE}
                     onClick={() => insertCue(c.tag)}
+                    title={c.tag}
                     className="h-6 px-2.5 rounded-full bg-white/[0.04] hover:bg-amber-400/14 hover:text-amber-200 border border-white/[0.07] hover:border-amber-400/30 font-mono-tabular text-[11px] text-[#9ea5b6] transition-colors cursor-pointer"
                   >
-                    {isZh ? `${c.labelZh} ${c.tag}` : `${c.labelEn} ${c.tag}`}
+                    {isZh ? `${c.labelZh} ${c.tag}` : c.labelEn}
                   </motion.button>
                 ))}
               </div>

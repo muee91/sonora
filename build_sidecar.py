@@ -155,12 +155,11 @@ def build_sidecar(target_triple: str, bundle_ffmpeg: bool = False) -> Path:
         "pydantic",
         "multipart",
         "python_multipart",
-        "faster_whisper",
-        "ctranslate2",
-        "tokenizers",
         "huggingface_hub",
         "numpy",
+        "audiocpp_addons",
         "breeze_engine",
+        "local_llm_engine",
         "sfx_engine",
         "email.mime.multipart",
         "email.mime.text",
@@ -196,7 +195,7 @@ def build_sidecar(target_triple: str, bundle_ffmpeg: bool = False) -> Path:
                 cmd += ["--add-data", f"{src_abs}{sep}{dst_rel}"]
         for mod in hidden_imports:
             cmd += ["--hidden-import", mod]
-        for pkg in ("faster_whisper", "ctranslate2", "tokenizers", "uvicorn"):
+        for pkg in ("uvicorn",):
             cmd += ["--collect-all", pkg]
 
         cmd.append(str(PROJECT_DIR / "server.py"))

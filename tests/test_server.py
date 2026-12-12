@@ -29,6 +29,9 @@ class ServerUnitTests(unittest.TestCase):
             server.EXPORTS_DIR,
             server.ADR_DIR,
             server.SFX_DIR,
+            server.SONGS_DIR,
+            server.COVERS_DIR,
+            server.VC_DIR,
         )
         server.WORK_DIR = root
         server.TAKES_DIR = root / "takes"
@@ -36,7 +39,19 @@ class ServerUnitTests(unittest.TestCase):
         server.EXPORTS_DIR = root / "exports"
         server.ADR_DIR = root / "adr"
         server.SFX_DIR = root / "sfx"
-        for d in (server.TAKES_DIR, server.VOICES_DIR, server.EXPORTS_DIR, server.ADR_DIR, server.SFX_DIR):
+        server.SONGS_DIR = root / "songs"
+        server.COVERS_DIR = root / "covers"
+        server.VC_DIR = root / "vc"
+        for d in (
+            server.TAKES_DIR,
+            server.VOICES_DIR,
+            server.EXPORTS_DIR,
+            server.ADR_DIR,
+            server.SFX_DIR,
+            server.SONGS_DIR,
+            server.COVERS_DIR,
+            server.VC_DIR,
+        ):
             d.mkdir(parents=True, exist_ok=True)
 
     @classmethod
@@ -48,6 +63,9 @@ class ServerUnitTests(unittest.TestCase):
             server.EXPORTS_DIR,
             server.ADR_DIR,
             server.SFX_DIR,
+            server.SONGS_DIR,
+            server.COVERS_DIR,
+            server.VC_DIR,
         ) = cls._orig_dirs
         cls._tmp_work.cleanup()
     def test_health_fields(self):
@@ -55,7 +73,9 @@ class ServerUnitTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertIn("has_gemini_key", res)
         self.assertIn("ffmpeg_ready", res)
-        self.assertIn("whisper_ready", res)
+        self.assertNotIn("whisper_ready", res)
+        self.assertNotIn("whisper", res)
+        self.assertIn("qwen3_asr_ready", res)
         self.assertIn("gemini_transcribe_ready", res)
         self.assertIn("asr_default", res)
         self.assertEqual(res["tts_models"], ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "breeze-tts-2"])
@@ -386,7 +406,7 @@ class ServerUnitTests(unittest.TestCase):
             {"start": 0.0, "end": 2.0, "text": "第一句参考台词。"},
             {"start": 2.0, "end": 4.2, "text": "第二句参考台词。"},
         ]
-        with patch.object(server, "transcribe_audio", return_value=(fake_segs, "local_whisper")) as mock_asr:
+        with patch.object(server, "transcribe_audio", return_value=(fake_segs, "qwen3_asr")) as mock_asr:
             res = server.api_audio_transcribe(
                 server.TranscribeAudioReq(
                     audio_url="/demo_audio/casting/v06.wav",
@@ -395,7 +415,7 @@ class ServerUnitTests(unittest.TestCase):
                 )
             )
         self.assertTrue(res["ok"])
-        self.assertEqual(res["asr_engine"], "local_whisper")
+        self.assertEqual(res["asr_engine"], "qwen3_asr")
         self.assertEqual(res["ref_text"], "第一句参考台词。 第二句参考台词。")
         self.assertEqual(len(res["segments"]), 2)
         mock_asr.assert_called_once()
@@ -471,12 +491,12 @@ class ServerUnitTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             server.SfxGenerateReq(prompt="", duration=5.0)
         with self.assertRaises(ValidationError):
-            server.SfxGenerateReq(prompt="rain", duration=121.0)
-        req_120 = server.SfxGenerateReq(prompt="cinematic ambient pad", duration=120.0, track_type="music")
-        self.assertEqual(req_120.duration, 120.0)
-        self.assertEqual(req_120.track_type, "music")
-        self.assertFalse(req_120.auto_translate)
-        self.assertTrue(req_120.normalize)
+            server.SfxGenerateReq(prompt="rain", duration=381.0)
+        req_380 = server.SfxGenerateReq(prompt="cinematic ambient pad", duration=380.0, track_type="music")
+        self.assertEqual(req_380.duration, 380.0)
+        self.assertEqual(req_380.track_type, "music")
+        self.assertFalse(req_380.auto_translate)
+        self.assertTrue(req_380.normalize)
 
         captured_kwargs = {}
 
@@ -737,29 +757,47 @@ class ServerUnitTests(unittest.TestCase):
         finally:
             shutil.rmtree(zip_path.parent, ignore_errors=True)
 
-    def test_breeze_30s_ref_and_whisper_model_manager(self):
-        # 1. Verify Whisper model manager status, recommendation, select, and no silent auto-download
-        st = server.api_whisper_status()
-        self.assertTrue(st["ok"])
-        self.assertIn(st["recommended_model"], server.WHISPER_MODEL_MAP)
-        self.assertEqual(len(st["models"]), 3)
-        self.assertIn("ram_gb", st["hardware"])
+    def test_breeze_30s_ref_and_qwen3_asr_routing(self):
+        # 1. Verify local-first auto ASR routing, legacy local_whisper remap, 503 wrapping, and Chinese 400 error
+        fake_wav = server.Path("/tmp/fake_asr.wav")
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False),
+            patch.object(server.addon_manager, "is_installed", return_value=True),
+            patch.object(server, "_run_qwen3_asr", return_value=[{"start": 0.0, "end": 1.0, "text": "本地识别"}]) as m_qwen,
+            patch.object(server, "transcribe_with_gemini") as m_gem,
+        ):
+            segs, eng = server.transcribe_audio(fake_wav, "zh-CN", "auto")
+            self.assertEqual(eng, "qwen3_asr")
+            self.assertEqual(segs[0]["text"], "本地识别")
+            m_qwen.assert_called_once()
+            m_gem.assert_not_called()
 
-        with self.assertRaises(HTTPException) as bad_ctx:
-            server.api_whisper_select(server.WhisperModelReq(model_id="nonexistent"))
-        self.assertEqual(bad_ctx.exception.status_code, 400)
+            # Legacy local_whisper remaps cleanly to qwen3_asr
+            segs2, eng2 = server.transcribe_audio(fake_wav, "zh-CN", "local_whisper")
+            self.assertEqual(eng2, "qwen3_asr")
+            self.assertEqual(segs2[0]["text"], "本地识别")
 
-        # Selecting an uncached model must fail loudly in get_whisper_model (no silent download)
-        prev_active = server._WHISPER_ACTIVE_ID
-        try:
-            with patch.object(server, "_find_whisper_model_cache", return_value=(None, 0.0)):
-                server.api_whisper_select(server.WhisperModelReq(model_id="large-v3"))
-                with self.assertRaises(HTTPException) as dl_ctx:
-                    server.get_whisper_model("large-v3")
-                self.assertEqual(dl_ctx.exception.status_code, 400)
-                self.assertIn("尚未下载", str(dl_ctx.exception.detail))
-        finally:
-            server._WHISPER_ACTIVE_ID = prev_active
+        # Explicit qwen3_asr RuntimeError wraps into clean HTTP 503
+        with (
+            patch.object(server.addon_manager, "is_installed", return_value=True),
+            patch.object(server, "_run_qwen3_asr", side_effect=RuntimeError("server timeout")),
+        ):
+            with self.assertRaises(HTTPException) as ctx503:
+                server.transcribe_audio(fake_wav, "zh-CN", "qwen3_asr")
+            self.assertEqual(ctx503.exception.status_code, 503)
+            self.assertIn("Qwen3-ASR 识别失败", str(ctx503.exception.detail))
+
+        # Neither Qwen3-ASR nor Gemini API key -> actionable Chinese HTTP 400
+        with (
+            patch.dict(os.environ, {}, clear=False),
+            patch.object(server.addon_manager, "is_installed", return_value=False),
+        ):
+            os.environ.pop("GEMINI_API_KEY", None)
+            with self.assertRaises(HTTPException) as ctx400:
+                server.transcribe_audio(fake_wav, "zh-CN", "auto")
+            self.assertEqual(ctx400.exception.status_code, 400)
+            self.assertIn("尚未安装本地 Qwen3-ASR", str(ctx400.exception.detail))
+            self.assertIn("Gemini API Key", str(ctx400.exception.detail))
 
         # 2. Verify Breeze ref upload keeps 18s uncut and trims 33s to 30s with trimmed=True, forwarding asr_engine
         with tempfile.TemporaryDirectory() as td:
@@ -801,6 +839,7 @@ class ServerUnitTests(unittest.TestCase):
             "/workspace_audio/breeze/server.json",
             "/workspace_audio/breeze/server.log",
             "/workspace_audio/sfx_engine/server.log",
+            "/workspace_audio/audiocpp_addons/server.json",
             "/workspace_audio/studio_state.json",
             "/app.js",
             "/i18n.js",
@@ -1002,57 +1041,126 @@ class ServerUnitTests(unittest.TestCase):
         after_dirs = set(server.EXPORTS_DIR.iterdir())
         self.assertEqual(before_dirs, after_dirs)
 
-    def test_whisper_download_conflict_409(self):
-        prev_state = dict(server._WHISPER_DL_STATE)
-        try:
-            with server._WHISPER_DL_LOCK:
-                server._WHISPER_DL_STATE.update({"state": "running", "model_id": "small"})
-            with patch.object(server, "_find_whisper_model_cache", return_value=(None, 0.0)):
-                with self.assertRaises(HTTPException) as ctx:
-                    server.api_whisper_download(server.WhisperModelReq(model_id="large-v3"))
-                self.assertEqual(ctx.exception.status_code, 409)
-        finally:
-            with server._WHISPER_DL_LOCK:
-                server._WHISPER_DL_STATE.clear()
-                server._WHISPER_DL_STATE.update(prev_state)
+    def test_qwen3_asr_v098_contract_memory_lifecycle_and_atomic_upgrade(self):
+        import audiocpp_addons
+        import breeze_engine
+        import sfx_engine
+        import sfx_worker
 
-    def test_run_local_whisper_no_reentrant_lock_deadlock(self):
-        import threading
+        with tempfile.TemporaryDirectory() as td:
+            td_path = server.Path(td)
+            mgr = audiocpp_addons.AudioCppAddonManager(td_path, td_path / "addon_work")
+            for fp in mgr.addon_file_paths("qwen3_asr"):
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_bytes(b"GGUF" + b"\x00" * 32)
 
-        class FakeSeg:
-            start = 0.0
-            end = 1.2
-            text = "你好测试"
+            seen_calls = []
 
-        class FakeWhisperModel:
-            def transcribe(self, arr, **kwargs):
-                return ([FakeSeg()], None)
+            def fake_loopback(path, payload=None, method="GET", timeout=30):
+                seen_calls.append((path, payload))
+                if path == "/v1/models/load":
+                    return 200, {"ok": True}
+                if path == "/v1/audio/transcriptions/details":
+                    return 200, {
+                        "text": "你好世界。",
+                        "sample_rate": 16000,
+                        "words": [{"word": "你好世界。", "start_sample": 0, "end_sample": 16000}],
+                    }
+                if path == "/v1/models":
+                    return 200, {"data": [{"id": "addon-qwen3-asr", "loaded": True}]}
+                return 200, {"ok": True}
 
-        prev_model = server._WHISPER_MODEL
-        prev_loaded = server._WHISPER_LOADED_ID
-        prev_active = server._WHISPER_ACTIVE_ID
-        result_box = {}
-        try:
-            server._WHISPER_MODEL = None
-            server._WHISPER_LOADED_ID = None
-            server._WHISPER_ACTIVE_ID = "small"
+            dummy_wav = td_path / "in.wav"
+            dummy_wav.write_bytes(b"RIFF" + b"\x00" * 64)
             with (
-                patch.object(server, "decode_audio_16k_float32", return_value=[]),
-                patch.object(server, "_find_whisper_model_cache", return_value=(server.Path("/tmp/snap"), 0.5)),
-                patch("faster_whisper.WhisperModel", return_value=FakeWhisperModel()),
+                patch.object(mgr, "_ensure_server_running"),
+                patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
+                patch.object(mgr, "is_running", return_value=True),
+                patch.object(mgr, "_get_process_rss_mb", return_value=1420),
             ):
-                def _worker():
-                    result_box["segs"] = server._run_local_whisper(server.Path("/tmp/fake.wav"), "zh-CN")
+                mgr.run_qwen3_asr(dummy_wav, language="zh-CN", return_timestamps=True)
+                load_payload = next(p for ep, p in seen_calls if ep == "/v1/models/load")
+                self.assertIn("qwen3_asr.forced_aligner_path", load_payload["session_options"])
+                self.assertNotIn("forced_aligner_path", load_payload["session_options"])
+                asr_payload = next(p for ep, p in seen_calls if ep == "/v1/audio/transcriptions/details")
+                self.assertEqual(asr_payload["options"]["audio_chunk_mode"], "fixed")
+                self.assertTrue(asr_payload["options"]["trim_chunk_overlap"])
+                self.assertTrue(asr_payload["options"]["return_timestamps"])
 
-                t = threading.Thread(target=_worker, daemon=True)
-                t.start()
-                t.join(timeout=3.0)
-                self.assertFalse(t.is_alive(), "_run_local_whisper deadlocked on _WHISPER_LOCK")
-                self.assertEqual(result_box.get("segs"), [{"start": 0.0, "end": 1.2, "text": "你好测试"}])
-        finally:
-            server._WHISPER_MODEL = prev_model
-            server._WHISPER_LOADED_ID = prev_loaded
-            server._WHISPER_ACTIVE_ID = prev_active
+                # Live loaded state + RSS memory_mb reported in get_status()
+                st = mgr.get_status(force=True)
+                self.assertEqual(st["memory_mb"], 1420)
+                self.assertEqual(st["loaded_model_id"], "addon-qwen3-asr")
+                q_row = next(a for a in st["addons"] if a["id"] == "qwen3_asr")
+                self.assertTrue(q_row["loaded"])
+
+            # Unload terminates cleanly and resets status
+            with patch.object(mgr, "is_running", return_value=False):
+                st_after = mgr.unload()
+            self.assertFalse(st_after["running"])
+            self.assertEqual(st_after["memory_mb"], 0)
+            self.assertEqual(st_after["loaded_model_id"], "")
+
+            # Atomic binary swap + pre_upgrade_hook + managed v0.9.8 precedence
+            bin_dir = td_path / "models" / "breeze" / "bin"
+            stage_dir = td_path / "models" / "breeze" / ".stage"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            (bin_dir / "audiocpp_server").write_bytes(b"old-v094")
+            (stage_dir / "audiocpp_server").write_bytes(b"new-v098")
+            (stage_dir / "model_specs").mkdir()
+            (stage_dir / "model_specs" / "qwen3_asr.json").write_text("{}", encoding="utf-8")
+            breeze_engine.BreezeTTSManager._atomic_swap_tree(stage_dir, bin_dir)
+            self.assertEqual((bin_dir / "audiocpp_server").read_bytes(), b"new-v098")
+            self.assertTrue((bin_dir / "model_specs" / "qwen3_asr.json").is_file())
+
+            managed = bin_dir / breeze_engine.AUDIOCPP_BIN_NAME
+            managed.write_bytes(b"#!/bin/sh\necho audio.cpp 0.9.8\n")
+            managed.chmod(0o755)
+            stale = td_path / "stale_v094"
+            stale.write_bytes(b"#!/bin/sh\necho audio.cpp 0.9.4\n")
+            stale.chmod(0o755)
+            with patch.dict(os.environ, {"BREEZE_AUDIOCPP_BIN": str(stale)}, clear=False):
+                picked = breeze_engine.find_audiocpp_binary(td_path)
+            self.assertEqual(picked, managed)
+
+            bmgr = breeze_engine.BreezeTTSManager(td_path, td_path / "bwork")
+            hook_called = []
+            bmgr.set_pre_upgrade_hook(lambda: hook_called.append(True))
+            with patch.object(bmgr, "is_running", return_value=False):
+                bmgr._stop_all_before_binary_swap()
+            self.assertEqual(hook_called, [True])
+
+            # SFX max_duration contract (SA3 Medium 380s, Small-SFX/Music 120s on both MLX & Windows audio.cpp GGUF)
+            sfx_mgr = sfx_engine.SfxEngineManager(td_path, td_path / "swork")
+            with (
+                patch.object(sfx_mgr, "_probe_worker_health", return_value=None),
+                patch.object(sfx_engine, "is_apple_silicon", return_value=True),
+            ):
+                sst_mlx = sfx_mgr.get_status(force=True)
+            self.assertEqual(sst_mlx["max_duration"], 380)
+            by_id_mlx = {m["id"]: m["max_duration"] for m in sst_mlx["models"]}
+            self.assertEqual(by_id_mlx, {"medium": 380, "small-sfx": 120, "small-music": 120})
+            with (
+                patch.object(sfx_mgr, "_probe_worker_health", return_value=None),
+                patch.object(sfx_engine, "is_apple_silicon", return_value=False),
+            ):
+                sst_gguf = sfx_mgr.get_status(force=True)
+            self.assertEqual(sst_gguf["backend"], "audiocpp-gguf")
+            self.assertEqual(sst_gguf["max_duration"], 380)
+            self.assertEqual({m["id"]: m["max_duration"] for m in sst_gguf["models"]}, {"medium": 380, "small-sfx": 120, "small-music": 120})
+            self.assertEqual(sfx_worker._MAX_DURATION, 380)
+
+            # Parallel fast lifespan shutdown calls all 3 managers with fast=True
+            with (
+                patch.object(server.breeze_manager, "shutdown") as m_b,
+                patch.object(server.addon_manager, "shutdown") as m_a,
+                patch.object(server.sfx_manager, "shutdown") as m_s,
+            ):
+                server._shutdown_all_local_engines(fast=True)
+            m_b.assert_called_once_with(fast=True)
+            m_a.assert_called_once_with(fast=True)
+            m_s.assert_called_once_with(fast=True)
 
     def test_app_version_health_and_semver(self):
         expected_ver = (server.APP_BUNDLE_DIR / "VERSION").read_text(encoding="utf-8").strip()
@@ -1391,13 +1499,17 @@ class ServerUnitTests(unittest.TestCase):
         self.assertEqual(p2["percent"], 45)  # 10 + 0.4 * 88 = 45.2 -> 45
 
         msg_gb = sfx_engine._format_download_message("Stable Audio 3 Medium", 1454.1, 5970.0, 18.4)
-        self.assertIn("1.42 / 5.83 GB", msg_gb)
+        self.assertIn("1.42 GB / 5.83 GB", msg_gb)
         self.assertIn("18.4 MB/s", msg_gb)
-        msg_mb = sfx_engine._format_download_message("Whisper Small", 256.0, 492.0, 12.5)
-        self.assertIn("256 / 492 MB", msg_mb)
+        msg_mixed_small = sfx_engine._format_download_message("Qwen3-ASR", 48.2, 2140.16, 15.0)
+        self.assertIn("48.2 MB / 2.09 GB", msg_mixed_small)
+        msg_mixed_mid = sfx_engine._format_download_message("Qwen3-ASR", 312.4, 2140.16, 15.0)
+        self.assertIn("312 MB / 2.09 GB", msg_mixed_mid)
+        msg_mb = sfx_engine._format_download_message("Voice Isolator", 128.0, 244.0, 12.5)
+        self.assertIn("128 MB / 244 MB", msg_mb)
         self.assertIn("12.5 MB/s", msg_mb)
 
-        # 3. Unified progress keys & status cache bypass while running on SFX, Breeze, and Whisper
+        # 3. Unified progress keys & status cache bypass while running on SFX and Breeze
         required_keys = {"state", "percent", "downloaded_mb", "total_mb", "speed_mbps", "message", "error"}
         with tempfile.TemporaryDirectory() as td:
             td_path = server.Path(td)
@@ -1437,35 +1549,1598 @@ class ServerUnitTests(unittest.TestCase):
                 self.assertEqual(bst_live["install"]["percent"], 41)
                 self.assertEqual(bst_live["install"]["speed_mbps"], 19.8)
 
-        # Whisper status cache bypass while running
-        prev_dl = dict(server._WHISPER_DL_STATE)
+    def test_audiocpp_v098_addons_vc_denoise_and_qwen3_asr(self):
+        import audiocpp_addons
+        import breeze_engine
+
+        # 1. breeze_engine v0.9.8 version constants & version comparator
+        self.assertEqual(breeze_engine.AUDIOCPP_VERSION, "v0.9.8")
+        self.assertIn("v0.9.8", breeze_engine.AUDIOCPP_MAC_ARM64_URL)
+        self.assertIn("windows-x64-vulkan-portable.zip", breeze_engine.AUDIOCPP_WIN_VULKAN_URL)
+        self.assertIn("windows-x64-cpu-portable.zip", breeze_engine.AUDIOCPP_WIN_CPU_URL)
+        self.assertTrue(breeze_engine.is_binary_at_least("v0.9.8", "v0.9.8"))
+        self.assertTrue(breeze_engine.is_binary_at_least("0.9.9", "v0.9.8"))
+        self.assertFalse(breeze_engine.is_binary_at_least("v0.9.4", "v0.9.8"))
+        self.assertFalse(breeze_engine.is_binary_at_least("", "v0.9.8"))
+
+        # 2. Qwen3 word timestamp grouping into sentence segments
+        words = [
+            {"word": "你好", "start_sample": 0, "end_sample": 8000},
+            {"word": "世界。", "start_sample": 8000, "end_sample": 16000},
+            {"word": "欢迎", "start_sample": 24000, "end_sample": 32000},
+            {"word": "回来！", "start_sample": 32000, "end_sample": 40000},
+        ]
+        grouped = audiocpp_addons.group_qwen3_words_to_segments(words, sample_rate=16000)
+        self.assertEqual(len(grouped), 2)
+        self.assertEqual(
+            grouped[0],
+            {
+                "start": 0.0,
+                "end": 1.0,
+                "text": "你好世界。",
+                "words": [
+                    {"text": "你好", "start": 0.0, "end": 0.5},
+                    {"text": "世界。", "start": 0.5, "end": 1.0},
+                ],
+            },
+        )
+        self.assertEqual(
+            grouped[1],
+            {
+                "start": 1.5,
+                "end": 2.5,
+                "text": "欢迎回来！",
+                "words": [
+                    {"text": "欢迎", "start": 1.5, "end": 2.0},
+                    {"text": "回来！", "start": 2.0, "end": 2.5},
+                ],
+            },
+        )
+
+        # 3. Addon catalog, status, install, delete, VC, Voice Isolator denoise, and Qwen3-ASR routing
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = server.Path(td)
+            mgr = audiocpp_addons.AudioCppAddonManager(td_path, td_path / "work")
+            # Prepare a tiny real WAV fixture for mocked inference returns
+            sample_wav_path = td_path / "sample.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                    "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(sample_wav_path),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            sample_wav_bytes = sample_wav_path.read_bytes()
+
+            with patch.object(server, "addon_manager", mgr):
+                # Status exposes all 6 addons & unified 7-key install state
+                st0 = client.get("/api/local/addons/status").json()
+                self.assertTrue(st0["ok"])
+                self.assertEqual(
+                    [a["id"] for a in st0["addons"]],
+                    [
+                        "cosyvoice3_vc",
+                        "voice_isolator",
+                        "qwen3_asr",
+                        "qwen3_asr_1_7b",
+                        "ace_step",
+                        "heartmula",
+                        "soulx_singer_svc",
+                        "yingmusic_singer_plus",
+                    ],
+                )
+                self.assertTrue(
+                    {"state", "percent", "downloaded_mb", "total_mb", "speed_mbps", "message", "error"}.issubset(
+                        st0["install"].keys()
+                    )
+                )
+
+                # Invalid install / delete -> 400
+                self.assertEqual(client.post("/api/local/addons/install", json={"addon_id": "nope"}).status_code, 400)
+                self.assertEqual(client.delete("/api/local/addons/nope").status_code, 400)
+
+                # Install route starts worker & returns queued/running state; delete cancels & cleans cleanly
+                with patch.object(mgr, "_install_worker"):
+                    r_inst = client.post("/api/local/addons/install", json={"addon_id": "voice_isolator"})
+                    self.assertEqual(r_inst.status_code, 200)
+                    self.assertIn(r_inst.json()["install"]["state"], ("queued", "running"))
+                    self.assertIn("voice_isolator", r_inst.json()["installs"])
+                    # Deleting while queued/downloading cancels & removes partial cache cleanly (200)
+                    r_del_active = client.delete("/api/local/addons/voice_isolator")
+                    self.assertEqual(r_del_active.status_code, 200)
+                    self.assertNotIn("voice_isolator", r_del_active.json()["installs"])
+
+                # VC fails loudly with 400 when cosyvoice3_vc is NOT installed
+                r_vc_missing = client.post(
+                    "/api/vc/convert",
+                    data={"source_audio_url": "/demo_audio/casting/v01.wav", "target_voice_id": "breeze_preset_06"},
+                )
+                self.assertEqual(r_vc_missing.status_code, 400)
+
+                # Voice Isolator explicit mode fails loudly with 400 when not installed
+                r_vi_missing = client.post(
+                    "/api/audio/denoise",
+                    json={"audio_url": "/demo_audio/casting/v06.wav", "mode": "voice_isolator", "re_transcribe": False},
+                )
+                self.assertEqual(r_vi_missing.status_code, 400)
+
+                # Qwen3-ASR explicit mode fails loudly with 400 when not installed
+                with self.assertRaises(HTTPException) as q_ctx:
+                    server.transcribe_audio(sample_wav_path, language="zh-CN", engine="qwen3_asr")
+                self.assertEqual(q_ctx.exception.status_code, 400)
+
+                # Populate fake installed GGUF files for all 3 addons
+                for aid in ("cosyvoice3_vc", "voice_isolator", "qwen3_asr"):
+                    for fp in mgr.addon_file_paths(aid):
+                        fp.parent.mkdir(parents=True, exist_ok=True)
+                        fp.write_bytes(b"GGUF" + b"\x00" * 64)
+                    self.assertTrue(mgr.is_installed(aid))
+
+                # Out-of-range speed -> 400
+                r_vc_bad_spd = client.post(
+                    "/api/vc/convert",
+                    data={
+                        "source_audio_url": "/demo_audio/casting/v01.wav",
+                        "target_voice_id": "breeze_preset_06",
+                        "speed": "3.5",
+                    },
+                )
+                self.assertEqual(r_vc_bad_spd.status_code, 400)
+
+                # VC success with mocked run_voice_conversion
+                with patch.object(mgr, "run_voice_conversion", return_value=sample_wav_bytes) as mock_vc:
+                    r_vc = client.post(
+                        "/api/vc/convert",
+                        data={
+                            "source_audio_url": "/demo_audio/casting/v01.wav",
+                            "target_voice_id": "breeze_preset_06",
+                            "speed": "1.1",
+                        },
+                    )
+                self.assertEqual(r_vc.status_code, 200)
+                vc_data = r_vc.json()
+                self.assertTrue(vc_data["ok"])
+                self.assertTrue(vc_data["audio"].startswith("/workspace_audio/takes/vc_"))
+                self.assertEqual(vc_data["model"], "cosyvoice3-vc")
+                self.assertGreater(vc_data["duration"], 0.5)
+                mock_vc.assert_called_once()
+                server.resolve_local_audio(vc_data["audio"]).unlink(missing_ok=True)
+
+                # Denoise prefers voice_isolator in auto mode & honors ffmpeg_only
+                with patch.object(mgr, "run_voice_isolation", return_value=sample_wav_bytes) as mock_vi:
+                    r_dn_vi = client.post(
+                        "/api/audio/denoise",
+                        json={"audio_url": "/demo_audio/casting/v06.wav", "mode": "auto", "re_transcribe": False},
+                    )
+                self.assertEqual(r_dn_vi.status_code, 200)
+                dn_vi = r_dn_vi.json()
+                self.assertEqual(dn_vi["engine"], "voice_isolator")
+                self.assertIn("Voice Isolator", dn_vi["method"])
+                mock_vi.assert_called_once()
+                server.resolve_local_audio(dn_vi["clean_audio"]).unlink(missing_ok=True)
+
+                r_dn_ff = client.post(
+                    "/api/audio/denoise",
+                    json={"audio_url": "/demo_audio/casting/v06.wav", "mode": "ffmpeg_only", "re_transcribe": False},
+                )
+                self.assertEqual(r_dn_ff.status_code, 200)
+                self.assertEqual(r_dn_ff.json()["engine"], "ffmpeg")
+                server.resolve_local_audio(r_dn_ff.json()["clean_audio"]).unlink(missing_ok=True)
+
+                # Qwen3-ASR preferred in auto mode without Gemini key & produces aligned segments
+                fake_qwen_res = {
+                    "text": "测试方言对齐。",
+                    "sample_rate": 16000,
+                    "words": [{"word": "测试方言对齐。", "start_sample": 0, "end_sample": 16000}],
+                }
+                with (
+                    patch.dict(os.environ, {}, clear=False),
+                    patch.object(mgr, "run_qwen3_asr", return_value=fake_qwen_res) as mock_qasr,
+                ):
+                    os.environ.pop("GEMINI_API_KEY", None)
+                    segs, used_eng = server.transcribe_audio(sample_wav_path, language="zh-CN", engine="auto")
+                self.assertEqual(used_eng, "qwen3_asr")
+                self.assertEqual(
+                    segs,
+                    [
+                        {
+                            "start": 0.0,
+                            "end": 1.0,
+                            "text": "测试方言对齐。",
+                            "words": [{"text": "测试方言对齐。", "start": 0.0, "end": 1.0}],
+                        }
+                    ],
+                )
+                mock_qasr.assert_called_once()
+
+                # Delete addon removes directory cleanly
+                r_del = client.delete("/api/local/addons/voice_isolator")
+                self.assertEqual(r_del.status_code, 200)
+                self.assertFalse(mgr.is_installed("voice_isolator"))
+                self.assertFalse(mgr.addon_dir("voice_isolator").exists())
+
+    def test_phase2_song_generation_cover_and_stem_separation(self):
+        import audiocpp_addons
+
+        # 1. Verify catalog filenames (BF16 for ace_step, bundled bs_roformer in soulx_singer_svc)
+        ace_spec = audiocpp_addons.ADDON_MAP["ace_step"]
+        self.assertEqual(ace_spec["files"][0]["filename"], "ace-step-1.5-turbo-bf16.gguf")
+        self.assertNotIn("q8_0", ace_spec["files"][0]["url"])
+        hm_spec = audiocpp_addons.ADDON_MAP["heartmula"]
+        self.assertEqual(hm_spec["files"][0]["filename"], "heartmula-q8_0.gguf")
+        sx_spec = audiocpp_addons.ADDON_MAP["soulx_singer_svc"]
+        self.assertEqual(
+            [f["filename"] for f in sx_spec["files"]],
+            ["soulx-singer-svc-q8_0.gguf", "bs-roformer-ep368-q8_0.gguf"],
+        )
+
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = server.Path(td)
+            mgr = audiocpp_addons.AudioCppAddonManager(td_path, td_path / "work")
+
+            # Generate a tiny real 44.1kHz stereo WAV fixture so FFmpeg mixing runs for real
+            wav_path = td_path / "fixture.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                    "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(wav_path),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            wav_bytes = wav_path.read_bytes()
+            wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
+
+            with patch.object(server, "addon_manager", mgr):
+                # Health exposes Phase 2 flags (all false before install)
+                h0 = client.get("/api/health").json()
+                self.assertFalse(h0["song_ready"])
+                self.assertFalse(h0["cover_ready"])
+                self.assertEqual(h0["song_model"], "ace_step")
+
+                # Missing models fail loudly with 400
+                r_song_missing = client.post(
+                    "/api/music/song",
+                    json={"lyrics": "[verse]\n夜色落下来", "style_prompt": "warm pop ballad"},
+                )
+                self.assertEqual(r_song_missing.status_code, 400)
+                r_cov_missing = client.post(
+                    "/api/music/cover",
+                    data={"source_audio_url": "/demo_audio/casting/v01.wav", "target_voice_id": "breeze_preset_06"},
+                )
+                self.assertEqual(r_cov_missing.status_code, 400)
+
+                # Select song model persists cleanly
+                r_sel = client.post("/api/local/addons/select-song-model", json={"model_id": "heartmula"})
+                self.assertEqual(r_sel.status_code, 200)
+                self.assertEqual(r_sel.json()["song_model"], "heartmula")
+                self.assertEqual(mgr.get_song_model(), "heartmula")
+                self.assertEqual(
+                    client.post("/api/local/addons/select-song-model", json={"model_id": "bad"}).status_code, 422
+                )
+
+                # Populate fake installed GGUFs for all 3 Phase 2 addons
+                for aid in ("ace_step", "heartmula", "soulx_singer_svc"):
+                    for fp in mgr.addon_file_paths(aid):
+                        fp.parent.mkdir(parents=True, exist_ok=True)
+                        fp.write_bytes(b"GGUF" + b"\x00" * 64)
+                    self.assertTrue(mgr.is_installed(aid))
+                mgr.invalidate_status_cache()
+
+                h1 = client.get("/api/health").json()
+                self.assertTrue(h1["song_ready"])
+                self.assertTrue(h1["cover_ready"])
+
+                # Capture exact load & run payloads sent to audiocpp_server
+                calls = []
+
+                def fake_loopback(path, payload=None, method="GET", timeout=30):
+                    calls.append((path, payload))
+                    if path == "/v1/models/load":
+                        return 200, {"ok": True}
+                    if path == "/v1/tasks/run":
+                        mdl = (payload or {}).get("model")
+                        if mdl == "addon-bs-roformer":
+                            return 200, {
+                                "named_audio_outputs": [
+                                    {"id": "vocals", "audio": wav_b64, "sample_rate": 44100, "channels": 2},
+                                    {"id": "instrumental", "audio": wav_b64, "sample_rate": 44100, "channels": 2},
+                                ]
+                            }
+                        return 200, {"audio": wav_b64, "sample_rate": 48000, "channels": 2}
+                    return 200, {"status": "ok"}
+
+                with (
+                    patch.object(mgr, "_ensure_server_running"),
+                    patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
+                ):
+                    # 2. ACE-Step 1.5 Turbo with reference_voice_audio_url -> mem_saver & use_cot_caption=False
+                    r_ace = client.post(
+                        "/api/music/song",
+                        json={
+                            "lyrics": "[verse]\n风吹过海面\n[chorus]\n我们在星光下歌唱",
+                            "style_prompt": "cinematic mandopop ballad, piano, warm vocal",
+                            "model_id": "ace_step",
+                            "language": "zh",
+                            "duration_sec": 30,
+                            "bpm": 92,
+                            "keyscale": "C major",
+                            "seed": 42,
+                            "reference_voice_audio_url": "/demo_audio/casting/v06.wav",
+                        },
+                    )
+                    self.assertEqual(r_ace.status_code, 200, r_ace.text)
+                    ace_data = r_ace.json()
+                    self.assertTrue(ace_data["ok"])
+                    self.assertEqual(ace_data["model_id"], "ace_step")
+                    self.assertTrue(ace_data["audio_url"].startswith("/workspace_audio/songs/song_"))
+                    ace_file = server.resolve_local_audio(ace_data["audio_url"])
+                    self.assertTrue(ace_file.is_file())
+                    ace_file.unlink(missing_ok=True)
+
+                    ace_load = next(p for ep, p in calls if ep == "/v1/models/load" and p["id"] == "addon-ace-step")
+                    self.assertEqual(ace_load["session_options"], {"ace_step.mem_saver": True})
+                    ace_run = next(p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-ace-step")
+                    ace_opts = ace_run["request"]["options"]
+                    self.assertEqual(ace_opts["route"], "text2music")
+                    self.assertEqual(ace_opts["num_inference_steps"], 8)
+                    self.assertEqual(ace_opts["bpm"], 92)
+                    self.assertEqual(ace_opts["keyscale"], "C major")
+                    self.assertIn("reference_audio", ace_opts)
+                    self.assertFalse(ace_opts["use_cot_caption"])
+                    self.assertEqual(ace_opts["language"], "zh")
+
+                    # 2b. ACE-Step with empty / "auto" language omits options["language"] (no forced "zh")
+                    for auto_lang in ("", "auto", None):
+                        r_auto = client.post(
+                            "/api/music/song",
+                            json={
+                                "lyrics": "[verse]\nUnder the midnight sky",
+                                "style_prompt": "indie acoustic ballad",
+                                "model_id": "ace_step",
+                                "language": auto_lang,
+                                "duration_sec": 30,
+                            },
+                        )
+                        self.assertEqual(r_auto.status_code, 200, r_auto.text)
+                        server.resolve_local_audio(r_auto.json()["audio_url"]).unlink(missing_ok=True)
+                        last_ace_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-ace-step"][-1]
+                        self.assertNotIn("language", last_ace_run["request"]["options"])
+
+                    # 3. HeartMuLa 3B via auto (selected preference) -> mem_saver, lyrics + tags, NO artifacts
+                    r_hm = client.post(
+                        "/api/music/song",
+                        json={
+                            "lyrics": "[Verse]\n夜色落下来\n[Chorus]\n唱完这首歌",
+                            "style_prompt": "pop,warm,piano,clear vocal",
+                            "model_id": "auto",
+                            "duration_sec": 45,
+                            "seed": 123,
+                        },
+                    )
+                    self.assertEqual(r_hm.status_code, 200, r_hm.text)
+                    hm_data = r_hm.json()
+                    self.assertEqual(hm_data["model_id"], "heartmula")
+                    server.resolve_local_audio(hm_data["audio_url"]).unlink(missing_ok=True)
+
+                    hm_load = next(p for ep, p in calls if ep == "/v1/models/load" and p["id"] == "addon-heartmula")
+                    self.assertEqual(hm_load["session_options"], {"heartmula.mem_saver": True})
+                    hm_run = next(p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-heartmula")
+                    self.assertNotIn("artifacts", hm_run["request"])
+                    self.assertEqual(hm_run["request"]["options"]["tags"], "pop,warm,piano,clear vocal")
+                    self.assertIn("夜色落下来", hm_run["request"]["options"]["lyrics"])
+
+                    # 4. AI Singing Cover (BS-RoFormer sep + SoulX-Singer SVC num_steps + FFmpeg mix)
+                    r_bad_pitch = client.post(
+                        "/api/music/cover",
+                        data={
+                            "source_audio_url": "/demo_audio/casting/v01.wav",
+                            "target_voice_id": "breeze_preset_06",
+                            "pitch_shift": "25",
+                        },
+                    )
+                    self.assertEqual(r_bad_pitch.status_code, 400)
+
+                    r_cov = client.post(
+                        "/api/music/cover",
+                        data={
+                            "source_audio_url": "/demo_audio/casting/v01.wav",
+                            "target_voice_id": "breeze_preset_06",
+                            "preserve_accompaniment": "true",
+                            "auto_pitch_shift": "true",
+                            "pitch_shift": "-2",
+                            "vocal_gain_db": "1.5",
+                            "num_steps": "28",
+                            "seed": "2026",
+                        },
+                    )
+                    self.assertEqual(r_cov.status_code, 200, r_cov.text)
+                    cov_data = r_cov.json()
+                    self.assertTrue(cov_data["ok"])
+                    self.assertTrue(cov_data["separated"])
+                    self.assertTrue(cov_data["audio_url"].startswith("/workspace_audio/covers/cover_"))
+                    self.assertTrue(cov_data["vocals_only_url"].startswith("/workspace_audio/covers/cover_vocals_"))
+                    self.assertGreater(cov_data["duration"], 0.5)
+                    cov_mix_f = server.resolve_local_audio(cov_data["audio_url"])
+                    cov_voc_f = server.resolve_local_audio(cov_data["vocals_only_url"])
+                    self.assertTrue(cov_mix_f.is_file())
+                    self.assertTrue(cov_voc_f.is_file())
+                    cov_mix_f.unlink(missing_ok=True)
+                    cov_voc_f.unlink(missing_ok=True)
+
+                    # Verify /workspace_audio/songs and /workspace_audio/covers are mounted on FastAPI
+                    mount_paths = {getattr(r, "path", "") for r in server.app.routes}
+                    self.assertIn("/workspace_audio/songs", mount_paths)
+                    self.assertIn("/workspace_audio/covers", mount_paths)
+
+                    sep_load = next(p for ep, p in calls if ep == "/v1/models/load" and p["id"] == "addon-bs-roformer")
+                    self.assertEqual(sep_load["family"], "bs_roformer")
+                    self.assertEqual(sep_load["task"], "sep")
+                    svc_load = next(p for ep, p in calls if ep == "/v1/models/load" and p["id"] == "addon-soulx-svc")
+                    self.assertEqual(svc_load["family"], "soulx_singer")
+                    self.assertEqual(svc_load["task"], "svc")
+                    svc_run = next(p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-soulx-svc")
+                    svc_opts = svc_run["request"]["options"]
+                    self.assertEqual(svc_opts["num_steps"], 28)
+                    self.assertNotIn("num_inference_steps", svc_opts)
+                    self.assertTrue(svc_opts["auto_pitch_shift"])
+                    self.assertEqual(svc_opts["pitch_shift"], -2)
+                    self.assertEqual(svc_opts["seed"], 2026)
+
+    def test_concurrent_addon_downloads_range_resume_cancel_and_eta(self):
+        import threading
+        import time
+        import audiocpp_addons
+
+        # 1. ETA calculation accuracy
+        self.assertEqual(
+            audiocpp_addons.AudioCppAddonManager._compute_eta_sec(0, 100 * 1024 * 1024, 10.0),
+            10,
+        )
+        self.assertIsNone(
+            audiocpp_addons.AudioCppAddonManager._compute_eta_sec(0, 100 * 1024 * 1024, 0.0)
+        )
+        self.assertIsNone(
+            audiocpp_addons.AudioCppAddonManager._compute_eta_sec(100, 100, 10.0)
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = server.Path(td)
+            mgr = audiocpp_addons.AudioCppAddonManager(td_path, td_path / "work")
+
+            # Fake installed v0.9.8 binary so binary upgrade step is skipped
+            fake_bin = td_path / "models" / "breeze" / "bin" / "audiocpp_server"
+            fake_bin.parent.mkdir(parents=True, exist_ok=True)
+            fake_bin.write_bytes(b"#!/bin/sh\necho audio.cpp 0.9.8\n")
+            fake_bin.chmod(0o755)
+
+            # 2. HTTP 206 Partial Content breakpoint resume from existing .part file
+            vi_dest = mgr.addon_file_paths("voice_isolator")[0]
+            vi_part = vi_dest.with_suffix(vi_dest.suffix + ".part")
+            vi_part.parent.mkdir(parents=True, exist_ok=True)
+            first_half = b"A" * (1024 * 1024)  # 1.0 MB already downloaded
+            second_half = b"B" * (512 * 1024)  # 0.5 MB remaining
+            vi_part.write_bytes(first_half)
+
+            st_partial = mgr.get_status(force=True)
+            vi_row = next(a for a in st_partial["addons"] if a["id"] == "voice_isolator")
+            self.assertAlmostEqual(vi_row["partial_mb"], 1.0, delta=0.05)
+
+            seen_range_headers = []
+
+            class FakeRangeResp:
+                def __init__(self, data: bytes, start: int, total: int, partial: bool):
+                    self._buf = io.BytesIO(data)
+                    self.status = 206 if partial else 200
+                    self.headers = {
+                        "Content-Length": str(len(data)),
+                        **({"Content-Range": f"bytes {start}-{start + len(data) - 1}/{total}"} if partial else {}),
+                    }
+
+                def read(self, n: int = -1) -> bytes:
+                    return self._buf.read(n)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            def fake_urlopen_resume(req, timeout=60):
+                rng = req.get_header("Range") or ""
+                seen_range_headers.append(rng)
+                if rng == f"bytes={len(first_half)}-":
+                    return FakeRangeResp(second_half, len(first_half), len(first_half) + len(second_half), True)
+                return FakeRangeResp(first_half + second_half, 0, len(first_half) + len(second_half), False)
+
+            with patch.object(audiocpp_addons.urllib.request, "urlopen", side_effect=fake_urlopen_resume):
+                got = mgr._download_file_with_progress(
+                    "https://example.invalid/vi.gguf",
+                    vi_dest,
+                    "voice_isolator",
+                    "Voice Isolator",
+                    0,
+                    len(first_half) + len(second_half),
+                    cancel_event=threading.Event(),
+                    expected_bytes=len(first_half) + len(second_half),
+                )
+            self.assertEqual(seen_range_headers, [f"bytes={len(first_half)}-"])
+            self.assertEqual(got, len(first_half) + len(second_half))
+            self.assertTrue(vi_dest.is_file())
+            self.assertFalse(vi_part.exists())
+            self.assertEqual(vi_dest.read_bytes(), first_half + second_half)
+
+            # 3. Concurrent downloads for 2 addons + per-addon cancel preserving .part
+            gate = threading.Event()
+            started_ids = []
+            started_lock = threading.Lock()
+
+            class SlowChunkResp:
+                def __init__(self, total_chunks: int = 8):
+                    self._chunks_left = total_chunks
+                    self.status = 200
+                    self.headers = {"Content-Length": str(total_chunks * 256 * 1024)}
+
+                def read(self, n: int = -1) -> bytes:
+                    if self._chunks_left <= 0:
+                        return b""
+                    self._chunks_left -= 1
+                    gate.wait(timeout=1.5)
+                    return b"Z" * (256 * 1024)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            def fake_urlopen_concurrent(req, timeout=60):
+                with started_lock:
+                    started_ids.append(req.full_url)
+                return SlowChunkResp(total_chunks=4)
+
+            client = TestClient(server.app)
+            with (
+                patch.object(server, "addon_manager", mgr),
+                patch.object(audiocpp_addons.urllib.request, "urlopen", side_effect=fake_urlopen_concurrent),
+            ):
+                r1 = client.post("/api/local/addons/install", json={"addon_id": "cosyvoice3_vc"})
+                r2 = client.post("/api/local/addons/install", json={"addon_id": "ace_step"})
+                self.assertEqual(r1.status_code, 200, r1.text)
+                self.assertEqual(r2.status_code, 200, r2.text)
+
+                # Wait briefly until both threads enter running state
+                deadline = time.monotonic() + 2.0
+                st_live = {}
+                while time.monotonic() < deadline:
+                    st_live = mgr.get_status(force=True)
+                    if (
+                        "cosyvoice3_vc" in st_live.get("installs", {})
+                        and "ace_step" in st_live.get("installs", {})
+                        and st_live.get("active_downloads", 0) >= 2
+                    ):
+                        break
+                    time.sleep(0.05)
+                self.assertIn("cosyvoice3_vc", st_live["installs"])
+                self.assertIn("ace_step", st_live["installs"])
+                self.assertGreaterEqual(st_live["active_downloads"], 2)
+                self.assertIn("total_speed_mbps", st_live)
+
+                # Cancel ace_step mid-download while letting cosyvoice3_vc proceed; verify .part preserved
+                r_cancel = client.post("/api/local/addons/cancel", json={"addon_id": "ace_step"})
+                self.assertEqual(r_cancel.status_code, 200, r_cancel.text)
+                self.assertTrue(r_cancel.json()["ok"])
+                gate.set()
+
+                # Wait for both workers to settle cleanly
+                for aid in ("cosyvoice3_vc", "ace_step"):
+                    w = mgr._worker_threads.get(aid)
+                    if w is not None:
+                        w.join(timeout=3.0)
+
+                ace_dest = mgr.addon_file_paths("ace_step")[0]
+                ace_part = ace_dest.with_suffix(ace_dest.suffix + ".part")
+                self.assertFalse(ace_dest.exists())
+                self.assertTrue(ace_part.is_file())
+                self.assertGreater(ace_part.stat().st_size, 0)
+                self.assertTrue(mgr.is_installed("cosyvoice3_vc"))
+
+    def test_full_power_wave_asr17b_yingmusic_repaint_vc_steps_and_sa3_380s(self):
+        import audiocpp_addons
+        import sfx_engine
+
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = server.Path(td)
+            mgr = audiocpp_addons.AudioCppAddonManager(td_path, td_path / "work")
+
+            # Generate a real 44.1kHz stereo WAV fixture
+            wav_path = td_path / "fixture.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                    "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(wav_path),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            wav_bytes = wav_path.read_bytes()
+            wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
+
+            # 1. Shared aligner path between qwen3_asr & qwen3_asr_1_7b; shared bs-roformer between soulx & yingmusic
+            q06_files = mgr.addon_file_paths("qwen3_asr")
+            q17_files = mgr.addon_file_paths("qwen3_asr_1_7b")
+            self.assertEqual(q06_files[1], q17_files[1])
+            sx_files = mgr.addon_file_paths("soulx_singer_svc")
+            ym_files = mgr.addon_file_paths("yingmusic_singer_plus")
+            self.assertEqual(sx_files[1], ym_files[1])
+
+            # Populate all addon GGUFs
+            for aid in ("qwen3_asr_1_7b", "cosyvoice3_vc", "ace_step", "heartmula", "soulx_singer_svc", "yingmusic_singer_plus"):
+                for fp in mgr.addon_file_paths(aid):
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_bytes(b"GGUF" + b"\x00" * 64)
+            mgr.invalidate_status_cache()
+
+            calls = []
+
+            def fake_loopback(path, payload=None, method="GET", timeout=30):
+                calls.append((path, payload))
+                if path == "/v1/models/load":
+                    return 200, {"ok": True}
+                if path == "/v1/audio/transcriptions/details":
+                    return 200, {
+                        "text": "高精度方言识别。",
+                        "sample_rate": 16000,
+                        "words": [{"word": "高精度方言识别。", "start_sample": 0, "end_sample": 16000}],
+                    }
+                if path == "/v1/tasks/run":
+                    mdl = (payload or {}).get("model")
+                    if mdl == "addon-bs-roformer":
+                        return 200, {
+                            "named_audio_outputs": [
+                                {"id": "vocals", "audio": wav_b64, "sample_rate": 44100, "channels": 2},
+                                {"id": "instrumental", "audio": wav_b64, "sample_rate": 44100, "channels": 2},
+                            ]
+                        }
+                    return 200, {"audio": wav_b64, "sample_rate": 44100, "channels": 2}
+                return 200, {"ok": True}
+
+            with (
+                patch.object(server, "addon_manager", mgr),
+                patch.object(mgr, "_ensure_server_running"),
+                patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
+            ):
+                # 2. Select ASR 1.7B & Cover YingMusic + health fields
+                r_sel_asr = client.post("/api/local/addons/select-asr-model", json={"model_id": "qwen3_asr_1_7b"})
+                self.assertEqual(r_sel_asr.status_code, 200)
+                self.assertEqual(r_sel_asr.json()["asr_model"], "qwen3_asr_1_7b")
+                r_sel_cov = client.post("/api/local/addons/select-cover-model", json={"model_id": "yingmusic_singer_plus"})
+                self.assertEqual(r_sel_cov.status_code, 200)
+                self.assertEqual(r_sel_cov.json()["cover_model"], "yingmusic_singer_plus")
+                h = client.get("/api/health").json()
+                self.assertTrue(h["qwen3_asr_ready"])
+                self.assertEqual(h["asr_model"], "qwen3_asr_1_7b")
+                self.assertEqual(h["cover_model"], "yingmusic_singer_plus")
+                self.assertTrue(h["soulx_ready"])
+                self.assertTrue(h["yingmusic_ready"])
+
+                # Run Qwen3-ASR 1.7B -> loads addon-qwen3-asr-1-7b with shared aligner
+                mgr.run_qwen3_asr(wav_path, language="zh-CN")
+                q17_load = next(p for ep, p in calls if ep == "/v1/models/load" and p["id"] == "addon-qwen3-asr-1-7b")
+                self.assertEqual(q17_load["session_options"]["qwen3_asr.forced_aligner_path"], str(q06_files[1].resolve()))
+
+                # 3. CosyVoice3 VC mem_saver + num_inference_steps + seed
+                r_vc = client.post(
+                    "/api/vc/convert",
+                    data={
+                        "source_audio_url": "/demo_audio/casting/v01.wav",
+                        "target_voice_id": "breeze_preset_06",
+                        "speed": "1.1",
+                        "num_inference_steps": "18",
+                        "seed": "777",
+                    },
+                )
+                self.assertEqual(r_vc.status_code, 200, r_vc.text)
+                server.resolve_local_audio(r_vc.json()["audio_url"]).unlink(missing_ok=True)
+                cv3_load = next(p for ep, p in calls if ep == "/v1/models/load" and p["id"] == "addon-cosyvoice3-vc")
+                self.assertEqual(cv3_load["session_options"], {"cosyvoice3.mem_saver": True})
+                cv3_run = next(p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-cosyvoice3-vc")
+                self.assertEqual(cv3_run["request"]["options"]["num_inference_steps"], 18)
+                self.assertEqual(cv3_run["request"]["options"]["seed"], 777)
+
+                # 4. Upload source song + ACE-Step repaint + text2music duration_sec=-1 + timesignature + negative_prompt
+                r_up = client.post(
+                    "/api/music/song/upload-source",
+                    files={"source_audio": ("orig.wav", wav_bytes, "audio/wav")},
+                )
+                self.assertEqual(r_up.status_code, 200, r_up.text)
+                src_song_url = r_up.json()["audio_url"]
+                try:
+                    r_rep = client.post(
+                        "/api/music/song",
+                        json={
+                            "lyrics": "[chorus]\n重绘新副歌",
+                            "style_prompt": "bright pop chorus",
+                            "model_id": "ace_step",
+                            "route": "repaint",
+                            "source_song_url": src_song_url,
+                            "repainting_start": 0.0,
+                            "repainting_end": 1.0,
+                            "repaint_mode": "aggressive",
+                            "repaint_strength": 0.7,
+                            "timesignature": "3",
+                            "negative_prompt": "noise, distortion",
+                        },
+                    )
+                    self.assertEqual(r_rep.status_code, 200, r_rep.text)
+                    server.resolve_local_audio(r_rep.json()["audio_url"]).unlink(missing_ok=True)
+                    rep_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-ace-step"][-1]
+                    self.assertEqual(rep_run["request"]["options"]["route"], "repaint")
+                    self.assertEqual(rep_run["request"]["options"]["repainting_start"], 0.0)
+                    self.assertEqual(rep_run["request"]["options"]["repainting_end"], 1.0)
+                    self.assertEqual(rep_run["request"]["options"]["repaint_mode"], "aggressive")
+                    self.assertEqual(rep_run["request"]["options"]["timesignature"], "3")
+                    self.assertEqual(rep_run["request"]["options"]["negative_prompt"], "noise, distortion")
+
+                    r_auto_len = client.post(
+                        "/api/music/song",
+                        json={
+                            "lyrics": "[verse]\n自动定长",
+                            "style_prompt": "folk ballad",
+                            "model_id": "ace_step",
+                            "duration_sec": -1,
+                        },
+                    )
+                    self.assertEqual(r_auto_len.status_code, 200, r_auto_len.text)
+                    server.resolve_local_audio(r_auto_len.json()["audio_url"]).unlink(missing_ok=True)
+                    auto_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-ace-step"][-1]
+                    self.assertEqual(auto_run["request"]["options"]["duration_sec"], -1.0)
+                finally:
+                    server.resolve_local_audio(src_song_url).unlink(missing_ok=True)
+
+                # 5. HeartMuLa infinite_mode + temperature + 300s
+                r_hm = client.post(
+                    "/api/music/song",
+                    json={
+                        "lyrics": "[Verse]\n超长史诗",
+                        "style_prompt": "cinematic,epic,strings",
+                        "model_id": "heartmula",
+                        "duration_sec": 300,
+                        "infinite_mode": True,
+                        "temperature": 1.2,
+                    },
+                )
+                self.assertEqual(r_hm.status_code, 200, r_hm.text)
+                server.resolve_local_audio(r_hm.json()["audio_url"]).unlink(missing_ok=True)
+                hm_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-heartmula"][-1]
+                self.assertTrue(hm_run["request"]["options"]["infinite_mode"])
+                self.assertEqual(hm_run["request"]["options"]["temperature"], 1.2)
+                self.assertEqual(hm_run["request"]["options"]["duration_sec"], 300)
+
+                # 6. SoulX-Singer ±24 pitch shift & YingMusic-Singer+ lyric_cover
+                r_sx = client.post(
+                    "/api/music/cover",
+                    data={
+                        "mode": "svc",
+                        "source_audio_url": "/demo_audio/casting/v01.wav",
+                        "target_voice_id": "breeze_preset_06",
+                        "preserve_accompaniment": "false",
+                        "pitch_shift": "-18",
+                        "num_steps": "40",
+                        "guidance_scale": "4.5",
+                    },
+                )
+                self.assertEqual(r_sx.status_code, 200, r_sx.text)
+                server.resolve_local_audio(r_sx.json()["audio_url"]).unlink(missing_ok=True)
+                server.resolve_local_audio(r_sx.json()["vocals_only_url"]).unlink(missing_ok=True)
+                sx_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-soulx-svc"][-1]
+                self.assertEqual(sx_run["request"]["options"]["pitch_shift"], -18)
+                self.assertEqual(sx_run["request"]["options"]["num_steps"], 40)
+
+                r_ym = client.post(
+                    "/api/music/cover",
+                    data={
+                        "mode": "lyric_cover",
+                        "source_audio_url": "/demo_audio/casting/v01.wav",
+                        "target_voice_id": "breeze_preset_06",
+                        "lyrics": "第一句全新歌词\n第二句全新歌词",
+                        "reference_text": "参考声优原话",
+                        "lyric_alignment": "put_to_front",
+                        "preserve_accompaniment": "true",
+                        "num_steps": "32",
+                        "guidance_scale": "3.0",
+                        "seed": "666",
+                    },
+                )
+                self.assertEqual(r_ym.status_code, 200, r_ym.text)
+                self.assertEqual(r_ym.json()["mode"], "lyric_cover")
+                server.resolve_local_audio(r_ym.json()["audio_url"]).unlink(missing_ok=True)
+                server.resolve_local_audio(r_ym.json()["vocals_only_url"]).unlink(missing_ok=True)
+                ym_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-yingmusic-singer"][-1]
+                self.assertEqual(ym_run["request"]["text"], "第一句全新歌词|第二句全新歌词")
+                self.assertEqual(ym_run["request"]["options"]["reference_text"], "参考声优原话")
+                self.assertEqual(ym_run["request"]["options"]["lyric_alignment"], "put_to_front")
+                self.assertEqual(ym_run["request"]["options"]["num_inference_steps"], 32)
+                self.assertEqual(ym_run["request"]["options"]["seed"], 666)
+
+                # 7. Windows/Linux Stable Audio 3 GGUF generation path (380s Medium)
+                sfx_mgr = sfx_engine.SfxEngineManager(td_path, td_path / "sfx_work", addon_manager=mgr)
+                gguf_med = sfx_mgr.gguf_model_path("medium")
+                gguf_med.parent.mkdir(parents=True, exist_ok=True)
+                gguf_med.write_bytes(b"GGUF" + b"\x00" * 64)
+                out_sfx = td_path / "sa3_gguf.wav"
+                with patch.object(sfx_engine, "is_apple_silicon", return_value=False):
+                    res_sa3 = sfx_mgr.generate(
+                        prompt="heavy rain on window",
+                        out_path=out_sfx,
+                        duration=240.0,
+                        negative_prompt="vocals",
+                        steps=8,
+                        cfg_scale=1.0,
+                        seed=42,
+                        track_type="sfx",
+                    )
+                self.assertTrue(res_sa3["ok"])
+                self.assertTrue(out_sfx.is_file())
+                sa3_load = next(p for ep, p in calls if ep == "/v1/models/load" and p["id"] == "addon-stable-audio")
+                self.assertEqual(sa3_load["family"], "stable_audio")
+                self.assertEqual(sa3_load["session_options"], {"stable_audio.mem_saver": True})
+                sa3_run = next(p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-stable-audio")
+                self.assertEqual(sa3_run["request"]["options"]["duration_sec"], 240.0)
+                self.assertEqual(sa3_run["request"]["options"]["guidance_scale"], 3.0)  # bumped for negative_prompt
+                self.assertTrue(sa3_run["request"]["options"]["truncate_output_to_duration"])
+                self.assertTrue(sa3_run["request"]["options"]["chunked_decode"])
+
+    def test_webui_mastery_complete_remix_preclean_crossfade_and_karaoke_ass(self):
+        import audiocpp_addons
+
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = server.Path(td)
+            mgr = audiocpp_addons.AudioCppAddonManager(td_path, td_path / "work")
+
+            # Generate real 1.5s 44.1kHz stereo WAV fixture
+            wav_path = td_path / "tone.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5",
+                    "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(wav_path),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            wav_bytes = wav_path.read_bytes()
+            wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
+
+            for aid in ("ace_step", "soulx_singer_svc", "cosyvoice3_vc"):
+                for fp in mgr.addon_file_paths(aid):
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_bytes(b"GGUF" + b"\x00" * 64)
+            mgr.invalidate_status_cache()
+
+            calls = []
+
+            def fake_loopback(path, payload=None, method="GET", timeout=30):
+                calls.append((path, payload))
+                if path == "/v1/models/load":
+                    return 200, {"ok": True}
+                if path == "/v1/tasks/run":
+                    mdl = (payload or {}).get("model")
+                    if mdl == "addon-bs-roformer":
+                        return 200, {
+                            "named_audio_outputs": [
+                                {"id": "vocals", "audio": wav_b64, "sample_rate": 44100, "channels": 2},
+                                {"id": "instrumental", "audio": wav_b64, "sample_rate": 44100, "channels": 2},
+                            ]
+                        }
+                    return 200, {"audio": wav_b64, "sample_rate": 44100, "channels": 2}
+                return 200, {"ok": True}
+
+            # 1. AI Compose: missing key fails loudly with Chinese 400; mocked LLM expands structured JSON
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GEMINI_API_KEY", None)
+                r_no_key = client.post("/api/music/song/ai-compose", json={"idea": "雨夜温柔民谣"})
+                self.assertEqual(r_no_key.status_code, 400)
+                self.assertIn("尚未配置", r_no_key.json()["detail"])
+
+            fake_compose = {
+                "style_prompt": "warm indie folk ballad, acoustic guitar, soft rain",
+                "lyrics": "[verse]\n雨落在窗台\n[chorus]\n温柔的晚风吹过",
+                "bpm": 84,
+                "keyscale": "G major",
+                "timesignature": "4",
+                "duration_sec": 120,
+            }
+            with (
+                patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False),
+                patch.object(server, "call_llm_json", return_value=fake_compose),
+            ):
+                r_comp = client.post("/api/music/song/ai-compose", json={"idea": "雨夜温柔民谣", "language": "zh"})
+                self.assertEqual(r_comp.status_code, 200, r_comp.text)
+                cd = r_comp.json()
+                self.assertTrue(cd["ok"])
+                self.assertEqual(cd["bpm"], 84)
+                self.assertIn("[chorus]", cd["lyrics"])
+
+            with (
+                patch.object(server, "addon_manager", mgr),
+                patch.object(mgr, "_ensure_server_running"),
+                patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
+            ):
+                # 2. ACE-Step route="complete" + instrumental=True + retake_variance
+                r_inst = client.post(
+                    "/api/music/song",
+                    json={
+                        "lyrics": "",
+                        "style_prompt": "cinematic piano score",
+                        "model_id": "ace_step",
+                        "route": "complete",
+                        "source_song_url": "/demo_audio/casting/v01.wav",
+                        "instrumental": True,
+                        "retake_variance": 0.35,
+                        "duration_sec": 90,
+                    },
+                )
+                self.assertEqual(r_inst.status_code, 200, r_inst.text)
+                self.assertTrue(r_inst.json()["instrumental"])
+                server.resolve_local_audio(r_inst.json()["audio_url"]).unlink(missing_ok=True)
+                ace_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-ace-step"][-1]
+                self.assertEqual(ace_run["request"]["options"]["route"], "complete")
+                self.assertEqual(ace_run["request"]["options"]["lyrics"], "[Instrumental]")
+                self.assertIn("instrumental", ace_run["request"]["text"].lower())
+                self.assertEqual(ace_run["request"]["options"]["retake_variance"], 0.35)
+                self.assertEqual(ace_run["request"]["options"]["duration_sec"], 90.0)
+                self.assertIn("audio", ace_run["request"])
+
+                # 3. Cover returns instrumental_url + POST /api/music/cover/remix performs real FFmpeg mix
+                r_cov = client.post(
+                    "/api/music/cover",
+                    data={
+                        "mode": "svc",
+                        "source_audio_url": "/demo_audio/casting/v01.wav",
+                        "target_voice_id": "breeze_preset_06",
+                        "preserve_accompaniment": "true",
+                    },
+                )
+                self.assertEqual(r_cov.status_code, 200, r_cov.text)
+                cov_d = r_cov.json()
+                self.assertTrue(cov_d["instrumental_url"].startswith("/workspace_audio/covers/inst_"))
+                try:
+                    r_rmx = client.post(
+                        "/api/music/cover/remix",
+                        json={
+                            "vocals_only_url": cov_d["vocals_only_url"],
+                            "instrumental_url": cov_d["instrumental_url"],
+                            "vocal_gain_db": 3.5,
+                        },
+                    )
+                    self.assertEqual(r_rmx.status_code, 200, r_rmx.text)
+                    rmx_d = r_rmx.json()
+                    self.assertTrue(rmx_d["ok"])
+                    self.assertTrue(rmx_d["audio_url"].startswith("/workspace_audio/covers/remix_"))
+                    self.assertEqual(rmx_d["vocal_gain_db"], 3.5)
+                    self.assertGreater(rmx_d["duration"], 0.5)
+                    server.resolve_local_audio(rmx_d["audio_url"]).unlink(missing_ok=True)
+                finally:
+                    server.resolve_local_audio(cov_d["audio_url"]).unlink(missing_ok=True)
+                    server.resolve_local_audio(cov_d["vocals_only_url"]).unlink(missing_ok=True)
+                    server.resolve_local_audio(cov_d["instrumental_url"]).unlink(missing_ok=True)
+
+                # 4. CosyVoice3 VC with preclean=true runs FFmpeg denoise/trim + RMS match cleanly
+                r_vc = client.post(
+                    "/api/vc/convert",
+                    data={
+                        "source_audio_url": "/demo_audio/casting/v01.wav",
+                        "target_voice_id": "breeze_preset_06",
+                        "preclean": "true",
+                        "num_inference_steps": "16",
+                    },
+                )
+                self.assertEqual(r_vc.status_code, 200, r_vc.text)
+                server.resolve_local_audio(r_vc.json()["audio_url"]).unlink(missing_ok=True)
+
+            # 5. Pure-Python equal-power loop crossfade shortens WAV cleanly by ~200ms
+            cf_wav = td_path / "loop_test.wav"
+            cf_wav.write_bytes(wav_bytes)
+            dur_before = server.probe_duration(cf_wav)
+            applied = server._apply_loop_crossfade_wav(cf_wav, fade_ms=200)
+            dur_after = server.probe_duration(cf_wav)
+            self.assertTrue(applied)
+            self.assertAlmostEqual(dur_before - dur_after, 0.2, delta=0.03)
+
+            # 6. ADR export-subtitles (SRT + word-level \kf karaoke ASS)
+            sample_segs = [
+                {
+                    "start": 0.0,
+                    "end": 1.2,
+                    "text": "你好世界。",
+                    "words": [
+                        {"text": "你好", "start": 0.0, "end": 0.5},
+                        {"text": "世界。", "start": 0.5, "end": 1.2},
+                    ],
+                },
+                {"start": 1.5, "end": 2.4, "text": "纯句回退测试"},
+            ]
+            r_srt = client.post("/api/adr/export-subtitles", json={"segments": sample_segs, "format": "srt"})
+            self.assertEqual(r_srt.status_code, 200)
+            self.assertIn("00:00:00,000 --> 00:00:01,200", r_srt.json()["content"])
+            self.assertIn("你好世界。", r_srt.json()["content"])
+
+            r_ass = client.post("/api/adr/export-subtitles", json={"segments": sample_segs, "format": "ass"})
+            self.assertEqual(r_ass.status_code, 200)
+            ass_txt = r_ass.json()["content"]
+            self.assertIn("[V4+ Styles]", ass_txt)
+            self.assertIn("{\\kf50}你好{\\kf70}世界。", ass_txt)
+            self.assertIn("纯句回退测试", ass_txt)
+
+    def test_local_llm_engine_tar_symlinks_zip_resume_cancel_and_json_parsing(self):
+        import io
+        import pathlib
+        import tarfile
+        import zipfile
+        import local_llm_engine
+
+        # 1. JSON & text stripping of stray <think> tags and markdown fences
+        raw_out = '<think>internal reasoning</think>\n```json\n{"style_prompt": "indie folk", "bpm": 92}\n```'
+        parsed = local_llm_engine.parse_llm_json_text(raw_out)
+        self.assertEqual(parsed, {"style_prompt": "indie folk", "bpm": 92})
+        self.assertEqual(
+            local_llm_engine.strip_thinking_and_fences("<think>abc</think>  hello world  "),
+            "hello world",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            # 2. Symlink-preserving macOS nested tar.gz extraction (llama-b13171/...)
+            tgz_path = td_path / "llama.tar.gz"
+            with tarfile.open(tgz_path, "w:gz") as tf:
+                def _add_file(name: str, data: bytes, mode: int = 0o644) -> None:
+                    ti = tarfile.TarInfo(name=name)
+                    ti.size = len(data)
+                    ti.mode = mode
+                    tf.addfile(ti, io.BytesIO(data))
+
+                _add_file("llama-b13171/llama-server", b"#!/bin/sh\necho ok\n", mode=0o755)
+                _add_file("llama-b13171/libllama.0.dylib", b"DYLIB_BIN")
+                _add_file("llama-b13171/libllama-server-impl.dylib", b"IMPL_BIN")
+                sym = tarfile.TarInfo(name="llama-b13171/libllama.dylib")
+                sym.type = tarfile.SYMTYPE
+                sym.linkname = "libllama.0.dylib"
+                tf.addfile(sym)
+                # Unsafe path traversal & escape symlink must be ignored cleanly
+                _add_file("../escape.txt", b"BAD")
+                bad_sym = tarfile.TarInfo(name="llama-b13171/bad.dylib")
+                bad_sym.type = tarfile.SYMTYPE
+                bad_sym.linkname = "../../../../etc/passwd"
+                tf.addfile(bad_sym)
+
+            bin_dir = td_path / "models" / "llm" / "bin"
+            extracted_bin = local_llm_engine.extract_llama_tarball(tgz_path, bin_dir)
+            self.assertEqual(extracted_bin, bin_dir / "llama-server")
+            self.assertTrue(extracted_bin.is_file())
+            self.assertTrue((bin_dir / "libllama.0.dylib").is_file())
+            self.assertTrue((bin_dir / "libllama-server-impl.dylib").is_file())
+            link_path = bin_dir / "libllama.dylib"
+            self.assertTrue(link_path.is_symlink())
+            self.assertEqual(os.readlink(link_path), "libllama.0.dylib")
+            self.assertFalse((bin_dir / "bad.dylib").exists())
+            self.assertFalse((td_path / "escape.txt").exists())
+
+            # 3. Windows flat zip extraction (llama-server.exe + .dll siblings)
+            zpath = td_path / "llama-win.zip"
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("llama-server.exe", b"MZ_EXE")
+                zf.writestr("llama-server-impl.dll", b"MZ_DLL")
+                zf.writestr("ggml-vulkan.dll", b"MZ_VK")
+            win_bin_dir = td_path / "win_bin"
+            win_exe = local_llm_engine.extract_llama_zip(zpath, win_bin_dir)
+            self.assertEqual(win_exe, win_bin_dir / "llama-server.exe")
+            self.assertTrue((win_bin_dir / "llama-server-impl.dll").is_file())
+            self.assertTrue((win_bin_dir / "ggml-vulkan.dll").is_file())
+
+            # 4. Manager status, Range 206 breakpoint resume, cancel preserving .part, and delete_model
+            mgr = local_llm_engine.LocalLlmManager(td_path, td_path / "work_llm")
+            st0 = mgr.get_status(force=True)
+            self.assertTrue(st0["binary_ready"])
+            self.assertEqual(st0["binary_version"], local_llm_engine.LLAMA_CPP_VERSION)
+            self.assertFalse(st0["installed"])
+            self.assertFalse(st0["ready"])
+
+            payload_bytes = b"A" * (256 * 1024) + b"B" * (256 * 1024)
+            part_file = mgr.model_path().with_suffix(".gguf.part")
+            part_file.parent.mkdir(parents=True, exist_ok=True)
+            part_file.write_bytes(payload_bytes[: 256 * 1024])
+            self.assertGreater(mgr.get_status(force=True)["partial_mb"], 0.0)
+
+            seen_ranges: list[str] = []
+
+            class FakeRangeResp:
+                def __init__(self, body: bytes, status: int, content_range: str = ""):
+                    self._bio = io.BytesIO(body)
+                    self.status = status
+                    self.headers = {"Content-Length": str(len(body))}
+                    if content_range:
+                        self.headers["Content-Range"] = content_range
+
+                def read(self, n: int = -1) -> bytes:
+                    return self._bio.read(n)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            def fake_urlopen(req, timeout=60):
+                rng = req.headers.get("Range") or ""
+                seen_ranges.append(rng)
+                if rng == f"bytes={256 * 1024}-":
+                    return FakeRangeResp(
+                        payload_bytes[256 * 1024 :],
+                        status=206,
+                        content_range=f"bytes {256 * 1024}-{len(payload_bytes) - 1}/{len(payload_bytes)}",
+                    )
+                return FakeRangeResp(payload_bytes, status=200)
+
+            with patch.object(local_llm_engine.urllib.request, "urlopen", side_effect=fake_urlopen):
+                n_bytes = mgr._download_file_with_resume(
+                    "https://example.test/qwen.gguf",
+                    mgr.model_path(),
+                    "Qwen3.5-4B",
+                    pct_min=10,
+                    pct_max=99,
+                    expected_bytes=len(payload_bytes),
+                )
+            self.assertEqual(seen_ranges, [f"bytes={256 * 1024}-"])
+            self.assertEqual(n_bytes, len(payload_bytes))
+            self.assertEqual(mgr.model_path().read_bytes(), payload_bytes)
+            st1 = mgr.get_status(force=True)
+            self.assertTrue(st1["installed"])
+            self.assertTrue(st1["ready"])
+
+            # Cancel during paused state keeps partial file cleanly
+            mgr.delete_model()
+            self.assertFalse(mgr.is_model_installed())
+            part_file.write_bytes(b"Z" * 4096)
+            cancel_res = mgr.cancel_install()
+            self.assertTrue(cancel_res["ok"])
+            self.assertTrue(part_file.is_file())
+            self.assertEqual(cancel_res["install"]["state"], "idle")
+
+            # chat_json & chat_text delegate cleanly to /v1/chat/completions
+            captured_payloads: list[dict] = []
+
+            def fake_loopback(path, payload=None, method="GET", timeout=30.0):
+                captured_payloads.append({"path": path, "payload": payload})
+                return 200, {
+                    "choices": [
+                        {"message": {"content": '<think>hmm</think>{"lyrics":"[verse]\\n海风吹过","bpm":88}'}}
+                    ]
+                }
+
+            with (
+                patch.object(mgr, "ensure_running", return_value=None),
+                patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
+            ):
+                j_out = mgr.chat_json("写一首民谣", system_prompt="lyricist", json_schema={"type": "object"})
+                t_out = mgr.chat_text("润色一下", system_prompt="helper")
+            self.assertEqual(j_out["bpm"], 88)
+            self.assertIn("海风吹过", j_out["lyrics"])
+            self.assertEqual(captured_payloads[0]["payload"]["response_format"], {"type": "json_object"})
+            self.assertIn("海风吹过", t_out)
+
+    def test_local_llm_endpoints_offline_fallback_and_local_discovery(self):
+        client = TestClient(server.app)
+
+        # 1. /api/health exposes local_llm_ready & local_llm
+        r_health = client.get("/api/health")
+        self.assertEqual(r_health.status_code, 200)
+        hd = r_health.json()
+        self.assertIn("local_llm_ready", hd)
+        self.assertIn("local_llm", hd)
+        self.assertIn("binary_ready", hd["local_llm"])
+
+        # 2. /api/local/llm/status responds cleanly
+        r_st = client.get("/api/local/llm/status")
+        self.assertEqual(r_st.status_code, 200)
+        self.assertTrue(r_st.json()["ok"])
+
+        # 3. Explicit provider="local_llm" fails loudly with 400 when not installed
+        with patch.object(server.local_llm_manager, "is_installed", return_value=False):
+            r_missing = client.post(
+                "/api/music/song/ai-compose",
+                json={"idea": "写一首治愈系吉他民谣", "llm": {"provider": "local_llm"}},
+            )
+            self.assertEqual(r_missing.status_code, 400)
+            self.assertIn("Qwen3.5-4B", r_missing.json()["detail"])
+
+        # 4. Seamless offline auto-fallback: provider="gemini" with NO Gemini key auto-uses local_llm_manager!
+        fake_song = {
+            "style_prompt": "warm acoustic indie folk, nylon guitar, soft intimate vocal",
+            "lyrics": "[verse]\n晚风轻轻吹过屋檐\n[chorus]\n把星光装进口袋",
+            "bpm": 92,
+            "keyscale": "G major",
+            "timesignature": "4",
+            "duration_sec": 120,
+        }
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False),
+            patch.object(server.local_llm_manager, "is_installed", return_value=True),
+            patch.object(server.local_llm_manager, "chat_json", return_value=fake_song) as mock_local_json,
+            patch.object(server.local_llm_manager, "chat_text", return_value="离线回答") as mock_local_text,
+        ):
+            r_auto = client.post(
+                "/api/music/song/ai-compose",
+                json={"idea": "晚风星光治愈系民谣", "llm": {"provider": "gemini"}},
+            )
+            self.assertEqual(r_auto.status_code, 200, r_auto.text)
+            ad = r_auto.json()
+            self.assertTrue(ad["ok"])
+            self.assertEqual(ad["bpm"], 92)
+            self.assertIn("晚风轻轻吹过屋檐", ad["lyrics"])
+            self.assertEqual(mock_local_json.call_count, 1)
+
+            # call_llm_text also auto-falls back cleanly
+            self.assertEqual(server.call_llm_text("hi", llm_config={"provider": "gemini"}), "离线回答")
+            self.assertEqual(mock_local_text.call_count, 1)
+
+            # SFX prompt polishing also auto-falls back cleanly when local LLM is installed
+            mock_local_json.return_value = {"english_prompt": "gentle ocean waves washing over pebbles at dusk"}
+            en_prompt, translated, note = server._translate_sfx_prompt_if_needed(
+                "傍晚轻柔的海浪拍打鹅卵石", True, {"provider": "gemini"}, "sfx"
+            )
+            self.assertTrue(translated)
+            self.assertEqual(note, "")
+            self.assertIn("ocean waves", en_prompt)
+
+        # 5. OpenAI-compatible URL validation: allows localhost (empty api_key) + public HTTPS presets, blocks SSRF
+        self.assertEqual(
+            server._validate_openai_compat_url("http://127.0.0.1:11434/v1/"),
+            "http://127.0.0.1:11434/v1",
+        )
+        self.assertEqual(
+            server._validate_openai_compat_url("https://api.deepseek.com/v1"),
+            "https://api.deepseek.com/v1",
+        )
+        for blocked in (
+            "http://169.254.169.254/latest",
+            "https://169.254.169.254/latest",
+            "http://10.0.0.5:8080/v1",
+            "http://api.deepseek.com/v1",
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                server._validate_openai_compat_url(blocked)
+            self.assertEqual(ctx.exception.status_code, 400)
+
+        captured_headers: dict = {}
+
+        def fake_openai_http(url, payload=None, method="POST", headers=None, timeout=120):
+            captured_headers.clear()
+            captured_headers.update(headers or {})
+            return {"choices": [{"message": {"content": '{"persona": "Warm narrator"}'}}]}
+
+        with patch.object(server, "http_json", side_effect=fake_openai_http):
+            res_local = server.call_llm_json(
+                "hi",
+                "sys",
+                {"provider": "openai_compat", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:7b", "api_key": ""},
+            )
+        self.assertEqual(res_local, {"persona": "Warm narrator"})
+        self.assertNotIn("Authorization", captured_headers)
+
+        # 6. GET /api/llm/discover-local returns Ollama + LM Studio models cleanly and degrades to empty lists
+        def fake_probe(url: str, timeout: float = 1.2):
+            if ":11434/api/tags" in url:
+                return {"models": [{"name": "qwen2.5:7b"}, {"name": "deepseek-r1:8b"}]}
+            if ":1234/v1/models" in url:
+                return {"data": [{"id": "qwen3-4b-instruct"}]}
+            return None
+
+        with patch.object(server, "_probe_loopback_json", side_effect=fake_probe):
+            r_disc = client.get("/api/llm/discover-local")
+        self.assertEqual(r_disc.status_code, 200)
+        dd = r_disc.json()
+        self.assertTrue(dd["ok"])
+        self.assertEqual(
+            dd["ollama"],
+            [
+                {"name": "qwen2.5:7b", "base_url": "http://127.0.0.1:11434/v1"},
+                {"name": "deepseek-r1:8b", "base_url": "http://127.0.0.1:11434/v1"},
+            ],
+        )
+        self.assertEqual(
+            dd["lmstudio"],
+            [{"name": "qwen3-4b-instruct", "base_url": "http://127.0.0.1:1234/v1"}],
+        )
+
+        with patch.object(server, "_probe_loopback_json", return_value=None):
+            r_empty = client.get("/api/llm/discover-local")
+        self.assertEqual(r_empty.status_code, 200)
+        self.assertEqual(r_empty.json(), {"ok": True, "ollama": [], "lmstudio": []})
+
+    def test_llm_models_fetch_and_connection_test_endpoints(self):
+        import io
+        import urllib.error
+
+        client = TestClient(server.app)
+
+        # 1. POST /api/llm/models -> OpenAI-compat { data: [{ id }] } sorted & deduplicated
+        seen_urls: list[str] = []
+
+        def fake_raw_openai(url, payload=None, method="GET", headers=None, timeout=12.0):
+            seen_urls.append(url)
+            return {
+                "data": [
+                    {"id": "deepseek-reasoner"},
+                    {"id": "deepseek-chat"},
+                    {"id": "deepseek-chat"},
+                ]
+            }
+
+        with patch.object(server, "_llm_raw_request", side_effect=fake_raw_openai):
+            r_oai = client.post(
+                "/api/llm/models",
+                json={"provider": "openai_compat", "base_url": "https://api.deepseek.com/v1", "api_key": "sk-test"},
+            )
+        self.assertEqual(r_oai.status_code, 200, r_oai.text)
+        od = r_oai.json()
+        self.assertTrue(od["ok"])
+        self.assertEqual(od["provider"], "openai_compat")
+        self.assertEqual(od["models"], ["deepseek-chat", "deepseek-reasoner"])
+        self.assertEqual(od["count"], 2)
+        self.assertEqual(seen_urls, ["https://api.deepseek.com/v1/models"])
+
+        # 2. Ollama loopback fallback: /v1/models 404 -> /api/tags succeeds
+        ollama_urls: list[str] = []
+
+        def fake_raw_ollama_fallback(url, payload=None, method="GET", headers=None, timeout=12.0):
+            ollama_urls.append(url)
+            if url.endswith("/models"):
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b"not found"))
+            return {"models": [{"name": "qwen2.5:7b"}, {"name": "llama3.2:3b"}]}
+
+        with patch.object(server, "_llm_raw_request", side_effect=fake_raw_ollama_fallback):
+            r_oll = client.post(
+                "/api/llm/models",
+                json={"provider": "openai_compat", "base_url": "http://127.0.0.1:11434/v1"},
+            )
+        self.assertEqual(r_oll.status_code, 200, r_oll.text)
+        self.assertEqual(r_oll.json()["models"], ["llama3.2:3b", "qwen2.5:7b"])
+        self.assertEqual(
+            ollama_urls,
+            ["http://127.0.0.1:11434/v1/models", "http://127.0.0.1:11434/api/tags"],
+        )
+
+        # 3. 401 unauthorized maps to clear Chinese error; SSRF private IP blocked with 400
+        def fake_401(url, payload=None, method="GET", headers=None, timeout=12.0):
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(b"bad key"))
+
+        with patch.object(server, "_llm_raw_request", side_effect=fake_401):
+            r_401 = client.post(
+                "/api/llm/models",
+                json={"provider": "openai_compat", "base_url": "https://api.deepseek.com/v1", "api_key": "sk-bad"},
+            )
+        self.assertEqual(r_401.status_code, 400)
+        self.assertIn("API Key 无效", r_401.json()["detail"])
+
+        r_ssrf = client.post(
+            "/api/llm/models",
+            json={"provider": "openai_compat", "base_url": "https://169.254.169.254/latest"},
+        )
+        self.assertEqual(r_ssrf.status_code, 400)
+
+        # 4. POST /api/llm/models -> Gemini /v1beta/models filters generateContent & puts gemini- first
+        def fake_gemini_models(url, payload=None, method="GET", headers=None, timeout=12.0):
+            self.assertIn("/models?key=AIzaSyTestGeminiKey", url)
+            return {
+                "models": [
+                    {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
+                    {"name": "models/gemma-3-27b", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            }
+
+        with patch.object(server, "_llm_raw_request", side_effect=fake_gemini_models):
+            r_gem = client.post("/api/llm/models", json={"provider": "gemini", "api_key": "AIzaSyTestGeminiKey"})
+        self.assertEqual(r_gem.status_code, 200, r_gem.text)
+        self.assertEqual(r_gem.json()["models"], ["gemini-2.5-flash", "gemma-3-27b"])
+        self.assertEqual(r_gem.json()["count"], 2)
+
+        # 5. POST /api/llm/models -> local_llm
+        with patch.object(server.local_llm_manager, "is_installed", return_value=True):
+            r_loc = client.post("/api/llm/models", json={"provider": "local_llm"})
+        self.assertEqual(r_loc.status_code, 200)
+        self.assertEqual(r_loc.json()["models"], ["Qwen3.5-4B-Q4_K_M"])
+        self.assertTrue(r_loc.json()["installed"])
+
+        # 6. POST /api/llm/test -> OpenAI-compat success (latency_ms + reply) & 429 error mapping
+        def fake_test_ok(url, payload=None, method="POST", headers=None, timeout=30.0):
+            self.assertTrue(url.endswith("/chat/completions"))
+            self.assertEqual(payload["max_tokens"], 16)
+            return {"choices": [{"message": {"content": "<think>check</think>OK"}}]}
+
+        with patch.object(server, "_llm_raw_request", side_effect=fake_test_ok):
+            r_tok = client.post(
+                "/api/llm/test",
+                json={
+                    "provider": "openai_compat",
+                    "base_url": "https://api.deepseek.com/v1",
+                    "api_key": "sk-ok",
+                    "model": "deepseek-chat",
+                },
+            )
+        self.assertEqual(r_tok.status_code, 200, r_tok.text)
+        td = r_tok.json()
+        self.assertTrue(td["ok"])
+        self.assertEqual(td["model"], "deepseek-chat")
+        self.assertEqual(td["reply"], "OK")
+        self.assertIsInstance(td["latency_ms"], int)
+        self.assertGreaterEqual(td["latency_ms"], 0)
+
+        def fake_test_429(url, payload=None, method="POST", headers=None, timeout=30.0):
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, io.BytesIO(b"quota"))
+
+        with patch.object(server, "_llm_raw_request", side_effect=fake_test_429):
+            r_429 = client.post(
+                "/api/llm/test",
+                json={
+                    "provider": "openai_compat",
+                    "base_url": "https://api.deepseek.com/v1",
+                    "api_key": "sk-ok",
+                    "model": "deepseek-chat",
+                },
+            )
+        self.assertEqual(r_429.status_code, 502)
+        self.assertIn("429", r_429.json()["detail"])
+
+        # 7. POST /api/llm/test -> local_llm success
+        with (
+            patch.object(server.local_llm_manager, "is_installed", return_value=True),
+            patch.object(server.local_llm_manager, "chat_text", return_value="OK"),
+        ):
+            r_lt = client.post("/api/llm/test", json={"provider": "local_llm"})
+        self.assertEqual(r_lt.status_code, 200, r_lt.text)
+        self.assertEqual(r_lt.json()["reply"], "OK")
+        self.assertEqual(r_lt.json()["model"], "Qwen3.5-4B-Q4_K_M")
+
+    def test_audit_p0_vc_source_persist_gemini_poison_guard_and_llm_key_scrub(self):
+        import json
+        import pathlib
+
+        client = TestClient(server.app)
+
+        # (a) POST /api/vc/convert persists uploaded source audio under /workspace_audio/vc/vc_src_*.wav (HTTP 200)
+        demo_wav = (server.DEMO_DIR / "casting" / "v01.wav").read_bytes()
+        with (
+            patch.object(server.addon_manager, "is_installed", return_value=True),
+            patch.object(server.addon_manager, "run_voice_conversion", return_value=demo_wav),
+        ):
+            r_vc = client.post(
+                "/api/vc/convert",
+                files={"source_audio": ("live_take.wav", demo_wav, "audio/wav")},
+                data={"target_voice_id": "breeze_preset_06", "speed": "1.0", "num_inference_steps": "12"},
+            )
+        self.assertEqual(r_vc.status_code, 200, r_vc.text)
+        vd = r_vc.json()
+        self.assertTrue(vd["source_audio_url"].startswith("/workspace_audio/vc/vc_src_"))
+        self.assertEqual(vd["source_audio"], vd["source_audio_url"])
+        vc_mount = next(
+            (r.app for r in server.app.routes if getattr(r, "path", "") == "/workspace_audio/vc"),
+            None,
+        )
+        self.assertIsNotNone(vc_mount)
+        orig_vc_mount_dirs = (vc_mount.directory, list(vc_mount.all_directories))
+        vc_mount.directory = str(server.VC_DIR)
+        vc_mount.all_directories = [str(server.VC_DIR)]
         try:
-            wst_idle = server.get_whisper_status(force=True)
-            self.assertTrue(required_keys.issubset(wst_idle["download"].keys()))
-            with server._WHISPER_DL_LOCK:
-                server._WHISPER_DL_STATE.update({
-                    "state": "running",
-                    "model_id": "small",
-                    "percent": 52,
-                    "downloaded_mb": 250.0,
-                    "total_mb": 490.0,
-                    "speed_mbps": 14.3,
-                    "message": "tick1",
-                    "error": "",
-                })
-            wst_1 = server.get_whisper_status()
-            self.assertEqual(wst_1["download"]["percent"], 52)
-            self.assertEqual(wst_1["download"]["speed_mbps"], 14.3)
-            with server._WHISPER_DL_LOCK:
-                server._WHISPER_DL_STATE.update({"percent": 68, "downloaded_mb": 330.0, "speed_mbps": 16.0})
-            wst_2 = server.get_whisper_status()
-            self.assertEqual(wst_2["download"]["percent"], 68)
-            self.assertEqual(wst_2["download"]["downloaded_mb"], 330.0)
+            src_resolved = server.resolve_local_audio(vd["source_audio_url"])
+            self.assertTrue(src_resolved.is_file())
+            r_fetch_src = client.get(vd["source_audio_url"])
+            self.assertEqual(r_fetch_src.status_code, 200)
+            self.assertTrue(r_fetch_src.content.startswith(b"RIFF"))
         finally:
-            with server._WHISPER_DL_LOCK:
-                server._WHISPER_DL_STATE.clear()
-                server._WHISPER_DL_STATE.update(prev_dl)
-            server._invalidate_whisper_status_cache()
+            vc_mount.directory, vc_mount.all_directories = orig_vc_mount_dirs
+            server.resolve_local_audio(vd["source_audio_url"]).unlink(missing_ok=True)
+            server.resolve_local_audio(vd["audio_url"]).unlink(missing_ok=True)
+
+        # (b) Stale 3rd-party sk- key & deepseek-chat model NEVER poison Gemini or block Qwen3.5-4B fallback
+        stale_cfg = {"provider": "gemini", "api_key": "sk-deepseek-stale-999", "model": "deepseek-chat"}
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False),
+            patch.object(server.local_llm_manager, "is_installed", return_value=True),
+            patch.object(server.local_llm_manager, "chat_json", return_value={"persona": "Offline OK"}) as mock_loc,
+        ):
+            self.assertEqual(server._resolve_llm_provider(stale_cfg), "local_llm")
+            out_offline = server.call_llm_json("hi", "sys", stale_cfg)
+        self.assertEqual(out_offline, {"persona": "Offline OK"})
+        self.assertEqual(mock_loc.call_count, 1)
+
+        captured_gem: dict = {}
+
+        def fake_gem_http(url, payload=None, method="POST", headers=None, timeout=120):
+            captured_gem["headers"] = dict(headers or {})
+            captured_gem["model"] = (payload or {}).get("model")
+            return {"steps": [{"type": "model_output", "content": [{"type": "text", "text": '{"persona":"Gemini OK"}'}]}]}
+
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaSyRealEnvKey123456"}, clear=False),
+            patch.object(server, "http_json", side_effect=fake_gem_http),
+        ):
+            out_gem = server.call_llm_json("hi", "sys", stale_cfg)
+        self.assertEqual(out_gem, {"persona": "Gemini OK"})
+        self.assertEqual(captured_gem["headers"]["x-goog-api-key"], "AIzaSyRealEnvKey123456")
+        self.assertEqual(captured_gem["model"], server.DEFAULT_GEMINI_LLM_MODEL)
+
+        # (c) POST /api/settings/llm-key stores OPENAI_COMPAT_API_KEY in .env (0600), masks in /api/health,
+        #     and GET/PUT /api/state NEVER write or return plaintext llm.api_key!
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            tmp_env = td_path / ".env"
+            tmp_state = td_path / "studio_state.json"
+            with (
+                patch.object(server, "ENV_FILE", tmp_env),
+                patch.object(server, "STUDIO_STATE_FILE", tmp_state),
+                patch.dict(os.environ, {"OPENAI_COMPAT_API_KEY": ""}, clear=False),
+            ):
+                # Save key via endpoint
+                r_key = client.post("/api/settings/llm-key", json={"api_key": "sk-secret-provider-key-9876"})
+                self.assertEqual(r_key.status_code, 200, r_key.text)
+                kd = r_key.json()
+                self.assertTrue(kd["has_llm_api_key"])
+                self.assertNotIn("sk-secret-provider-key-9876", kd["llm_api_key_masked"])
+                self.assertIn("OPENAI_COMPAT_API_KEY=", tmp_env.read_text(encoding="utf-8"))
+
+                # Health masks key
+                hd = client.get("/api/health").json()
+                self.assertTrue(hd["has_llm_api_key"])
+                self.assertNotIn("sk-secret-provider-key-9876", hd["llm_api_key_masked"])
+
+                # openai_compat caller picks up OPENAI_COMPAT_API_KEY from env when cfg.api_key is empty
+                seen_auth: list[str] = []
+
+                def fake_oai(url, payload=None, method="POST", headers=None, timeout=120):
+                    seen_auth.append((headers or {}).get("Authorization", ""))
+                    return {"choices": [{"message": {"content": '{"persona": "DeepSeek OK"}'}}]}
+
+                with patch.object(server, "http_json", side_effect=fake_oai):
+                    server.call_llm_json(
+                        "hi",
+                        "sys",
+                        {"provider": "openai_compat", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "api_key": ""},
+                    )
+                self.assertEqual(seen_auth, ["Bearer sk-secret-provider-key-9876"])
+
+                # PUT /api/state scrubs plaintext llm.api_key before writing to disk
+                r_put = client.put(
+                    "/api/state",
+                    json={"state": {"llm": {"provider": "openai_compat", "base_url": "https://api.deepseek.com/v1", "api_key": "sk-must-not-persist"}}},
+                )
+                self.assertEqual(r_put.status_code, 200)
+                disk_text = tmp_state.read_text(encoding="utf-8")
+                self.assertNotIn("sk-must-not-persist", disk_text)
+
+                # Legacy plaintext studio_state.json on disk is migrated once to .env and scrubbed immediately on GET /api/state
+                os.environ.pop("OPENAI_COMPAT_API_KEY", None)
+                tmp_env.unlink(missing_ok=True)
+                tmp_state.write_text(
+                    json.dumps({"llm": {"provider": "openai_compat", "api_key": "sk-legacy-plaintext-4242"}}),
+                    encoding="utf-8",
+                )
+                r_get = client.get("/api/state")
+                self.assertEqual(r_get.status_code, 200)
+                self.assertEqual(r_get.json()["state"]["llm"]["api_key"], "")
+                self.assertNotIn("sk-legacy-plaintext-4242", tmp_state.read_text(encoding="utf-8"))
+                self.assertEqual(os.environ.get("OPENAI_COMPAT_API_KEY"), "sk-legacy-plaintext-4242")
+                self.assertIn("sk-legacy-plaintext-4242", tmp_env.read_text(encoding="utf-8"))
+
+                # Clear key cleanly
+                r_clr = client.post("/api/settings/llm-key", json={"api_key": ""})
+                self.assertEqual(r_clr.status_code, 200)
+                self.assertFalse(r_clr.json()["has_llm_api_key"])
 
 
 if __name__ == "__main__":

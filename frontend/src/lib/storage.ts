@@ -8,6 +8,7 @@ import type {
 } from '../types'
 
 export const STORAGE_KEY = 'sonora_studio_state_v1'
+export const THEME_STORAGE_KEY = 'sonora_theme'
 export const LEGACY_STORAGE_KEYS = ['gvs_v3_state', 'gvs_v2_state', 'gvs_state']
 
 export const ROLE_COLORS = ['#f59e0b', '#38bdf8', '#10b981', '#a855f7', '#fb7185', '#14b8a6']
@@ -288,7 +289,7 @@ export const ENGINE_CUES = {
   breeze: [
     { labelZh: '轻笑', labelEn: 'Chuckle', tag: '[轻笑]' },
     { labelZh: '叹气', labelEn: 'Sigh', tag: '[叹气]' },
-    { labelZh: '吸气', labelEn: 'Gasp', tag: '[吸气]' },
+    { labelZh: '吸气', labelEn: 'Breath', tag: '[吸气]' },
     { labelZh: '笑', labelEn: 'Laugh', tag: '[笑]' },
     { labelZh: '咳嗽', labelEn: 'Cough', tag: '[咳嗽]' },
   ],
@@ -517,8 +518,11 @@ export function getDefaultProjects(): Project[] {
 export function getDefaultState(): AppState {
   return {
     lang: 'zh',
+    theme: 'dark',
     activeTab: 'studio',
     studioMode: 'quick',
+    songSubMode: 'song',
+    musicSubMode: 'sfx',
     activeProjectId: 'proj-zh-doc',
     model: 'breeze-tts-2',
     sampleRate: 48000,
@@ -534,7 +538,10 @@ export function getDefaultState(): AppState {
     playbackVolume: 1.0,
     localBreezeVoices: [],
     quickHistory: [],
+    vcHistory: [],
     sfxHistory: [],
+    songHistory: [],
+    coverHistory: [],
     sfx: {
       duration: 8.0,
       steps: 12,
@@ -544,6 +551,7 @@ export function getDefaultState(): AppState {
       autoTranslate: false,
       trackType: 'sfx',
       normalize: true,
+      loopCrossfade: false,
       sfxNativeZhMigrated: true,
     },
     breeze: {
@@ -559,6 +567,7 @@ export function getDefaultState(): AppState {
     },
     projects: getDefaultProjects(),
     fx: { ...MASTERING_PRESETS.clean_video.fx },
+    adrSession: null,
   }
 }
 
@@ -662,6 +671,139 @@ function normalizeSfxItem(raw: Record<string, unknown>, idx: number): AppState['
           ? String(raw.model)
           : undefined,
     normalized: raw.normalized !== undefined ? Boolean(raw.normalized) : undefined,
+    loopCrossfade:
+      raw.loopCrossfade !== undefined
+        ? Boolean(raw.loopCrossfade)
+        : raw.loop_crossfade !== undefined
+          ? Boolean(raw.loop_crossfade)
+          : undefined,
+  }
+}
+
+function normalizeVcItem(raw: Record<string, unknown>, idx: number): AppState['vcHistory'][number] {
+  const stepsRaw = raw.steps ?? raw.num_inference_steps
+  const stepsNum = stepsRaw === null || stepsRaw === undefined || stepsRaw === '' ? undefined : Number(stepsRaw)
+  const seedRaw = raw.seed
+  const seedNum = seedRaw === null || seedRaw === undefined || seedRaw === '' ? undefined : Number(seedRaw)
+  return {
+    id: String(raw.id || `vc_${idx}`),
+    audioUrl: String(raw.audioUrl || raw.audio_url || raw.audio || ''),
+    sourceAudioUrl: String(raw.sourceAudioUrl || raw.source_audio || ''),
+    targetVoiceId: String(raw.targetVoiceId || raw.target_voice_id || ''),
+    targetVoiceName: String(raw.targetVoiceName || raw.target_voice || 'Target Voice'),
+    duration: Number(raw.duration ?? raw.dur ?? 0) || 0,
+    speed: Number(raw.speed ?? 1.0) || 1.0,
+    steps: stepsNum != null && Number.isFinite(stepsNum) ? stepsNum : undefined,
+    seed: seedNum != null && Number.isFinite(seedNum) ? seedNum : undefined,
+    preclean: raw.preclean !== undefined ? Boolean(raw.preclean) : undefined,
+    elapsedSec:
+      raw.elapsedSec != null
+        ? Number(raw.elapsedSec)
+        : raw.elapsed_sec != null
+          ? Number(raw.elapsed_sec)
+          : undefined,
+    createdAt: raw.createdAt && String(raw.createdAt) !== '历史' ? String(raw.createdAt) : '',
+    isSaved: Boolean(raw.isSaved),
+  }
+}
+
+function normalizeSongItem(raw: Record<string, unknown>, idx: number): AppState['songHistory'][number] {
+  const bpmRaw = raw.bpm
+  const bpmNum = bpmRaw === null || bpmRaw === undefined || bpmRaw === '' ? null : Number(bpmRaw)
+  const routeRaw = String(raw.route || '')
+  const route: 'text2music' | 'cover' | 'repaint' | 'complete' | undefined =
+    routeRaw === 'text2music' ||
+    routeRaw === 'cover' ||
+    routeRaw === 'repaint' ||
+    routeRaw === 'complete'
+      ? routeRaw
+      : undefined
+  const tempRaw = raw.temperature
+  const tempNum = tempRaw === null || tempRaw === undefined || tempRaw === '' ? undefined : Number(tempRaw)
+  const seedRaw = raw.seed
+  const seedNum = seedRaw === null || seedRaw === undefined || seedRaw === '' ? null : Number(seedRaw)
+  return {
+    id: String(raw.id || `song_${idx}`),
+    audioUrl: String(raw.audioUrl || raw.audio_url || raw.audio || ''),
+    stylePrompt: String(raw.stylePrompt || raw.style_prompt || ''),
+    lyrics: String(raw.lyrics || ''),
+    modelId: String(raw.modelId || raw.model_id || 'ace_step'),
+    language: String(raw.language || 'zh'),
+    duration: Number(raw.duration ?? raw.dur ?? 60) || 60,
+    route,
+    instrumental: raw.instrumental !== undefined ? Boolean(raw.instrumental) : undefined,
+    bpm: bpmNum != null && Number.isFinite(bpmNum) ? bpmNum : null,
+    keyscale: raw.keyscale ? String(raw.keyscale) : undefined,
+    timesignature: raw.timesignature ? String(raw.timesignature) : undefined,
+    negativePrompt: raw.negativePrompt
+      ? String(raw.negativePrompt)
+      : raw.negative_prompt
+        ? String(raw.negative_prompt)
+        : undefined,
+    infiniteMode:
+      raw.infiniteMode !== undefined
+        ? Boolean(raw.infiniteMode)
+        : raw.infinite_mode !== undefined
+          ? Boolean(raw.infinite_mode)
+          : undefined,
+    temperature: tempNum != null && Number.isFinite(tempNum) ? tempNum : undefined,
+    seed: seedNum != null && Number.isFinite(seedNum) ? seedNum : null,
+    targetVoiceName: raw.targetVoiceName ? String(raw.targetVoiceName) : undefined,
+    elapsedSec:
+      raw.elapsedSec != null
+        ? Number(raw.elapsedSec)
+        : raw.elapsed_sec != null
+          ? Number(raw.elapsed_sec)
+          : undefined,
+    createdAt: raw.createdAt && String(raw.createdAt) !== '历史' ? String(raw.createdAt) : '',
+  }
+}
+
+function normalizeCoverItem(raw: Record<string, unknown>, idx: number): AppState['coverHistory'][number] {
+  const modeRaw = String(raw.mode || '')
+  const mode: 'svc' | 'lyric_cover' | undefined =
+    modeRaw === 'svc' || modeRaw === 'lyric_cover' ? modeRaw : undefined
+  const stepsRaw = raw.numSteps ?? raw.num_steps
+  const stepsNum = stepsRaw === null || stepsRaw === undefined || stepsRaw === '' ? undefined : Number(stepsRaw)
+  const guidanceRaw = raw.guidanceScale ?? raw.guidance_scale
+  const guidanceNum =
+    guidanceRaw === null || guidanceRaw === undefined || guidanceRaw === '' ? undefined : Number(guidanceRaw)
+  const seedRaw = raw.seed
+  const seedNum = seedRaw === null || seedRaw === undefined || seedRaw === '' ? null : Number(seedRaw)
+  return {
+    id: String(raw.id || `cover_${idx}`),
+    audioUrl: String(raw.audioUrl || raw.audio_url || raw.audio || ''),
+    vocalsOnlyUrl: raw.vocalsOnlyUrl
+      ? String(raw.vocalsOnlyUrl)
+      : raw.vocals_only_url
+        ? String(raw.vocals_only_url)
+        : undefined,
+    instrumentalUrl: raw.instrumentalUrl
+      ? String(raw.instrumentalUrl)
+      : raw.instrumental_url
+        ? String(raw.instrumental_url)
+        : undefined,
+    sourceAudioUrl: String(raw.sourceAudioUrl || raw.source_audio_url || raw.source_audio || ''),
+    targetVoiceId: String(raw.targetVoiceId || raw.target_voice_id || ''),
+    targetVoiceName: String(raw.targetVoiceName || raw.target_voice_name || 'Target Voice'),
+    mode,
+    lyrics: raw.lyrics ? String(raw.lyrics) : undefined,
+    modelId: raw.modelId ? String(raw.modelId) : raw.model_id ? String(raw.model_id) : undefined,
+    separated: raw.separated !== undefined ? Boolean(raw.separated) : true,
+    autoPitchShift: raw.autoPitchShift !== undefined ? Boolean(raw.autoPitchShift) : true,
+    pitchShift: Number(raw.pitchShift ?? raw.pitch_shift ?? 0) || 0,
+    vocalGainDb: Number(raw.vocalGainDb ?? raw.vocal_gain_db ?? 0) || 0,
+    numSteps: stepsNum != null && Number.isFinite(stepsNum) ? stepsNum : undefined,
+    guidanceScale: guidanceNum != null && Number.isFinite(guidanceNum) ? guidanceNum : undefined,
+    seed: seedNum != null && Number.isFinite(seedNum) ? seedNum : null,
+    duration: Number(raw.duration ?? raw.dur ?? 0) || 0,
+    elapsedSec:
+      raw.elapsedSec != null
+        ? Number(raw.elapsedSec)
+        : raw.elapsed_sec != null
+          ? Number(raw.elapsed_sec)
+          : undefined,
+    createdAt: raw.createdAt && String(raw.createdAt) !== '历史' ? String(raw.createdAt) : '',
   }
 }
 
@@ -717,19 +859,43 @@ export function normalizeAppState(savedInput: unknown): AppState {
         .filter((t) => Boolean(t.audioUrl))
     : []
 
+  const vcHistory = Array.isArray(saved.vcHistory)
+    ? saved.vcHistory
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => normalizeVcItem(item, idx))
+        .filter((t) => Boolean(t.audioUrl))
+    : []
+
   const sfxHistory = Array.isArray(saved.sfxHistory)
     ? saved.sfxHistory
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
         .map((item, idx) => normalizeSfxItem(item, idx))
         .filter((t) => Boolean(t.audioUrl))
+        .slice(0, 50)
+    : []
+
+  const songHistory = Array.isArray(saved.songHistory)
+    ? saved.songHistory
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => normalizeSongItem(item, idx))
+        .filter((t) => Boolean(t.audioUrl))
+        .slice(0, 30)
+    : []
+
+  const coverHistory = Array.isArray(saved.coverHistory)
+    ? saved.coverHistory
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => normalizeCoverItem(item, idx))
+        .filter((t) => Boolean(t.audioUrl))
+        .slice(0, 30)
     : []
 
   const validActiveProj = projects.some((p) => p.id === saved.activeProjectId)
     ? String(saved.activeProjectId)
     : projects[0].id
 
-  const validTabs = new Set(['studio', 'sfx', 'adr', 'voices', 'settings'])
-  const activeTab = validTabs.has(String(saved.activeTab))
+  const validTabs = new Set(['studio', 'song', 'sfx', 'adr', 'voices', 'settings'])
+  let activeTab = validTabs.has(String(saved.activeTab))
     ? (String(saved.activeTab) as AppState['activeTab'])
     : base.activeTab
 
@@ -746,21 +912,73 @@ export function normalizeAppState(savedInput: unknown): AppState {
     mergedSfx.normalize = true
   }
 
+  const validStudioModes = new Set(['quick', 'vc', 'longform'])
+  const studioMode = validStudioModes.has(String(saved.studioMode))
+    ? (String(saved.studioMode) as AppState['studioMode'])
+    : 'quick'
+  const validMusicModes = new Set(['sfx', 'song', 'cover'])
+  const musicSubMode = validMusicModes.has(String(saved.musicSubMode))
+    ? (String(saved.musicSubMode) as AppState['musicSubMode'])
+    : 'sfx'
+  let songSubMode: AppState['songSubMode'] =
+    saved.songSubMode === 'cover'
+      ? 'cover'
+      : saved.songSubMode === 'song'
+        ? 'song'
+        : musicSubMode === 'cover'
+          ? 'cover'
+          : 'song'
+  // Auto-migrate legacy saved state that was sitting on Music -> Song or Cover
+  if (saved.activeTab === 'sfx' && !saved.songSubMode && (musicSubMode === 'song' || musicSubMode === 'cover')) {
+    activeTab = 'song'
+    songSubMode = musicSubMode
+  }
+  const validAsr = new Set(['auto', 'qwen3_asr', 'gemini_transcribe'])
+  const rawAsr = String(saved.asrEngine || 'auto')
+  const asrEngine: AppState['asrEngine'] =
+    rawAsr === 'local_whisper'
+      ? 'auto'
+      : validAsr.has(rawAsr)
+        ? (rawAsr as AppState['asrEngine'])
+        : 'auto'
+
   return {
     ...base,
     ...(saved as Partial<AppState>),
     activeTab,
-    studioMode: saved.studioMode === 'longform' ? 'longform' : 'quick',
+    studioMode,
+    songSubMode,
+    musicSubMode,
+    asrEngine,
     activeProjectId: validActiveProj,
     lang: saved.lang === 'en' ? 'en' : 'zh',
+    theme:
+      saved.theme === 'light' || saved.theme === 'system' || saved.theme === 'dark'
+        ? saved.theme
+        : 'dark',
     model: sanitizeVoiceModel(String(saved.model || base.model)),
     fx: { ...base.fx, ...((saved.fx as Partial<FxConfig>) || {}) },
     breeze: mergedBreeze,
     sfx: mergedSfx,
-    llm: { ...base.llm, ...((saved.llm as Partial<AppState['llm']>) || {}) },
+    llm: (() => {
+      const mergedLlm = { ...base.llm, ...((saved.llm as Partial<AppState['llm']>) || {}) }
+      const p = String(mergedLlm.provider || 'gemini')
+      mergedLlm.provider =
+        p === 'local_llm' || p === 'openai_compat' || p === 'gemini' ? p : 'gemini'
+      // P0 #3: Never keep plaintext 3rd-party API keys in normalized client state
+      mergedLlm.api_key = ''
+      return mergedLlm
+    })(),
+    adrSession:
+      saved.adrSession && typeof saved.adrSession === 'object'
+        ? (saved.adrSession as AppState['adrSession'])
+        : null,
     localBreezeVoices,
     quickHistory,
+    vcHistory,
     sfxHistory,
+    songHistory,
+    coverHistory,
     uiSound: saved.uiSound !== undefined ? Boolean(saved.uiSound) : true,
     playbackVolume: (() => {
       const n = Number(saved.playbackVolume)
@@ -801,9 +1019,22 @@ export function loadState(): AppState {
   }
 }
 
+export function sanitizeStateForPersist(state: AppState): AppState {
+  if (!state.llm?.api_key) return state
+  return {
+    ...state,
+    llm: {
+      ...state.llm,
+      api_key: '',
+    },
+  }
+}
+
 export function saveState(state: AppState): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    const clean = sanitizeStateForPersist(state)
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(clean))
+    localStorage.setItem(THEME_STORAGE_KEY, clean.theme || 'dark')
   } catch {
     // ignore storage quota errors
   }

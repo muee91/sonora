@@ -1,0 +1,1987 @@
+"""Managed audio.cpp v0.9.8 complementary addon models (VC, Voice Isolator, Qwen3-ASR + Forced Aligner).
+
+Runs a dedicated lazy-started `audiocpp_server v0.9.8` instance (with `ui_management: true` and
+`max_loaded_models: 1`) on its own loopback port so `Breeze-TTS-2` on `:17868` stays 100% untouched.
+"""
+
+from __future__ import annotations
+
+import atexit
+import base64
+import binascii
+from collections import deque
+import http.client
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Deque, Dict, List, Optional, Tuple
+
+from breeze_engine import (
+    AUDIOCPP_VERSION,
+    BreezeTTSManager,
+    IS_WINDOWS,
+    MAX_LOG_BYTES,
+    _subprocess_kwargs,
+    find_audiocpp_binary,
+    is_binary_at_least,
+    probe_binary_version,
+    probe_devices,
+)
+
+DEFAULT_ADDON_PORT = 17871
+MAX_CONCURRENT_DOWNLOADS = 3
+ASR_MODEL_IDS = ("qwen3_asr", "qwen3_asr_1_7b")
+DEFAULT_ASR_MODEL = "qwen3_asr"
+SONG_MODEL_IDS = ("ace_step", "heartmula")
+DEFAULT_SONG_MODEL = "ace_step"
+COVER_MODEL_IDS = ("soulx_singer_svc", "yingmusic_singer_plus")
+DEFAULT_COVER_MODEL = "soulx_singer_svc"
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class _DownloadCancelled(Exception):
+    """Internal signal raised when an individual addon download is paused/cancelled."""
+
+
+def _fmt_size_mb(v: float) -> str:
+    val = max(0.0, float(v))
+    if val >= 1024.0:
+        return f"{val / 1024.0:.2f} GB"
+    return f"{val:.1f} MB" if val < 100.0 else f"{val:.0f} MB"
+
+ADDON_CATALOG: List[Dict[str, Any]] = [
+    {
+        "id": "cosyvoice3_vc",
+        "family": "cosyvoice3",
+        "task": "vc",
+        "server_model_id": "addon-cosyvoice3-vc",
+        "label_zh": "CosyVoice3 · 原声换音色 (VC)",
+        "label_en": "CosyVoice3 · Speech-to-Speech VC",
+        "desc_zh": "保留原音频语气节奏与停顿，直接替换为目标音色，免转写且支持长音频无缝分段",
+        "desc_en": "Preserve cadence & pauses while swapping speaker timbre, zero transcript needed",
+        "size_gb": 2.10,
+        "files": [
+            {
+                "filename": "cosyvoice3-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/CosyVoice3-GGUF/cosyvoice3-q8_0.gguf",
+                "size_bytes": 2257658336,
+            }
+        ],
+    },
+    {
+        "id": "voice_isolator",
+        "family": "voice_isolator",
+        "task": "s2s",
+        "server_model_id": "addon-voice-isolator",
+        "label_zh": "Voice Isolator · 48kHz 棚录降噪",
+        "label_en": "Voice Isolator · 48kHz Studio Denoise",
+        "desc_zh": "48 kHz 神经前景人声提取，强力去除环境底噪、混响与背景干扰（仅 244 MB）",
+        "desc_en": "48 kHz neural foreground speech isolation removing room noise & reverb (244 MB)",
+        "size_gb": 0.24,
+        "files": [
+            {
+                "filename": "voice-isolator-offline-f32.gguf",
+                "url": "https://huggingface.co/Etherll/voice-isolator-GGUF/resolve/main/voice-isolator-offline-f32.gguf",
+                "size_bytes": 256289664,
+            }
+        ],
+    },
+    {
+        "id": "qwen3_asr",
+        "family": "qwen3_asr",
+        "task": "asr",
+        "server_model_id": "addon-qwen3-asr",
+        "label_zh": "Qwen3-ASR + 字级对齐 (方言增强)",
+        "label_en": "Qwen3-ASR + Forced Aligner (Dialects)",
+        "desc_zh": "0.6B 多语种与中文方言高精度识别 + 0.6B 毫秒级字/句对齐，ADR 与字幕更精准",
+        "desc_en": "0.6B multilingual/dialect ASR + 0.6B word-level forced aligner for ADR & SRT",
+        "size_gb": 2.14,
+        "files": [
+            {
+                "filename": "qwen3-asr-0.6b-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf",
+                "size_bytes": 1151279968,
+            },
+            {
+                "filename": "qwen3-forced-aligner-0.6b-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Qwen3-ForcedAligner-0.6B-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf",
+                "size_bytes": 1142622368,
+                "shared_addon_dir": "qwen3_asr",
+            },
+        ],
+    },
+    {
+        "id": "qwen3_asr_1_7b",
+        "family": "qwen3_asr",
+        "task": "asr",
+        "server_model_id": "addon-qwen3-asr-1-7b",
+        "label_zh": "Qwen3-ASR 1.7B 高精 + 字级对齐",
+        "label_en": "Qwen3-ASR 1.7B Pro + Forced Aligner",
+        "desc_zh": "1.7B 旗舰多语种与 22 种中文方言高精度识别 + 共享 0.6B 毫秒级字/句对齐",
+        "desc_en": "1.7B flagship multilingual/22-dialect ASR + shared 0.6B word-level aligner",
+        "size_gb": 3.37,
+        "files": [
+            {
+                "filename": "qwen3-asr-1.7b-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Qwen3-ASR-1.7B-GGUF/qwen3-asr-1.7b-q8_0.gguf",
+                "size_bytes": 2473017600,
+            },
+            {
+                "filename": "qwen3-forced-aligner-0.6b-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Qwen3-ForcedAligner-0.6B-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf",
+                "size_bytes": 1142622368,
+                "shared_addon_dir": "qwen3_asr",
+            },
+        ],
+    },
+    {
+        "id": "ace_step",
+        "family": "ace_step",
+        "task": "gen",
+        "server_model_id": "addon-ace-step",
+        "label_zh": "ACE-Step 1.5 Turbo · 全能写歌",
+        "label_en": "ACE-Step 1.5 Turbo · Full Song",
+        "desc_zh": "8 步极速生成 48kHz 立体声完整歌曲，支持歌词结构、BPM/调性与音色参考（BF16）",
+        "desc_en": "8-step 48kHz stereo vocal songs with lyrics, BPM/key & timbre reference (BF16)",
+        "size_gb": 10.09,
+        "files": [
+            {
+                "filename": "ace-step-1.5-turbo-bf16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-bf16.gguf",
+                "size_bytes": 10090406336,
+            }
+        ],
+    },
+    {
+        "id": "heartmula",
+        "family": "heartmula",
+        "task": "gen",
+        "server_model_id": "addon-heartmula",
+        "label_zh": "HeartMuLa 3B · 轻量写歌",
+        "label_en": "HeartMuLa 3B · Compact Song",
+        "desc_zh": "7.66 GB 单文件 48kHz 立体声写歌模型，16GB 内存友好，支持中英歌词与标签",
+        "desc_en": "7.66 GB 48kHz stereo vocal song model, 16GB RAM friendly",
+        "size_gb": 7.66,
+        "files": [
+            {
+                "filename": "heartmula-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/HeartMuLa-GGUF/heartmula-q8_0.gguf",
+                "size_bytes": 7659762592,
+            }
+        ],
+    },
+    {
+        "id": "soulx_singer_svc",
+        "family": "soulx_singer",
+        "task": "svc",
+        "server_model_id": "addon-soulx-svc",
+        "label_zh": "SoulX-Singer · AI 声音翻唱",
+        "label_en": "SoulX-Singer · AI Vocal Cover",
+        "desc_zh": "内置 BS-RoFormer 伴奏分离 + SoulX-Singer SVC 换声，支持自动适配音域与保留原伴奏",
+        "desc_en": "Bundled BS-RoFormer stem separation + SoulX-Singer SVC with auto pitch adaptation",
+        "size_gb": 1.77,
+        "files": [
+            {
+                "filename": "soulx-singer-svc-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/SoulX-Singer-GGUF/resolve/main/SoulX-Singer-SVC-GGUF/soulx-singer-svc-q8_0.gguf",
+                "size_bytes": 1593903776,
+            },
+            {
+                "filename": "bs-roformer-ep368-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/BS-RoFormer-ep368-GGUF/bs-roformer-ep368-q8_0.gguf",
+                "size_bytes": 172533760,
+                "shared_addon_dir": "soulx_singer_svc",
+            },
+        ],
+    },
+    {
+        "id": "yingmusic_singer_plus",
+        "family": "yingmusic_singer_plus",
+        "task": "gen",
+        "server_model_id": "addon-yingmusic-singer",
+        "label_zh": "YingMusic-Singer+ · 改词翻唱",
+        "label_en": "YingMusic-Singer+ · Lyric Cover",
+        "desc_zh": "保留原曲旋律与伴奏，用目标声优音色演唱全新中文歌词（44.1kHz 立体声，共享 BS-RoFormer）",
+        "desc_en": "Keep original melody & backing while singing brand-new lyrics in target timbre (44.1kHz stereo)",
+        "size_gb": 1.90,
+        "files": [
+            {
+                "filename": "yingmusic-singer-plus-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/YingMusic-Singer-Plus-GGUF/yingmusic-singer-plus-f16.gguf",
+                "size_bytes": 1869101408,
+            },
+            {
+                "filename": "bs-roformer-ep368-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/BS-RoFormer-ep368-GGUF/bs-roformer-ep368-q8_0.gguf",
+                "size_bytes": 172533760,
+                "shared_addon_dir": "soulx_singer_svc",
+            },
+        ],
+    },
+]
+ADDON_MAP: Dict[str, Dict[str, Any]] = {spec["id"]: spec for spec in ADDON_CATALOG}
+
+
+def _map_qwen3_lang(language: str) -> str:
+    raw = (language or "").strip().lower()
+    if not raw or raw == "auto":
+        return ""
+    if raw.startswith("zh"):
+        return "zh"
+    if raw.startswith("yue") or "cantonese" in raw:
+        return "yue"
+    if raw.startswith("en"):
+        return "en"
+    if raw.startswith("ja"):
+        return "ja"
+    if raw.startswith("ko"):
+        return "ko"
+    return raw.split("-", 1)[0]
+
+
+def group_qwen3_words_to_segments(
+    words: List[dict],
+    sample_rate: int,
+    fallback_text: str = "",
+    fallback_duration: float = 0.0,
+) -> List[dict]:
+    """Group audio.cpp Qwen3 word-level timestamps into sentence-level ADR/SRT segments."""
+    sr = max(1, int(sample_rate or 16000))
+    norm_words: List[Tuple[str, float, float]] = []
+    for w in words or []:
+        tok = str(w.get("word") or w.get("text") or "").strip()
+        if not tok:
+            continue
+        if "start" in w and "end" in w:
+            s_sec = float(w["start"])
+            e_sec = float(w["end"])
+        else:
+            s_sec = float(w.get("start_sample", 0)) / float(sr)
+            e_sec = float(w.get("end_sample", 0)) / float(sr)
+        if e_sec < s_sec:
+            e_sec = s_sec
+        norm_words.append((tok, s_sec, e_sec))
+
+    if not norm_words:
+        txt = (fallback_text or "").strip()
+        if not txt:
+            return []
+        return [{"start": 0.0, "end": round(max(0.5, float(fallback_duration or 1.0)), 3), "text": txt}]
+
+    segments: List[dict] = []
+    cur_tokens: List[str] = []
+    cur_word_objs: List[dict] = []
+    cur_start: Optional[float] = None
+    cur_end: float = 0.0
+
+    def _join_tokens(toks: List[str]) -> str:
+        out = ""
+        for tok in toks:
+            if not out:
+                out = tok
+            elif re.match(r"^[A-Za-z0-9]", tok) and re.search(r"[A-Za-z0-9]$", out):
+                out += " " + tok
+            else:
+                out += tok
+        return out.strip()
+
+    def _flush() -> None:
+        nonlocal cur_tokens, cur_word_objs, cur_start, cur_end
+        if cur_tokens and cur_start is not None:
+            text = _join_tokens(cur_tokens)
+            if text:
+                segments.append({
+                    "start": round(cur_start, 3),
+                    "end": round(max(cur_end, cur_start + 0.08), 3),
+                    "text": text,
+                    "words": list(cur_word_objs),
+                })
+        cur_tokens = []
+        cur_word_objs = []
+        cur_start = None
+        cur_end = 0.0
+
+    for tok, s_sec, e_sec in norm_words:
+        if cur_start is not None:
+            gap = s_sec - cur_end
+            cur_len = sum(len(t) for t in cur_tokens)
+            if gap >= 0.55 or (cur_end - cur_start >= 8.0 and cur_len >= 12):
+                _flush()
+        if cur_start is None:
+            cur_start = s_sec
+        cur_tokens.append(tok)
+        cur_word_objs.append({"text": tok, "start": round(s_sec, 3), "end": round(e_sec, 3)})
+        cur_end = max(cur_end, e_sec)
+        if re.search(r"[。！？!?；;…\n]$", tok):
+            _flush()
+    _flush()
+
+    # If punctuation wasn't attached to word tokens but fallback_text has punctuation, keep aligned bounds cleanly
+    if not segments and (fallback_text or "").strip():
+        return [{
+            "start": round(norm_words[0][1], 3),
+            "end": round(max(norm_words[-1][2], norm_words[0][1] + 0.1), 3),
+            "text": fallback_text.strip(),
+            "words": [{"text": tok, "start": round(s, 3), "end": round(e, 3)} for tok, s, e in norm_words],
+        }]
+    return segments
+
+
+class AudioCppAddonManager:
+    """Manages audio.cpp v0.9.8 complementary addon models (VC, Voice Isolator, Qwen3-ASR)."""
+
+    def __init__(
+        self,
+        base_dir: Path,
+        work_dir: Path,
+        breeze_manager: Optional[BreezeTTSManager] = None,
+    ) -> None:
+        self.base_dir = base_dir
+        self.work_dir = work_dir
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        self.breeze_manager = breeze_manager
+        self._port = self._resolve_port()
+        self._lock = threading.RLock()
+        self._infer_lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._loaded_model_id: str = ""
+        self._loaded_stable_audio_path: str = ""
+        self._status_cache: Optional[Tuple[float, dict]] = None
+        self._download_sem = threading.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+        self._binary_upgrade_lock = threading.Lock()
+        self._install_states: Dict[str, Dict[str, Any]] = {}
+        self._cancel_events: Dict[str, threading.Event] = {}
+        self._worker_threads: Dict[str, threading.Thread] = {}
+        self._last_install_state: Dict[str, Any] = {
+            "state": "idle",
+            "addon_id": "",
+            "percent": 0,
+            "downloaded_mb": 0.0,
+            "total_mb": 0.0,
+            "speed_mbps": 0.0,
+            "eta_sec": None,
+            "message": "",
+            "error": "",
+        }
+        atexit.register(self.shutdown)
+
+    @staticmethod
+    def _resolve_port() -> int:
+        raw = os.environ.get("AUDIOCPP_ADDON_PORT", "").strip()
+        if raw.isdigit() and 1 <= int(raw) <= 65535:
+            return int(raw)
+        return DEFAULT_ADDON_PORT
+
+    def invalidate_status_cache(self) -> None:
+        self._status_cache = None
+
+    def _base_url(self) -> str:
+        return f"http://127.0.0.1:{self._port}"
+
+    def _pid_file(self) -> Path:
+        return self.work_dir / "audiocpp_addons.pid"
+
+    def _log_file(self) -> Path:
+        return self.work_dir / "audiocpp_addons.log"
+
+    def _config_file(self) -> Path:
+        return self.work_dir / "server.json"
+
+    def _prefs_file(self) -> Path:
+        return self.base_dir / "models" / "audiocpp" / "config.json"
+
+    def _read_prefs(self) -> Dict[str, Any]:
+        pf = self._prefs_file()
+        try:
+            if pf.is_file():
+                loaded = json.loads(pf.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    return loaded
+        except Exception:
+            pass
+        return {}
+
+    def _write_pref(self, key: str, value: str) -> None:
+        with self._lock:
+            pf = self._prefs_file()
+            pf.parent.mkdir(parents=True, exist_ok=True)
+            data = self._read_prefs()
+            data[key] = value
+            tmp = pf.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, pf)
+            self.invalidate_status_cache()
+
+    def get_asr_model(self) -> str:
+        val = str(self._read_prefs().get("asr_model") or "").strip()
+        return val if val in ASR_MODEL_IDS else DEFAULT_ASR_MODEL
+
+    def select_asr_model(self, model_id: str) -> dict:
+        mid = (model_id or "").strip()
+        if mid not in ASR_MODEL_IDS:
+            raise ValueError(f"Unsupported ASR model: {mid} (expected one of {ASR_MODEL_IDS})")
+        self._write_pref("asr_model", mid)
+        return self.get_status(force=True)
+
+    def is_any_asr_installed(self) -> bool:
+        return any(self.is_installed(aid) for aid in ASR_MODEL_IDS)
+
+    def resolve_effective_asr_model(self, requested: str = "auto") -> str:
+        req = (requested or "auto").strip()
+        if req in ASR_MODEL_IDS:
+            if not self.is_installed(req):
+                label = ADDON_MAP[req]["label_zh"]
+                raise ValueError(f"尚未安装 {label}，请前往「引擎与设置 -> 语音与模型」下载安装。")
+            return req
+        pref = self.get_asr_model()
+        if self.is_installed(pref):
+            return pref
+        for alt in ASR_MODEL_IDS:
+            if self.is_installed(alt):
+                return alt
+        raise ValueError("尚未安装本地 Qwen3-ASR + 字级对齐模型，请前往「引擎与设置 -> 本地模型管理」一键下载安装。")
+
+    def get_cover_model(self) -> str:
+        val = str(self._read_prefs().get("cover_model") or "").strip()
+        return val if val in COVER_MODEL_IDS else DEFAULT_COVER_MODEL
+
+    def select_cover_model(self, model_id: str) -> dict:
+        mid = (model_id or "").strip()
+        if mid not in COVER_MODEL_IDS:
+            raise ValueError(f"Unsupported cover model: {mid} (expected one of {COVER_MODEL_IDS})")
+        self._write_pref("cover_model", mid)
+        return self.get_status(force=True)
+
+    def resolve_effective_cover_model(self, requested: str = "auto") -> str:
+        req = (requested or "auto").strip()
+        if req in COVER_MODEL_IDS:
+            if not self.is_installed(req):
+                label = ADDON_MAP[req]["label_zh"]
+                raise ValueError(f"尚未安装 {label}，请前往「引擎与设置 -> 语音与模型」下载安装。")
+            return req
+        pref = self.get_cover_model()
+        if self.is_installed(pref):
+            return pref
+        for alt in COVER_MODEL_IDS:
+            if self.is_installed(alt):
+                return alt
+        raise ValueError("尚未安装 AI 翻唱模型（SoulX-Singer 或 YingMusic-Singer+），请前往「引擎与设置」下载安装。")
+
+    def get_song_model(self) -> str:
+        val = str(self._read_prefs().get("song_model") or "").strip()
+        return val if val in SONG_MODEL_IDS else DEFAULT_SONG_MODEL
+
+    def select_song_model(self, model_id: str) -> dict:
+        mid = (model_id or "").strip()
+        if mid not in SONG_MODEL_IDS:
+            raise ValueError(f"Unsupported song model: {mid} (expected one of {SONG_MODEL_IDS})")
+        self._write_pref("song_model", mid)
+        return self.get_status(force=True)
+
+    def resolve_effective_song_model(self, requested: str = "auto") -> str:
+        req = (requested or "auto").strip()
+        if req in SONG_MODEL_IDS:
+            if not self.is_installed(req):
+                label = ADDON_MAP[req]["label_zh"]
+                raise ValueError(f"尚未安装 {label}，请前往「引擎与设置 -> 语音与模型」下载安装。")
+            return req
+        if req not in ("", "auto"):
+            raise ValueError(f"Unsupported song model: {req}")
+        pref = self.get_song_model()
+        if self.is_installed(pref):
+            return pref
+        for alt in SONG_MODEL_IDS:
+            if self.is_installed(alt):
+                return alt
+        raise ValueError("尚未安装 AI 写歌模型（ACE-Step 1.5 Turbo 或 HeartMuLa 3B），请前往「引擎与设置」下载安装。")
+
+    def addon_dir(self, addon_id: str) -> Path:
+        return self.base_dir / "models" / "audiocpp" / addon_id
+
+    def addon_file_paths(self, addon_id: str) -> List[Path]:
+        spec = ADDON_MAP[addon_id]
+        paths: List[Path] = []
+        for f in spec["files"]:
+            owner_dir = str(f.get("shared_addon_dir") or addon_id)
+            paths.append(self.addon_dir(owner_dir) / f["filename"])
+        return paths
+
+    def is_installed(self, addon_id: str) -> bool:
+        if addon_id not in ADDON_MAP:
+            return False
+        for p in self.addon_file_paths(addon_id):
+            if not p.is_file() or p.stat().st_size <= 0:
+                return False
+        return True
+
+    def _addon_size_mb(self, addon_id: str) -> float:
+        total = 0
+        for p in self.addon_file_paths(addon_id):
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    pass
+        return round(total / (1024.0 * 1024.0), 1)
+
+    def _addon_partial_mb(self, addon_id: str) -> float:
+        if addon_id not in ADDON_MAP or self.is_installed(addon_id):
+            return 0.0
+        total = 0
+        for p in self.addon_file_paths(addon_id):
+            part = p.with_suffix(p.suffix + ".part")
+            for cand in (p, part):
+                if cand.is_file():
+                    try:
+                        total += cand.stat().st_size
+                    except OSError:
+                        pass
+        return round(total / (1024.0 * 1024.0), 1)
+
+    @staticmethod
+    def _compute_eta_sec(cur_bytes: int, total_bytes: int, speed_mbps: float) -> Optional[int]:
+        if speed_mbps <= 0.05 or total_bytes <= cur_bytes:
+            return None
+        rem = float(total_bytes - cur_bytes)
+        bps = float(speed_mbps) * 1024.0 * 1024.0
+        return max(1, int(round(rem / bps)))
+
+    def _snapshot_installs(self) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Any], int, int, float]:
+        with self._lock:
+            all_states = {aid: dict(st) for aid, st in self._install_states.items()}
+            last_copy = dict(self._last_install_state)
+        installs = {aid: st for aid, st in all_states.items() if st.get("state") != "idle"}
+        running_list = [st for st in installs.values() if st.get("state") == "running"]
+        queued_list = [st for st in installs.values() if st.get("state") == "queued"]
+        active_downloads = len(running_list)
+        queued_downloads = len(queued_list)
+        total_speed = round(sum(float(st.get("speed_mbps") or 0.0) for st in running_list), 1)
+        if running_list:
+            primary = dict(running_list[0])
+        elif queued_list:
+            primary = dict(queued_list[0])
+        else:
+            primary = last_copy
+        return installs, primary, active_downloads, queued_downloads, total_speed
+
+    def _loopback_request(
+        self,
+        path: str,
+        payload: Optional[dict] = None,
+        method: str = "GET",
+        timeout: int = 30,
+    ) -> Tuple[int, dict]:
+        url = f"{self._base_url()}{path}"
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if payload is not None else {}
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with _LOOPBACK_OPENER.open(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                parsed = json.loads(raw) if raw.strip() else {}
+                return resp.status, parsed
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="ignore")[:500]
+            try:
+                err_obj = json.loads(body)
+                err_inner = err_obj.get("error")
+                if isinstance(err_inner, dict):
+                    detail = err_inner.get("message") or body
+                else:
+                    detail = err_obj.get("detail") or body
+            except Exception:
+                detail = body
+            raise RuntimeError(f"audio.cpp addon HTTP {e.code}: {detail}") from e
+        except (urllib.error.URLError, http.client.HTTPException, ConnectionError) as e:
+            if isinstance(getattr(e, "reason", None), TimeoutError):
+                raise TimeoutError(str(e)) from e
+            raise RuntimeError(f"audio.cpp addon connection error: {e}") from e
+
+    def _find_managed_pids(self) -> List[int]:
+        candidates: List[int] = []
+        if self._proc is not None and self._proc.poll() is None:
+            candidates.append(self._proc.pid)
+        try:
+            pf = self._pid_file()
+            if pf.is_file():
+                raw = pf.read_text(encoding="utf-8").strip()
+                if raw.isdigit():
+                    candidates.append(int(raw))
+        except OSError:
+            pass
+        if IS_WINDOWS:
+            verified_win: List[int] = []
+            seen_win: set[int] = set()
+            for pid in candidates:
+                if pid <= 0 or pid in seen_win:
+                    continue
+                seen_win.add(pid)
+                try:
+                    out = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True, text=True, timeout=2, check=False,
+                        **_subprocess_kwargs(text=True),
+                    )
+                    if "audiocpp_server" in (out.stdout or "").lower():
+                        verified_win.append(pid)
+                except Exception:
+                    pass
+            return verified_win
+
+        try:
+            out = subprocess.run(
+                ["lsof", f"-tiTCP:{self._port}", "-sTCP:LISTEN"],
+                capture_output=True, text=True, timeout=2, check=False,
+            )
+            for tok in (out.stdout or "").split():
+                if tok.strip().isdigit():
+                    candidates.append(int(tok.strip()))
+        except Exception:
+            pass
+        verified: List[int] = []
+        seen: set[int] = set()
+        for pid in candidates:
+            if pid <= 0 or pid in seen:
+                continue
+            seen.add(pid)
+            try:
+                cmd_out = subprocess.run(
+                    ["ps", "-o", "command=", "-p", str(pid)],
+                    capture_output=True, text=True, timeout=1, check=False,
+                )
+                if "audiocpp_server" in (cmd_out.stdout or ""):
+                    verified.append(pid)
+            except Exception:
+                pass
+        return verified
+
+    def _get_process_rss_mb(self) -> int:
+        pids = self._find_managed_pids()
+        if not pids:
+            return 0
+        total_kb = 0
+        if IS_WINDOWS:
+            for pid in pids:
+                try:
+                    out = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True, text=True, timeout=2, check=False,
+                        **_subprocess_kwargs(text=True),
+                    )
+                    m = re.search(r"\"([\d,]+)\s*K\"", out.stdout or "")
+                    if m:
+                        total_kb += int(m.group(1).replace(",", ""))
+                except Exception:
+                    pass
+            return int(round(total_kb / 1024)) if total_kb > 0 else 0
+        for pid in pids:
+            try:
+                out = subprocess.run(
+                    ["ps", "-o", "rss=", "-p", str(pid)],
+                    capture_output=True, text=True, timeout=1, check=False,
+                )
+                val = (out.stdout or "").strip()
+                if val.isdigit():
+                    total_kb += int(val)
+            except Exception:
+                pass
+        return int(round(total_kb / 1024)) if total_kb > 0 else 0
+
+    def _query_loaded_model_ids(self) -> List[str]:
+        try:
+            _, res = self._loopback_request("/v1/models", method="GET", timeout=0.6)
+            ids: List[str] = []
+            for m in (res.get("data") or []):
+                if isinstance(m, dict) and m.get("loaded") and m.get("id"):
+                    ids.append(str(m["id"]))
+            return ids
+        except Exception:
+            return [self._loaded_model_id] if self._loaded_model_id else []
+
+    def is_running(self) -> bool:
+        if self._proc is not None and self._proc.poll() is not None:
+            self._proc = None
+        try:
+            status, _ = self._loopback_request("/health", method="GET", timeout=1)
+            return status == 200
+        except Exception:
+            return False
+
+    def get_status(self, force: bool = False) -> dict:
+        installs, inst_copy, active_dl, queued_dl, total_speed = self._snapshot_installs()
+        now = time.monotonic()
+        if (
+            not force
+            and active_dl == 0
+            and queued_dl == 0
+            and self._status_cache is not None
+            and (now - self._status_cache[0]) < 2.5
+        ):
+            cached = dict(self._status_cache[1])
+            cached["install"] = inst_copy
+            cached["installs"] = installs
+            cached["active_downloads"] = active_dl
+            cached["queued_downloads"] = queued_dl
+            cached["total_speed_mbps"] = total_speed
+            return cached
+
+        binary = find_audiocpp_binary(self.base_dir)
+        bin_ver = probe_binary_version(binary) if binary else ""
+        bin_v098 = bool(binary is not None and is_binary_at_least(bin_ver, AUDIOCPP_VERSION))
+        running = self.is_running()
+        live_loaded_ids = self._query_loaded_model_ids() if running else []
+        loaded_set = set(live_loaded_ids)
+        active_loaded_id = live_loaded_ids[0] if live_loaded_ids else (self._loaded_model_id if running else "")
+        if running:
+            self._loaded_model_id = active_loaded_id
+        else:
+            self._loaded_model_id = ""
+        memory_mb = self._get_process_rss_mb() if running else 0
+        addons_list: List[Dict[str, Any]] = []
+        installed_ids: List[str] = []
+        for spec in ADDON_CATALOG:
+            aid = spec["id"]
+            inst = self.is_installed(aid)
+            if inst:
+                installed_ids.append(aid)
+            is_loaded = bool(
+                running
+                and (
+                    spec["server_model_id"] in loaded_set
+                    or (aid in COVER_MODEL_IDS and "addon-bs-roformer" in loaded_set)
+                )
+            )
+            addon_inst = installs.get(aid)
+            addons_list.append({
+                "id": aid,
+                "family": spec["family"],
+                "task": spec["task"],
+                "label_zh": spec["label_zh"],
+                "label_en": spec["label_en"],
+                "desc_zh": spec["desc_zh"],
+                "desc_en": spec["desc_en"],
+                "size_gb": spec["size_gb"],
+                "installed": inst,
+                "size_mb": self._addon_size_mb(aid) if inst else 0.0,
+                "partial_mb": 0.0 if inst else self._addon_partial_mb(aid),
+                "ready": bool(inst and bin_v098),
+                "loaded": is_loaded,
+                "install": dict(addon_inst) if addon_inst is not None else None,
+            })
+
+        asr_model = self.get_asr_model()
+        song_model = self.get_song_model()
+        cover_model = self.get_cover_model()
+        song_ready = bool(self.is_installed("ace_step") or self.is_installed("heartmula"))
+        soulx_ready = bool(self.is_installed("soulx_singer_svc"))
+        yingmusic_ready = bool(self.is_installed("yingmusic_singer_plus"))
+        cover_ready = bool(soulx_ready or yingmusic_ready)
+        res = {
+            "binary_ready": bool(binary),
+            "binary_version": bin_ver,
+            "binary_target_version": AUDIOCPP_VERSION,
+            "binary_v098_ready": bin_v098,
+            "running": running,
+            "loaded_model_id": active_loaded_id,
+            "memory_mb": memory_mb,
+            "port": self._port,
+            "asr_model": asr_model,
+            "song_model": song_model,
+            "cover_model": cover_model,
+            "song_ready": song_ready,
+            "soulx_ready": soulx_ready,
+            "yingmusic_ready": yingmusic_ready,
+            "cover_ready": cover_ready,
+            "installed_addons": installed_ids,
+            "addons": addons_list,
+            "install": inst_copy,
+            "installs": installs,
+            "active_downloads": active_dl,
+            "queued_downloads": queued_dl,
+            "total_speed_mbps": total_speed,
+        }
+        self._status_cache = (now, dict(res))
+        return res
+
+    def _set_install(
+        self,
+        state: str,
+        addon_id: str,
+        percent: int,
+        message: str,
+        downloaded_mb: Optional[float] = None,
+        total_mb: Optional[float] = None,
+        speed_mbps: Optional[float] = None,
+        eta_sec: Optional[int] = None,
+        error: str = "",
+    ) -> Dict[str, Any]:
+        aid = (addon_id or "").strip()
+        with self._lock:
+            prev = self._install_states.get(aid) or self._last_install_state
+            entry: Dict[str, Any] = {
+                "state": state,
+                "addon_id": aid or prev.get("addon_id") or "",
+                "percent": max(0, min(100, int(percent))),
+                "downloaded_mb": round(
+                    float(prev.get("downloaded_mb", 0.0) if downloaded_mb is None else downloaded_mb), 1
+                ),
+                "total_mb": round(float(prev.get("total_mb", 0.0) if total_mb is None else total_mb), 1),
+                "speed_mbps": round(
+                    float(prev.get("speed_mbps", 0.0) if speed_mbps is None else speed_mbps), 1
+                ),
+                "eta_sec": int(eta_sec) if eta_sec is not None else None,
+                "message": message,
+                "error": error,
+            }
+            if aid:
+                self._install_states[aid] = entry
+            self._last_install_state = dict(entry)
+            self.invalidate_status_cache()
+            return dict(entry)
+
+    def start_install(self, addon_id: str) -> dict:
+        aid = (addon_id or "").strip()
+        if aid not in ADDON_MAP:
+            raise ValueError(f"Unknown audio.cpp addon: {aid}")
+        spec = ADDON_MAP[aid]
+        with self._lock:
+            existing = self._install_states.get(aid)
+            if existing and existing.get("state") in ("running", "queued"):
+                return dict(existing)
+            tot_mb = round(sum(int(f["size_bytes"]) for f in spec["files"]) / (1024.0 * 1024.0), 1)
+            partial_mb = self._addon_partial_mb(aid)
+            init_pct = max(0, min(95, int(round((partial_mb / tot_mb) * 100)))) if (partial_mb > 0 and tot_mb > 0) else 0
+            cancel_ev = threading.Event()
+            self._cancel_events[aid] = cancel_ev
+            entry: Dict[str, Any] = {
+                "state": "queued",
+                "addon_id": aid,
+                "percent": init_pct,
+                "downloaded_mb": partial_mb,
+                "total_mb": tot_mb,
+                "speed_mbps": 0.0,
+                "eta_sec": None,
+                "message": "排队等待下载槽位…",
+                "error": "",
+            }
+            self._install_states[aid] = entry
+            self._last_install_state = dict(entry)
+            self.invalidate_status_cache()
+            worker = threading.Thread(
+                target=self._install_worker,
+                args=(aid, cancel_ev),
+                daemon=True,
+                name=f"audiocpp-addon-install-{aid}",
+            )
+            self._worker_threads[aid] = worker
+        worker.start()
+        return dict(entry)
+
+    def cancel_install(self, addon_id: str) -> dict:
+        aid = (addon_id or "").strip()
+        if aid not in ADDON_MAP:
+            raise ValueError(f"Unknown audio.cpp addon: {aid}")
+        with self._lock:
+            ev = self._cancel_events.get(aid)
+            if ev is not None:
+                ev.set()
+            prev = self._install_states.get(aid)
+            tot_mb = (
+                float(prev.get("total_mb") or 0.0)
+                if prev
+                else round(sum(int(f["size_bytes"]) for f in ADDON_MAP[aid]["files"]) / (1024.0 * 1024.0), 1)
+            )
+            partial_mb = self._addon_partial_mb(aid)
+            entry: Dict[str, Any] = {
+                "state": "idle",
+                "addon_id": aid,
+                "percent": max(0, min(95, int(round((partial_mb / tot_mb) * 100)))) if (partial_mb > 0 and tot_mb > 0) else 0,
+                "downloaded_mb": partial_mb,
+                "total_mb": tot_mb,
+                "speed_mbps": 0.0,
+                "eta_sec": None,
+                "message": "已暂停下载（已保留断点续传）",
+                "error": "",
+            }
+            self._install_states[aid] = entry
+            self._last_install_state = dict(entry)
+            self.invalidate_status_cache()
+        return {
+            "ok": True,
+            "addon_id": aid,
+            "partial_mb": self._addon_partial_mb(aid),
+            **self.get_status(force=True),
+        }
+
+    def _download_file_with_progress(
+        self,
+        url: str,
+        dest: Path,
+        addon_id: str,
+        label: str,
+        offset_bytes: int,
+        grand_total_bytes: int,
+        cancel_event: Optional[threading.Event] = None,
+        expected_bytes: int = 0,
+    ) -> int:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_suffix(dest.suffix + ".part")
+        max_attempts = 3
+
+        for attempt in range(max_attempts):
+            if cancel_event is not None and cancel_event.is_set():
+                raise _DownloadCancelled()
+
+            existing = part.stat().st_size if part.is_file() else 0
+            if expected_bytes > 0 and existing == expected_bytes:
+                os.replace(part, dest)
+                return existing
+
+            headers = {"User-Agent": "Sonora/2.0"}
+            if existing > 0:
+                headers["Range"] = f"bytes={existing}-"
+            req = urllib.request.Request(url, headers=headers)
+
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    status = int(getattr(resp, "status", 200) or 200)
+                    content_len = int(resp.headers.get("Content-Length") or 0)
+                    if status == 206 and existing > 0:
+                        open_mode = "ab"
+                        downloaded = existing
+                        cr = resp.headers.get("Content-Range") or ""
+                        m_cr = re.search(r"/(\d+)$", cr.strip())
+                        file_total = int(m_cr.group(1)) if m_cr else (existing + content_len)
+                    else:
+                        open_mode = "wb"
+                        downloaded = 0
+                        file_total = content_len or expected_bytes
+
+                    eff_grand_total = max(grand_total_bytes, offset_bytes + file_total)
+                    samples: Deque[Tuple[float, int]] = deque()
+                    now0 = time.monotonic()
+                    samples.append((now0, offset_bytes + downloaded))
+                    last_update = 0.0
+                    with open(part, open_mode) as fh:
+                        while True:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise _DownloadCancelled()
+                            chunk = resp.read(1024 * 256)
+                            if not chunk:
+                                break
+                            if cancel_event is not None and cancel_event.is_set():
+                                fh.write(chunk)
+                                fh.flush()
+                                raise _DownloadCancelled()
+                            fh.write(chunk)
+                            downloaded += len(chunk)
+                            now = time.monotonic()
+                            if (now - last_update) < 0.15 and (file_total <= 0 or downloaded < file_total):
+                                continue
+                            last_update = now
+                            cur_total = offset_bytes + downloaded
+                            samples.append((now, cur_total))
+                            while len(samples) > 2 and (now - samples[0][0]) > 2.5:
+                                samples.popleft()
+                            speed_mbps = 0.0
+                            if len(samples) >= 2:
+                                dt = samples[-1][0] - samples[0][0]
+                                db = max(0, samples[-1][1] - samples[0][1])
+                                if dt >= 0.15:
+                                    speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
+                            dl_mb = round(cur_total / (1024.0 * 1024.0), 1)
+                            tot_bytes_now = max(eff_grand_total, cur_total)
+                            tot_mb = round(tot_bytes_now / (1024.0 * 1024.0), 1)
+                            pct = int(round(10 + 88 * min(1.0, cur_total / float(max(1, tot_bytes_now)))))
+                            pct = max(10, min(98, pct))
+                            eta_sec = self._compute_eta_sec(cur_total, tot_bytes_now, speed_mbps)
+                            size_str = f"{_fmt_size_mb(dl_mb)} / {_fmt_size_mb(tot_mb)}" if tot_mb > 0.0 else _fmt_size_mb(dl_mb)
+                            spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
+                            self._set_install(
+                                "running",
+                                addon_id,
+                                pct,
+                                f"正在下载 {label}… {size_str}{spd_str}",
+                                downloaded_mb=dl_mb,
+                                total_mb=tot_mb,
+                                speed_mbps=speed_mbps,
+                                eta_sec=eta_sec,
+                                error="",
+                            )
+                os.replace(part, dest)
+                return downloaded
+            except _DownloadCancelled:
+                raise
+            except urllib.error.HTTPError as exc:
+                if exc.code == 416:
+                    if expected_bytes > 0 and existing == expected_bytes:
+                        os.replace(part, dest)
+                        return existing
+                    part.unlink(missing_ok=True)
+                    if attempt + 1 < max_attempts:
+                        continue
+                raise
+            except (TimeoutError, urllib.error.URLError, http.client.HTTPException, ConnectionError, OSError):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _DownloadCancelled()
+                if attempt + 1 >= max_attempts:
+                    raise
+                if cancel_event is not None:
+                    if cancel_event.wait(1.5):
+                        raise _DownloadCancelled()
+                else:
+                    time.sleep(1.5)
+
+        raise RuntimeError(f"下载 {label} 失败（重试次数已耗尽）。")
+
+    def _install_worker(self, addon_id: str, cancel_ev: threading.Event) -> None:
+        spec = ADDON_MAP[addon_id]
+        label = spec["label_zh"]
+        grand_total = sum(int(f["size_bytes"]) for f in spec["files"])
+        tot_mb = round(grand_total / (1024.0 * 1024.0), 1)
+        acquired = False
+        try:
+            while not acquired:
+                if cancel_ev.is_set():
+                    raise _DownloadCancelled()
+                acquired = self._download_sem.acquire(timeout=0.2)
+            if cancel_ev.is_set():
+                raise _DownloadCancelled()
+
+            partial_mb = self._addon_partial_mb(addon_id)
+            init_pct = max(2, min(95, int(round((partial_mb / tot_mb) * 100)))) if (partial_mb > 0 and tot_mb > 0) else 2
+            self._set_install(
+                "running",
+                addon_id,
+                init_pct,
+                f"准备下载 {label}…",
+                downloaded_mb=partial_mb,
+                total_mb=tot_mb,
+                speed_mbps=0.0,
+                eta_sec=None,
+                error="",
+            )
+
+            # 1. Ensure audiocpp_server >= v0.9.8 (coordinated across concurrent downloads)
+            existing = find_audiocpp_binary(self.base_dir)
+            if existing is None or not is_binary_at_least(probe_binary_version(existing), AUDIOCPP_VERSION):
+                got_bin_lock = self._binary_upgrade_lock.acquire(blocking=False)
+                if not got_bin_lock:
+                    self._set_install(
+                        "running",
+                        addon_id,
+                        init_pct,
+                        f"等待运行环境 {AUDIOCPP_VERSION} 升级完成…",
+                        downloaded_mb=partial_mb,
+                        total_mb=tot_mb,
+                        speed_mbps=0.0,
+                        eta_sec=None,
+                        error="",
+                    )
+                    while not got_bin_lock:
+                        if cancel_ev.is_set():
+                            raise _DownloadCancelled()
+                        got_bin_lock = self._binary_upgrade_lock.acquire(timeout=0.2)
+                try:
+                    if cancel_ev.is_set():
+                        raise _DownloadCancelled()
+                    recheck = find_audiocpp_binary(self.base_dir)
+                    if recheck is None or not is_binary_at_least(probe_binary_version(recheck), AUDIOCPP_VERSION):
+                        if self.is_running():
+                            self.shutdown()
+                        if self.breeze_manager is not None:
+                            def _bin_cb(pct: int, dl_mb: float, b_tot_mb: float, spd: float, msg: str) -> None:
+                                mapped = max(2, min(10, int(round(2 + pct * 0.08))))
+                                self._set_install(
+                                    "running", addon_id, mapped, msg,
+                                    downloaded_mb=dl_mb, total_mb=b_tot_mb, speed_mbps=spd, eta_sec=None, error="",
+                                )
+                            self.breeze_manager.ensure_binary_v098(progress_cb=_bin_cb)
+                        else:
+                            raise RuntimeError(f"请先安装 audiocpp_server {AUDIOCPP_VERSION}。")
+                finally:
+                    self._binary_upgrade_lock.release()
+
+            if cancel_ev.is_set():
+                raise _DownloadCancelled()
+
+            # 2. Download all required GGUF files for this addon (reusing shared aligner/BS-RoFormer when present)
+            offset = 0
+            file_paths = self.addon_file_paths(addon_id)
+            for fspec, dest in zip(spec["files"], file_paths):
+                if cancel_ev.is_set():
+                    raise _DownloadCancelled()
+                if dest.is_file() and dest.stat().st_size > 0:
+                    offset += dest.stat().st_size
+                    continue
+                got = self._download_file_with_progress(
+                    fspec["url"],
+                    dest,
+                    addon_id,
+                    label,
+                    offset,
+                    grand_total,
+                    cancel_event=cancel_ev,
+                    expected_bytes=int(fspec["size_bytes"]),
+                )
+                offset += got
+
+            final_mb = self._addon_size_mb(addon_id)
+            self._set_install(
+                "done",
+                addon_id,
+                100,
+                f"{label} 安装完成（{_fmt_size_mb(final_mb)}），可立即使用。",
+                downloaded_mb=final_mb,
+                total_mb=final_mb,
+                speed_mbps=0.0,
+                eta_sec=None,
+                error="",
+            )
+        except _DownloadCancelled:
+            cur_partial = self._addon_partial_mb(addon_id)
+            pct = max(0, min(95, int(round((cur_partial / tot_mb) * 100)))) if (cur_partial > 0 and tot_mb > 0) else 0
+            self._set_install(
+                "idle",
+                addon_id,
+                pct,
+                "已暂停下载（已保留断点续传）",
+                downloaded_mb=cur_partial,
+                total_mb=tot_mb,
+                speed_mbps=0.0,
+                eta_sec=None,
+                error="",
+            )
+        except Exception as exc:
+            if cancel_ev.is_set():
+                cur_partial = self._addon_partial_mb(addon_id)
+                pct = max(0, min(95, int(round((cur_partial / tot_mb) * 100)))) if (cur_partial > 0 and tot_mb > 0) else 0
+                self._set_install(
+                    "idle",
+                    addon_id,
+                    pct,
+                    "已暂停下载（已保留断点续传）",
+                    downloaded_mb=cur_partial,
+                    total_mb=tot_mb,
+                    speed_mbps=0.0,
+                    eta_sec=None,
+                    error="",
+                )
+            else:
+                self._set_install(
+                    "error",
+                    addon_id,
+                    0,
+                    f"安装失败：{exc}",
+                    downloaded_mb=self._addon_partial_mb(addon_id),
+                    total_mb=tot_mb,
+                    speed_mbps=0.0,
+                    eta_sec=None,
+                    error=str(exc),
+                )
+        finally:
+            if acquired:
+                self._download_sem.release()
+
+    def delete_addon(self, addon_id: str) -> dict:
+        aid = (addon_id or "").strip()
+        if aid not in ADDON_MAP:
+            raise ValueError(f"Unknown audio.cpp addon: {aid}")
+        worker: Optional[threading.Thread] = None
+        with self._lock:
+            st = self._install_states.get(aid)
+            if st and st.get("state") in ("running", "queued"):
+                ev = self._cancel_events.get(aid)
+                if ev is not None:
+                    ev.set()
+                worker = self._worker_threads.get(aid)
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=2.5)
+        with self._lock:
+            self._install_states.pop(aid, None)
+            self._cancel_events.pop(aid, None)
+            if self._loaded_model_id == ADDON_MAP[aid]["server_model_id"] and self.is_running():
+                try:
+                    self._loopback_request(
+                        "/v1/models/unload",
+                        payload={"id": self._loaded_model_id},
+                        method="POST",
+                        timeout=10,
+                    )
+                except Exception:
+                    self.shutdown()
+                self._loaded_model_id = ""
+            # Preserve shared helper files (e.g. ForcedAligner / BS-RoFormer) if sibling variant is still installed
+            sibling_keep: set[Path] = set()
+            for other_id in ADDON_MAP:
+                if other_id != aid and self.is_installed(other_id):
+                    for op in self.addon_file_paths(other_id):
+                        sibling_keep.add(op.resolve())
+            for fp in self.addon_file_paths(aid):
+                if fp.resolve() in sibling_keep:
+                    continue
+                fp.unlink(missing_ok=True)
+                fp.with_suffix(fp.suffix + ".part").unlink(missing_ok=True)
+            target_dir = self.addon_dir(aid)
+            if target_dir.is_dir():
+                remaining = list(target_dir.iterdir())
+                if not remaining:
+                    shutil.rmtree(target_dir, ignore_errors=True)
+            self.invalidate_status_cache()
+        return self.get_status(force=True)
+
+    def _ensure_server_running(self) -> None:
+        with self._lock:
+            if self.is_running():
+                return
+            binary = find_audiocpp_binary(self.base_dir)
+            if binary is None:
+                raise RuntimeError(f"未找到 audiocpp_server {AUDIOCPP_VERSION}，请前往「引擎与设置」下载。")
+            ver = probe_binary_version(binary)
+            if not is_binary_at_least(ver, AUDIOCPP_VERSION):
+                raise RuntimeError(
+                    f"当前 audiocpp_server 版本为 {ver or '旧版'}，需要 {AUDIOCPP_VERSION} 及以上，请先在「引擎与设置」更新安装。"
+                )
+
+            dev_info = probe_devices(binary)
+            cfg = {
+                "host": "127.0.0.1",
+                "port": self._port,
+                "backend": dev_info["backend"],
+                "device": dev_info["device"],
+                "threads": min(8, max(4, os.cpu_count() or 4)),
+                "ui": False,
+                "ui_management": True,
+                "max_loaded_models": 1,
+                "models": [],
+            }
+            cfg_path = self._config_file()
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            log_path = self._log_file()
+            try:
+                if log_path.is_file() and log_path.stat().st_size > MAX_LOG_BYTES:
+                    log_path.write_bytes(log_path.read_bytes()[-512 * 1024 :])
+            except OSError:
+                pass
+            log_fh = open(log_path, "ab")
+            try:
+                self._proc = subprocess.Popen(
+                    [str(binary), "--config", str(cfg_path)],
+                    cwd=str(binary.parent),
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    **_subprocess_kwargs(new_group=True),
+                )
+            finally:
+                log_fh.close()
+            try:
+                self._pid_file().write_text(str(self._proc.pid), encoding="utf-8")
+            except OSError:
+                pass
+
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline:
+                if self._proc.poll() is not None:
+                    tail = ""
+                    try:
+                        tail = log_path.read_text(encoding="utf-8", errors="ignore")[-400:]
+                    except OSError:
+                        pass
+                    raise RuntimeError(f"audio.cpp 扩展服务启动失败 (exit {self._proc.returncode}): {tail}")
+                if self.is_running():
+                    self._loaded_model_id = ""
+                    self.invalidate_status_cache()
+                    return
+                time.sleep(0.2)
+            self.shutdown()
+            raise RuntimeError("audio.cpp 扩展服务启动超时（20s）。")
+
+    def _ensure_addon_loaded(self, addon_id: str) -> str:
+        spec = ADDON_MAP[addon_id]
+        if not self.is_installed(addon_id):
+            raise RuntimeError(f"尚未安装 {spec['label_zh']}，请前往「引擎与设置 -> 语音与模型」下载安装。")
+        self._ensure_server_running()
+        model_id = spec["server_model_id"]
+        if self._loaded_model_id == model_id:
+            return model_id
+
+        files = self.addon_file_paths(addon_id)
+        load_payload: Dict[str, Any] = {
+            "id": model_id,
+            "path": str(files[0].resolve()),
+            "family": spec["family"],
+            "task": spec["task"],
+            "mode": "offline",
+        }
+        if addon_id in ASR_MODEL_IDS and len(files) >= 2:
+            load_payload["session_options"] = {
+                "qwen3_asr.forced_aligner_path": str(files[1].resolve()),
+            }
+        elif addon_id == "cosyvoice3_vc":
+            load_payload["session_options"] = {
+                "cosyvoice3.mem_saver": True,
+            }
+        elif addon_id == "ace_step":
+            load_payload["session_options"] = {
+                "ace_step.mem_saver": True,
+            }
+        elif addon_id == "heartmula":
+            load_payload["session_options"] = {
+                "heartmula.mem_saver": True,
+            }
+
+        self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=180)
+        self._loaded_model_id = model_id
+        self.invalidate_status_cache()
+        return model_id
+
+    def _ensure_bs_roformer_loaded(self) -> str:
+        bs_path = self.addon_file_paths("soulx_singer_svc")[1]
+        if not bs_path.is_file() or bs_path.stat().st_size <= 0:
+            raise RuntimeError("尚未安装 BS-RoFormer 伴奏分离模型（随 SoulX-Singer / YingMusic-Singer+ 附带），请前往「引擎与设置」下载安装。")
+        self._ensure_server_running()
+        model_id = "addon-bs-roformer"
+        if self._loaded_model_id == model_id:
+            return model_id
+        load_payload = {
+            "id": model_id,
+            "path": str(bs_path.resolve()),
+            "family": "bs_roformer",
+            "task": "sep",
+            "mode": "offline",
+        }
+        self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=120)
+        self._loaded_model_id = model_id
+        self.invalidate_status_cache()
+        return model_id
+
+    def generate_song_ace_step(
+        self,
+        *,
+        lyrics: str,
+        style_prompt: str,
+        duration_sec: float = 60.0,
+        language: Optional[str] = "",
+        bpm: Optional[int] = None,
+        keyscale: Optional[str] = None,
+        timesignature: Optional[str] = None,
+        negative_prompt: Optional[str] = None,
+        seed: Optional[int] = None,
+        reference_audio_path: Optional[Path] = None,
+        route: str = "text2music",
+        source_song_path: Optional[Path] = None,
+        cover_strength: float = 0.85,
+        repainting_start: Optional[float] = None,
+        repainting_end: Optional[float] = None,
+        repaint_mode: Optional[str] = None,
+        repaint_strength: Optional[float] = None,
+        instrumental: bool = False,
+        retake_variance: Optional[float] = None,
+        timeout: int = 600,
+    ) -> Tuple[bytes, int]:
+        eff_route = (route or "text2music").strip().lower()
+        if eff_route not in ("text2music", "cover", "repaint", "complete"):
+            raise ValueError(f"Unsupported ACE-Step route: {eff_route}")
+        if eff_route in ("cover", "repaint") and source_song_path is None:
+            raise ValueError(f"ACE-Step {eff_route} 路由需要提供原曲音频（source_song_url）。")
+        if eff_route == "repaint":
+            if repainting_start is None or repainting_end is None:
+                raise ValueError("局部重绘（repaint）需要指定起止时间（repainting_start / repainting_end）。")
+            if float(repainting_start) < 0.0 or float(repainting_end) <= float(repainting_start):
+                raise ValueError("局部重绘起止时间无效：结束时间必须大于开始时间。")
+
+        with self._infer_lock:
+            model_id = self._ensure_addon_loaded("ace_step")
+            lang_val = (language or "").strip()
+            raw_dur = float(duration_sec)
+            eff_dur: float = -1.0 if raw_dur <= 0 else float(max(10, min(360, int(round(raw_dur)))))
+            eff_prompt = style_prompt.strip()
+            eff_lyrics = lyrics.strip()
+            if instrumental:
+                eff_lyrics = "[Instrumental]"
+                if "instrumental" not in eff_prompt.lower() and "纯音乐" not in eff_prompt:
+                    eff_prompt = f"{eff_prompt}, instrumental, no vocals".strip(", ")
+            options: Dict[str, Any] = {
+                "route": eff_route,
+                "lyrics": eff_lyrics,
+                "num_inference_steps": 8,
+                "guidance_scale": 1.0,
+            }
+            if eff_route in ("text2music", "complete"):
+                options["duration_sec"] = eff_dur
+            if lang_val and lang_val.lower() != "auto" and not instrumental:
+                options["language"] = lang_val
+            if bpm is not None:
+                options["bpm"] = int(bpm)
+            if keyscale and keyscale.strip() and keyscale.strip().lower() != "auto":
+                options["keyscale"] = keyscale.strip()
+            ts_val = (timesignature or "").strip()
+            if ts_val in ("2", "3", "4", "6"):
+                options["timesignature"] = ts_val
+            elif keyscale and keyscale.strip() and keyscale.strip().lower() != "auto":
+                options["timesignature"] = "4"
+            neg_val = (negative_prompt or "").strip()
+            if neg_val:
+                options["negative_prompt"] = neg_val
+            if seed is not None:
+                options["seed"] = int(seed)
+            if retake_variance is not None:
+                options["retake_variance"] = round(max(0.0, min(1.0, float(retake_variance))), 3)
+            if eff_route == "cover":
+                options["audio_cover_strength"] = max(0.0, min(1.0, float(cover_strength)))
+            elif eff_route == "repaint":
+                options["repainting_start"] = round(float(repainting_start), 3)
+                options["repainting_end"] = round(float(repainting_end), 3)
+                rm = (repaint_mode or "balanced").strip().lower()
+                if rm in ("balanced", "conservative", "aggressive"):
+                    options["repaint_mode"] = rm
+                if repaint_strength is not None:
+                    options["repaint_strength"] = max(0.0, min(1.0, float(repaint_strength)))
+            if reference_audio_path is not None and not instrumental:
+                options["reference_audio"] = str(Path(reference_audio_path).resolve())
+                # CRITICAL (#258): prevent planner from rewriting into instrumental when timbre reference is set
+                options["use_cot_caption"] = False
+
+            req_obj: Dict[str, Any] = {
+                "text": eff_prompt,
+                "options": options,
+            }
+            if source_song_path is not None and eff_route in ("cover", "repaint", "complete"):
+                req_obj["audio"] = str(Path(source_song_path).resolve())
+
+            payload = {"model": model_id, "request": req_obj}
+            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+            wav_bytes = self._extract_wav_bytes(res, "ACE-Step 1.5")
+            return wav_bytes, int(res.get("sample_rate") or 48000)
+
+    def generate_song_heartmula(
+        self,
+        *,
+        lyrics: str,
+        tags: str,
+        duration_sec: float = 60.0,
+        seed: Optional[int] = None,
+        infinite_mode: bool = False,
+        temperature: float = 1.0,
+        guidance_scale: float = 1.5,
+        num_inference_steps: int = 10,
+        timeout: int = 600,
+    ) -> Tuple[bytes, int]:
+        lyr = (lyrics or "").strip()
+        tg = (tags or "").strip()
+        if not lyr or not tg:
+            raise ValueError("HeartMuLa requires both non-empty lyrics and style tags.")
+        dur_int = max(10, min(360, int(round(float(duration_sec)))))
+        eff_infinite = bool(infinite_mode or dur_int > 240)
+        eff_temp = max(0.5, min(1.5, float(temperature)))
+        with self._infer_lock:
+            model_id = self._ensure_addon_loaded("heartmula")
+            options: Dict[str, Any] = {
+                "lyrics": lyr,
+                "tags": tg,
+                "duration_sec": dur_int,
+                "temperature": round(eff_temp, 2),
+                "top_k": 50,
+                "guidance_scale": float(guidance_scale),
+                "num_inference_steps": int(num_inference_steps),
+                "infinite_mode": eff_infinite,
+            }
+            if seed is not None:
+                options["seed"] = int(seed)
+            # Note (#258): HeartMuLa rejects requests carrying an `artifacts` key
+            payload = {"model": model_id, "request": {"options": options}}
+            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+            wav_bytes = self._extract_wav_bytes(res, "HeartMuLa 3B")
+            return wav_bytes, int(res.get("sample_rate") or 48000)
+
+    @staticmethod
+    def _run_ffmpeg_helper(args: List[str], ffmpeg_fn: Optional[Any], err_prefix: str) -> None:
+        if ffmpeg_fn is not None:
+            ffmpeg_fn(args, err_prefix=err_prefix)
+            return
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            check=False,
+            **_subprocess_kwargs(text=True),
+        )
+        if proc.returncode != 0:
+            tail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-300:]
+            raise RuntimeError(f"{err_prefix}: {tail}")
+
+    def separate_vocals_bs_roformer(
+        self,
+        source_audio_path: Path,
+        out_dir: Path,
+        ffmpeg_fn: Optional[Any] = None,
+        timeout: int = 300,
+    ) -> Tuple[Path, Path]:
+        """Separate a mixed song into (vocals_path, instrumental_path) via BS-RoFormer."""
+        out_dir.mkdir(parents=True, exist_ok=True)
+        wav_44k = out_dir / "mix_44k.wav"
+        self._run_ffmpeg_helper(
+            ["ffmpeg", "-y", "-i", str(source_audio_path), "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(wav_44k)],
+            ffmpeg_fn,
+            "BS-RoFormer 44.1kHz preparation failed",
+        )
+        model_id = self._ensure_bs_roformer_loaded()
+        payload = {
+            "model": model_id,
+            "request": {"audio": str(wav_44k.resolve())},
+        }
+        _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+        outputs = res.get("named_audio_outputs")
+        if not isinstance(outputs, list):
+            raise RuntimeError(f"BS-RoFormer returned no named_audio_outputs: {str(res)[:200]}")
+
+        stems: Dict[str, bytes] = {}
+        for entry in outputs:
+            if not isinstance(entry, dict):
+                continue
+            stem_id = str(entry.get("id") or "").strip().lower()
+            b64 = entry.get("audio") or ""
+            if stem_id in ("vocals", "instrumental") and b64:
+                try:
+                    raw = base64.b64decode(b64)
+                except (binascii.Error, ValueError) as exc:
+                    raise RuntimeError(f"BS-RoFormer returned invalid base64 for stem '{stem_id}'.") from exc
+                if len(raw) < 44 or not raw.startswith(b"RIFF"):
+                    raise RuntimeError(f"BS-RoFormer returned malformed WAV for stem '{stem_id}'.")
+                stems[stem_id] = raw
+
+        if "vocals" not in stems or "instrumental" not in stems:
+            raise RuntimeError(f"BS-RoFormer missing vocals/instrumental stems (got {sorted(stems.keys())}).")
+
+        vocals_path = out_dir / "vocals.wav"
+        inst_path = out_dir / "instrumental.wav"
+        vocals_path.write_bytes(stems["vocals"])
+        inst_path.write_bytes(stems["instrumental"])
+        return vocals_path, inst_path
+
+    def singing_voice_convert(
+        self,
+        *,
+        source_audio_path: Path,
+        target_voice_path: Path,
+        preserve_accompaniment: bool = True,
+        auto_pitch_shift: bool = True,
+        pitch_shift: int = 0,
+        num_steps: int = 32,
+        guidance_scale: float = 3.0,
+        seed: Optional[int] = None,
+        vocal_gain_db: float = 0.0,
+        ffmpeg_fn: Optional[Any] = None,
+        timeout: int = 600,
+    ) -> Dict[str, Any]:
+        """Full AI singing cover pipeline: optional BS-RoFormer split -> SoulX-Singer SVC -> FFmpeg mix."""
+        with self._infer_lock:
+            with tempfile.TemporaryDirectory(prefix="sonora_cover_") as td:
+                tmp_dir = Path(td)
+                instrumental_path: Optional[Path] = None
+                separated = False
+                if preserve_accompaniment:
+                    vocals_in, instrumental_path = self.separate_vocals_bs_roformer(
+                        source_audio_path, tmp_dir, ffmpeg_fn=ffmpeg_fn, timeout=min(timeout, 360)
+                    )
+                    separated = True
+                else:
+                    vocals_in = tmp_dir / "source_vocals.wav"
+                    self._run_ffmpeg_helper(
+                        ["ffmpeg", "-y", "-i", str(source_audio_path), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(vocals_in)],
+                        ffmpeg_fn,
+                        "SVC source audio preparation failed",
+                    )
+
+                ref_wav = tmp_dir / "target_ref.wav"
+                self._run_ffmpeg_helper(
+                    ["ffmpeg", "-y", "-i", str(target_voice_path), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_wav)],
+                    ffmpeg_fn,
+                    "SVC target voice preparation failed",
+                )
+
+                model_id = self._ensure_addon_loaded("soulx_singer_svc")
+                options: Dict[str, Any] = {
+                    "auto_pitch_shift": bool(auto_pitch_shift),
+                    "pitch_shift": max(-24, min(24, int(pitch_shift))),
+                    "num_steps": max(1, min(60, int(num_steps))),
+                    "guidance_scale": max(0.0, min(8.0, float(guidance_scale))),
+                }
+                if seed is not None:
+                    options["seed"] = int(seed)
+
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "audio": str(vocals_in.resolve()),
+                        "voice_ref": str(ref_wav.resolve()),
+                        "options": options,
+                    },
+                }
+                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                vocals_only_bytes = self._extract_wav_bytes(res, "SoulX-Singer SVC")
+
+                if separated and instrumental_path is not None and instrumental_path.is_file():
+                    vocals_only_path = tmp_dir / "converted_vocals.wav"
+                    mixed_path = tmp_dir / "cover_mixed.wav"
+                    vocals_only_path.write_bytes(vocals_only_bytes)
+                    gain = max(-6.0, min(6.0, float(vocal_gain_db)))
+                    fc = (
+                        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={gain:.2f}dB[v];"
+                        f"[1:a]aresample=44100,aformat=channel_layouts=stereo[inst];"
+                        f"[v][inst]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]"
+                    )
+                    self._run_ffmpeg_helper(
+                        [
+                            "ffmpeg", "-y",
+                            "-i", str(vocals_only_path),
+                            "-i", str(instrumental_path),
+                            "-filter_complex", fc,
+                            "-map", "[out]",
+                            "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                            str(mixed_path),
+                        ],
+                        ffmpeg_fn,
+                        "Cover vocal + instrumental mix failed",
+                    )
+                    mixed_bytes = mixed_path.read_bytes()
+                    instrumental_bytes: Optional[bytes] = instrumental_path.read_bytes()
+                else:
+                    mixed_bytes = vocals_only_bytes
+                    instrumental_bytes = None
+
+                return {
+                    "mixed_bytes": mixed_bytes,
+                    "vocals_only_bytes": vocals_only_bytes,
+                    "instrumental_bytes": instrumental_bytes,
+                    "separated": separated,
+                }
+
+    def singing_lyric_cover_yingmusic(
+        self,
+        *,
+        source_audio_path: Path,
+        target_voice_path: Path,
+        lyrics: str,
+        reference_text: str,
+        lyric_alignment: str = "sentence_level",
+        preserve_accompaniment: bool = True,
+        vocal_gain_db: float = 0.0,
+        num_inference_steps: int = 32,
+        guidance_scale: float = 3.0,
+        seed: Optional[int] = None,
+        ffmpeg_fn: Optional[Any] = None,
+        timeout: int = 600,
+    ) -> Dict[str, Any]:
+        """Melody-conditioned lyric rewrite cover via YingMusic-Singer-Plus (44.1kHz stereo) + optional BS-RoFormer."""
+        lines = [ln.strip() for ln in re.split(r"[\r\n|]+", lyrics or "") if ln.strip()]
+        norm_lyrics = "|".join(lines)
+        ref_txt = (reference_text or "").strip()
+        if not norm_lyrics:
+            raise ValueError("改词填词翻唱需要填写新歌词（每行一句）。")
+        if not ref_txt:
+            raise ValueError("改词填词翻唱需要提供目标声优参考音频的对应文本（reference_text）。")
+        align_val = (lyric_alignment or "sentence_level").strip().lower()
+        if align_val not in ("sentence_level", "put_to_front"):
+            raise ValueError(f"Unsupported lyric_alignment: {align_val} (expected 'sentence_level' or 'put_to_front')")
+
+        with self._infer_lock:
+            with tempfile.TemporaryDirectory(prefix="sonora_ymcover_") as td:
+                tmp_dir = Path(td)
+                instrumental_path: Optional[Path] = None
+                separated = False
+                if preserve_accompaniment:
+                    vocals_in, instrumental_path = self.separate_vocals_bs_roformer(
+                        source_audio_path, tmp_dir, ffmpeg_fn=ffmpeg_fn, timeout=min(timeout, 360)
+                    )
+                    separated = True
+                else:
+                    vocals_in = tmp_dir / "melody_vocals.wav"
+                    self._run_ffmpeg_helper(
+                        ["ffmpeg", "-y", "-i", str(source_audio_path), "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(vocals_in)],
+                        ffmpeg_fn,
+                        "YingMusic melody source preparation failed",
+                    )
+
+                ref_wav = tmp_dir / "target_ref.wav"
+                self._run_ffmpeg_helper(
+                    ["ffmpeg", "-y", "-i", str(target_voice_path), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_wav)],
+                    ffmpeg_fn,
+                    "YingMusic target voice preparation failed",
+                )
+
+                model_id = self._ensure_addon_loaded("yingmusic_singer_plus")
+                options: Dict[str, Any] = {
+                    "reference_text": ref_txt,
+                    "lyric_alignment": align_val,
+                    "num_inference_steps": max(1, min(60, int(num_inference_steps))),
+                    "guidance_scale": max(0.0, min(8.0, float(guidance_scale))),
+                }
+                if seed is not None:
+                    options["seed"] = int(seed)
+
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "audio": str(vocals_in.resolve()),
+                        "voice_ref": str(ref_wav.resolve()),
+                        "text": norm_lyrics,
+                        "options": options,
+                    },
+                }
+                try:
+                    _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                except RuntimeError as exc:
+                    if "espeak" in str(exc).lower():
+                        raise RuntimeError(
+                            "英文填词翻唱需要系统安装 espeak-ng；纯中文歌词可直接使用。"
+                        ) from exc
+                    raise
+                vocals_only_bytes = self._extract_wav_bytes(res, "YingMusic-Singer+")
+
+                if separated and instrumental_path is not None and instrumental_path.is_file():
+                    vocals_only_path = tmp_dir / "converted_vocals.wav"
+                    mixed_path = tmp_dir / "cover_mixed.wav"
+                    vocals_only_path.write_bytes(vocals_only_bytes)
+                    gain = max(-6.0, min(6.0, float(vocal_gain_db)))
+                    fc = (
+                        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={gain:.2f}dB[v];"
+                        f"[1:a]aresample=44100,aformat=channel_layouts=stereo[inst];"
+                        f"[v][inst]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]"
+                    )
+                    self._run_ffmpeg_helper(
+                        [
+                            "ffmpeg", "-y",
+                            "-i", str(vocals_only_path),
+                            "-i", str(instrumental_path),
+                            "-filter_complex", fc,
+                            "-map", "[out]",
+                            "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                            str(mixed_path),
+                        ],
+                        ffmpeg_fn,
+                        "Lyric cover vocal + instrumental mix failed",
+                    )
+                    mixed_bytes = mixed_path.read_bytes()
+                    instrumental_bytes: Optional[bytes] = instrumental_path.read_bytes()
+                else:
+                    mixed_bytes = vocals_only_bytes
+                    instrumental_bytes = None
+
+                return {
+                    "mixed_bytes": mixed_bytes,
+                    "vocals_only_bytes": vocals_only_bytes,
+                    "instrumental_bytes": instrumental_bytes,
+                    "separated": separated,
+                }
+
+    def generate_stable_audio_gguf(
+        self,
+        *,
+        gguf_path: Path,
+        prompt: str,
+        duration_sec: float = 8.0,
+        negative_prompt: str = "",
+        steps: int = 8,
+        cfg_scale: float = 1.0,
+        seed: Optional[int] = None,
+        timeout: int = 480,
+    ) -> Tuple[bytes, int]:
+        """Run Stable Audio 3 GGUF on Windows/Linux via audio.cpp v0.9.8 (380s Medium / 120s Small)."""
+        resolved = str(Path(gguf_path).resolve())
+        with self._infer_lock:
+            self._ensure_server_running()
+            model_id = "addon-stable-audio"
+            if self._loaded_model_id != model_id or self._loaded_stable_audio_path != resolved:
+                load_payload = {
+                    "id": model_id,
+                    "family": "stable_audio",
+                    "path": resolved,
+                    "task": "gen",
+                    "mode": "offline",
+                    "session_options": {"stable_audio.mem_saver": True},
+                }
+                self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=180)
+                self._loaded_model_id = model_id
+                self._loaded_stable_audio_path = resolved
+                self.invalidate_status_cache()
+
+            neg = (negative_prompt or "").strip()
+            cfg = float(cfg_scale)
+            if neg and cfg <= 1.0:
+                cfg = 3.0
+            options: Dict[str, Any] = {
+                "duration_sec": max(0.5, min(380.0, float(duration_sec))),
+                "num_inference_steps": max(1, min(64, int(steps))),
+                "guidance_scale": cfg,
+                "truncate_output_to_duration": True,
+                "chunked_decode": True,
+            }
+            if neg:
+                options["negative_prompt"] = neg
+            if seed is not None:
+                options["seed"] = int(seed)
+            payload = {
+                "model": model_id,
+                "request": {
+                    "text": (prompt or "").strip(),
+                    "options": options,
+                },
+            }
+            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+            wav_bytes = self._extract_wav_bytes(res, "Stable Audio 3 GGUF")
+            return wav_bytes, int(res.get("sample_rate") or 44100)
+
+    def run_voice_conversion(
+        self,
+        source_wav: Path,
+        target_ref_wav: Path,
+        speed: float = 1.0,
+        num_inference_steps: int = 10,
+        seed: Optional[int] = None,
+        timeout: int = 240,
+    ) -> bytes:
+        with self._infer_lock:
+            model_id = self._ensure_addon_loaded("cosyvoice3_vc")
+            spd = max(0.5, min(2.0, float(speed)))
+            opts: Dict[str, Any] = {
+                "speed": f"{spd:.2f}",
+                "num_inference_steps": max(1, min(30, int(num_inference_steps))),
+            }
+            if seed is not None:
+                opts["seed"] = max(0, int(seed))
+            payload = {
+                "model": model_id,
+                "request": {
+                    "audio": str(source_wav.resolve()),
+                    "voice_ref": str(target_ref_wav.resolve()),
+                    "options": opts,
+                },
+            }
+            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+            return self._extract_wav_bytes(res, "CosyVoice3 VC")
+
+    def run_voice_isolation(self, source_wav: Path, timeout: int = 180) -> bytes:
+        with self._infer_lock:
+            model_id = self._ensure_addon_loaded("voice_isolator")
+            payload = {
+                "model": model_id,
+                "request": {
+                    "audio": str(source_wav.resolve()),
+                },
+            }
+            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+            return self._extract_wav_bytes(res, "Voice Isolator")
+
+    def run_qwen3_asr(
+        self,
+        source_wav: Path,
+        language: str = "zh-CN",
+        return_timestamps: bool = True,
+        model_id: str = "auto",
+        timeout: int = 180,
+    ) -> dict:
+        with self._infer_lock:
+            eff_addon = self.resolve_effective_asr_model(model_id)
+            srv_model_id = self._ensure_addon_loaded(eff_addon)
+            lang_code = _map_qwen3_lang(language)
+            payload: Dict[str, Any] = {
+                "model": srv_model_id,
+                "audio": str(source_wav.resolve()),
+                "options": {
+                    "return_timestamps": bool(return_timestamps),
+                    "audio_chunk_mode": "fixed",
+                    "preserve_punctuation": True,
+                    "trim_chunk_overlap": True,
+                    "clamp_timestamps_to_audio": True,
+                },
+            }
+            if lang_code:
+                payload["language"] = lang_code
+            _, res = self._loopback_request(
+                "/v1/audio/transcriptions/details",
+                payload=payload,
+                method="POST",
+                timeout=timeout,
+            )
+            return res
+
+    @staticmethod
+    def _extract_wav_bytes(res: dict, label: str) -> bytes:
+        b64 = res.get("audio") or ""
+        if not b64:
+            outputs = res.get("named_audio_outputs") or []
+            if outputs and isinstance(outputs, list):
+                b64 = outputs[0].get("audio") or ""
+        if not b64:
+            raise RuntimeError(f"{label} returned no audio payload: {str(res)[:200]}")
+        try:
+            wav = base64.b64decode(b64)
+        except (binascii.Error, ValueError) as exc:
+            raise RuntimeError(f"{label} returned invalid base64 audio.") from exc
+        if len(wav) < 44 or not wav.startswith(b"RIFF"):
+            raise RuntimeError(f"{label} returned malformed WAV output.")
+        return wav
+
+    def unload(self, fast: bool = False) -> dict:
+        with self._infer_lock:
+            self.shutdown(fast=fast)
+        if fast:
+            return {"running": False, "loaded_model_id": "", "memory_mb": 0}
+        return self.get_status(force=True)
+
+    def shutdown(self, fast: bool = False) -> None:
+        http_timeout = 0.5 if fast else 2.0
+        wait_sec = 1.0 if fast else 3.0
+        with self._lock:
+            if self.is_running():
+                try:
+                    self._loopback_request(
+                        "/v1/tasks/unload_all_models", payload={}, method="POST", timeout=http_timeout
+                    )
+                except Exception:
+                    pass
+            proc = self._proc
+            self._proc = None
+            self._loaded_model_id = ""
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=wait_sec)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            for pid in self._find_managed_pids():
+                try:
+                    if IS_WINDOWS:
+                        subprocess.run(
+                            ["taskkill", "/PID", str(pid), "/T", "/F"],
+                            capture_output=True, check=False, timeout=4, **_subprocess_kwargs(),
+                        )
+                    else:
+                        os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            if not IS_WINDOWS and self._find_managed_pids():
+                deadline = time.monotonic() + wait_sec
+                while time.monotonic() < deadline and self._find_managed_pids():
+                    time.sleep(0.1)
+                for pid in self._find_managed_pids():
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+            try:
+                self._pid_file().unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.invalidate_status_cache()

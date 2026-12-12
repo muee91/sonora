@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  ArrowLeftRight,
   AudioLines,
   BookOpenText,
   CornerDownLeft,
   Globe,
   Mic2,
+  Monitor,
+  Moon,
+  Music2,
   PenLine,
   Search,
   Settings2,
   Sparkles,
+  Sun,
   Users,
   Volume2,
   VolumeX,
@@ -20,8 +25,10 @@ import type {
   CloudVoice,
   LocalVoice,
   Locale,
+  SongSubMode,
   StarterRecipe,
   StudioSubMode,
+  ThemeMode,
   WorkspaceTab,
 } from '../../types'
 import { BEUI_SPRING_SNAPPY } from './springs'
@@ -36,11 +43,12 @@ export interface CommandPaletteProps {
   localVoices: LocalVoice[]
   cloudVoices: CloudVoice[]
   recipes: StarterRecipe[]
-  onNavigate: (tab: WorkspaceTab, studioMode?: StudioSubMode) => void
+  onNavigate: (tab: WorkspaceTab, studioMode?: StudioSubMode, songSubMode?: SongSubMode) => void
   onSelectVoice: (voiceId: string) => void
   onApplyRecipe: (recipe: StarterRecipe) => void
   onToggleLocale: () => void
   onToggleSound: () => void
+  onSelectTheme?: (theme: ThemeMode) => void
 }
 
 interface PaletteItem {
@@ -67,6 +75,7 @@ export function CommandPalette({
   onApplyRecipe,
   onToggleLocale,
   onToggleSound,
+  onSelectTheme,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -126,6 +135,15 @@ export function CommandPalette({
         run: () => onNavigate('studio', 'quick'),
       },
       {
+        id: 'nav-vc',
+        group: navGroup,
+        label: isZh ? '原声换声 (Voice Swap)' : 'Voice Swap (S2S VC)',
+        hint: isZh ? 'CosyVoice3 · 保留情绪与节奏无缝换音色' : 'CosyVoice3 · Preserve cadence & swap voice',
+        keywords: 'vc voice swap convert cosyvoice3 原声 换声 换音色 念词',
+        icon: <ArrowLeftRight className="w-4 h-4 text-emerald-400" />,
+        run: () => onNavigate('studio', 'vc'),
+      },
+      {
         id: 'nav-longform',
         group: navGroup,
         label: isZh ? '长篇剧本工作台' : 'Longform Script Studio',
@@ -135,10 +153,28 @@ export function CommandPalette({
         run: () => onNavigate('studio', 'longform'),
       },
       {
+        id: 'nav-song',
+        group: navGroup,
+        label: isZh ? '歌曲工坊 · 歌词写歌' : 'Song Studio · Compose',
+        hint: isZh ? 'ACE-Step 1.5 / HeartMuLa · 灵感写歌与完整立体声歌曲' : 'ACE-Step 1.5 / HeartMuLa · Full vocal song',
+        keywords: 'song lyrics music compose ace-step heartmula 歌曲 工坊 写歌 歌词 作曲 音乐',
+        icon: <Music2 className="w-4 h-4 text-amber-400" />,
+        run: () => onNavigate('song', undefined, 'song'),
+      },
+      {
+        id: 'nav-cover',
+        group: navGroup,
+        label: isZh ? '歌曲工坊 · AI 翻唱' : 'Song Studio · AI Vocal Cover',
+        hint: isZh ? 'SoulX-Singer / YingMusic-Singer+ · 原词换声与改词翻唱' : 'SoulX-Singer / YingMusic-Singer+ · Singing cover',
+        keywords: 'cover svc singing vocal soulx yingmusic roformer 翻唱 唱歌 换声 改词',
+        icon: <Mic2 className="w-4 h-4 text-purple-400" />,
+        run: () => onNavigate('song', undefined, 'cover'),
+      },
+      {
         id: 'nav-sfx',
         group: navGroup,
-        label: isZh ? '音效与配乐' : 'SFX & Music',
-        hint: isZh ? 'Stable Audio 3 · 拟音 / 配乐 / 乐器 Loop' : 'Stable Audio 3 · SFX / Music / Loop',
+        label: isZh ? '音效工坊' : 'SFX Studio',
+        hint: isZh ? 'Stable Audio 3 · 拟音 / 配乐 / 无缝乐器 Loop' : 'Stable Audio 3 · SFX / BGM / Seamless Loop',
         keywords: 'sfx foley music bgm loop sound effects 音效 配乐 工坊',
         icon: <Sparkles className="w-4 h-4 text-emerald-400" />,
         run: () => onNavigate('sfx'),
@@ -147,8 +183,8 @@ export function CommandPalette({
         id: 'nav-adr',
         group: navGroup,
         label: isZh ? '录音改词 (ADR)' : 'ADR Patching',
-        hint: isZh ? 'Whisper 逐句对齐 · 无缝局部补录' : 'Whisper alignment · Seamless patch',
-        keywords: 'adr patch whisper 录音 改词 补录',
+        hint: isZh ? '自动逐句对齐 · 无缝局部补录' : 'Auto sentence alignment · Seamless punch-in',
+        keywords: 'adr patch qwen3 asr 录音 改词 补录',
         icon: <PenLine className="w-4 h-4 text-sky-400" />,
         run: () => onNavigate('adr'),
       },
@@ -208,6 +244,37 @@ export function CommandPalette({
         ),
         run: onToggleSound,
       },
+      ...(onSelectTheme
+        ? [
+            {
+              id: 'pref-theme-dark',
+              group: prefGroup,
+              label: isZh ? '切换深色主题' : 'Switch to Dark Theme',
+              hint: isZh ? 'Obsidian 暗色录音室外观' : 'Obsidian dark studio surface',
+              keywords: 'theme dark night 深色 暗色 主题',
+              icon: <Moon className="w-4 h-4 text-sky-400" />,
+              run: () => onSelectTheme('dark'),
+            },
+            {
+              id: 'pref-theme-light',
+              group: prefGroup,
+              label: isZh ? '切换浅色主题' : 'Switch to Light Theme',
+              hint: isZh ? 'Warm Alabaster 浅色工作室外观' : 'Warm alabaster light studio surface',
+              keywords: 'theme light day 浅色 亮色 白色 主题',
+              icon: <Sun className="w-4 h-4 text-amber-400" />,
+              run: () => onSelectTheme('light'),
+            },
+            {
+              id: 'pref-theme-system',
+              group: prefGroup,
+              label: isZh ? '主题跟随系统' : 'Use System Theme',
+              hint: isZh ? '自动随 macOS / Windows 浅深色切换' : 'Follow OS appearance automatically',
+              keywords: 'theme system auto 跟随系统 自动 主题',
+              icon: <Monitor className="w-4 h-4 text-emerald-400" />,
+              run: () => onSelectTheme('system'),
+            },
+          ]
+        : []),
     ]
   }, [
     isZh,
@@ -221,6 +288,7 @@ export function CommandPalette({
     onSelectVoice,
     onToggleLocale,
     onToggleSound,
+    onSelectTheme,
   ])
 
   const filtered = useMemo(() => {

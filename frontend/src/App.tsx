@@ -4,6 +4,9 @@ import {
   AlertTriangle,
   AudioLines,
   Download,
+  Monitor,
+  Moon,
+  Music2,
   PanelLeftClose,
   PanelLeftOpen,
   PenLine,
@@ -11,6 +14,7 @@ import {
   Settings2,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Trash2,
   Users,
   Wand2,
@@ -29,6 +33,7 @@ import {
   SlidingTabs,
   playUiSound,
 } from './components/beui'
+import { BrandMark } from './components/BrandMark'
 import { apiGet, apiPost, apiPut } from './lib/api'
 import { normalizeAudioUrl } from './lib/audio'
 import {
@@ -38,6 +43,7 @@ import {
   getDefaultState,
   loadState,
   normalizeAppState,
+  sanitizeStateForPersist,
   saveState,
 } from './lib/storage'
 import type {
@@ -50,15 +56,20 @@ import type {
   PlayerState,
   Project,
   QuickVoiceMode,
+  SongSubMode,
   StarterRecipe,
   StudioSubMode,
+  ThemeMode,
   UpdateInfo,
   WorkspaceTab,
 } from './types'
 import { QuickStudioView } from './views/QuickStudioView'
+import { VoiceConvertView } from './views/VoiceConvertView'
 import { LongformView } from './views/LongformView'
 import { VoicesView } from './views/VoicesView'
 import { SfxView } from './views/SfxView'
+import { SongStudioView } from './views/SongStudioView'
+import { VocalCoverView } from './views/VocalCoverView'
 import { AdrView } from './views/AdrView'
 import { SettingsView } from './views/SettingsView'
 
@@ -69,9 +80,9 @@ const INITIAL_BACKEND: BackendHealth = {
   checked: false,
   has_gemini_key: false,
   ffmpeg_ready: false,
-  whisper_ready: false,
   breeze_ready: false,
   sfx_ready: false,
+  local_llm_ready: false,
 }
 
 export function App() {
@@ -80,7 +91,22 @@ export function App() {
   const [cloudVoices, setCloudVoices] = useState<CloudVoice[]>([])
   const [cloudVoicesLoading, setCloudVoicesLoading] = useState(false)
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
-  const [adrSession, setAdrSession] = useState<AdrSession | null>(null)
+  const [incomingSong, setIncomingSong] = useState<{ audioUrl: string; title: string } | null>(null)
+
+  const adrSession = state.adrSession ?? null
+  const setAdrSession: React.Dispatch<React.SetStateAction<AdrSession | null>> = useCallback(
+    (updater) => {
+      setState((prev) => {
+        const prevSession = prev.adrSession ?? null
+        const nextSession =
+          typeof updater === 'function'
+            ? (updater as (p: AdrSession | null) => AdrSession | null)(prevSession)
+            : updater
+        return { ...prev, adrSession: nextSession }
+      })
+    },
+    [],
+  )
 
   // Quick Studio working inputs
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>('breeze_preset_06')
@@ -191,7 +217,7 @@ export function App() {
     if (!stateHydratedRef.current) return
     if (stateSaveTimerRef.current) window.clearTimeout(stateSaveTimerRef.current)
     stateSaveTimerRef.current = window.setTimeout(() => {
-      apiPut('/api/state', { state }).catch(() => {
+      apiPut('/api/state', { state: sanitizeStateForPersist(state) }).catch(() => {
         // localStorage already persisted; ignore transient offline write errors
       })
     }, 450)
@@ -207,6 +233,29 @@ export function App() {
       document.body.classList.remove('has-audio-dock')
     }
   }, [player.track])
+
+  // Theme Engine: dark | light | system (zero-flash, live matchMedia sync)
+  useEffect(() => {
+    const mq =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: light)')
+        : null
+    const applyTheme = () => {
+      const pref: ThemeMode = state.theme || 'dark'
+      const resolved: 'light' | 'dark' =
+        pref === 'system' ? (mq?.matches ? 'light' : 'dark') : pref === 'light' ? 'light' : 'dark'
+      const root = document.documentElement
+      root.dataset.theme = resolved
+      root.style.colorScheme = resolved
+      root.classList.toggle('dark', resolved === 'dark')
+      root.classList.toggle('light', resolved === 'light')
+    }
+    applyTheme()
+    if (state.theme === 'system' && mq) {
+      mq.addEventListener('change', applyTheme)
+      return () => mq.removeEventListener('change', applyTheme)
+    }
+  }, [state.theme])
 
   // Sync real GainNode (0%–300%) or HTML5 volume fallback smoothly
   useEffect(() => {
@@ -266,11 +315,17 @@ export function App() {
             const serverRichness =
               serverState.localBreezeVoices.length * 10 +
               serverState.quickHistory.length +
-              serverState.sfxHistory.length
+              serverState.vcHistory.length +
+              serverState.sfxHistory.length +
+              serverState.songHistory.length +
+              serverState.coverHistory.length
             const localRichness =
               localCurr.localBreezeVoices.length * 10 +
               localCurr.quickHistory.length +
-              localCurr.sfxHistory.length
+              localCurr.vcHistory.length +
+              localCurr.sfxHistory.length +
+              localCurr.songHistory.length +
+              localCurr.coverHistory.length
             if (res.recovered_from_legacy || serverRichness >= localRichness) {
               saveState(serverState)
               return serverState
@@ -410,7 +465,14 @@ export function App() {
     fn?.(confirmed)
   }, [])
 
-  // Real HTML5 Audio Lifecycle
+  const isZhRef = useRef(isZh)
+  const onNotifyRef = useRef(onNotify)
+  useEffect(() => {
+    isZhRef.current = isZh
+    onNotifyRef.current = onNotify
+  }, [isZh, onNotify])
+
+  // Real HTML5 Audio Lifecycle (mounted once; never torn down on ZH <-> EN toggle!)
   useEffect(() => {
     const audio = new Audio()
     audio.preload = 'auto'
@@ -453,9 +515,9 @@ export function App() {
     const onPlay = () => setPlayer((p) => ({ ...p, isPlaying: true, error: null }))
     const onPause = () => setPlayer((p) => ({ ...p, isPlaying: false }))
     const onError = () => {
-      const msg = isZh ? '音频加载或播放失败' : 'Audio playback failed'
+      const msg = isZhRef.current ? '音频加载或播放失败' : 'Audio playback failed'
       setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
-      onNotify(msg, 'error')
+      onNotifyRef.current(msg, 'error')
     }
 
     audio.addEventListener('timeupdate', onTimeUpdate)
@@ -480,7 +542,7 @@ export function App() {
       audio.removeEventListener('pause', onPause)
       audio.removeEventListener('error', onError)
     }
-  }, [isZh, onNotify])
+  }, [])
 
   const onPlayTrack = useCallback(
     (track: AudioTrack, seekTime?: number) => {
@@ -513,6 +575,7 @@ export function App() {
       const sameSrc = currentSrcPath === targetPath && audio.readyState >= 1
 
       audio.playbackRate = player.playbackRate
+      audio.loop = Boolean(track.loop)
       if (!sameSrc) {
         audio.src = url
         audio.load()
@@ -579,6 +642,7 @@ export function App() {
     seekAbortRef.current?.abort()
     if (audio) {
       audio.pause()
+      audio.loop = false
       audio.currentTime = 0
     }
     activeTrackRef.current = null
@@ -888,6 +952,15 @@ export function App() {
     onNotify(isZh ? '已重置演示数据与默认设置' : 'Demo data reset', 'success')
   }, [state.lang, isZh, onNotify])
 
+  const handleClearIncomingSong = useCallback(() => {
+    setIncomingSong(null)
+  }, [])
+
+  const handleSendSongToCover = useCallback((audioUrl: string, title: string) => {
+    setIncomingSong({ audioUrl: normalizeAudioUrl(audioUrl), title })
+    setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'cover' }))
+  }, [])
+
   const sharedProps = {
     locale: state.lang,
     state,
@@ -908,15 +981,26 @@ export function App() {
     confirmDialog,
     onOpenSettings: handleOpenSettings,
     onOpenReplicate: () => setReplicateOpen(true),
+    incomingSong,
+    onClearIncomingSong: handleClearIncomingSong,
+    onSendSongToCover: handleSendSongToCover,
   }
 
   const engineShortLabel = state.model === 'breeze-tts-2' ? 'Breeze' : 'Gemini'
   const engineReady =
     state.model === 'breeze-tts-2' ? backend.breeze_ready : backend.has_gemini_key
-  const totalVoicesCount =
-    state.localBreezeVoices.length +
-    CASTING_POOL.filter((p) => p.isLocalPreset).length +
-    cloudVoices.length
+  const totalVoicesCount = useMemo(() => {
+    const onlyCurr = state.voicesCompatOnly
+    const isBreeze = state.model === 'breeze-tts-2'
+    const localCnt = onlyCurr && !isBreeze ? 0 : state.localBreezeVoices.length
+    const cloudCnt = onlyCurr && isBreeze ? 0 : cloudVoices.length
+    const poolCnt = CASTING_POOL.filter((p) => {
+      if (!onlyCurr) return true
+      const isLocalPreset = Boolean(p.hasRealAudio && p.isLocalPreset)
+      return isBreeze ? true : !isLocalPreset
+    }).length
+    return localCnt + cloudCnt + poolCnt
+  }, [state.voicesCompatOnly, state.model, state.localBreezeVoices.length, cloudVoices.length])
 
   const navPrimary: {
     id: WorkspaceTab
@@ -931,9 +1015,15 @@ export function App() {
       icon: <AudioLines className="w-[17px] h-[17px]" />,
     },
     {
+      id: 'song',
+      labelZh: '歌曲工坊',
+      labelEn: 'Song Studio',
+      icon: <Music2 className="w-[17px] h-[17px]" />,
+    },
+    {
       id: 'sfx',
-      labelZh: '音效与配乐',
-      labelEn: 'SFX & Music',
+      labelZh: '音效工坊',
+      labelEn: 'SFX Studio',
       icon: <Sparkles className="w-[17px] h-[17px]" />,
     },
     {
@@ -958,17 +1048,7 @@ export function App() {
           data-drag-region
           data-tauri-drag-region
         >
-          <div className="w-9 h-9 rounded-2xl shrink-0 bg-gradient-to-br from-amber-400 via-amber-500 to-orange-500 text-[#08090d] flex items-center justify-center shadow-[0_6px_20px_-4px_rgba(245,158,11,0.65),inset_0_1px_0_0_rgba(255,255,255,0.5)]">
-            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
-              <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" />
-              <path
-                d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-              />
-            </svg>
-          </div>
+          <BrandMark variant="tile" className="w-9 h-9" />
           {!state.sidebarCompact && (
             <div className="min-w-0" data-tauri-drag-region>
               <div className="font-display text-[15.5px] font-bold tracking-tight text-[#f8f9fb] leading-tight">
@@ -1165,12 +1245,13 @@ export function App() {
                   onChange={(mode) => setState((prev) => ({ ...prev, studioMode: mode }))}
                   options={[
                     { value: 'quick', label: isZh ? '快速配音' : 'Quick Studio' },
+                    { value: 'vc', label: isZh ? '原声换声' : 'Voice Swap' },
                     { value: 'longform', label: isZh ? '长篇剧本' : 'Longform Script' },
                   ]}
                 />
 
                 {state.studioMode === 'longform' && (
-                  <div className="hidden md:flex items-center gap-1.5 min-w-0">
+                  <div className="hidden md:flex items-center gap-1.5 min-w-0 flex-1">
                     <select
                       aria-label="Active Project"
                       value={activeProject.id}
@@ -1178,7 +1259,7 @@ export function App() {
                         playUiSound('tick', soundEnabled)
                         setState((prev) => ({ ...prev, activeProjectId: e.target.value }))
                       }}
-                      className="h-8 px-3 rounded-full bg-[#141720] border border-white/[0.08] text-[12.5px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45 cursor-pointer max-w-[130px] xl:max-w-[190px] truncate"
+                      className="h-8 px-2.5 rounded-full bg-[#141720] border border-white/[0.08] text-[12px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45 cursor-pointer min-w-0 w-full max-w-[104px] xl:max-w-[190px] truncate"
                     >
                       {state.projects.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -1212,10 +1293,26 @@ export function App() {
               </div>
             )}
 
+            {state.activeTab === 'song' && (
+              <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
+                <SlidingTabs<SongSubMode>
+                  layoutId="topbar-song-mode"
+                  size="sm"
+                  soundEnabled={soundEnabled}
+                  value={state.songSubMode}
+                  onChange={(mode) => setState((prev) => ({ ...prev, songSubMode: mode }))}
+                  options={[
+                    { value: 'song', label: isZh ? '歌词写歌' : 'Song Studio' },
+                    { value: 'cover', label: isZh ? 'AI 翻唱' : 'AI Cover' },
+                  ]}
+                />
+              </div>
+            )}
+
             {state.activeTab === 'sfx' && (
               <div className="topbar-context flex items-center gap-2.5" data-tauri-drag-region>
                 <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '音效与配乐' : 'SFX & Music'}
+                  {isZh ? '音效工坊' : 'SFX Studio'}
                 </h1>
               </div>
             )}
@@ -1250,7 +1347,7 @@ export function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
             {state.activeTab === 'studio' && state.studioMode === 'longform' && (
               <div className="hidden sm:flex items-center gap-1.5">
                 <PillButton
@@ -1261,7 +1358,7 @@ export function App() {
                   aria-label={isZh ? 'AI 导演' : 'Director'}
                   title={isZh ? 'AI 导演' : 'Director'}
                   onClick={() => setDirectorOpen((v) => !v)}
-                  className="px-2.5 xl:px-3.5"
+                  className="px-2.5 xl:px-3"
                 >
                   <Wand2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                   <span className="hidden xl:inline">{isZh ? 'AI 导演' : 'Director'}</span>
@@ -1271,13 +1368,13 @@ export function App() {
                   variant="secondary"
                   disabled={batchProgress.active}
                   soundEnabled={soundEnabled}
-                  aria-label={isZh ? '生成全部' : 'Render All'}
-                  title={isZh ? '生成全部' : 'Render All'}
+                  aria-label={isZh ? '全部生成' : 'Render All'}
+                  title={isZh ? '全部生成' : 'Render All'}
                   onClick={handleBatchRenderLongform}
-                  className="px-2.5 xl:px-3.5"
+                  className="px-2.5 xl:px-3"
                 >
                   <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="hidden xl:inline">{isZh ? '生成全部' : 'Render All'}</span>
+                  <span className="hidden xl:inline">{isZh ? '全部生成' : 'Render All'}</span>
                 </PillButton>
                 <PillButton
                   size="sm"
@@ -1300,13 +1397,60 @@ export function App() {
                   onClick={() =>
                     setState((prev) => ({ ...prev, inspectorOpen: !prev.inspectorOpen }))
                   }
-                  className="px-2.5 xl:px-3.5"
+                  className="px-2.5 xl:px-3"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden xl:inline">{isZh ? '声优与润色' : 'Inspector'}</span>
                 </PillButton>
               </div>
             )}
+
+            {/* Single-Source-of-Truth Top-Right Theme Capsule (Dark | Light | System) */}
+            <div
+              role="radiogroup"
+              aria-label={isZh ? '外观主题' : 'Appearance Theme'}
+              className="no-drag inline-flex items-center h-8 p-0.5 rounded-full bg-[#0b0d12]/90 border border-white/[0.08] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] shrink-0"
+            >
+              {(
+                [
+                  { id: 'dark', labelZh: '深色主题', labelEn: 'Dark Theme', icon: Moon },
+                  { id: 'light', labelZh: '浅色主题', labelEn: 'Light Theme', icon: Sun },
+                  { id: 'system', labelZh: '跟随系统', labelEn: 'System Theme', icon: Monitor },
+                ] as const
+              ).map((opt) => {
+                const active = (state.theme || 'dark') === opt.id
+                const Icon = opt.icon
+                const label = isZh ? opt.labelZh : opt.labelEn
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => {
+                      if (!active) {
+                        playUiSound('switch', soundEnabled)
+                        setState((prev) => ({ ...prev, theme: opt.id }))
+                      }
+                    }}
+                    className={`relative w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
+                      active ? 'text-amber-400' : 'text-[#848c9f] hover:text-[#e7eaf2]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="topbar-theme-pill"
+                        transition={BEUI_SPRING_SNAPPY}
+                        className="absolute inset-0 rounded-full bg-[#1e222e] border border-white/[0.11] shadow-[0_1px_4px_rgba(0,0,0,0.4)]"
+                      />
+                    )}
+                    <Icon className="relative z-10 w-3.5 h-3.5" />
+                  </button>
+                )
+              })}
+            </div>
           </div>
         </header>
 
@@ -1365,6 +1509,19 @@ export function App() {
               </motion.div>
             )}
 
+            {state.activeTab === 'studio' && state.studioMode === 'vc' && (
+              <motion.div
+                key="view-vc"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="h-full"
+              >
+                <VoiceConvertView {...sharedProps} />
+              </motion.div>
+            )}
+
             {state.activeTab === 'studio' && state.studioMode === 'longform' && (
               <motion.div
                 key="view-longform"
@@ -1404,6 +1561,32 @@ export function App() {
                   onUseInQuickStudio={handleUseInQuickStudio}
                   onAddToLongform={handleAddToLongform}
                 />
+              </motion.div>
+            )}
+
+            {state.activeTab === 'song' && state.songSubMode === 'song' && (
+              <motion.div
+                key="view-song"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="h-full"
+              >
+                <SongStudioView {...sharedProps} />
+              </motion.div>
+            )}
+
+            {state.activeTab === 'song' && state.songSubMode === 'cover' && (
+              <motion.div
+                key="view-cover"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="h-full"
+              >
+                <VocalCoverView {...sharedProps} />
               </motion.div>
             )}
 
@@ -1482,8 +1665,13 @@ export function App() {
         localVoices={state.localBreezeVoices}
         cloudVoices={cloudVoices}
         recipes={STARTER_RECIPES}
-        onNavigate={(tab, mode) =>
-          setState((prev) => ({ ...prev, activeTab: tab, studioMode: mode ?? prev.studioMode }))
+        onNavigate={(tab, mode, songMode) =>
+          setState((prev) => ({
+            ...prev,
+            activeTab: tab,
+            studioMode: mode ?? prev.studioMode,
+            songSubMode: songMode ?? prev.songSubMode,
+          }))
         }
         onSelectVoice={handleUseInQuickStudio}
         onApplyRecipe={handleApplyRecipe}
@@ -1491,6 +1679,7 @@ export function App() {
           setState((prev) => ({ ...prev, lang: prev.lang === 'zh' ? 'en' : 'zh' }))
         }
         onToggleSound={() => setState((prev) => ({ ...prev, uiSound: !prev.uiSound }))}
+        onSelectTheme={(theme) => setState((prev) => ({ ...prev, theme }))}
       />
 
       {/* REUSABLE PRODUCTION MODALS */}

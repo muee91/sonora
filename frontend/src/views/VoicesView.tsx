@@ -82,6 +82,7 @@ export function VoicesView({
   onSeek,
   onNotify,
   confirmDialog,
+  onOpenSettings,
   onUseInQuickStudio,
   onAddToLongform,
   onOpenReplicate,
@@ -276,20 +277,21 @@ export function VoicesView({
       setCachedPreviews((prev) => ({ ...prev, [voice.id]: hit }))
       return hit
     }
-    // Recipe voice without static sample -> synthesize via local Breeze persona
+    // Recipe voice without static sample -> synthesize using active engine if compatible
     const sampleText = voice.lang.toLowerCase().startsWith('zh')
       ? '有些故事，不需要大声宣讲，时间会替它说话。'
       : 'Every great story begins with a voice that feels unmistakably real.'
+    const effModel = voice.compatibility === 'both' ? state.model : 'breeze-tts-2'
     const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
       '/api/tts/synthesize',
       {
-        model: 'breeze-tts-2',
+        model: effModel,
         voice_id: voice.id,
         text: sampleText,
         style: '',
         voice_persona: voice.persona || '',
         language: voice.lang,
-        guidance_scale: state.breeze.guidanceScale,
+        guidance_scale: effModel === 'breeze-tts-2' ? state.breeze.guidanceScale : null,
       },
     )
     const hit = { url: normalizeAudioUrl(res.audio_url), dur: res.duration || 5.0 }
@@ -336,20 +338,24 @@ export function VoicesView({
           audioUrl = normalizeAudioUrl(res.audio_url)
           dur = res.duration || 5.0
         } else {
+          const effModel = voice.compatibility === 'both' ? state.model : 'breeze-tts-2'
           const parsedSeed = Number.parseInt(state.breeze.seed.trim(), 10)
           const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
             '/api/tts/synthesize',
             {
-              model: 'breeze-tts-2',
+              model: effModel,
               text: customText,
               style: '',
               voice_id: voice.id,
-              ref_audio: voice.refAudio || null,
-              ref_text: voice.refText || '',
+              ref_audio: effModel === 'breeze-tts-2' ? voice.refAudio || null : null,
+              ref_text: effModel === 'breeze-tts-2' ? voice.refText || '' : '',
               voice_persona: voice.refAudio ? '' : voice.persona || '',
               language: voice.lang,
-              guidance_scale: state.breeze.guidanceScale,
-              seed: Number.isFinite(parsedSeed) && parsedSeed >= 0 ? parsedSeed : null,
+              guidance_scale: effModel === 'breeze-tts-2' ? state.breeze.guidanceScale : null,
+              seed:
+                effModel === 'breeze-tts-2' && Number.isFinite(parsedSeed) && parsedSeed >= 0
+                  ? parsedSeed
+                  : null,
             },
           )
           if (auditionTokenRef.current !== token) return
@@ -400,6 +406,7 @@ export function VoicesView({
   }
 
   const cleanupOrphanVoiceRefs = (deletedId: string) => {
+    const isBreeze = state.model === 'breeze-tts-2'
     setState((prev) => ({
       ...prev,
       localBreezeVoices: prev.localBreezeVoices.filter((v) => v.id !== deletedId),
@@ -407,13 +414,21 @@ export function VoicesView({
         ...p,
         cast: p.cast.map((role) =>
           role.voiceId === deletedId
-            ? {
-                ...role,
-                voiceId: 'breeze_preset_06',
-                refAudio: 'demo_audio/casting/v06.wav',
-                previewAudio: 'demo_audio/casting/v06.wav',
-                refText: '',
-              }
+            ? isBreeze
+              ? {
+                  ...role,
+                  voiceId: 'breeze_preset_06',
+                  refAudio: 'demo_audio/casting/v06.wav',
+                  previewAudio: 'demo_audio/casting/v06.wav',
+                  refText: '',
+                }
+              : {
+                  ...role,
+                  voiceId: 'Kore',
+                  refAudio: '',
+                  previewAudio: '',
+                  refText: '',
+                }
             : role,
         ),
       })),
@@ -784,7 +799,7 @@ export function VoicesView({
       {/* Cloud hint banner if on Gemini without key */}
       {engine === 'gemini-3.8-flash-tts' && !backend.has_gemini_key && (
         <ConcentricCard level="inner" accent="amber" padding="sm">
-          <div className="flex items-center justify-between gap-3 text-[12.5px]">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
             <div className="flex items-center gap-2 text-amber-200">
               <Cloud className="w-4 h-4 shrink-0" />
               <span>
@@ -793,6 +808,14 @@ export function VoicesView({
                   : 'Gemini Cloud is active without an API Key. Configure your key in Settings to load cloud voices.'}
               </span>
             </div>
+            <PillButton
+              variant="primary"
+              size="xs"
+              soundEnabled={soundEnabled}
+              onClick={() => onOpenSettings(true)}
+            >
+              <span>{isZh ? '去设置配置 Key' : 'Configure Key'}</span>
+            </PillButton>
           </div>
         </ConcentricCard>
       )}
@@ -1022,8 +1045,16 @@ export function VoicesView({
                           <PillButton
                             variant="ghost"
                             size="xs"
+                            disabled={!compatible}
                             soundEnabled={soundEnabled}
                             onClick={() => openRemixModal(voice)}
+                            title={
+                              !compatible
+                                ? isZh
+                                  ? '请先切换到兼容该声优的引擎再微调'
+                                  : 'Switch to a compatible engine to remix'
+                                : undefined
+                            }
                           >
                             <SlidersHorizontal className="w-3 h-3 text-amber-300" />
                             <span>{isZh ? '微调' : 'Remix'}</span>
