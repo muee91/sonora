@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Pause, Play, Volume2, VolumeX, X } from 'lucide-react'
+import { Pause, Play, Volume1, Volume2, VolumeX, X } from 'lucide-react'
 import {
   decodeWaveformPeaks,
   formatTimecode,
@@ -15,7 +15,10 @@ export interface FloatingAudioDockProps {
   player: PlayerState
   locale: Locale
   soundEnabled: boolean
-  onToggleSound: () => void
+  volume: number
+  muted: boolean
+  onVolumeChange: (nextVolume: number) => void
+  onToggleMute: () => void
   onTogglePlay: () => void
   onSeek: (time: number) => void
   onCycleRate: () => void
@@ -26,7 +29,10 @@ export function FloatingAudioDock({
   player,
   locale,
   soundEnabled,
-  onToggleSound,
+  volume,
+  muted,
+  onVolumeChange,
+  onToggleMute,
   onTogglePlay,
   onSeek,
   onCycleRate,
@@ -34,18 +40,22 @@ export function FloatingAudioDock({
 }: FloatingAudioDockProps) {
   const track = player.track
   const isZh = locale === 'zh'
-  const [peaks, setPeaks] = useState<number[]>(() => makeFallbackWaveform('dock', 48))
+  const [peaks, setPeaks] = useState<number[]>(() => makeFallbackWaveform('dock', 64))
+  const [scrubRatio, setScrubRatio] = useState<number | null>(null)
+  const [hoverRatio, setHoverRatio] = useState<number | null>(null)
+  const scrubRef = useRef<HTMLDivElement>(null)
+  const draggingRef = useRef(false)
 
   useEffect(() => {
     if (!track?.url) return
     const cached = getCachedWaveform(track.url)
-    if (cached) {
+    if (cached && cached.length >= 48) {
       setPeaks(cached)
       return
     }
-    setPeaks(makeFallbackWaveform(track.url, 48))
+    setPeaks(makeFallbackWaveform(track.url, 64))
     let cancelled = false
-    decodeWaveformPeaks(track.url, 48).then((res) => {
+    decodeWaveformPeaks(track.url, 64).then((res) => {
       if (!cancelled) setPeaks(res)
     })
     return () => {
@@ -54,19 +64,74 @@ export function FloatingAudioDock({
   }, [track?.url])
 
   const effectiveDuration = player.duration > 0 ? player.duration : track?.duration ?? 0
+  const liveRatio =
+    effectiveDuration > 0 ? Math.min(1, Math.max(0, player.currentTime / effectiveDuration)) : 0
+  const activeRatio = scrubRatio !== null ? scrubRatio : liveRatio
+  const effectiveVolume = muted ? 0 : volume
+  const volumePct = Math.round(effectiveVolume * 100)
+  const isBoosted = !muted && volume > 1.001
+
+  const ratioFromClientX = (clientX: number): number => {
+    const el = scrubRef.current
+    if (!el) return 0
+    const rect = el.getBoundingClientRect()
+    if (rect.width <= 0) return 0
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+  }
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return
+    e.preventDefault()
+    draggingRef.current = true
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // ignore
+    }
+    const r = ratioFromClientX(e.clientX)
+    setScrubRatio(r)
+    setHoverRatio(r)
+    playUiSound('tick', soundEnabled)
+    if (effectiveDuration > 0) onSeek(r * effectiveDuration)
+  }
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = ratioFromClientX(e.clientX)
+    setHoverRatio(r)
+    if (!draggingRef.current) return
+    setScrubRatio(r)
+    if (effectiveDuration > 0) onSeek(r * effectiveDuration)
+  }
+
+  const endScrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return
+    draggingRef.current = false
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+    } catch {
+      // ignore
+    }
+    setScrubRatio(null)
+  }
+
+  const VolumeIcon =
+    effectiveVolume <= 0.001 ? VolumeX : effectiveVolume < 1.0 ? Volume1 : Volume2
 
   return (
     <AnimatePresence>
       {track && (
         <motion.div
           key="floating-audio-dock"
-          initial={{ opacity: 0, y: 28, scale: 0.96 }}
+          data-audio-dock
+          initial={{ opacity: 0, y: 24, scale: 0.985 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 24, scale: 0.96 }}
+          exit={{ opacity: 0, y: 20, scale: 0.985 }}
           transition={BEUI_SPRING_SHEET}
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 w-[min(780px,calc(100vw-32px))] pointer-events-auto"
+          className="absolute bottom-4 inset-x-0 z-40 px-5 sm:px-7 pointer-events-none"
         >
-          <div className="flex items-center gap-3.5 h-[62px] pl-2.5 pr-3 rounded-full bg-[#11141c]/92 backdrop-blur-2xl border border-white/[0.11] shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88),inset_0_1px_0_0_rgba(255,255,255,0.09)]">
+          <div className="max-w-[1360px] mx-auto w-full pointer-events-auto flex items-center gap-3.5 h-[62px] pl-2.5 pr-3.5 rounded-full bg-[#11141c]/94 backdrop-blur-2xl border border-white/[0.11] shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88),inset_0_1px_0_0_rgba(255,255,255,0.09)]">
             <motion.button
               type="button"
               whileTap={{ scale: 0.92 }}
@@ -85,7 +150,7 @@ export function FloatingAudioDock({
               )}
             </motion.button>
 
-            <div className="min-w-0 w-[170px] sm:w-[205px] shrink-0">
+            <div className="min-w-0 w-[160px] sm:w-[210px] shrink-0">
               <div className="flex items-center gap-1.5">
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -105,40 +170,68 @@ export function FloatingAudioDock({
               </div>
             </div>
 
-            <div className="flex-1 hidden sm:flex items-center gap-[2px] h-8 px-1 select-none">
+            <div
+              ref={scrubRef}
+              role="slider"
+              aria-label="Global audio scrubber"
+              aria-valuemin={0}
+              aria-valuemax={Number(effectiveDuration.toFixed(1))}
+              aria-valuenow={Number(player.currentTime.toFixed(1))}
+              tabIndex={0}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={endScrub}
+              onPointerCancel={endScrub}
+              onPointerLeave={() => {
+                if (!draggingRef.current) setHoverRatio(null)
+              }}
+              onKeyDown={(e) => {
+                if (effectiveDuration <= 0) return
+                const step = Math.max(0.5, effectiveDuration * 0.05)
+                if (e.key === 'ArrowRight') {
+                  e.preventDefault()
+                  onSeek(Math.min(effectiveDuration, player.currentTime + step))
+                } else if (e.key === 'ArrowLeft') {
+                  e.preventDefault()
+                  onSeek(Math.max(0, player.currentTime - step))
+                }
+              }}
+              className="flex-1 min-w-[140px] hidden sm:flex items-center gap-[2px] h-9 px-1 select-none cursor-ew-resize touch-none no-drag"
+            >
               {peaks.map((amp, i) => {
                 const pos = (i + 0.5) / peaks.length
-                const ratio = effectiveDuration > 0 ? player.currentTime / effectiveDuration : 0
-                const played = pos <= ratio
+                const played = pos <= activeRatio
+                const hovered = hoverRatio !== null && pos <= hoverRatio
                 return (
-                  <button
+                  <div
                     key={i}
-                    type="button"
-                    onClick={() => {
-                      playUiSound('tick', soundEnabled)
-                      onSeek(pos * effectiveDuration)
-                    }}
-                    className="flex-1 h-full flex items-center justify-center group cursor-pointer bg-transparent border-0 p-0"
-                    aria-label={`Seek ${formatTimecode(pos * effectiveDuration)}`}
+                    className="flex-1 h-full flex items-center justify-center pointer-events-none"
                   >
                     <span
                       style={{ height: `${Math.max(16, Math.round(amp * 100))}%` }}
                       className={`w-full max-w-[3px] rounded-full transition-colors ${
                         played
                           ? 'bg-amber-400'
-                          : 'bg-white/[0.18] group-hover:bg-amber-300/60'
+                          : hovered
+                            ? 'bg-amber-300/55'
+                            : 'bg-white/[0.18]'
                       }`}
                     />
-                  </button>
+                  </div>
                 )
               })}
             </div>
 
             <div className="font-mono-tabular text-[11px] text-[#9ea5b6] shrink-0 whitespace-nowrap">
-              <span className="text-[#f4f5f8]">{formatTimecode(player.currentTime)}</span>
+              <span className="text-[#f4f5f8]">
+                {formatTimecode(
+                  scrubRatio !== null ? scrubRatio * effectiveDuration : player.currentTime,
+                )}
+              </span>
               <span className="text-[#596072]"> / {formatTimecode(effectiveDuration)}</span>
             </div>
 
+            {/* Playback Rate Pill */}
             <motion.button
               type="button"
               whileTap={{ scale: 0.94 }}
@@ -153,31 +246,58 @@ export function FloatingAudioDock({
               {player.playbackRate === 1 ? '1.0' : String(player.playbackRate)}x
             </motion.button>
 
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.92 }}
-              onClick={onToggleSound}
+            {/* Real Volume & Quiet-SFX Boost (0% – 300% via Web Audio GainNode + Limiter) */}
+            <div
+              className="flex items-center gap-1.5 pl-2 pr-2.5 h-8 rounded-full bg-white/[0.04] border border-white/[0.07] shrink-0 no-drag"
               title={
                 isZh
-                  ? soundEnabled
-                    ? '关闭界面微音效'
-                    : '开启界面微音效'
-                  : soundEnabled
-                    ? 'Mute UI sounds'
-                    : 'Enable UI sounds'
+                  ? '音量与轻音效增益（0%–300%，双击滑块重置 100%）'
+                  : 'Volume & Quiet-SFX Boost (0%–300%, double-click to reset 100%)'
               }
-              className={`w-8 h-8 rounded-full flex items-center justify-center border transition-colors cursor-pointer shrink-0 ${
-                soundEnabled
-                  ? 'bg-amber-400/12 text-amber-300 border-amber-400/25'
-                  : 'bg-white/[0.04] text-[#6d7588] border-white/[0.07] hover:text-[#c7cddb]'
-              }`}
             >
-              {soundEnabled ? (
-                <Volume2 className="w-3.5 h-3.5" />
-              ) : (
-                <VolumeX className="w-3.5 h-3.5" />
-              )}
-            </motion.button>
+              <button
+                type="button"
+                onClick={() => {
+                  playUiSound('tap', soundEnabled)
+                  onToggleMute()
+                }}
+                aria-label={muted || volume <= 0 ? (isZh ? '取消静音' : 'Unmute') : isZh ? '静音' : 'Mute'}
+                className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  isBoosted
+                    ? 'text-amber-300 hover:text-amber-200'
+                    : muted || volume <= 0.001
+                      ? 'text-[#687082] hover:text-white'
+                      : 'text-[#aeb4c3] hover:text-white'
+                }`}
+              >
+                <VolumeIcon className="w-3.5 h-3.5" />
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={3}
+                step={0.05}
+                value={effectiveVolume}
+                aria-label="Volume"
+                onChange={(e) => onVolumeChange(Number(e.target.value))}
+                onDoubleClick={() => {
+                  playUiSound('tick', soundEnabled)
+                  onVolumeChange(1.0)
+                }}
+                className="w-[88px] sm:w-[104px] beui-slider"
+              />
+              <span
+                className={`font-mono-tabular text-[11px] w-[36px] text-right select-none ${
+                  isBoosted
+                    ? 'text-amber-300 font-medium'
+                    : muted || volume <= 0.001
+                      ? 'text-[#687082]'
+                      : 'text-[#9ea5b6]'
+                }`}
+              >
+                {volumePct}%
+              </span>
+            </div>
 
             <button
               type="button"

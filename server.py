@@ -11,8 +11,10 @@ import os
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -33,7 +35,13 @@ from starlette.background import BackgroundTask
 import uvicorn
 
 from breeze_engine import BreezeTTSManager, adapt_text_for_breeze
-from sfx_engine import SfxEngineManager
+from sfx_engine import (
+    SfxEngineManager,
+    _compute_download_progress,
+    _format_download_message,
+    _measure_hf_blobs_bytes,
+    _resolve_hf_repo_total_bytes,
+)
 
 logger = logging.getLogger("sonora")
 
@@ -244,6 +252,19 @@ VOICES_DIR = WORK_DIR / "voices"
 EXPORTS_DIR = WORK_DIR / "exports"
 ADR_DIR = WORK_DIR / "adr"
 SFX_DIR = WORK_DIR / "sfx"
+STUDIO_STATE_FILE = WORK_DIR / "studio_state.json"
+_STATE_LOCK = threading.Lock()
+MAX_STUDIO_STATE_BYTES = 20 * 1024 * 1024
+_LEGACY_STATE_KEYS = (
+    "sonora_studio_state_v1",
+    "gvs_v3_state",
+    "gvs_v2_state",
+    "gvs_state",
+)
+_LEGACY_WEBKIT_BUNDLES = (
+    "com.local.gemini-voice-studio",
+    "com.local.sonora",
+)
 DENOISE_MODEL_PATH = DATA_DIR / "models" / "denoise" / "rnnoise.rnnn"
 
 for d in (TAKES_DIR, VOICES_DIR, EXPORTS_DIR, ADR_DIR, SFX_DIR):
@@ -549,6 +570,9 @@ _WHISPER_DL_STATE: dict = {
     "state": "idle",
     "model_id": "",
     "percent": 0,
+    "downloaded_mb": 0.0,
+    "total_mb": 0.0,
+    "speed_mbps": 0.0,
     "message": "",
     "error": "",
 }
@@ -723,38 +747,82 @@ def get_whisper_status(force: bool = False) -> dict:
 
 def _download_whisper_model_bg(model_id: str) -> None:
     global _WHISPER_ACTIVE_ID, _WHISPER_MODEL, _WHISPER_LOADED_ID
+    from collections import deque
+
     spec = WHISPER_MODEL_MAP[model_id]
     repo_id = spec["repo_id"]
+    allow_patterns = ["config.json", "model.bin", "tokenizer.json", "vocabulary.*", "preprocessor_config.json"]
+    fallback_bytes = int(float(spec["size_gb"]) * (1024 ** 3))
     try:
+        total_bytes = _resolve_hf_repo_total_bytes(repo_id, fallback_bytes, allow_patterns=allow_patterns)
+        total_mb = round(total_bytes / (1024.0 * 1024.0), 1)
         with _WHISPER_DL_LOCK:
             _WHISPER_DL_STATE.update({
                 "state": "running",
                 "model_id": model_id,
-                "percent": 10,
-                "message": f"正在连接 HuggingFace 下载 {spec['label_zh']} (~{spec['size_gb']} GB)…",
+                "percent": 5,
+                "downloaded_mb": 0.0,
+                "total_mb": total_mb,
+                "speed_mbps": 0.0,
+                "message": _format_download_message(spec["label_zh"], 0.0, total_mb, 0.0),
                 "error": "",
             })
+        _invalidate_whisper_status_cache()
+
         os.environ["HF_HUB_DISABLE_XET"] = "1"
         from huggingface_hub import snapshot_download
-        with _WHISPER_DL_LOCK:
-            _WHISPER_DL_STATE.update({
-                "percent": 25,
-                "message": f"正在下载权重文件（仅下载 {model_id}，不下载其他版本）…",
-            })
-        snapshot_download(
-            repo_id=repo_id,
-            allow_patterns=["config.json", "model.bin", "tokenizer.json", "vocabulary.*", "preprocessor_config.json"],
-        )
+
+        stop_evt = threading.Event()
+        samples = deque()
+
+        def _watch_blobs() -> None:
+            while not stop_evt.is_set():
+                dl_bytes = _measure_hf_blobs_bytes(repo_id)
+                prog = _compute_download_progress(
+                    dl_bytes, total_bytes, samples, time.monotonic(), min_pct=5, max_pct=99
+                )
+                with _WHISPER_DL_LOCK:
+                    _WHISPER_DL_STATE.update({
+                        "state": "running",
+                        "model_id": model_id,
+                        "percent": prog["percent"],
+                        "downloaded_mb": prog["downloaded_mb"],
+                        "total_mb": prog["total_mb"],
+                        "speed_mbps": prog["speed_mbps"],
+                        "message": _format_download_message(
+                            spec["label_zh"], prog["downloaded_mb"], prog["total_mb"], prog["speed_mbps"]
+                        ),
+                        "error": "",
+                    })
+                _invalidate_whisper_status_cache()
+                stop_evt.wait(0.4)
+
+        watcher = threading.Thread(target=_watch_blobs, daemon=True, name=f"whisper-dl-watch-{model_id}")
+        watcher.start()
+        try:
+            snapshot_download(
+                repo_id=repo_id,
+                allow_patterns=allow_patterns,
+            )
+        finally:
+            stop_evt.set()
+            watcher.join(timeout=2.0)
+
         with _WHISPER_LOCK:
             _WHISPER_ACTIVE_ID = model_id
             if _WHISPER_LOADED_ID != model_id:
                 _WHISPER_MODEL = None
                 _WHISPER_LOADED_ID = None
+        _, actual_gb = _find_whisper_model_cache(repo_id)
+        final_mb = round(actual_gb * 1024.0, 1) if actual_gb > 0 else total_mb
         with _WHISPER_DL_LOCK:
             _WHISPER_DL_STATE.update({
                 "state": "done",
                 "model_id": model_id,
                 "percent": 100,
+                "downloaded_mb": final_mb,
+                "total_mb": final_mb,
+                "speed_mbps": 0.0,
                 "message": f"{spec['label_zh']} 已下载并设为当前本地识别模型。",
                 "error": "",
             })
@@ -765,6 +833,7 @@ def _download_whisper_model_bg(model_id: str) -> None:
                 "state": "error",
                 "model_id": model_id,
                 "percent": 0,
+                "speed_mbps": 0.0,
                 "message": f"下载失败: {exc}",
                 "error": str(exc),
             })
@@ -1709,7 +1778,7 @@ def api_health():
         "sfx_ready": sfx_status["ready"],
         "sfx": sfx_status,
         "tts_models": [DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_LITE_MODEL, "breeze-tts-2"],
-        "sfx_models": ["stable-audio-3-small-sfx"],
+        "sfx_models": ["stable-audio-3-medium", "stable-audio-3-small-sfx", "stable-audio-3-small-music"],
         "llm_models": [DEFAULT_GEMINI_LLM_MODEL, "gemini-4-neon", "gemini-4-argon", "gemini-3.5-flash-lite"],
     }
 
@@ -1998,6 +2067,140 @@ def api_app_update():
         }
     finally:
         _UPDATE_LOCK.release()
+
+
+class StudioStateReq(BaseModel):
+    state: Dict[str, Any]
+
+
+def _score_recovered_state(state: dict, key_name: str, bundle_name: str) -> Tuple[int, int, int, int]:
+    """Rank recovered candidates so real saved voices/history always beat empty defaults."""
+    voices = state.get("localBreezeVoices")
+    q_hist = state.get("quickHistory")
+    s_hist = state.get("sfxHistory")
+    projs = state.get("projects")
+    v_cnt = len(voices) if isinstance(voices, list) else 0
+    q_cnt = len(q_hist) if isinstance(q_hist, list) else 0
+    s_cnt = len(s_hist) if isinstance(s_hist, list) else 0
+    p_cnt = len(projs) if isinstance(projs, list) else 0
+    key_rank = {
+        "sonora_studio_state_v1": 4,
+        "gvs_v3_state": 3,
+        "gvs_v2_state": 2,
+        "gvs_state": 1,
+    }.get(key_name, 0)
+    bundle_bonus = 1 if bundle_name == "com.local.gemini-voice-studio" else 0
+    return (v_cnt, q_cnt + s_cnt, key_rank, p_cnt + bundle_bonus)
+
+
+def _recover_legacy_wkwebview_state(webkit_root: Optional[Path] = None) -> Tuple[Optional[dict], str]:
+    """One-time read-only recovery of saved studio state from macOS WKWebView LocalStorage SQLite DBs."""
+    if webkit_root is None:
+        if sys.platform != "darwin":
+            return None, ""
+        webkit_root = Path.home() / "Library" / "WebKit"
+    if not webkit_root.is_dir():
+        return None, ""
+
+    best: Optional[Tuple[Tuple[int, int, int, int], dict, str]] = None
+    for bundle in _LEGACY_WEBKIT_BUNDLES:
+        ws_dir = webkit_root / bundle / "WebsiteData"
+        if not ws_dir.is_dir():
+            continue
+        for db_path in sorted(ws_dir.rglob("localstorage.sqlite3")):
+            if not db_path.is_file():
+                continue
+            try:
+                with tempfile.TemporaryDirectory(prefix="sonora_ls_recover_") as td:
+                    dst = Path(td) / db_path.name
+                    shutil.copy2(db_path, dst)
+                    for suffix in ("-wal", "-shm"):
+                        side = db_path.with_name(db_path.name + suffix)
+                        if side.is_file():
+                            shutil.copy2(side, Path(td) / side.name)
+                    conn = sqlite3.connect(str(dst))
+                    try:
+                        tables = {
+                            r[0]
+                            for r in conn.execute(
+                                "SELECT name FROM sqlite_master WHERE type='table'"
+                            ).fetchall()
+                        }
+                        if "ItemTable" not in tables:
+                            continue
+                        rows = conn.execute("SELECT key, value FROM ItemTable").fetchall()
+                    finally:
+                        conn.close()
+                for key_name, raw_val in rows:
+                    if key_name not in _LEGACY_STATE_KEYS:
+                        continue
+                    if isinstance(raw_val, bytes):
+                        txt = raw_val.decode("utf-16-le", errors="replace").lstrip("\ufeff")
+                        if not txt.lstrip().startswith("{"):
+                            txt = raw_val.decode("utf-8", errors="replace").lstrip("\ufeff")
+                    else:
+                        txt = str(raw_val)
+                    try:
+                        parsed = json.loads(txt)
+                    except Exception:
+                        continue
+                    if not isinstance(parsed, dict):
+                        continue
+                    score = _score_recovered_state(parsed, key_name, bundle)
+                    if best is None or score > best[0]:
+                        best = (score, parsed, f"wkwebview:{bundle}:{key_name}")
+            except Exception as exc:
+                logger.warning("Failed reading legacy WKWebView LocalStorage %s: %s", db_path, exc)
+
+    if best is None:
+        return None, ""
+    return best[1], best[2]
+
+
+@app.get("/api/state")
+def api_get_state():
+    """Return persistent server-side studio state, auto-recovering once from legacy macOS WKWebView storage."""
+    with _STATE_LOCK:
+        if STUDIO_STATE_FILE.is_file():
+            try:
+                parsed = json.loads(STUDIO_STATE_FILE.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    return {
+                        "ok": True,
+                        "state": parsed,
+                        "recovered_from_legacy": False,
+                        "source": "disk",
+                    }
+            except Exception as exc:
+                logger.warning("Failed reading %s; attempting legacy recovery: %s", STUDIO_STATE_FILE, exc)
+
+        recovered, source = _recover_legacy_wkwebview_state()
+        if recovered is not None:
+            payload = json.dumps(recovered, ensure_ascii=False, indent=2).encode("utf-8")
+            _atomic_write_bytes(STUDIO_STATE_FILE, payload)
+            return {
+                "ok": True,
+                "state": recovered,
+                "recovered_from_legacy": True,
+                "source": source,
+            }
+        return {
+            "ok": True,
+            "state": None,
+            "recovered_from_legacy": False,
+            "source": "empty",
+        }
+
+
+@app.put("/api/state")
+def api_put_state(req: StudioStateReq):
+    """Atomically persist studio state JSON to server disk (outside HTTP mounts)."""
+    payload = json.dumps(req.state, ensure_ascii=False).encode("utf-8")
+    if len(payload) > MAX_STUDIO_STATE_BYTES:
+        raise HTTPException(status_code=413, detail="Studio state payload exceeds 20MB limit.")
+    with _STATE_LOCK:
+        _atomic_write_bytes(STUDIO_STATE_FILE, payload)
+    return {"ok": True, "saved_bytes": len(payload)}
 
 
 class GeminiKeyReq(BaseModel):
@@ -3645,10 +3848,14 @@ def api_whisper_download(req: WhisperModelReq):
                     detail=f"正在下载 {running_mid}，请等待当前下载完成后再下载 {mid}。",
                 )
             return {"ok": True, **get_whisper_status(force=True)}
+        est_total_mb = round(float(spec["size_gb"]) * 1024.0, 1)
         _WHISPER_DL_STATE.update({
             "state": "running",
             "model_id": mid,
             "percent": 5,
+            "downloaded_mb": 0.0,
+            "total_mb": est_total_mb,
+            "speed_mbps": 0.0,
             "message": f"准备下载 {spec['label_zh']}…",
             "error": "",
         })
@@ -3829,18 +4036,31 @@ SFX_PROMPT_SCHEMA = {
 class SfxGenerateReq(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1200)
     negative_prompt: Optional[str] = Field(default=None, max_length=600)
-    duration: float = Field(default=5.0, ge=1.0, le=60.0)
-    steps: int = Field(default=8, ge=4, le=32)
-    cfg_scale: float = Field(default=1.0, ge=1.0, le=7.0)
+    duration: float = Field(default=8.0, ge=1.0, le=120.0)
+    steps: int = Field(default=12, ge=4, le=32)
+    cfg_scale: float = Field(default=2.5, ge=1.0, le=7.0)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
-    auto_translate: bool = True
+    track_type: Literal["sfx", "music", "instrument"] = "sfx"
+    auto_translate: bool = False
+    normalize: bool = True
     llm: Optional[dict] = None
 
 
+class SfxModelReq(BaseModel):
+    model_id: str = Field(..., min_length=1, max_length=64)
+
+
+class SfxInstallReq(BaseModel):
+    model_id: Optional[str] = Field(default=None, max_length=64)
+
+
 def _translate_sfx_prompt_if_needed(
-    raw_prompt: str, auto_translate: bool, llm_cfg: Optional[dict]
+    raw_prompt: str,
+    auto_translate: bool,
+    llm_cfg: Optional[dict],
+    track_type: str = "sfx",
 ) -> Tuple[str, bool, str]:
-    """Translate Chinese/CJK SFX prompts to crisp English acoustic descriptions when LLM is available."""
+    """Optionally polish Chinese/CJK audio prompts into English when explicitly requested."""
     cleaned = raw_prompt.strip()
     has_cjk = bool(re.search(r"[\u4e00-\u9fff]", cleaned))
     if not has_cjk or not auto_translate:
@@ -3853,13 +4073,19 @@ def _translate_sfx_prompt_if_needed(
         return (
             cleaned,
             False,
-            "未配置 GEMINI_API_KEY，已直接发送原文（Stable Audio 3 英文描述效果最佳，建议直接输入英文或点选预设）",
+            "未配置翻译模型，已直接使用中文原文生成",
         )
 
+    role_hint = {
+        "music": "background music / BGM prompt engineer for Stable Audio 3. Describe genre, instrumentation, tempo/BPM, mood, and mix.",
+        "instrument": "solo instrument loop prompt engineer for Stable Audio 3. Describe instrument timbre, playing technique, BPM, key/feel, and clean dry/room tone.",
+    }.get(
+        track_type,
+        "Foley and sound design prompt engineer for Stable Audio 3. Specify material, action, space/reverb, and texture without unwanted music or speech.",
+    )
     sys_prompt = (
-        "You are an expert Foley and sound design prompt engineer for Stable Audio 3 Small SFX. "
-        "Translate the user's sound effect description into a concise, concrete, vivid English acoustic description "
-        "(10-28 words) specifying material, action, space/reverb, and texture. Do not include music or speech unless requested. "
+        f"You are an expert {role_hint} "
+        "Translate the user's description into a concise, vivid English prompt (10-30 words). "
         'Return ONLY JSON matching {"english_prompt": "..."}.'
     )
     try:
@@ -3881,6 +4107,15 @@ def api_sfx_status():
     return {"ok": True, **sfx_manager.get_status()}
 
 
+@app.post("/api/local/sfx/select")
+def api_sfx_select(req: SfxModelReq):
+    try:
+        st = sfx_manager.select_model(req.model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **st}
+
+
 @app.post("/api/local/sfx/start")
 def api_sfx_start():
     try:
@@ -3897,15 +4132,34 @@ def api_sfx_unload():
 
 
 @app.post("/api/local/sfx/install")
-def api_sfx_install():
-    sfx_manager.start_install()
-    return {"ok": True, **sfx_manager.get_status()}
+def api_sfx_install(req: Optional[SfxInstallReq] = None):
+    target_mid = req.model_id if req is not None else None
+    try:
+        sfx_manager.start_install(model_id=target_mid)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True, **sfx_manager.get_status(force=True)}
+
+
+@app.delete("/api/local/sfx/model/{model_id}")
+def api_sfx_delete_model(model_id: str):
+    try:
+        st = sfx_manager.delete_model(model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"删除模型缓存失败: {exc}") from exc
+    return {"ok": True, **st}
 
 
 @app.post("/api/sfx/generate")
 def api_sfx_generate(req: SfxGenerateReq):
     effective_prompt, translated, translation_note = _translate_sfx_prompt_if_needed(
-        req.prompt, req.auto_translate, req.llm
+        req.prompt, req.auto_translate, req.llm, track_type=req.track_type
     )
     uid = uuid.uuid4().hex[:8]
     fname = f"sfx_{uid}.wav"
@@ -3919,14 +4173,21 @@ def api_sfx_generate(req: SfxGenerateReq):
             cfg_scale=req.cfg_scale,
             negative_prompt=req.negative_prompt,
             seed=req.seed,
+            track_type=req.track_type,
+            normalize=req.normalize,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"SFX generation error: {exc}") from exc
 
-    sfx_gain_db = normalize_sfx_wav(out_wav)
+    worker_normalized = bool(res.get("normalized"))
+    sfx_gain_db = 0.0
+    if req.normalize and not worker_normalized:
+        sfx_gain_db = normalize_sfx_wav(out_wav) or 0.0
+    did_normalize = bool(worker_normalized or (req.normalize and sfx_gain_db != 0.0))
     dur = probe_duration(out_wav) or float(res.get("duration") or req.duration)
+    active_mid = sfx_manager.get_active_model_id()
     return {
         "ok": True,
         "id": f"sfx_{uid}",
@@ -3934,16 +4195,20 @@ def api_sfx_generate(req: SfxGenerateReq):
         "duration": round(dur, 3),
         "sample_rate": int(res.get("sample_rate") or 44100),
         "elapsed_sec": float(res.get("elapsed_sec") or 0.0),
-        "gain_db": sfx_gain_db or 0.0,
+        "gain_db": sfx_gain_db,
+        "peak_db": float(res.get("peak_db") or 0.0),
         "seed": int(res.get("seed") or 0),
         "steps": int(res.get("steps") or req.steps),
         "cfg_scale": float(res.get("cfg_scale") or req.cfg_scale),
         "prompt": req.prompt.strip(),
-        "effective_prompt": effective_prompt,
+        "effective_prompt": str(res.get("effective_prompt") or effective_prompt),
         "negative_prompt": (req.negative_prompt or "").strip(),
+        "track_type": str(res.get("track_type") or req.track_type),
+        "normalized": did_normalize,
         "translated": translated,
         "translation_note": translation_note,
-        "model": "stable-audio-3-small-sfx",
+        "model_id": active_mid,
+        "model": f"stable-audio-3-{active_mid}",
     }
 
 

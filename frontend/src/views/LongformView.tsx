@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
-  Download,
   Loader2,
   Play,
   Plus,
@@ -90,7 +89,24 @@ export function LongformView({
   const [masteringPresetKey, setMasteringPresetKey] = useState<string>('clean_video')
   const [batchPasteOpen, setBatchPasteOpen] = useState(false)
   const [batchPasteText, setBatchPasteText] = useState('')
+  const [inspectorWidth, setInspectorWidth] = useState(320)
   const masterQueueRef = useRef<number>(-1)
+
+  const handleResizeInspectorStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = inspectorWidth
+    const onMove = (ev: PointerEvent) => {
+      const nextW = Math.max(280, Math.min(460, startW + (startX - ev.clientX)))
+      setInspectorWidth(nextW)
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
 
   const roleMap = useMemo(
     () => new Map(project.cast.map((r) => [r.roleId, r])),
@@ -460,7 +476,7 @@ export function LongformView({
   return (
     <div className="relative h-full flex overflow-hidden">
       {/* Main Script Lectern */}
-      <div className="flex-1 min-w-0 h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-28">
+      <div className="flex-1 min-w-0 h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
         <div className="max-w-[940px] mx-auto space-y-4">
           {/* Batch Render Live Progress Strip */}
           <AnimatePresence>
@@ -507,9 +523,6 @@ export function LongformView({
                       <Wand2 className="w-4 h-4 text-amber-400" />
                       <span className="font-display text-[14px] font-semibold text-[#f4f5f8]">
                         {isZh ? 'AI 配音导演' : 'AI Voice Director'}
-                      </span>
-                      <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#9ea5b6]">
-                        {state.llm.model}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -772,7 +785,12 @@ export function LongformView({
                                 : 'bg-[#171a23] text-[#9ea5b6] border-white/[0.08] hover:text-white'
                             }`}
                           >
-                            <span>{take.label.replace(/\s*★$/, '')}</span>
+                            <span>
+                              {(() => {
+                                const clean = take.label.replace(/\s*★$/, '')
+                                return isZh ? clean : clean.replace(/^版本\s*/, 'Take ')
+                              })()}
+                            </span>
                             {selected && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
                             <span className="font-mono-tabular text-[10.5px] opacity-75">
                               {take.dur.toFixed(1)}s
@@ -894,8 +912,17 @@ export function LongformView({
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: 340, opacity: 0 }}
             transition={BEUI_SPRING_SHEET}
-            className="absolute right-0 top-0 bottom-0 xl:static w-[320px] max-w-[88vw] shrink-0 h-full border-l border-white/[0.07] bg-[#0e1016]/96 backdrop-blur-2xl shadow-2xl xl:shadow-none flex flex-col z-20"
+            style={{ width: inspectorWidth }}
+            className="absolute right-0 top-0 bottom-0 xl:static max-w-[88vw] shrink-0 h-full border-l border-white/[0.07] bg-[#0e1016]/96 backdrop-blur-2xl shadow-2xl xl:shadow-none flex flex-col z-20"
           >
+            {/* Drag-to-resize left handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={isZh ? '拖动调整侧栏宽度' : 'Drag to resize inspector'}
+              onPointerDown={handleResizeInspectorStart}
+              className="hidden xl:block absolute left-0 top-0 bottom-0 w-1.5 -ml-0.5 cursor-col-resize hover:bg-amber-400/40 active:bg-amber-400/60 transition-colors z-30 touch-none no-drag"
+            />
             <div className="flex items-center justify-between px-4 h-14 border-b border-white/[0.07]">
               <SlidingTabs<'cast' | 'polish'>
                 layoutId="longform-inspector-tab"
@@ -925,7 +952,7 @@ export function LongformView({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 pb-28 space-y-3.5">
+            <div className="flex-1 overflow-y-auto p-4 pb-dock space-y-3.5">
               {state.inspectorTab === 'cast' ? (
                 <>
                   <div className="flex items-center justify-between">
@@ -1199,17 +1226,6 @@ export function LongformView({
                       </div>
                     </div>
                   </ConcentricCard>
-
-                  <PillButton
-                    variant="primary"
-                    size="md"
-                    soundEnabled={soundEnabled}
-                    className="w-full"
-                    onClick={onOpenExport}
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>{isZh ? '导出母带与字幕' : 'Export Master & SRT'}</span>
-                  </PillButton>
                 </>
               )}
             </div>

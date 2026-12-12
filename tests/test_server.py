@@ -463,14 +463,25 @@ class ServerUnitTests(unittest.TestCase):
         health = server.api_health()
         self.assertIn("sfx_ready", health)
         self.assertIn("sfx", health)
-        self.assertEqual(health["sfx_models"], ["stable-audio-3-small-sfx"])
+        self.assertEqual(
+            health["sfx_models"],
+            ["stable-audio-3-medium", "stable-audio-3-small-sfx", "stable-audio-3-small-music"],
+        )
 
         with self.assertRaises(ValidationError):
             server.SfxGenerateReq(prompt="", duration=5.0)
         with self.assertRaises(ValidationError):
-            server.SfxGenerateReq(prompt="rain", duration=999.0)
+            server.SfxGenerateReq(prompt="rain", duration=121.0)
+        req_120 = server.SfxGenerateReq(prompt="cinematic ambient pad", duration=120.0, track_type="music")
+        self.assertEqual(req_120.duration, 120.0)
+        self.assertEqual(req_120.track_type, "music")
+        self.assertFalse(req_120.auto_translate)
+        self.assertTrue(req_120.normalize)
+
+        captured_kwargs = {}
 
         def fake_sfx_gen(**kwargs):
+            captured_kwargs.update(kwargs)
             out_p = kwargs["out_path"]
             subprocess.run(
                 ["ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", "sine=frequency=520:duration=2", "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(out_p)],
@@ -485,6 +496,10 @@ class ServerUnitTests(unittest.TestCase):
                 "seed": 12345,
                 "steps": kwargs["steps"],
                 "cfg_scale": kwargs["cfg_scale"],
+                "effective_prompt": f"TrackType: SFX, {kwargs['prompt']}",
+                "track_type": kwargs["track_type"],
+                "normalized": kwargs["normalize"],
+                "peak_db": -1.5,
             }
 
         with patch.object(server.sfx_manager, "generate", side_effect=fake_sfx_gen):
@@ -494,11 +509,132 @@ class ServerUnitTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertTrue(res["audio_url"].startswith("/workspace_audio/sfx/sfx_"))
         self.assertEqual(res["seed"], 12345)
-        self.assertEqual(res["effective_prompt"], "crisp sci-fi chime")
+        self.assertEqual(res["effective_prompt"], "TrackType: SFX, crisp sci-fi chime")
+        self.assertEqual(res["track_type"], "sfx")
+        self.assertTrue(res["normalized"])
+        self.assertEqual(res["peak_db"], -1.5)
+        self.assertIn("model_id", res)
         self.assertFalse(res["translated"])
+        self.assertEqual(captured_kwargs["track_type"], "sfx")
+        self.assertTrue(captured_kwargs["normalize"])
         out_file = server.resolve_local_audio(res["audio_url"])
         self.assertTrue(out_file.is_file())
         out_file.unlink(missing_ok=True)
+
+    def test_stable_audio_3_catalog_tracktype_normalization_and_routes(self):
+        import numpy as np
+        import sfx_engine
+        import sfx_worker
+
+        # 1. Catalog defaults to medium (5.83 GB, all 3 capabilities)
+        self.assertEqual(sfx_engine.DEFAULT_SFX_MODEL_KEY, "medium")
+        self.assertEqual([m["id"] for m in sfx_engine.SFX_MODEL_CATALOG], ["medium", "small-sfx", "small-music"])
+        med = sfx_engine.SFX_MODEL_MAP["medium"]
+        self.assertEqual(med["repo_id"], "mlx-community/stable-audio-3-medium")
+        self.assertEqual(med["size_gb"], 5.83)
+        self.assertTrue(med["recommended"])
+        self.assertEqual(med["capabilities"], ["sfx", "music", "instrument"])
+
+        # 2. TrackType auto-prefix and no double-prefix
+        self.assertEqual(sfx_worker.format_track_prompt("雨夜窗檐", "sfx"), "TrackType: SFX, 雨夜窗檐")
+        self.assertEqual(sfx_worker.format_track_prompt("温暖胶片配乐", "music"), "TrackType: Music, 温暖胶片配乐")
+        self.assertEqual(sfx_worker.format_track_prompt("指弹木吉他", "instrument"), "TrackType: Instrument, 指弹木吉他")
+        self.assertEqual(
+            sfx_worker.format_track_prompt("TrackType: Music, already prefixed", "sfx"),
+            "TrackType: Music, already prefixed",
+        )
+        self.assertEqual(
+            sfx_worker.format_track_prompt("tracktype: SFX, lowercase ok", "music"),
+            "tracktype: SFX, lowercase ok",
+        )
+
+        # 3. Smart peak normalization (-1.5 dBFS target, +18 dB cap, clean clip, normalize=False passthrough)
+        quiet_24db = np.array([0.063, -0.063, 0.03], dtype=np.float32)  # ~ -24 dBFS
+        norm_q, did_q, peak_q = sfx_worker.normalize_audio_peak(quiet_24db, normalize=True)
+        self.assertTrue(did_q)
+        # +18 dB cap on -24 dBFS -> ~ -6 dBFS (peak ~0.50), never distorted
+        self.assertAlmostEqual(float(np.max(np.abs(norm_q))), 0.063 * (10.0 ** (18.0 / 20.0)), places=3)
+        self.assertGreater(peak_q, -7.0)
+        self.assertLessEqual(float(np.max(np.abs(norm_q))), 0.98)
+
+        mid_10db = np.array([0.316, -0.316, 0.1], dtype=np.float32)  # ~ -10 dBFS
+        norm_m, did_m, peak_m = sfx_worker.normalize_audio_peak(mid_10db, normalize=True)
+        self.assertTrue(did_m)
+        self.assertAlmostEqual(float(np.max(np.abs(norm_m))), 10.0 ** (-1.5 / 20.0), places=3)
+        self.assertAlmostEqual(peak_m, -1.5, delta=0.05)
+
+        raw_m, did_raw, _ = sfx_worker.normalize_audio_peak(mid_10db, normalize=False)
+        self.assertFalse(did_raw)
+        self.assertAlmostEqual(float(np.max(np.abs(raw_m))), 0.316, places=4)
+
+        # 4. Native Chinese direct pass-through (auto_translate=False -> zero warning) vs explicit auto_translate=True without key
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GEMINI_API_KEY", None)
+            p_direct, tr_direct, note_direct = server._translate_sfx_prompt_if_needed("雨夜窗檐滴水声", False, None, "sfx")
+            self.assertEqual(p_direct, "雨夜窗檐滴水声")
+            self.assertFalse(tr_direct)
+            self.assertEqual(note_direct, "")
+
+            p_opt, tr_opt, note_opt = server._translate_sfx_prompt_if_needed("雨夜窗檐滴水声", True, None, "sfx")
+            self.assertEqual(p_opt, "雨夜窗檐滴水声")
+            self.assertFalse(tr_opt)
+            self.assertEqual(note_opt, "未配置翻译模型，已直接使用中文原文生成")
+
+        # 5. Manager select / install / delete routes & HF snapshot status
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = server.Path(td)
+            fake_hf = td_path / "hf"
+            # Populate a valid small-sfx snapshot in fake HF cache
+            sfx_snap = fake_hf / "hub" / "models--mlx-community--stable-audio-3-small-sfx" / "snapshots" / "rev1"
+            (sfx_snap / "t5gemma-b-b-ul2").mkdir(parents=True, exist_ok=True)
+            (sfx_snap / "model.safetensors").write_bytes(b"0" * 1024)
+            (sfx_snap / "t5gemma-b-b-ul2" / "model.safetensors").write_bytes(b"0" * 1024)
+
+            mgr = sfx_engine.SfxEngineManager(td_path, td_path / "work")
+            with (
+                patch.dict(os.environ, {"HF_HOME": str(fake_hf)}),
+                patch.object(sfx_engine, "is_apple_silicon", return_value=True),
+                patch.object(sfx_engine, "check_sfx_env_ready", return_value=True),
+                patch.object(mgr, "_probe_worker_health", return_value=None),
+                patch.object(server, "sfx_manager", mgr),
+            ):
+                # Default active model is medium (not installed), while small-sfx IS installed
+                st0 = client.get("/api/local/sfx/status").json()
+                self.assertEqual(st0["active_model_id"], "medium")
+                self.assertFalse(st0["active_model_ready"])
+                self.assertFalse(st0["ready"])
+                self.assertTrue(st0["any_model_installed"])
+                self.assertEqual(st0["installed_models"], ["small-sfx"])
+                self.assertEqual(len(st0["models"]), 3)
+
+                # Invalid select -> 400
+                self.assertEqual(client.post("/api/local/sfx/select", json={"model_id": "invalid"}).status_code, 400)
+
+                # Select installed small-sfx -> persists active_model.txt and ready=True
+                r_sel = client.post("/api/local/sfx/select", json={"model_id": "small-sfx"})
+                self.assertEqual(r_sel.status_code, 200)
+                d_sel = r_sel.json()
+                self.assertEqual(d_sel["active_model_id"], "small-sfx")
+                self.assertTrue(d_sel["active_model_ready"])
+                self.assertTrue(d_sel["ready"])
+                self.assertEqual((td_path / "work" / "active_model.txt").read_text(encoding="utf-8").strip(), "small-sfx")
+
+                # Install route accepts optional model_id
+                with patch.object(mgr, "_install_worker"):
+                    r_inst = client.post("/api/local/sfx/install", json={"model_id": "medium"})
+                    self.assertEqual(r_inst.status_code, 200)
+                    self.assertEqual(mgr.get_active_model_id(), "medium")
+                    # Mark install done so delete test is not blocked by 409
+                    mgr._set_install("idle", "", 0, "", "medium")
+
+                # Delete small-sfx cache cleanly removes HF directory
+                self.assertEqual(client.delete("/api/local/sfx/model/unknown").status_code, 400)
+                r_del = client.delete("/api/local/sfx/model/small-sfx")
+                self.assertEqual(r_del.status_code, 200)
+                self.assertFalse((fake_hf / "hub" / "models--mlx-community--stable-audio-3-small-sfx").exists())
+                self.assertEqual(r_del.json()["installed_models"], [])
+                self.assertFalse(r_del.json()["any_model_installed"])
 
     def test_gemini_key_dotenv_persistence_and_custom_preview(self):
         with tempfile.TemporaryDirectory() as td:
@@ -665,6 +801,7 @@ class ServerUnitTests(unittest.TestCase):
             "/workspace_audio/breeze/server.json",
             "/workspace_audio/breeze/server.log",
             "/workspace_audio/sfx_engine/server.log",
+            "/workspace_audio/studio_state.json",
             "/app.js",
             "/i18n.js",
             "/styles.css",
@@ -1106,6 +1243,229 @@ class ServerUnitTests(unittest.TestCase):
                 found = sfx_engine.find_sfx_python(root)
                 self.assertEqual(found, win_py)
                 self.assertTrue(sfx_engine.check_sfx_env_ready(root))
+
+    def test_studio_state_persistence_and_legacy_wkwebview_recovery(self):
+        import json
+        import sqlite3
+
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = server.Path(td)
+            state_file = td_path / "studio_state.json"
+            webkit_root = td_path / "WebKit"
+
+            # Legacy container with real saved voices (UTF-16LE WebKit ItemTable format)
+            legacy_db = (
+                webkit_root
+                / "com.local.gemini-voice-studio"
+                / "WebsiteData"
+                / "Default"
+                / "originA"
+                / "LocalStorage"
+                / "localstorage.sqlite3"
+            )
+            legacy_db.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(legacy_db))
+            conn.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB NOT NULL)")
+            legacy_payload = {
+                "lang": "zh",
+                "model": "breeze-tts-2",
+                "localBreezeVoices": [
+                    {"id": "breeze_saved_1", "nameZh": "林远", "ref_audio": "/workspace_audio/voices/v1.wav"},
+                    {"id": "breeze_saved_2", "nameZh": "40岁女性", "ref_audio": "/workspace_audio/takes/v2.wav"},
+                ],
+                "quickHistory": [{"id": "qs_1", "text": "测试历史"}],
+                "sfxHistory": [],
+                "projects": [],
+            }
+            conn.execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?, ?)",
+                ("gvs_v3_state", json.dumps(legacy_payload, ensure_ascii=False).encode("utf-16-le")),
+            )
+            conn.commit()
+            conn.close()
+
+            # New empty Sonora container must NOT shadow the legacy container's real voices
+            new_db = (
+                webkit_root
+                / "com.local.sonora"
+                / "WebsiteData"
+                / "Default"
+                / "originB"
+                / "LocalStorage"
+                / "localstorage.sqlite3"
+            )
+            new_db.parent.mkdir(parents=True, exist_ok=True)
+            conn2 = sqlite3.connect(str(new_db))
+            conn2.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB NOT NULL)")
+            conn2.execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?, ?)",
+                ("sonora_studio_state_v1", json.dumps({"localBreezeVoices": [], "quickHistory": []}).encode("utf-16-le")),
+            )
+            conn2.commit()
+            conn2.close()
+
+            orig_recover = server._recover_legacy_wkwebview_state
+            with (
+                patch.object(server, "STUDIO_STATE_FILE", state_file),
+                patch.object(
+                    server,
+                    "_recover_legacy_wkwebview_state",
+                    side_effect=lambda: orig_recover(webkit_root=webkit_root),
+                ),
+            ):
+                # 1. First GET recovers from legacy WKWebView and persists to disk
+                r1 = client.get("/api/state")
+                self.assertEqual(r1.status_code, 200)
+                d1 = r1.json()
+                self.assertTrue(d1["ok"])
+                self.assertTrue(d1["recovered_from_legacy"])
+                self.assertEqual(d1["source"], "wkwebview:com.local.gemini-voice-studio:gvs_v3_state")
+                self.assertEqual([v["nameZh"] for v in d1["state"]["localBreezeVoices"]], ["林远", "40岁女性"])
+                self.assertTrue(state_file.is_file())
+
+                # 2. Second GET reads directly from disk (one-time recovery)
+                r2 = client.get("/api/state")
+                self.assertEqual(r2.status_code, 200)
+                d2 = r2.json()
+                self.assertFalse(d2["recovered_from_legacy"])
+                self.assertEqual(d2["source"], "disk")
+                self.assertEqual(len(d2["state"]["localBreezeVoices"]), 2)
+
+                # 3. PUT persists updated state atomically
+                updated = dict(d2["state"])
+                updated["lang"] = "en"
+                r_put = client.put("/api/state", json={"state": updated})
+                self.assertEqual(r_put.status_code, 200)
+                self.assertTrue(r_put.json()["ok"])
+                r3 = client.get("/api/state")
+                self.assertEqual(r3.json()["state"]["lang"], "en")
+
+            # 4. Empty directory without legacy DB returns state=None cleanly
+            empty_state_file = td_path / "empty_state.json"
+            with (
+                patch.object(server, "STUDIO_STATE_FILE", empty_state_file),
+                patch.object(
+                    server,
+                    "_recover_legacy_wkwebview_state",
+                    side_effect=lambda: orig_recover(webkit_root=td_path / "NoWebKit"),
+                ),
+            ):
+                r_empty = client.get("/api/state")
+                self.assertEqual(r_empty.status_code, 200)
+                self.assertEqual(
+                    r_empty.json(),
+                    {"ok": True, "state": None, "recovered_from_legacy": False, "source": "empty"},
+                )
+
+    def test_realtime_download_progress_watchers_and_cache_bypass(self):
+        from collections import deque
+        import breeze_engine
+        import sfx_engine
+
+        # 1. _measure_hf_blobs_bytes sums .incomplete + completed blobs and ignores .lock
+        with tempfile.TemporaryDirectory() as td:
+            fake_hf = server.Path(td) / "hf"
+            repo = "mlx-community/stable-audio-3-medium"
+            blobs = fake_hf / "hub" / "models--mlx-community--stable-audio-3-medium" / "blobs"
+            blobs.mkdir(parents=True, exist_ok=True)
+            (blobs / "abc123").write_bytes(b"x" * (2 * 1024 * 1024))
+            (blobs / "def456.incomplete").write_bytes(b"y" * (3 * 1024 * 1024))
+            (blobs / "def456.incomplete.lock").write_bytes(b"z" * (1024 * 1024))
+            with patch.dict(os.environ, {"HF_HOME": str(fake_hf)}):
+                measured = sfx_engine._measure_hf_blobs_bytes(repo)
+            self.assertEqual(measured, 5 * 1024 * 1024)
+
+        # 2. Sliding-window speed_mbps, mapped percent & formatted message
+        samples = deque()
+        total_b = 100 * 1024 * 1024  # 100 MB
+        p1 = sfx_engine._compute_download_progress(20 * 1024 * 1024, total_b, samples, now=10.0, min_pct=10, max_pct=98)
+        self.assertEqual(p1["speed_mbps"], 0.0)
+        self.assertEqual(p1["downloaded_mb"], 20.0)
+        self.assertEqual(p1["total_mb"], 100.0)
+        self.assertEqual(p1["percent"], 28)  # 10 + 0.2 * 88 = 27.6 -> 28
+
+        p2 = sfx_engine._compute_download_progress(40 * 1024 * 1024, total_b, samples, now=12.0, min_pct=10, max_pct=98)
+        self.assertAlmostEqual(p2["speed_mbps"], 10.0, delta=0.1)
+        self.assertEqual(p2["downloaded_mb"], 40.0)
+        self.assertEqual(p2["percent"], 45)  # 10 + 0.4 * 88 = 45.2 -> 45
+
+        msg_gb = sfx_engine._format_download_message("Stable Audio 3 Medium", 1454.1, 5970.0, 18.4)
+        self.assertIn("1.42 / 5.83 GB", msg_gb)
+        self.assertIn("18.4 MB/s", msg_gb)
+        msg_mb = sfx_engine._format_download_message("Whisper Small", 256.0, 492.0, 12.5)
+        self.assertIn("256 / 492 MB", msg_mb)
+        self.assertIn("12.5 MB/s", msg_mb)
+
+        # 3. Unified progress keys & status cache bypass while running on SFX, Breeze, and Whisper
+        required_keys = {"state", "percent", "downloaded_mb", "total_mb", "speed_mbps", "message", "error"}
+        with tempfile.TemporaryDirectory() as td:
+            td_path = server.Path(td)
+            sfx_mgr = sfx_engine.SfxEngineManager(td_path, td_path / "sfx_work")
+            with patch.object(sfx_mgr, "_probe_worker_health", return_value=None):
+                st_idle = sfx_mgr.get_status()
+                self.assertTrue(required_keys.issubset(st_idle["install"].keys()))
+                sfx_mgr._set_install(
+                    "running", "weights", 33, "tick1", "medium", downloaded_mb=1200.0, total_mb=5970.0, speed_mbps=22.4
+                )
+                st_t1 = sfx_mgr.get_status()
+                self.assertEqual(st_t1["install"]["percent"], 33)
+                self.assertEqual(st_t1["install"]["speed_mbps"], 22.4)
+                sfx_mgr._set_install(
+                    "running", "weights", 47, "tick2", "medium", downloaded_mb=2100.0, total_mb=5970.0, speed_mbps=25.1
+                )
+                st_t2 = sfx_mgr.get_status()
+                self.assertEqual(st_t2["install"]["percent"], 47)
+                self.assertEqual(st_t2["install"]["downloaded_mb"], 2100.0)
+                self.assertEqual(st_t2["install"]["speed_mbps"], 25.1)
+
+            breeze_mgr = breeze_engine.BreezeTTSManager(td_path, td_path / "breeze_work")
+            with patch.object(breeze_mgr, "is_running", return_value=False):
+                bst_idle = breeze_mgr.get_status()
+                self.assertTrue(required_keys.issubset(bst_idle["install"].keys()))
+                with breeze_mgr._lock:
+                    breeze_mgr._install_state.update({
+                        "state": "running",
+                        "percent": 41,
+                        "downloaded_mb": 1900.0,
+                        "total_mb": 4700.0,
+                        "speed_mbps": 19.8,
+                        "message": "tick",
+                        "error": "",
+                    })
+                bst_live = breeze_mgr.get_status()
+                self.assertEqual(bst_live["install"]["percent"], 41)
+                self.assertEqual(bst_live["install"]["speed_mbps"], 19.8)
+
+        # Whisper status cache bypass while running
+        prev_dl = dict(server._WHISPER_DL_STATE)
+        try:
+            wst_idle = server.get_whisper_status(force=True)
+            self.assertTrue(required_keys.issubset(wst_idle["download"].keys()))
+            with server._WHISPER_DL_LOCK:
+                server._WHISPER_DL_STATE.update({
+                    "state": "running",
+                    "model_id": "small",
+                    "percent": 52,
+                    "downloaded_mb": 250.0,
+                    "total_mb": 490.0,
+                    "speed_mbps": 14.3,
+                    "message": "tick1",
+                    "error": "",
+                })
+            wst_1 = server.get_whisper_status()
+            self.assertEqual(wst_1["download"]["percent"], 52)
+            self.assertEqual(wst_1["download"]["speed_mbps"], 14.3)
+            with server._WHISPER_DL_LOCK:
+                server._WHISPER_DL_STATE.update({"percent": 68, "downloaded_mb": 330.0, "speed_mbps": 16.0})
+            wst_2 = server.get_whisper_status()
+            self.assertEqual(wst_2["download"]["percent"], 68)
+            self.assertEqual(wst_2["download"]["downloaded_mb"], 330.0)
+        finally:
+            with server._WHISPER_DL_LOCK:
+                server._WHISPER_DL_STATE.clear()
+                server._WHISPER_DL_STATE.update(prev_dl)
+            server._invalidate_whisper_status_cache()
 
 
 if __name__ == "__main__":

@@ -14,6 +14,11 @@
     --text-primary: #f4f5f8;
     --text-secondary: #a1a7b5;
     --text-muted: #687082;
+    --view-pb: 20px;
+  }
+
+  body.has-audio-dock {
+    --view-pb: 92px;
   }
 
   * {
@@ -60,8 +65,8 @@
 
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -69,7 +74,7 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.08);
   border-radius: 9999px;
 }
 
@@ -77,18 +82,59 @@
   background: rgba(255, 255, 255, 0.18);
 }
 
-/* Custom range slider for beUI studio controls */
+.subtle-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.1) transparent;
+}
+
+.subtle-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.subtle-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 6px 0;
+}
+
+.subtle-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 9999px;
+}
+
+.subtle-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.pb-dock {
+  padding-bottom: var(--view-pb);
+}
+
+.scrollbar-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.scrollbar-hidden::-webkit-scrollbar {
+  display: none;
+}
+
+/* Custom range slider for beUI studio controls (WKWebView-safe 22px hit target) */
 input[type='range'].beui-slider {
   -webkit-appearance: none;
   appearance: none;
+  height: 22px;
+  padding: 0;
+  margin: 0;
   background: transparent;
   cursor: pointer;
+  touch-action: none;
 }
 
 input[type='range'].beui-slider::-webkit-slider-runnable-track {
   height: 5px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.12);
 }
 
 input[type='range'].beui-slider::-webkit-slider-thumb {
@@ -124,9 +170,23 @@ body.is-desktop-app.is-macos .sidebar-brand {
 [data-drag-region] button,
 [data-drag-region] select,
 [data-drag-region] input,
+[data-drag-region] textarea,
+[data-drag-region] a,
+[data-drag-region] label,
+[data-drag-region] [role='tab'],
+[data-drag-region] [role='slider'],
+[data-drag-region] [role='button'],
+[data-drag-region] .no-drag,
 [data-tauri-drag-region] button,
 [data-tauri-drag-region] select,
-[data-tauri-drag-region] input {
+[data-tauri-drag-region] input,
+[data-tauri-drag-region] textarea,
+[data-tauri-drag-region] a,
+[data-tauri-drag-region] label,
+[data-tauri-drag-region] [role='tab'],
+[data-tauri-drag-region] [role='slider'],
+[data-tauri-drag-region] [role='button'],
+[data-tauri-drag-region] .no-drag {
   -webkit-app-region: no-drag;
 }
 

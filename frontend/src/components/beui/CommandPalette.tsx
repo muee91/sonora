@@ -137,9 +137,9 @@ export function CommandPalette({
       {
         id: 'nav-sfx',
         group: navGroup,
-        label: isZh ? '音效工坊' : 'SFX Workshop',
-        hint: isZh ? 'Stable Audio 3 · 44.1kHz 立体声' : 'Stable Audio 3 · 44.1kHz Stereo',
-        keywords: 'sfx foley sound effects 音效 工坊',
+        label: isZh ? '音效与配乐' : 'SFX & Music',
+        hint: isZh ? 'Stable Audio 3 · 拟音 / 配乐 / 乐器 Loop' : 'Stable Audio 3 · SFX / Music / Loop',
+        keywords: 'sfx foley music bgm loop sound effects 音效 配乐 工坊',
         icon: <Sparkles className="w-4 h-4 text-emerald-400" />,
         run: () => onNavigate('sfx'),
       },

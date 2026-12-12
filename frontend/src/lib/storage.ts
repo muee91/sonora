@@ -531,16 +531,20 @@ export function getDefaultState(): AppState {
     voicesTab: 'builtin',
     voicesCompatOnly: true,
     uiSound: true,
+    playbackVolume: 1.0,
     localBreezeVoices: [],
     quickHistory: [],
     sfxHistory: [],
     sfx: {
-      duration: 5.0,
-      steps: 8,
-      cfgScale: 1.0,
+      duration: 8.0,
+      steps: 12,
+      cfgScale: 2.5,
       negativePrompt: '',
       seed: '',
-      autoTranslate: true,
+      autoTranslate: false,
+      trackType: 'sfx',
+      normalize: true,
+      sfxNativeZhMigrated: true,
     },
     breeze: {
       guidanceScale: null,
@@ -555,6 +559,214 @@ export function getDefaultState(): AppState {
     },
     projects: getDefaultProjects(),
     fx: { ...MASTERING_PRESETS.clean_video.fx },
+  }
+}
+
+function normalizeLocalVoice(raw: Record<string, unknown>, idx: number): AppState['localBreezeVoices'][number] {
+  const id = String(raw.id || `breeze_saved_${Date.now()}_${idx}`)
+  const name = String(raw.name || raw.nameZh || raw.nameEn || raw.display_name || `声优 ${idx + 1}`).trim()
+  const refAudio = String(raw.refAudio || raw.ref_audio || raw.audio || raw.previewAudio || '')
+  const previewAudio = String(raw.previewAudio || raw.audio || raw.preview_url || refAudio)
+  const refText = String(raw.refText ?? raw.ref_text ?? '')
+  const desc = String(raw.desc || raw.descZh || raw.descEn || refText.slice(0, 44) || '')
+  const genderRaw = String(raw.gender || 'neutral')
+  const gender: 'male' | 'female' | 'neutral' =
+    genderRaw === 'male' || genderRaw === 'female' ? genderRaw : 'neutral'
+  const durNum = Number(raw.dur ?? raw.duration ?? 0)
+  return {
+    id,
+    name,
+    lang: String(raw.lang || raw.language_code || 'zh-CN'),
+    gender,
+    refAudio,
+    origRefAudio: String(raw.origRefAudio || raw.orig_ref_audio || refAudio),
+    refText,
+    previewAudio,
+    dur: Number.isFinite(durNum) ? durNum : 0,
+    desc,
+    persona: String(raw.persona || ''),
+    denoised: Boolean(raw.denoised),
+    denoiseStrength: raw.denoiseStrength === 'strong' ? 'strong' : 'standard',
+    source:
+      raw.source === 'design' || raw.source === 'remix' || raw.source === 'saved_take'
+        ? raw.source
+        : 'clone',
+    createdAt: raw.createdAt ? String(raw.createdAt) : undefined,
+  }
+}
+
+function normalizeQuickTake(raw: Record<string, unknown>, idx: number): AppState['quickHistory'][number] {
+  const audioUrl = String(raw.audioUrl || raw.audio_url || raw.audio || '')
+  const guidanceRaw = raw.guidanceScale !== undefined ? raw.guidanceScale : raw.guidance
+  const guidanceNum = guidanceRaw === null || guidanceRaw === undefined || guidanceRaw === '' ? null : Number(guidanceRaw)
+  const seedRaw = raw.seed
+  const seedNum = seedRaw === null || seedRaw === undefined || seedRaw === '' ? null : Number(seedRaw)
+  return {
+    id: String(raw.id || `qs_migrated_${idx}`),
+    text: String(raw.text || ''),
+    style: raw.style ? String(raw.style) : undefined,
+    voiceId: String(raw.voiceId || raw.voice_id || 'breeze_preset_06'),
+    voiceName: String(raw.voiceName || raw.voice_name || 'Sonora Voice'),
+    model: sanitizeVoiceModel(String(raw.model || raw.engine || 'breeze-tts-2')),
+    audioUrl,
+    duration: Number(raw.duration ?? raw.dur ?? 0) || 0,
+    createdAt: raw.createdAt && String(raw.createdAt) !== '历史' ? String(raw.createdAt) : '',
+    refAudio: raw.refAudio ? String(raw.refAudio) : raw.ref_audio ? String(raw.ref_audio) : undefined,
+    refText: raw.refText != null ? String(raw.refText) : raw.ref_text != null ? String(raw.ref_text) : undefined,
+    guidanceScale: guidanceNum != null && Number.isFinite(guidanceNum) ? guidanceNum : null,
+    seed: seedNum != null && Number.isFinite(seedNum) ? seedNum : null,
+    isSaved: Boolean(raw.isSaved),
+  }
+}
+
+function normalizeSfxItem(raw: Record<string, unknown>, idx: number): AppState['sfxHistory'][number] {
+  const seedRaw = raw.seed
+  const seedNum = seedRaw === null || seedRaw === undefined || seedRaw === '' ? null : Number(seedRaw)
+  return {
+    id: String(raw.id || `sfx_migrated_${idx}`),
+    prompt: String(raw.prompt || ''),
+    effectivePrompt: raw.effectivePrompt
+      ? String(raw.effectivePrompt)
+      : raw.effective_prompt
+        ? String(raw.effective_prompt)
+        : undefined,
+    negativePrompt: raw.negativePrompt
+      ? String(raw.negativePrompt)
+      : raw.negative_prompt
+        ? String(raw.negative_prompt)
+        : undefined,
+    audioUrl: String(raw.audioUrl || raw.audio_url || raw.audio || ''),
+    duration: Number(raw.duration ?? 5) || 5,
+    sampleRate: Number(raw.sampleRate ?? raw.sample_rate ?? 44100) || 44100,
+    steps: Number(raw.steps ?? 8) || 8,
+    cfgScale: Number(raw.cfgScale ?? raw.cfg_scale ?? 1.0) || 1.0,
+    seed: seedNum != null && Number.isFinite(seedNum) ? seedNum : null,
+    elapsedSec:
+      raw.elapsedSec != null
+        ? Number(raw.elapsedSec)
+        : raw.elapsed_sec != null
+          ? Number(raw.elapsed_sec)
+          : undefined,
+    createdAt: raw.createdAt && String(raw.createdAt) !== '历史' ? String(raw.createdAt) : '',
+    trackType:
+      raw.trackType === 'music' || raw.trackType === 'instrument'
+        ? raw.trackType
+        : raw.track_type === 'music' || raw.track_type === 'instrument'
+          ? raw.track_type
+          : 'sfx',
+    modelId: raw.modelId
+      ? String(raw.modelId)
+      : raw.model_id
+        ? String(raw.model_id)
+        : raw.model
+          ? String(raw.model)
+          : undefined,
+    normalized: raw.normalized !== undefined ? Boolean(raw.normalized) : undefined,
+  }
+}
+
+export function normalizeAppState(savedInput: unknown): AppState {
+  const base = getDefaultState()
+  if (!savedInput || typeof savedInput !== 'object') return base
+  const saved = savedInput as Record<string, unknown>
+
+  const rawProjects = Array.isArray(saved.projects) && saved.projects.length ? (saved.projects as Project[]) : base.projects
+  const projects: Project[] = rawProjects.map((p) => ({
+    ...p,
+    cast: Array.isArray(p.cast)
+      ? p.cast.map((c) => {
+          const m = String(c.refAudio || c.previewAudio || '').match(
+            /demo_audio\/casting\/v(0[1-9])\.wav$/,
+          )
+          const fixedVoiceId =
+            m && String(c.voiceId || '').startsWith('voice_') ? `breeze_preset_${m[1]}` : c.voiceId
+          return { ...c, voiceId: fixedVoiceId }
+        })
+      : [],
+    segments: Array.isArray(p.segments)
+      ? p.segments.map((s) => ({
+          ...s,
+          takes: Array.isArray(s.takes)
+            ? s.takes.map((tk) =>
+                tk.audio && tk.synthText == null
+                  ? { ...tk, synthText: s.text, synthStyle: s.style || '', synthRoleId: s.roleId }
+                  : tk,
+              )
+            : [],
+        }))
+      : [],
+  }))
+
+  const savedBreeze = (saved.breeze && typeof saved.breeze === 'object' ? saved.breeze : {}) as Record<string, unknown>
+  const mergedBreeze = { ...base.breeze, ...savedBreeze }
+  if (!savedBreeze.guidanceAutoMigrated && Number(mergedBreeze.guidanceScale) === 1.0) {
+    mergedBreeze.guidanceScale = null
+  }
+  mergedBreeze.guidanceAutoMigrated = true
+
+  const localBreezeVoices = Array.isArray(saved.localBreezeVoices)
+    ? saved.localBreezeVoices
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => normalizeLocalVoice(item, idx))
+    : []
+
+  const quickHistory = Array.isArray(saved.quickHistory)
+    ? saved.quickHistory
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => normalizeQuickTake(item, idx))
+        .filter((t) => Boolean(t.audioUrl))
+    : []
+
+  const sfxHistory = Array.isArray(saved.sfxHistory)
+    ? saved.sfxHistory
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => normalizeSfxItem(item, idx))
+        .filter((t) => Boolean(t.audioUrl))
+    : []
+
+  const validActiveProj = projects.some((p) => p.id === saved.activeProjectId)
+    ? String(saved.activeProjectId)
+    : projects[0].id
+
+  const validTabs = new Set(['studio', 'sfx', 'adr', 'voices', 'settings'])
+  const activeTab = validTabs.has(String(saved.activeTab))
+    ? (String(saved.activeTab) as AppState['activeTab'])
+    : base.activeTab
+
+  const savedSfx = (saved.sfx && typeof saved.sfx === 'object' ? saved.sfx : {}) as Record<string, unknown>
+  const mergedSfx: AppState['sfx'] = { ...base.sfx, ...(savedSfx as Partial<AppState['sfx']>) }
+  if (!savedSfx.sfxNativeZhMigrated) {
+    mergedSfx.autoTranslate = false
+    mergedSfx.sfxNativeZhMigrated = true
+  }
+  if (mergedSfx.trackType !== 'sfx' && mergedSfx.trackType !== 'music' && mergedSfx.trackType !== 'instrument') {
+    mergedSfx.trackType = 'sfx'
+  }
+  if (mergedSfx.normalize === undefined) {
+    mergedSfx.normalize = true
+  }
+
+  return {
+    ...base,
+    ...(saved as Partial<AppState>),
+    activeTab,
+    studioMode: saved.studioMode === 'longform' ? 'longform' : 'quick',
+    activeProjectId: validActiveProj,
+    lang: saved.lang === 'en' ? 'en' : 'zh',
+    model: sanitizeVoiceModel(String(saved.model || base.model)),
+    fx: { ...base.fx, ...((saved.fx as Partial<FxConfig>) || {}) },
+    breeze: mergedBreeze,
+    sfx: mergedSfx,
+    llm: { ...base.llm, ...((saved.llm as Partial<AppState['llm']>) || {}) },
+    localBreezeVoices,
+    quickHistory,
+    sfxHistory,
+    uiSound: saved.uiSound !== undefined ? Boolean(saved.uiSound) : true,
+    playbackVolume: (() => {
+      const n = Number(saved.playbackVolume)
+      return Number.isFinite(n) ? Math.max(0, Math.min(3, n)) : 1.0
+    })(),
+    projects,
   }
 }
 
@@ -575,52 +787,7 @@ export function loadState(): AppState {
     }
     if (!raw) return base
 
-    const saved = JSON.parse(raw)
-    const projects: Project[] =
-      Array.isArray(saved.projects) && saved.projects.length ? saved.projects : base.projects
-
-    for (const p of projects) {
-      for (const c of p.cast || []) {
-        const m = String(c.refAudio || c.previewAudio || '').match(
-          /demo_audio\/casting\/v(0[1-9])\.wav$/,
-        )
-        if (m && String(c.voiceId || '').startsWith('voice_')) {
-          c.voiceId = `breeze_preset_${m[1]}`
-        }
-      }
-      for (const s of p.segments || []) {
-        for (const tk of s.takes || []) {
-          if (tk.audio && tk.synthText == null) {
-            tk.synthText = s.text
-            tk.synthStyle = s.style || ''
-            tk.synthRoleId = s.roleId
-          }
-        }
-      }
-    }
-
-    const mergedBreeze = { ...base.breeze, ...(saved.breeze || {}) }
-    if (!saved.breeze?.guidanceAutoMigrated && Number(mergedBreeze.guidanceScale) === 1.0) {
-      mergedBreeze.guidanceScale = null
-    }
-    mergedBreeze.guidanceAutoMigrated = true
-
-    const merged: AppState = {
-      ...base,
-      ...saved,
-      lang: saved.lang === 'en' ? 'en' : 'zh',
-      model: sanitizeVoiceModel(saved.model || base.model),
-      fx: { ...base.fx, ...(saved.fx || {}) },
-      breeze: mergedBreeze,
-      sfx: { ...base.sfx, ...(saved.sfx || {}) },
-      llm: { ...base.llm, ...(saved.llm || {}) },
-      localBreezeVoices: Array.isArray(saved.localBreezeVoices) ? saved.localBreezeVoices : [],
-      quickHistory: Array.isArray(saved.quickHistory) ? saved.quickHistory : [],
-      sfxHistory: Array.isArray(saved.sfxHistory) ? saved.sfxHistory : [],
-      uiSound: saved.uiSound !== undefined ? Boolean(saved.uiSound) : true,
-      projects,
-    }
-
+    const merged = normalizeAppState(JSON.parse(raw))
     if (migratedFromLegacy) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(merged))

@@ -47,32 +47,43 @@ export function ReplicateModal({
   const srcInputRef = useRef<HTMLInputElement>(null)
   const conInputRef = useRef<HTMLInputElement>(null)
 
-  const stopActiveMic = () => {
-    try {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop()
-      }
-    } catch {
-      // ignore
-    }
-    recorderRef.current = null
+  const cleanupMicStream = () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop())
       streamRef.current = null
+    }
+  }
+
+  const stopActiveMic = (abortOnly = false) => {
+    const rec = recorderRef.current
+    recorderRef.current = null
+    if (rec && rec.state !== 'inactive') {
+      if (abortOnly) {
+        rec.onstop = null
+        rec.ondataavailable = null
+      }
+      try {
+        rec.stop()
+      } catch {
+        // ignore
+      }
+    }
+    if (abortOnly || !rec) {
+      cleanupMicStream()
     }
     setRecordingSlot(null)
   }
 
   useEffect(() => {
-    if (!open) stopActiveMic()
-    return () => stopActiveMic()
+    if (!open) stopActiveMic(true)
+    return () => stopActiveMic(true)
   }, [open])
 
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !submitting) {
-        stopActiveMic()
+        stopActiveMic(true)
         onClose()
       }
     }
@@ -82,21 +93,38 @@ export function ReplicateModal({
 
   const toggleRecord = async (slot: 'source' | 'consent') => {
     if (recordingSlot === slot) {
-      stopActiveMic()
+      stopActiveMic(false)
       return
     }
-    stopActiveMic()
+    stopActiveMic(true)
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      onNotify(
+        isZh ? '当前环境不支持麦克风录制，请改用音频文件上传。' : 'Microphone recording unavailable; upload a file instead.',
+        'warning',
+      )
+      return
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       streamRef.current = stream
       chunksRef.current = []
-      const recorder = new MediaRecorder(stream)
+      const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(
+        (m) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m),
+      )
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream)
       recorderRef.current = recorder
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data)
       }
       recorder.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        const mime = recorder.mimeType || preferredMime || 'audio/mp4'
+        const blob = new Blob(chunksRef.current, { type: mime })
+        stream.getTracks().forEach((t) => t.stop())
+        if (streamRef.current === stream) streamRef.current = null
+        setRecordingSlot(null)
+        if (blob.size === 0) return
         const label =
           slot === 'source'
             ? isZh
@@ -112,14 +140,12 @@ export function ReplicateModal({
           setConsentBlob(blob)
           setConsentLabel(label)
         }
-        stream.getTracks().forEach((t) => t.stop())
-        if (streamRef.current === stream) streamRef.current = null
-        setRecordingSlot(null)
       }
-      recorder.start()
+      recorder.start(250)
       setRecordingSlot(slot)
       playUiSound('pop', soundEnabled)
     } catch (err) {
+      cleanupMicStream()
       onNotify(
         isZh
           ? `无法访问麦克风：${err instanceof Error ? err.message : String(err)}`
@@ -150,8 +176,10 @@ export function ReplicateModal({
       fd.append('store', 'true')
       fd.append('model', model === 'breeze-tts-2' ? 'gemini-3.8-flash-tts' : model)
       fd.append('denoise', denoise ? 'true' : 'false')
-      fd.append('source_audio', sourceBlob, 'source.webm')
-      fd.append('consent_audio', consentBlob, 'consent.webm')
+      const srcExt = sourceBlob.type.includes('mp4') ? 'm4a' : sourceBlob.type.includes('wav') ? 'wav' : 'webm'
+      const conExt = consentBlob.type.includes('mp4') ? 'm4a' : consentBlob.type.includes('wav') ? 'wav' : 'webm'
+      fd.append('source_audio', sourceBlob, `source.${srcExt}`)
+      fd.append('consent_audio', consentBlob, `consent.${conExt}`)
 
       const res = await apiPostForm<{
         ok: boolean

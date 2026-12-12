@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import base64
 import binascii
+from collections import deque
 import hashlib
 import http.client
 import json
@@ -344,7 +345,9 @@ class BreezeTTSManager:
             "percent": 0,
             "downloaded_mb": 0.0,
             "total_mb": 0.0,
+            "speed_mbps": 0.0,
             "message": "",
+            "error": "",
         }
         atexit.register(self.shutdown)
 
@@ -804,7 +807,9 @@ class BreezeTTSManager:
                 "percent": 0,
                 "downloaded_mb": 0.0,
                 "total_mb": 0.0,
-                "message": "Starting Breeze-TTS-2 installation...",
+                "speed_mbps": 0.0,
+                "message": "正在准备安装 Breeze-TTS-2…",
+                "error": "",
             }
             self.invalidate_status_cache()
         t = threading.Thread(target=self._run_install, daemon=True)
@@ -817,6 +822,8 @@ class BreezeTTSManager:
         with urllib.request.urlopen(req, timeout=60) as resp:
             total = int(resp.headers.get("Content-Length") or 0)
             downloaded = 0
+            samples: deque = deque()
+            last_update = 0.0
             with open(part, "wb") as fh:
                 while True:
                     chunk = resp.read(1024 * 256)
@@ -824,16 +831,41 @@ class BreezeTTSManager:
                         break
                     fh.write(chunk)
                     downloaded += len(chunk)
+                    now = time.monotonic()
+                    if (now - last_update) < 0.15 and (total <= 0 or downloaded < total):
+                        continue
+                    last_update = now
+                    samples.append((now, downloaded))
+                    while len(samples) > 2 and (now - samples[0][0]) > 2.0:
+                        samples.popleft()
+                    speed_mbps = 0.0
+                    if len(samples) >= 2:
+                        dt = samples[-1][0] - samples[0][0]
+                        db = max(0, samples[-1][1] - samples[0][1])
+                        if dt >= 0.15:
+                            speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
                     pct = int((downloaded * 100) / total) if total > 0 else 0
+                    dl_mb = round(downloaded / (1024.0 * 1024.0), 1)
+                    tot_mb = round(total / (1024.0 * 1024.0), 1)
+                    if tot_mb >= 1024.0:
+                        size_str = f"{dl_mb / 1024.0:.2f} / {tot_mb / 1024.0:.2f} GB"
+                    elif tot_mb > 0:
+                        size_str = f"{dl_mb:.0f} / {tot_mb:.0f} MB"
+                    else:
+                        size_str = f"{dl_mb:.1f} MB"
+                    spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
                     with self._lock:
                         self._install_state.update({
                             "state": "running",
                             "stage": stage,
                             "percent": pct,
-                            "downloaded_mb": round(downloaded / (1024 * 1024), 1),
-                            "total_mb": round(total / (1024 * 1024), 1),
-                            "message": f"Downloading {stage} ({pct}%)...",
+                            "downloaded_mb": dl_mb,
+                            "total_mb": tot_mb,
+                            "speed_mbps": speed_mbps,
+                            "message": f"正在下载 {stage}… {size_str}{spd_str}",
+                            "error": "",
                         })
+                        self.invalidate_status_cache()
         os.replace(part, dest)
 
     def _run_install(self) -> None:
@@ -894,13 +926,16 @@ class BreezeTTSManager:
                 self._download_with_progress(HF_MODEL_URL, gguf_path, "breeze-tts-2-q8_0.gguf")
 
             with self._lock:
+                final_mb = float(self._install_state.get("total_mb") or self._install_state.get("downloaded_mb") or 0.0)
                 self._install_state = {
                     "state": "done",
                     "stage": "complete",
                     "percent": 100,
-                    "downloaded_mb": 0.0,
-                    "total_mb": 0.0,
-                    "message": "Breeze-TTS-2 is ready.",
+                    "downloaded_mb": round(final_mb, 1),
+                    "total_mb": round(final_mb, 1),
+                    "speed_mbps": 0.0,
+                    "message": "Breeze-TTS-2 已就绪。",
+                    "error": "",
                 }
                 self.invalidate_status_cache()
         except Exception as exc:
@@ -911,6 +946,8 @@ class BreezeTTSManager:
                     "percent": 0,
                     "downloaded_mb": 0.0,
                     "total_mb": 0.0,
+                    "speed_mbps": 0.0,
                     "message": str(exc),
+                    "error": str(exc),
                 }
                 self.invalidate_status_cache()

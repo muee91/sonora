@@ -140,32 +140,43 @@ export function QuickStudioView({
   const synthAbortRef = useRef<AbortController | null>(null)
   const synthTimerRef = useRef<number | null>(null)
 
-  const stopMicTracks = () => {
-    try {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop()
-      }
-    } catch {
-      // ignore
-    }
-    mediaRecorderRef.current = null
+  const cleanupCloneMicStream = () => {
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop())
       mediaStreamRef.current = null
+    }
+  }
+
+  const stopMicTracks = (abortOnly = false) => {
+    const rec = mediaRecorderRef.current
+    mediaRecorderRef.current = null
+    if (rec && rec.state !== 'inactive') {
+      if (abortOnly) {
+        rec.onstop = null
+        rec.ondataavailable = null
+      }
+      try {
+        rec.stop()
+      } catch {
+        // ignore
+      }
+    }
+    if (abortOnly || !rec) {
+      cleanupCloneMicStream()
     }
     setCloneRecording(false)
   }
 
   useEffect(() => {
     return () => {
-      stopMicTracks()
+      stopMicTracks(true)
       synthAbortRef.current?.abort()
       if (synthTimerRef.current) window.clearInterval(synthTimerRef.current)
     }
   }, [])
 
   useEffect(() => {
-    if (quickMode !== 'clone') stopMicTracks()
+    if (quickMode !== 'clone') stopMicTracks(true)
   }, [quickMode])
 
   // Engine-compatible voices (Rule #4)
@@ -378,31 +389,48 @@ export function QuickStudioView({
 
   const handleToggleCloneMic = async () => {
     if (cloneRecording) {
-      stopMicTracks()
+      stopMicTracks(false)
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      onNotify(
+        isZh
+          ? '当前环境不支持麦克风录制，请点击「上传」选择参考音频。'
+          : 'Microphone recording is unavailable; upload an audio file instead.',
+        'warning',
+      )
       return
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       mediaStreamRef.current = stream
       recChunksRef.current = []
-      const recorder = new MediaRecorder(stream)
+      const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(
+        (m) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m),
+      )
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream)
       mediaRecorderRef.current = recorder
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) recChunksRef.current.push(ev.data)
       }
       recorder.onstop = () => {
-        const blob = new Blob(recChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        const mime = recorder.mimeType || preferredMime || 'audio/mp4'
+        const blob = new Blob(recChunksRef.current, { type: mime })
         stream.getTracks().forEach((t) => t.stop())
         if (mediaStreamRef.current === stream) mediaStreamRef.current = null
         setCloneRecording(false)
         if (blob.size > 0) {
-          uploadCloneReference(blob, 'mic_reference.webm')
+          const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm'
+          uploadCloneReference(blob, `mic_reference.${ext}`)
         }
       }
-      recorder.start()
+      recorder.start(250)
       setCloneRecording(true)
       playUiSound('pop', soundEnabled)
     } catch (err) {
+      cleanupCloneMicStream()
       onNotify(
         isZh
           ? `麦克风权限或录制失败：${err instanceof Error ? err.message : String(err)}`
@@ -841,21 +869,16 @@ export function QuickStudioView({
   const presetGroup = voiceOptions.filter((v) => v.group !== 'mine')
 
   return (
-    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-28">
-      <div className="max-w-[1360px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* ==================== LEFT COLUMN: COMPOSER ==================== */}
-        <div className="lg:col-span-7 flex flex-col gap-4">
+    <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
+      <div className="max-w-[1360px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:h-full lg:min-h-0">
+        {/* ==================== LEFT COLUMN: FLUSH FULL-HEIGHT COMPOSER ==================== */}
+        <div className="lg:col-span-7 flex flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto scrollbar-hidden">
           {/* STEP 01: VOICE SOURCE */}
-          <ConcentricCard level="outer" padding="md">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <div className="flex items-center gap-2.5">
-                <span className="font-mono-tabular text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-400/14 text-amber-300 border border-amber-400/25">
-                  01
-                </span>
-                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '声源与音色' : 'Voice Source'}
-                </h2>
-              </div>
+          <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
+              <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                {isZh ? '声源与音色' : 'Voice Source'}
+              </h2>
 
               <SlidingTabs<QuickVoiceMode>
                 layoutId="quick-voice-mode-pill"
@@ -872,52 +895,79 @@ export function QuickStudioView({
             </div>
 
             <AnimatePresence mode="wait" initial={false}>
-              {/* MODE 1: SELECT VOICE */}
+              {/* MODE 1: SELECT VOICE (Single consolidated concentric bar — zero duplicate voice name) */}
               {quickMode === 'preset' && (
                 <motion.div
                   key="qs-mode-preset"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={BEUI_SPRING_SNAPPY}
-                  className="space-y-3"
+                  exit={{ opacity: 0, y: -3 }}
+                  transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                  className="space-y-2.5"
                 >
                   {activeVoice ? (
-                    <div className="flex items-center gap-3.5 p-3.5 rounded-2xl bg-[#161922] border border-white/[0.08] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]">
-                      <div
-                        className="w-11 h-11 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[13px] font-bold text-[#08090d]"
-                        style={{
-                          background: `linear-gradient(145deg, ${activeVoice.accent}, ${activeVoice.accent}cc)`,
-                        }}
-                      >
-                        {activeVoice.code}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[14.5px] font-semibold text-[#f4f5f8] truncate">
-                            {activeVoice.name}
-                          </span>
-                          <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0] border border-white/[0.06]">
-                            {activeVoice.badge}
-                          </span>
-                          <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-400/20">
-                            {activeVoice.lang}
-                          </span>
+                    <div className="p-3 rounded-2xl bg-[#161922] border border-white/[0.08] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] space-y-2">
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-bold text-[#08090d]"
+                          style={{
+                            background: `linear-gradient(145deg, ${activeVoice.accent}, ${activeVoice.accent}cc)`,
+                          }}
+                        >
+                          {activeVoice.code}
                         </div>
-                        <p className="text-[12.5px] text-[#8d95a7] mt-1 line-clamp-1">
+                        <select
+                          aria-label={isZh ? '选择声优' : 'Select Voice'}
+                          value={activeVoice.id}
+                          onChange={(e) => {
+                            playUiSound('tick', soundEnabled)
+                            setSelectedVoiceId(e.target.value)
+                          }}
+                          className="flex-1 min-w-0 h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13.5px] font-medium text-[#f4f5f8] focus:outline-none focus:border-amber-400/45 transition-colors cursor-pointer"
+                        >
+                          {myGroup.length > 0 && (
+                            <optgroup label={isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}>
+                              {myGroup.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.name} · {v.badge}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          <optgroup
+                            label={
+                              isBreeze
+                                ? isZh
+                                  ? 'Breeze 内置中文预设 (01–09)'
+                                  : 'Breeze Local Presets'
+                                : isZh
+                                  ? 'Gemini 官方云端音色'
+                                  : 'Gemini Cloud Voices'
+                            }
+                          >
+                            {presetGroup.map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.name} · {v.badge}
+                              </option>
+                            ))}
+                          </optgroup>
+                        </select>
+                        <PillButton
+                          variant="secondary"
+                          size="sm"
+                          sound="pop"
+                          soundEnabled={soundEnabled}
+                          onClick={handleAuditionActiveVoice}
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
+                          <span>{isZh ? '试听' : 'Audition'}</span>
+                        </PillButton>
+                      </div>
+                      {activeVoice.desc && (
+                        <p className="text-[12px] text-[#8d95a7] pl-11.5 line-clamp-1">
                           {activeVoice.desc}
                         </p>
-                      </div>
-                      <PillButton
-                        variant="secondary"
-                        size="sm"
-                        sound="pop"
-                        soundEnabled={soundEnabled}
-                        onClick={handleAuditionActiveVoice}
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
-                        <span>{isZh ? '试听' : 'Audition'}</span>
-                      </PillButton>
+                      )}
                     </div>
                   ) : (
                     <div className="p-4 rounded-2xl bg-amber-500/8 border border-amber-400/25 flex items-center justify-between gap-3">
@@ -935,45 +985,6 @@ export function QuickStudioView({
                         {isZh ? '配置 Key' : 'Configure Key'}
                       </PillButton>
                     </div>
-                  )}
-
-                  {voiceOptions.length > 0 && (
-                    <select
-                      aria-label={isZh ? '选择声优' : 'Select Voice'}
-                      value={activeVoice?.id || ''}
-                      onChange={(e) => {
-                        playUiSound('tick', soundEnabled)
-                        setSelectedVoiceId(e.target.value)
-                      }}
-                      className="w-full h-10 px-4 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45 transition-colors cursor-pointer"
-                    >
-                      {myGroup.length > 0 && (
-                        <optgroup label={isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}>
-                          {myGroup.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.name} · {v.badge}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      <optgroup
-                        label={
-                          isBreeze
-                            ? isZh
-                              ? 'Breeze 内置中文预设 (01–09)'
-                              : 'Breeze Local Presets'
-                            : isZh
-                              ? 'Gemini 官方云端音色'
-                              : 'Gemini Cloud Voices'
-                        }
-                      >
-                        {presetGroup.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name} · {v.badge}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </select>
                   )}
 
                   {!isBreeze && (
@@ -1001,10 +1012,10 @@ export function QuickStudioView({
               {quickMode === 'clone' && (
                 <motion.div
                   key="qs-mode-clone"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={BEUI_SPRING_SNAPPY}
+                  exit={{ opacity: 0, y: -3 }}
+                  transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                   className="space-y-3"
                 >
                   {!isBreeze && (
@@ -1272,10 +1283,10 @@ export function QuickStudioView({
               {quickMode === 'design' && (
                 <motion.div
                   key="qs-mode-design"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={BEUI_SPRING_SNAPPY}
+                  exit={{ opacity: 0, y: -3 }}
+                  transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                   className="space-y-3"
                 >
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1408,17 +1419,16 @@ export function QuickStudioView({
             </AnimatePresence>
           </ConcentricCard>
 
-          {/* STEP 02: SCRIPT & DELIVERY */}
-          <ConcentricCard level="outer" padding="md">
-            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3.5">
-              <div className="flex items-center gap-2.5">
-                <span className="font-mono-tabular text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-400/14 text-amber-300 border border-amber-400/25">
-                  02
-                </span>
-                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '台词与语气编排' : 'Script & Delivery'}
-                </h2>
-              </div>
+          {/* STEP 02: SCRIPT & DELIVERY (expands flush to bottom edge) */}
+          <ConcentricCard
+            level="outer"
+            padding="none"
+            className="lg:flex-1 lg:min-h-0 flex flex-col p-4 sm:p-5"
+          >
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 mb-3">
+              <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                {isZh ? '台词与语气' : 'Script & Delivery'}
+              </h2>
 
               <div className="flex items-center gap-2.5">
                 {isBreeze && (
@@ -1435,7 +1445,7 @@ export function QuickStudioView({
               </div>
             </div>
 
-            <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.08] focus-within:border-amber-400/45 transition-colors p-3.5 mb-3">
+            <div className="lg:flex-1 lg:min-h-[144px] flex flex-col rounded-2xl bg-[#0b0d12] border border-white/[0.08] focus-within:border-amber-400/45 transition-colors p-3.5 mb-3">
               <textarea
                 ref={textareaRef}
                 rows={4}
@@ -1450,10 +1460,10 @@ export function QuickStudioView({
                 placeholder={
                   isZh ? '输入要合成的台词… 支持 ⌘↵ 立即生成' : 'Type your script… Press ⌘↵ to synthesize'
                 }
-                className="w-full bg-transparent text-[15px] leading-relaxed text-[#f4f5f8] placeholder:text-[#575f71] focus:outline-none resize-none"
+                className="w-full lg:flex-1 lg:min-h-[100px] bg-transparent text-[15px] leading-relaxed text-[#f4f5f8] placeholder:text-[#575f71] focus:outline-none resize-none"
               />
 
-              <div className="flex items-center gap-1.5 flex-wrap pt-2.5 mt-2 border-t border-white/[0.06]">
+              <div className="shrink-0 flex items-center gap-1.5 flex-wrap pt-2.5 mt-2 border-t border-white/[0.06]">
                 <span className="text-[11px] text-[#6d7588] mr-1">
                   {isZh ? '插入提示:' : 'Insert cue:'}
                 </span>
@@ -1473,7 +1483,7 @@ export function QuickStudioView({
             </div>
 
             {quickMode !== 'design' && (
-              <div className="space-y-2.5">
+              <div className="shrink-0 space-y-2.5">
                 <input
                   type="text"
                   value={stylePrompt}
@@ -1511,33 +1521,28 @@ export function QuickStudioView({
               </div>
             )}
 
-            {/* Generate Row */}
-            <div className="mt-5 pt-4 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-[12px] text-[#7c8497]">
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    (isBreeze ? backend.breeze_ready : backend.has_gemini_key)
-                      ? 'bg-emerald-400'
-                      : 'bg-amber-400'
-                  }`}
-                />
-                <span>
-                  {isBreeze
-                    ? backend.breeze_ready
-                      ? isZh
-                        ? `Breeze-TTS-2 · ${backend.breeze?.backend || 'Local'} 就绪`
-                        : `Breeze-TTS-2 · ${backend.breeze?.backend || 'Local'} Ready`
-                      : isZh
-                        ? 'Breeze-TTS-2 未安装（去设置一键下载）'
-                        : 'Breeze-TTS-2 not installed'
-                    : backend.has_gemini_key
-                      ? isZh
-                        ? 'Gemini 3.8 Flash 云端就绪'
-                        : 'Gemini 3.8 Flash Ready'
-                      : isZh
-                        ? '请先在设置填入 GEMINI_API_KEY'
-                        : 'GEMINI_API_KEY required in Settings'}
-                </span>
+            {/* Generate Row (actionable warning ONLY when engine is not ready; zero duplicate status) */}
+            <div className="shrink-0 mt-4 pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                {backend.checked &&
+                  ((isBreeze && !backend.breeze_ready) || (!isBreeze && !backend.has_gemini_key)) && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSettings(!isBreeze)}
+                      className="inline-flex items-center gap-2 text-[12px] text-amber-300 hover:text-amber-200 transition-colors cursor-pointer"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                      <span>
+                        {isBreeze
+                          ? isZh
+                            ? 'Breeze-TTS-2 未安装 · 前往设置下载 →'
+                            : 'Install Breeze-TTS-2 in Settings →'
+                          : isZh
+                            ? '需配置 GEMINI_API_KEY · 前往设置 →'
+                            : 'Configure GEMINI_API_KEY in Settings →'}
+                      </span>
+                    </button>
+                  )}
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -1614,17 +1619,21 @@ export function QuickStudioView({
           </ConcentricCard>
         </div>
 
-        {/* ==================== RIGHT COLUMN: LIVING OUTPUT STAGE ==================== */}
-        <div className="lg:col-span-5 flex flex-col gap-4">
-          <ConcentricCard level="outer" padding="md">
-            <div className="flex items-center justify-between gap-2 mb-4">
+        {/* ==================== RIGHT COLUMN: SINGLE FULL-HEIGHT OUTPUT CARD ==================== */}
+        <div className="lg:col-span-5 lg:h-full lg:min-h-0 flex flex-col">
+          <ConcentricCard
+            level="outer"
+            padding="none"
+            className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
+          >
+            {/* Fixed Non-Scrolling Card Header */}
+            <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-white/[0.06]">
               <div className="flex items-center gap-2.5">
                 <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                   {isZh ? '生成与试听' : 'Takes & Audition'}
                 </h2>
                 <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0] border border-white/[0.07]">
-                  {state.quickHistory.length}{' '}
-                  {state.quickHistory.length === 1 ? 'TAKE' : 'TAKES'}
+                  {state.quickHistory.length}
                 </span>
               </div>
               {state.quickHistory.length > 0 && (
@@ -1640,225 +1649,230 @@ export function QuickStudioView({
               )}
             </div>
 
-            {state.quickHistory.length === 0 ? (
-              <div className="py-8 px-4 rounded-2xl bg-[#0b0d12] border border-dashed border-white/[0.09] text-center">
-                <AudioLines className="w-7 h-7 text-amber-400/60 mx-auto mb-2.5" />
-                <div className="text-[13.5px] font-medium text-[#d5dae6]">
-                  {isZh ? '还没有生成记录' : 'No takes rendered yet'}
+            {/* Inset Scrollable Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3 subtle-scroll">
+              {state.quickHistory.length === 0 ? (
+                <div className="py-7 px-4 rounded-2xl bg-[#0b0d12] border border-dashed border-white/[0.09] text-center">
+                  <AudioLines className="w-7 h-7 text-amber-400/60 mx-auto mb-2.5" />
+                  <div className="text-[13.5px] font-medium text-[#d5dae6]">
+                    {isZh ? '还没有生成记录' : 'No takes rendered yet'}
+                  </div>
+                  <p className="text-[12px] text-[#767f92] mt-1">
+                    {isZh
+                      ? '按 ⌘↵ 立即生成，或点击下方灵感配方一键载入'
+                      : 'Press ⌘↵ to synthesize, or pick a starter recipe below'}
+                  </p>
                 </div>
-                <p className="text-[12px] text-[#767f92] mt-1">
-                  {isZh
-                    ? '按 ⌘↵ 立即生成，或点击下方灵感配方一键载入'
-                    : 'Press ⌘↵ to synthesize, or pick a starter recipe below'}
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <AnimatePresence initial={false}>
-                  {state.quickHistory.map((take, idx) => {
-                    const isThisActive = player.track?.id === take.id
-                    return (
-                      <motion.div
-                        key={take.id}
-                        layout
-                        initial={{ opacity: 0, y: -12, scale: 0.98 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, scale: 0.96 }}
-                        transition={BEUI_SPRING_SNAPPY}
-                        className={`p-4 rounded-2xl border transition-colors ${
-                          isThisActive
-                            ? 'bg-[#171b26] border-amber-400/35 ring-1 ring-amber-400/15'
-                            : 'bg-[#141720] border-white/[0.07] hover:border-white/[0.12]'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2 mb-2.5">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-[13px] font-semibold text-[#f4f5f8]">
-                                {take.voiceName}
-                              </span>
-                              {idx === 0 && (
-                                <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/25">
-                                  LATEST
+              ) : (
+                <div className="space-y-3">
+                  <AnimatePresence initial={false}>
+                    {state.quickHistory.map((take, idx) => {
+                      const isThisActive = player.track?.id === take.id
+                      return (
+                        <motion.div
+                          key={take.id}
+                          layout
+                          initial={{ opacity: 0, y: -12, scale: 0.98 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.96 }}
+                          transition={BEUI_SPRING_SNAPPY}
+                          className={`p-4 rounded-2xl border transition-colors ${
+                            isThisActive
+                              ? 'bg-[#171b26] border-amber-400/35 ring-1 ring-amber-400/15'
+                              : 'bg-[#141720] border-white/[0.07] hover:border-white/[0.12]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2 mb-2.5">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-[13px] font-semibold text-[#f4f5f8]">
+                                  {take.voiceName}
                                 </span>
-                              )}
-                              <span className="font-mono-tabular text-[10.5px] text-[#7c8497]">
-                                {take.model === 'breeze-tts-2'
-                                  ? take.guidanceScale == null
-                                    ? 'Breeze · Auto'
-                                    : `Breeze · CFG ${take.guidanceScale.toFixed(1)}`
-                                  : 'Gemini 3.8'}
-                                {take.seed != null ? ` · #${take.seed}` : ''}
-                              </span>
+                                {idx === 0 && (
+                                  <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/25">
+                                    LATEST
+                                  </span>
+                                )}
+                                <span className="font-mono-tabular text-[10.5px] text-[#7c8497]">
+                                  {take.model === 'breeze-tts-2'
+                                    ? take.guidanceScale == null
+                                      ? 'Breeze · Auto'
+                                      : `Breeze · CFG ${take.guidanceScale.toFixed(1)}`
+                                    : 'Gemini 3.8'}
+                                  {take.seed != null ? ` · #${take.seed}` : ''}
+                                </span>
+                              </div>
+                              <p className="text-[12.5px] text-[#a5acc0] mt-1 line-clamp-2 leading-relaxed">
+                                “{take.text}”
+                              </p>
                             </div>
-                            <p className="text-[12.5px] text-[#a5acc0] mt-1 line-clamp-2 leading-relaxed">
-                              “{take.text}”
-                            </p>
+                          {take.createdAt && take.createdAt !== '历史' && (
+                            <span className="font-mono-tabular text-[11px] text-[#687082] shrink-0">
+                              {take.createdAt}
+                            </span>
+                          )}
                           </div>
-                          <span className="font-mono-tabular text-[11px] text-[#687082] shrink-0">
-                            {take.createdAt}
-                          </span>
-                        </div>
 
-                        <WaveformPlayer
-                          audioUrl={take.audioUrl}
-                          duration={take.duration}
-                          isActive={isThisActive}
-                          isPlaying={isThisActive && player.isPlaying}
-                          currentTime={isThisActive ? player.currentTime : 0}
-                          soundEnabled={soundEnabled}
-                          onPlayPause={() =>
-                            isThisActive
-                              ? onTogglePlay()
-                              : onPlayTrack({
-                                  id: take.id,
-                                  url: take.audioUrl,
-                                  title: take.voiceName,
-                                  subtitle: take.text.slice(0, 48),
-                                  duration: take.duration,
-                                  source: 'quick',
-                                })
-                          }
-                          onSeek={(t) =>
-                            isThisActive
-                              ? onSeek(t)
-                              : onPlayTrack(
-                                  {
+                          <WaveformPlayer
+                            audioUrl={take.audioUrl}
+                            duration={take.duration}
+                            isActive={isThisActive}
+                            isPlaying={isThisActive && player.isPlaying}
+                            currentTime={isThisActive ? player.currentTime : 0}
+                            soundEnabled={soundEnabled}
+                            onPlayPause={() =>
+                              isThisActive
+                                ? onTogglePlay()
+                                : onPlayTrack({
                                     id: take.id,
                                     url: take.audioUrl,
                                     title: take.voiceName,
                                     subtitle: take.text.slice(0, 48),
                                     duration: take.duration,
                                     source: 'quick',
-                                  },
-                                  t,
-                                )
-                          }
-                        />
+                                  })
+                            }
+                            onSeek={(t) =>
+                              isThisActive
+                                ? onSeek(t)
+                                : onPlayTrack(
+                                    {
+                                      id: take.id,
+                                      url: take.audioUrl,
+                                      title: take.voiceName,
+                                      subtitle: take.text.slice(0, 48),
+                                      duration: take.duration,
+                                      source: 'quick',
+                                    },
+                                    t,
+                                  )
+                            }
+                          />
 
-                        <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-white/[0.06] flex-wrap">
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <PillButton
-                              size="xs"
-                              variant={take.isSaved ? 'emerald' : 'ghost'}
-                              soundEnabled={soundEnabled}
-                              onClick={() => handleSaveTakeToVoices(take)}
-                            >
-                              {take.isSaved ? (
-                                <>
-                                  <BookmarkCheck className="w-3 h-3" />
-                                  <span>{isZh ? '已存声优' : 'Saved'}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <BookmarkPlus className="w-3 h-3" />
-                                  <span>{isZh ? '存为声优' : 'Save Voice'}</span>
-                                </>
-                              )}
-                            </PillButton>
-                            <PillButton
-                              size="xs"
-                              variant="ghost"
-                              soundEnabled={soundEnabled}
-                              onClick={() => {
-                                setScriptText(take.text)
-                                if (take.style) setStylePrompt(take.style)
-                                if (take.seed != null) {
-                                  setState((prev) => ({
-                                    ...prev,
-                                    breeze: { ...prev.breeze, seed: String(take.seed) },
-                                  }))
+                          <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-white/[0.06] flex-wrap">
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <PillButton
+                                size="xs"
+                                variant={take.isSaved ? 'emerald' : 'ghost'}
+                                soundEnabled={soundEnabled}
+                                onClick={() => handleSaveTakeToVoices(take)}
+                              >
+                                {take.isSaved ? (
+                                  <>
+                                    <BookmarkCheck className="w-3 h-3" />
+                                    <span>{isZh ? '已存声优' : 'Saved'}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <BookmarkPlus className="w-3 h-3" />
+                                    <span>{isZh ? '存为声优' : 'Save Voice'}</span>
+                                  </>
+                                )}
+                              </PillButton>
+                              <PillButton
+                                size="xs"
+                                variant="ghost"
+                                soundEnabled={soundEnabled}
+                                onClick={() => {
+                                  setScriptText(take.text)
+                                  if (take.style) setStylePrompt(take.style)
+                                  if (take.seed != null) {
+                                    setState((prev) => ({
+                                      ...prev,
+                                      breeze: { ...prev.breeze, seed: String(take.seed) },
+                                    }))
+                                  }
+                                  onNotify(isZh ? '已复用本条台词与参数' : 'Reused script & params')
+                                }}
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>{isZh ? '复用' : 'Reuse'}</span>
+                              </PillButton>
+                              <PillButton
+                                size="xs"
+                                variant="ghost"
+                                soundEnabled={soundEnabled}
+                                onClick={() =>
+                                  downloadAudioFile(take.audioUrl, `sonora_${take.id}.wav`).catch(
+                                    (err) =>
+                                      onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                  )
                                 }
-                                onNotify(isZh ? '已复用本条台词与参数' : 'Reused script & params')
-                              }}
-                            >
-                              <RefreshCw className="w-3 h-3" />
-                              <span>{isZh ? '复用' : 'Reuse'}</span>
-                            </PillButton>
-                            <PillButton
-                              size="xs"
-                              variant="ghost"
-                              soundEnabled={soundEnabled}
-                              onClick={() =>
-                                downloadAudioFile(take.audioUrl, `sonora_${take.id}.wav`).catch(
-                                  (err) =>
-                                    onNotify(err instanceof Error ? err.message : String(err), 'error'),
-                                )
-                              }
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>WAV</span>
-                            </PillButton>
-                          </div>
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>WAV</span>
+                              </PillButton>
+                            </div>
 
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTake(take.id)}
-                            aria-label="Delete take"
-                            className="w-7 h-7 rounded-full flex items-center justify-center text-[#687082] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTake(take.id)}
+                              aria-label="Delete take"
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-[#687082] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </motion.div>
+                      )
+                    })}
+                  </AnimatePresence>
+                </div>
+              )}
+
+              {/* 3 STARTER RECIPES neatly tucked inside the same balanced card */}
+              <div className="pt-3 mt-2 border-t border-white/[0.06]">
+                <div className="flex items-center justify-between px-1 mb-2.5">
+                  <div>
+                    <h3 className="font-display text-[13.5px] font-semibold text-[#f4f5f8]">
+                      {isZh ? '一键灵感配方' : 'Starter Recipes'}
+                    </h3>
+                    <p className="text-[11px] text-[#767f92] mt-0.5">
+                      {isZh
+                        ? '点选即刻载入声优、台词与语气编排'
+                        : 'Load curated voice, script & delivery in one click'}
+                    </p>
+                  </div>
+                  <Sparkles className="w-4 h-4 text-amber-400/80" />
+                </div>
+
+                <div className="space-y-2">
+                  {STARTER_RECIPES.map((recipe) => {
+                    const isApplied = scriptText === (isZh ? recipe.text : recipe.textEn)
+                    return (
+                      <motion.button
+                        key={recipe.id}
+                        type="button"
+                        whileHover={{ y: -1 }}
+                        whileTap={{ scale: 0.985 }}
+                        transition={BEUI_SPRING_TACTILE}
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          onApplyRecipe(recipe)
+                        }}
+                        className={`w-full text-left p-3.5 rounded-2xl border transition-colors cursor-pointer group ${
+                          isApplied
+                            ? 'bg-amber-500/10 border-amber-400/35'
+                            : 'bg-[#141720] border-white/[0.07] hover:bg-[#191d29] hover:border-white/[0.14]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-[13px] font-semibold text-[#f4f5f8] group-hover:text-amber-200 transition-colors">
+                            {isZh ? recipe.title : recipe.titleEn}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0]">
+                            {isApplied && <Check className="w-3 h-3 text-amber-400" />}
+                            {isZh ? recipe.tag : recipe.tagEn}
+                          </span>
                         </div>
-                      </motion.div>
+                        <p className="text-[12px] text-[#8890a4] line-clamp-2 leading-relaxed">
+                          {isZh ? recipe.text : recipe.textEn}
+                        </p>
+                      </motion.button>
                     )
                   })}
-                </AnimatePresence>
+                </div>
               </div>
-            )}
-          </ConcentricCard>
-
-          {/* 3 STARTER RECIPES */}
-          <ConcentricCard level="outer" padding="md">
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <h3 className="font-display text-[14px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '一键灵感配方' : 'Starter Recipes'}
-                </h3>
-                <p className="text-[11.5px] text-[#767f92] mt-0.5">
-                  {isZh
-                    ? '点选即刻载入声优、台词与语气编排'
-                    : 'Load curated voice, script & delivery in one click'}
-                </p>
-              </div>
-              <Sparkles className="w-4 h-4 text-amber-400/80" />
-            </div>
-
-            <div className="space-y-2">
-              {STARTER_RECIPES.map((recipe) => {
-                const isApplied = scriptText === (isZh ? recipe.text : recipe.textEn)
-                return (
-                  <motion.button
-                    key={recipe.id}
-                    type="button"
-                    whileHover={{ y: -1 }}
-                    whileTap={{ scale: 0.985 }}
-                    transition={BEUI_SPRING_TACTILE}
-                    onClick={() => {
-                      playUiSound('switch', soundEnabled)
-                      onApplyRecipe(recipe)
-                    }}
-                    className={`w-full text-left p-3.5 rounded-2xl border transition-colors cursor-pointer group ${
-                      isApplied
-                        ? 'bg-amber-500/10 border-amber-400/35'
-                        : 'bg-[#141720] border-white/[0.07] hover:bg-[#191d29] hover:border-white/[0.14]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-[13px] font-semibold text-[#f4f5f8] group-hover:text-amber-200 transition-colors">
-                        {isZh ? recipe.title : recipe.titleEn}
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0]">
-                        {isApplied && <Check className="w-3 h-3 text-amber-400" />}
-                        {isZh ? recipe.tag : recipe.tagEn}
-                      </span>
-                    </div>
-                    <p className="text-[12px] text-[#8890a4] line-clamp-2 leading-relaxed">
-                      {isZh ? recipe.text : recipe.textEn}
-                    </p>
-                  </motion.button>
-                )
-              })}
             </div>
           </ConcentricCard>
         </div>

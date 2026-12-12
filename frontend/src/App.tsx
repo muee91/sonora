@@ -8,7 +8,6 @@ import {
   PanelLeftOpen,
   PenLine,
   Plus,
-  Search,
   Settings2,
   SlidersHorizontal,
   Sparkles,
@@ -30,7 +29,7 @@ import {
   SlidingTabs,
   playUiSound,
 } from './components/beui'
-import { apiGet, apiPost } from './lib/api'
+import { apiGet, apiPost, apiPut } from './lib/api'
 import { normalizeAudioUrl } from './lib/audio'
 import {
   CASTING_POOL,
@@ -38,6 +37,7 @@ import {
   STARTER_RECIPES,
   getDefaultState,
   loadState,
+  normalizeAppState,
   saveState,
 } from './lib/storage'
 import type {
@@ -107,10 +107,62 @@ export function App() {
   }>({ open: false, options: null })
   const confirmResolverRef = useRef<((v: boolean) => void) | null>(null)
 
-  // Real HTML5 <audio> Unified Engine (Rule #2 Single Source of Truth)
+  // Real HTML5 <audio> Unified Engine + Web Audio Gain/Limiter Graph (0%–300% boost)
   const audioElRef = useRef<HTMLAudioElement | null>(null)
   const activeTrackRef = useRef<AudioTrack | null>(null)
   const seekAbortRef = useRef<AbortController | null>(null)
+  const audioGraphRef = useRef<{
+    ctx: AudioContext
+    gain: GainNode
+    limiter: DynamicsCompressorNode
+  } | null>(null)
+  const audioGraphFailedRef = useRef(false)
+  const [isMuted, setIsMuted] = useState(false)
+  const lastNonZeroVolumeRef = useRef<number>(state.playbackVolume > 0 ? state.playbackVolume : 1.0)
+  const effectiveGainRef = useRef<number>(state.playbackVolume)
+
+  const ensureAudioGraph = useCallback((audio: HTMLAudioElement) => {
+    if (audioGraphRef.current) {
+      if (audioGraphRef.current.ctx.state === 'suspended') {
+        audioGraphRef.current.ctx.resume().catch(() => {})
+      }
+      return audioGraphRef.current
+    }
+    if (audioGraphFailedRef.current) return null
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) {
+      audioGraphFailedRef.current = true
+      return null
+    }
+    try {
+      const ctx = new AudioCtx()
+      const source = ctx.createMediaElementSource(audio)
+      const gain = ctx.createGain()
+      const limiter = ctx.createDynamicsCompressor()
+      limiter.threshold.value = -2
+      limiter.knee.value = 6
+      limiter.ratio.value = 12
+      limiter.attack.value = 0.003
+      limiter.release.value = 0.1
+
+      gain.gain.value = effectiveGainRef.current
+      source.connect(gain)
+      gain.connect(limiter)
+      limiter.connect(ctx.destination)
+      audio.volume = 1.0
+
+      audioGraphRef.current = { ctx, gain, limiter }
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {})
+      }
+      return audioGraphRef.current
+    } catch {
+      audioGraphFailedRef.current = true
+      return null
+    }
+  }, [])
 
   const [player, setPlayer] = useState<PlayerState>({
     track: null,
@@ -130,11 +182,127 @@ export function App() {
 
   const isZh = state.lang === 'zh'
   const soundEnabled = state.uiSound
+  const stateHydratedRef = useRef(false)
+  const stateSaveTimerRef = useRef<number | null>(null)
 
-  // Persist state cleanly to localStorage
+  // Persist state locally AND sync to server.py PUT /api/state (strictly after initial GET /api/state hydration)
   useEffect(() => {
     saveState(state)
+    if (!stateHydratedRef.current) return
+    if (stateSaveTimerRef.current) window.clearTimeout(stateSaveTimerRef.current)
+    stateSaveTimerRef.current = window.setTimeout(() => {
+      apiPut('/api/state', { state }).catch(() => {
+        // localStorage already persisted; ignore transient offline write errors
+      })
+    }, 450)
+    return () => {
+      if (stateSaveTimerRef.current) window.clearTimeout(stateSaveTimerRef.current)
+    }
   }, [state])
+
+  // Dynamic bottom dock clearance (--view-pb: 20px idle, 92px when audio dock is open)
+  useEffect(() => {
+    document.body.classList.toggle('has-audio-dock', Boolean(player.track))
+    return () => {
+      document.body.classList.remove('has-audio-dock')
+    }
+  }, [player.track])
+
+  // Sync real GainNode (0%–300%) or HTML5 volume fallback smoothly
+  useEffect(() => {
+    const eff = isMuted ? 0 : Math.max(0, Math.min(3, state.playbackVolume))
+    effectiveGainRef.current = eff
+    if (!isMuted && state.playbackVolume > 0.001) {
+      lastNonZeroVolumeRef.current = state.playbackVolume
+    }
+    const graph = audioGraphRef.current
+    if (graph) {
+      try {
+        graph.gain.gain.setTargetAtTime(eff, graph.ctx.currentTime, 0.015)
+      } catch {
+        graph.gain.gain.value = eff
+      }
+    } else if (audioElRef.current) {
+      audioElRef.current.volume = Math.min(1, eff)
+    }
+  }, [state.playbackVolume, isMuted])
+
+  const handleVolumeChange = useCallback((nextVolume: number) => {
+    const clamped = Math.max(0, Math.min(3, Number(nextVolume.toFixed(2))))
+    if (clamped > 0.001) {
+      lastNonZeroVolumeRef.current = clamped
+      setIsMuted(false)
+    } else {
+      setIsMuted(true)
+    }
+    setState((prev) => ({ ...prev, playbackVolume: clamped }))
+  }, [])
+
+  const handleToggleMute = useCallback(() => {
+    setIsMuted((prevMuted) => {
+      if (prevMuted || state.playbackVolume <= 0.001) {
+        const restore = lastNonZeroVolumeRef.current > 0.001 ? lastNonZeroVolumeRef.current : 1.0
+        setState((s) => ({ ...s, playbackVolume: restore }))
+        return false
+      }
+      return true
+    })
+  }, [state.playbackVolume])
+
+  // Hydrate durable studio state & automatic legacy WKWebView recovery on boot
+  useEffect(() => {
+    let cancelled = false
+    apiGet<{
+      ok: boolean
+      state: unknown | null
+      recovered_from_legacy?: boolean
+      source?: string
+    }>('/api/state')
+      .then((res) => {
+        if (cancelled) return
+        if (res?.ok && res.state && typeof res.state === 'object') {
+          const serverState = normalizeAppState(res.state)
+          setState((localCurr) => {
+            const serverRichness =
+              serverState.localBreezeVoices.length * 10 +
+              serverState.quickHistory.length +
+              serverState.sfxHistory.length
+            const localRichness =
+              localCurr.localBreezeVoices.length * 10 +
+              localCurr.quickHistory.length +
+              localCurr.sfxHistory.length
+            if (res.recovered_from_legacy || serverRichness >= localRichness) {
+              saveState(serverState)
+              return serverState
+            }
+            return localCurr
+          })
+          if (res.recovered_from_legacy) {
+            const vCount = serverState.localBreezeVoices.length
+            const hCount = serverState.quickHistory.length + serverState.sfxHistory.length
+            const tid = Date.now()
+            setToast({
+              id: tid,
+              message:
+                serverState.lang === 'en'
+                  ? `Recovered ${vCount} saved voices & ${hCount} history items`
+                  : `已自动找回原有 ${vCount} 个声优与 ${hCount} 条创作记录`,
+              tone: 'success',
+            })
+            window.setTimeout(() => {
+              setToast((curr) => (curr?.id === tid ? null : curr))
+            }, 4200)
+          }
+        }
+        stateHydratedRef.current = true
+      })
+      .catch(() => {
+        if (!cancelled) stateHydratedRef.current = true
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Desktop OS class detection + native macOS Main.swift / Tauri 2 window drag & zoom
   useEffect(() => {
@@ -163,9 +331,13 @@ export function App() {
     document.body.classList.toggle('is-macos', /Mac/i.test(ua))
     document.body.classList.toggle('is-windows', /Win/i.test(ua))
 
-    const isDragTarget = (target: EventTarget | null): target is HTMLElement => {
-      if (!(target instanceof HTMLElement)) return false
-      if (target.closest('button, a, input, select, textarea, [role="tab"], [role="slider"]')) {
+    const isDragTarget = (target: EventTarget | null): target is Element => {
+      if (!(target instanceof Element)) return false
+      if (
+        target.closest(
+          'button, a, input, select, textarea, label, summary, [role="tab"], [role="slider"], [role="button"], [role="dialog"], .no-drag',
+        )
+      ) {
         return false
       }
       return Boolean(target.closest('[data-drag-region], [data-tauri-drag-region]'))
@@ -242,6 +414,8 @@ export function App() {
   useEffect(() => {
     const audio = new Audio()
     audio.preload = 'auto'
+    audio.crossOrigin = 'anonymous'
+    audio.volume = Math.min(1, effectiveGainRef.current)
     audioElRef.current = audio
 
     const onTimeUpdate = () => {
@@ -295,6 +469,10 @@ export function App() {
       seekAbortRef.current?.abort()
       audio.pause()
       audio.src = ''
+      if (audioGraphRef.current) {
+        audioGraphRef.current.ctx.close().catch(() => {})
+        audioGraphRef.current = null
+      }
       audio.removeEventListener('timeupdate', onTimeUpdate)
       audio.removeEventListener('loadedmetadata', onLoadedMeta)
       audio.removeEventListener('ended', onEnded)
@@ -342,6 +520,7 @@ export function App() {
 
       const startPlayback = () => {
         if (seekCtrl.signal.aborted) return
+        ensureAudioGraph(audio)
         if (startAt > 0 && Number.isFinite(audio.duration)) {
           audio.currentTime = Math.min(startAt, Math.max(0, audio.duration - 0.05))
         } else {
@@ -364,13 +543,14 @@ export function App() {
         })
       }
     },
-    [isZh, onNotify, player.playbackRate],
+    [isZh, onNotify, player.playbackRate, ensureAudioGraph],
   )
 
   const onTogglePlay = useCallback(() => {
     const audio = audioElRef.current
     if (!audio || !activeTrackRef.current) return
     if (audio.paused) {
+      ensureAudioGraph(audio)
       const track = activeTrackRef.current
       if (track.stopAt != null && audio.currentTime >= track.stopAt - 0.05) {
         audio.currentTime = track.startTime ?? 0
@@ -383,7 +563,7 @@ export function App() {
     } else {
       audio.pause()
     }
-  }, [onNotify])
+  }, [onNotify, ensureAudioGraph])
 
   const onSeek = useCallback((time: number) => {
     const audio = audioElRef.current
@@ -752,8 +932,8 @@ export function App() {
     },
     {
       id: 'sfx',
-      labelZh: '音效工坊',
-      labelEn: 'SFX Lab',
+      labelZh: '音效与配乐',
+      labelEn: 'SFX & Music',
       icon: <Sparkles className="w-[17px] h-[17px]" />,
     },
     {
@@ -1035,11 +1215,8 @@ export function App() {
             {state.activeTab === 'sfx' && (
               <div className="topbar-context flex items-center gap-2.5" data-tauri-drag-region>
                 <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '音效工坊' : 'SFX Workshop'}
+                  {isZh ? '音效与配乐' : 'SFX & Music'}
                 </h1>
-                <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-400/20">
-                  Stable Audio 3 · 44.1kHz
-                </span>
               </div>
             )}
 
@@ -1061,9 +1238,6 @@ export function App() {
                 <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                   {isZh ? '声优库' : 'Voice Library'}
                 </h1>
-                <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#9ea5b6] border border-white/[0.07]">
-                  {totalVoicesCount} {isZh ? '个音色' : 'voices'}
-                </span>
               </div>
             )}
 
@@ -1078,7 +1252,7 @@ export function App() {
 
           <div className="flex items-center gap-2 shrink-0">
             {state.activeTab === 'studio' && state.studioMode === 'longform' && (
-              <div className="hidden sm:flex items-center gap-1.5 mr-1">
+              <div className="hidden sm:flex items-center gap-1.5">
                 <PillButton
                   size="sm"
                   variant="secondary"
@@ -1133,38 +1307,6 @@ export function App() {
                 </PillButton>
               </div>
             )}
-
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              transition={BEUI_SPRING_TACTILE}
-              aria-label={isZh ? '快速跳转 (⌘K)' : 'Jump (⌘K)'}
-              onClick={() => {
-                playUiSound('pop', soundEnabled)
-                setPaletteOpen(true)
-              }}
-              className="h-8 pl-2.5 pr-2 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] flex items-center gap-1.5 text-[12px] text-[#8c93a4] hover:text-[#e7eaf2] transition-colors cursor-pointer"
-            >
-              <Search className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden xl:inline">{isZh ? '快速跳转' : 'Jump'}</span>
-              <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-full bg-black/35 border border-white/[0.07] text-[#a5acc0]">
-                ⌘K
-              </kbd>
-            </motion.button>
-
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.94 }}
-              transition={BEUI_SPRING_TACTILE}
-              onClick={() => {
-                playUiSound('switch', soundEnabled)
-                setState((prev) => ({ ...prev, lang: prev.lang === 'zh' ? 'en' : 'zh' }))
-              }}
-              title={isZh ? '切换为 English' : 'Switch to 简体中文'}
-              className="h-8 px-2.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] font-mono-tabular text-[11px] text-[#aeb4c3] hover:text-white transition-colors cursor-pointer"
-            >
-              {isZh ? 'EN' : '中文'}
-            </motion.button>
           </div>
         </header>
 
@@ -1313,23 +1455,22 @@ export function App() {
             )}
           </AnimatePresence>
         </main>
-      </div>
 
-      {/* UNIFIED FLOATING CAPSULE AUDIO DOCK */}
-      <FloatingAudioDock
-        player={player}
-        locale={state.lang}
-        soundEnabled={soundEnabled}
-        onToggleSound={() => {
-          const next = !soundEnabled
-          setState((p) => ({ ...p, uiSound: next }))
-          if (next) playUiSound('pop', true)
-        }}
-        onTogglePlay={onTogglePlay}
-        onSeek={onSeek}
-        onCycleRate={onCycleRate}
-        onDismiss={onStopPlayback}
-      />
+        {/* FULL-WIDTH ALIGNED FLOATING CAPSULE AUDIO DOCK (PIXEL-FLUSH WITH WORKSPACE CARDS) */}
+        <FloatingAudioDock
+          player={player}
+          locale={state.lang}
+          soundEnabled={soundEnabled}
+          volume={state.playbackVolume}
+          muted={isMuted}
+          onVolumeChange={handleVolumeChange}
+          onToggleMute={handleToggleMute}
+          onTogglePlay={onTogglePlay}
+          onSeek={onSeek}
+          onCycleRate={onCycleRate}
+          onDismiss={onStopPlayback}
+        />
+      </div>
 
       {/* ⌘K COMMAND PALETTE */}
       <CommandPalette

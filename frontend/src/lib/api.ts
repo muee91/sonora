@@ -68,6 +68,26 @@ export async function apiPost<T = unknown>(
   return (await res.json()) as T
 }
 
+export async function apiPut<T = unknown>(
+  url: string,
+  body?: unknown,
+  opts?: { signal?: AbortSignal },
+): Promise<T> {
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: opts?.signal,
+  })
+  if (!res.ok) {
+    throw new ApiError(res.status, await parseErrorDetail(res))
+  }
+  return (await res.json()) as T
+}
+
 export async function apiPostForm<T = unknown>(
   url: string,
   formData: FormData,

@@ -30,6 +30,9 @@ workspace_audio/sfx/*
 workspace_audio/bgm/*
 workspace_audio/breeze/
 workspace_audio/sfx_engine/
+workspace_audio/studio_state.json
+workspace_audio/*.tmp
+workspace_audio/.*.tmp
 !workspace_audio/takes/.gitkeep
 !workspace_audio/exports/.gitkeep
 !workspace_audio/adr/.gitkeep

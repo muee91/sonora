@@ -11,21 +11,31 @@ import base64
 import gc
 import importlib.util
 import io
+import math
 import os
 import platform
 import random
+import re
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional, Tuple
 
 import numpy as np
-import soundfile as sf
+try:
+    import soundfile as sf
+except ImportError:  # pragma: no cover - installed inside isolated SFX venv
+    sf = None
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-DEFAULT_MODEL_ID = "mlx-community/stable-audio-3-small-sfx"
+DEFAULT_MODEL_ID = "mlx-community/stable-audio-3-medium"
+TRACK_TYPE_PREFIXES = {
+    "sfx": "TrackType: SFX",
+    "music": "TrackType: Music",
+    "instrument": "TrackType: Instrument",
+}
 
 app = FastAPI(title="Sonora Stable Audio SFX Worker")
 
@@ -89,6 +99,35 @@ def _ensure_model_loaded():
     return _MODEL
 
 
+def format_track_prompt(prompt: str, track_type: str = "sfx") -> str:
+    """Prepend Stable Audio 3 TrackType prefix unless prompt already specifies TrackType:."""
+    cleaned = (prompt or "").strip()
+    if not cleaned:
+        return ""
+    if re.match(r"^\s*tracktype\s*:", cleaned, flags=re.IGNORECASE):
+        return cleaned
+    key = (track_type or "sfx").strip().lower()
+    prefix = TRACK_TYPE_PREFIXES.get(key, TRACK_TYPE_PREFIXES["sfx"])
+    return f"{prefix}, {cleaned}"
+
+
+def normalize_audio_peak(wav_np: np.ndarray, normalize: bool = True) -> Tuple[np.ndarray, bool, float]:
+    """Gentle linear peak normalization to -1.5 dBFS (capped at +18 dB) with clean clipping guard."""
+    arr = np.asarray(wav_np, dtype=np.float32)
+    peak = float(np.max(np.abs(arr))) if arr.size else 0.0
+    if normalize and peak > 1e-4:
+        target_peak = 10.0 ** (-1.5 / 20.0)
+        max_gain = 10.0 ** (18.0 / 20.0)
+        gain = min(target_peak / peak, max_gain)
+        out = np.clip(arr * gain, -0.98, 0.98).astype(np.float32, copy=False)
+        final_peak = float(np.max(np.abs(out))) if out.size else 0.0
+        peak_db = round(20.0 * math.log10(max(final_peak, 1e-6)), 2)
+        return out, True, peak_db
+    out = np.clip(arr, -0.98, 0.98).astype(np.float32, copy=False)
+    peak_db = round(20.0 * math.log10(max(peak, 1e-6)), 2) if peak > 0.0 else -120.0
+    return out, False, peak_db
+
+
 class GenerateReq(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1200)
     negative_prompt: Optional[str] = Field(default=None, max_length=600)
@@ -96,6 +135,8 @@ class GenerateReq(BaseModel):
     steps: int = Field(default=8, ge=1, le=64)
     cfg_scale: float = Field(default=1.0, ge=1.0, le=15.0)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
+    track_type: Literal["sfx", "music", "instrument"] = "sfx"
+    normalize: bool = True
     out_path: Optional[str] = None
 
 
@@ -185,6 +226,8 @@ def generate(req: GenerateReq):
             used_seed = int(req.seed) if req.seed is not None else random.randint(1, 2147483647)
             neg = (req.negative_prompt or "").strip() or None
             cfg = float(req.cfg_scale)
+            track_type = req.track_type
+            effective_prompt = format_track_prompt(prompt, track_type)
             # When user gives a negative prompt with cfg=1.0, bump slightly so negative steering applies cleanly
             if neg and cfg <= 1.0:
                 cfg = 3.0
@@ -195,7 +238,7 @@ def generate(req: GenerateReq):
 
                 result = next(
                     model.generate(
-                        prompt,
+                        effective_prompt,
                         duration=dur,
                         steps=int(req.steps),
                         seed=used_seed,
@@ -213,7 +256,7 @@ def generate(req: GenerateReq):
 
                 generator = torch.Generator(device=_TORCH_DEVICE).manual_seed(used_seed)
                 out = model(
-                    prompt,
+                    effective_prompt,
                     negative_prompt=neg,
                     num_inference_steps=int(req.steps),
                     audio_end_in_s=dur,
@@ -231,8 +274,11 @@ def generate(req: GenerateReq):
             # Ensure shape is (samples,) or (samples, channels)
             if wav_np.ndim == 2 and wav_np.shape[0] <= 2 and wav_np.shape[1] > 2:
                 wav_np = wav_np.T
+            wav_np, did_normalize, peak_db = normalize_audio_peak(wav_np, normalize=bool(req.normalize))
             actual_dur = float(wav_np.shape[0]) / float(sr) if wav_np.shape[0] else dur
 
+            if sf is None:
+                raise RuntimeError("soundfile is required inside the SFX worker environment.")
             if validated_out_path is not None:
                 validated_out_path.parent.mkdir(parents=True, exist_ok=True)
                 sf.write(str(validated_out_path), wav_np, sr, subtype="PCM_16")
@@ -245,6 +291,10 @@ def generate(req: GenerateReq):
                     "seed": used_seed,
                     "cfg_scale": cfg,
                     "steps": int(req.steps),
+                    "effective_prompt": effective_prompt,
+                    "track_type": track_type,
+                    "normalized": did_normalize,
+                    "peak_db": peak_db,
                     "peak_memory_gb": round(_LAST_PEAK_MEM_GB, 2),
                 }
 
@@ -259,6 +309,10 @@ def generate(req: GenerateReq):
                 "seed": used_seed,
                 "cfg_scale": cfg,
                 "steps": int(req.steps),
+                "effective_prompt": effective_prompt,
+                "track_type": track_type,
+                "normalized": did_normalize,
+                "peak_db": peak_db,
                 "peak_memory_gb": round(_LAST_PEAK_MEM_GB, 2),
             }
         except HTTPException:

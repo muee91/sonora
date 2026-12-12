@@ -9,6 +9,9 @@ export type EngineId = 'breeze-tts-2' | 'gemini-3.8-flash-tts'
 export interface BreezeInstallState {
   state: 'idle' | 'running' | 'downloading' | 'done' | 'error' | string
   percent?: number
+  downloaded_mb?: number
+  total_mb?: number
+  speed_mbps?: number
   message?: string
   error?: string
 }
@@ -31,6 +34,22 @@ export interface BreezeStatus {
   license_note?: string
 }
 
+export type SfxTrackType = 'sfx' | 'music' | 'instrument'
+
+export interface SfxModelInfo {
+  id: string
+  repo_id: string
+  label_zh: string
+  label_en: string
+  desc_zh?: string
+  desc_en?: string
+  size_gb: number
+  installed: boolean
+  size_mb?: number
+  recommended?: boolean
+  capabilities: SfxTrackType[]
+}
+
 export interface SfxStatus {
   supported?: boolean
   ready: boolean
@@ -38,6 +57,11 @@ export interface SfxStatus {
   model_ready?: boolean
   model_size_gb?: number
   model_id?: string
+  active_model_id?: string
+  active_model_ready?: boolean
+  any_model_installed?: boolean
+  installed_models?: string[]
+  models?: SfxModelInfo[]
   running: boolean
   model_loaded?: boolean
   memory_mb?: number
@@ -75,6 +99,9 @@ export interface WhisperStatus {
     state: 'idle' | 'running' | 'downloading' | 'done' | 'error' | string
     model_id?: string
     percent?: number
+    downloaded_mb?: number
+    total_mb?: number
+    speed_mbps?: number
     message?: string
     error?: string
   }
@@ -143,6 +170,9 @@ export interface SfxSettings {
   negativePrompt: string
   seed: string
   autoTranslate: boolean
+  trackType: SfxTrackType
+  normalize: boolean
+  sfxNativeZhMigrated?: boolean
 }
 
 export interface LlmConfig {
@@ -232,6 +262,9 @@ export interface SfxHistoryItem {
   seed: number | null
   elapsedSec?: number
   createdAt: string
+  trackType?: SfxTrackType
+  modelId?: string
+  normalized?: boolean
 }
 
 export interface AdrSegment {
@@ -319,6 +352,7 @@ export interface AppState {
   voicesTab: 'mine' | 'builtin'
   voicesCompatOnly: boolean
   uiSound: boolean
+  playbackVolume: number
   localBreezeVoices: LocalVoice[]
   quickHistory: QuickTake[]
   sfxHistory: SfxHistoryItem[]

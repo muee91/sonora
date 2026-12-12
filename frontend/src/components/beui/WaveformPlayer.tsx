@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Pause, Play } from 'lucide-react'
 import {
@@ -45,7 +45,11 @@ export function WaveformPlayer({
   showTimecode = true,
   className = '',
 }: WaveformPlayerProps) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const [hoverRatio, setHoverRatio] = useState<number | null>(null)
+  const [scrubRatio, setScrubRatio] = useState<number | null>(null)
+  const trackRef = useRef<HTMLDivElement>(null)
+  const draggingRef = useRef(false)
+
   const [decodedPeaks, setDecodedPeaks] = useState<number[]>(() => {
     if (waveform && waveform.length) return waveform
     const cached = getCachedWaveform(audioUrl)
@@ -78,16 +82,78 @@ export function WaveformPlayer({
   }, [audioUrl, waveform, bars])
 
   const peaks = decodedPeaks
-  const progress = isActive && duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0
+  const liveProgress =
+    isActive && duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0
+  const progress = scrubRatio !== null ? scrubRatio : liveProgress
   const activeColor = accent === 'emerald' ? 'bg-emerald-400' : 'bg-amber-400'
   const activeGlow = accent === 'emerald' ? 'bg-emerald-400/50' : 'bg-amber-400/50'
   const heightCls = compact ? 'h-7' : 'h-10'
 
-  const handleBarClick = (index: number) => {
-    const ratio = (index + 0.5) / peaks.length
-    playUiSound('tick', soundEnabled)
-    onSeek(ratio * duration)
+  const ratioFromClientX = (clientX: number): number => {
+    const el = trackRef.current
+    if (!el) return 0
+    const rect = el.getBoundingClientRect()
+    if (rect.width <= 0) return 0
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
   }
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return
+    e.preventDefault()
+    draggingRef.current = true
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // ignore if capture unavailable
+    }
+    const ratio = ratioFromClientX(e.clientX)
+    setScrubRatio(ratio)
+    setHoverRatio(ratio)
+    playUiSound('tick', soundEnabled)
+    if (duration > 0) onSeek(ratio * duration)
+  }
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const ratio = ratioFromClientX(e.clientX)
+    setHoverRatio(ratio)
+    if (!draggingRef.current) return
+    setScrubRatio(ratio)
+    if (duration > 0) onSeek(ratio * duration)
+  }
+
+  const endScrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return
+    draggingRef.current = false
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+    } catch {
+      // ignore
+    }
+    setScrubRatio(null)
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (duration <= 0) return
+    const step = Math.max(0.5, duration * 0.05)
+    if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      onSeek(Math.min(duration, (isActive ? currentTime : 0) + step))
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault()
+      onSeek(Math.max(0, (isActive ? currentTime : 0) - step))
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      onSeek(0)
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      onSeek(duration)
+    }
+  }
+
+  const displayTime =
+    scrubRatio !== null ? scrubRatio * duration : isActive ? currentTime : duration
 
   return (
     <div className={`flex items-center gap-3 ${className}`.trim()}>
@@ -120,10 +186,18 @@ export function WaveformPlayer({
       </motion.button>
 
       <div
-        className={`flex-1 flex items-center gap-[2.5px] ${heightCls} select-none cursor-pointer`}
-        onMouseLeave={() => setHoverIdx(null)}
+        ref={trackRef}
+        className={`flex-1 flex items-center gap-[2.5px] ${heightCls} select-none cursor-ew-resize touch-none no-drag`}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={endScrub}
+        onPointerCancel={endScrub}
+        onPointerLeave={() => {
+          if (!draggingRef.current) setHoverRatio(null)
+        }}
+        onKeyDown={handleKeyDown}
         role="slider"
-        aria-label="Audio waveform seek"
+        aria-label="Audio waveform scrub"
         aria-valuemin={0}
         aria-valuemax={Number(duration.toFixed(1))}
         aria-valuenow={Number((isActive ? currentTime : 0).toFixed(1))}
@@ -131,43 +205,38 @@ export function WaveformPlayer({
       >
         {peaks.map((amp, i) => {
           const barPos = (i + 0.5) / peaks.length
-          const isPlayed = isActive && barPos <= progress
-          const isHovered = hoverIdx !== null && i <= hoverIdx
+          const isPlayed = (isActive || scrubRatio !== null) && barPos <= progress
+          const isHovered = hoverRatio !== null && barPos <= hoverRatio
           const animatedScale =
             isActive && isPlaying && Math.abs(barPos - progress) < 0.08 ? 1.15 : 1
           const pct = Math.max(14, Math.round(amp * 100))
 
           return (
-            <button
+            <div
               key={i}
-              type="button"
-              tabIndex={-1}
-              onMouseEnter={() => setHoverIdx(i)}
-              onClick={() => handleBarClick(i)}
-              className="flex-1 h-full flex items-center justify-center group cursor-pointer bg-transparent border-0 p-0"
-              aria-label={`Seek to ${formatTimecode(barPos * duration)}`}
+              className="flex-1 h-full flex items-center justify-center pointer-events-none"
             >
               <span
                 style={{
                   height: `${Math.min(100, pct * animatedScale)}%`,
                 }}
-                className={`w-full max-w-[3.5px] rounded-full transition-all duration-150 ${
+                className={`w-full max-w-[3.5px] rounded-full transition-colors duration-100 ${
                   isPlayed
                     ? activeColor
                     : isHovered
                       ? activeGlow
-                      : 'bg-white/[0.16] group-hover:bg-white/[0.32]'
+                      : 'bg-white/[0.16]'
                 }`}
               />
-            </button>
+            </div>
           )
         })}
       </div>
 
       {showTimecode && (
         <span className="shrink-0 font-mono-tabular text-[11px] text-[#8d95a7] tracking-tight">
-          {isActive ? formatTimecode(currentTime) : formatTimecode(duration)}
-          {!compact && isActive && (
+          {formatTimecode(displayTime)}
+          {!compact && (isActive || scrubRatio !== null) && (
             <span className="text-[#565d6e]"> / {formatTimecode(duration)}</span>
           )}
         </span>

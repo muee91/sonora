@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
@@ -7,9 +7,7 @@ import {
   Filter,
   ListPlus,
   Loader2,
-  Pause,
   Pencil,
-  Play,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
@@ -35,7 +33,7 @@ import { CASTING_POOL } from '../lib/storage'
 import type { AudioTrack, LocalVoice, VoicesViewProps } from '../types'
 
 type RemixAge = 'same' | 'younger' | 'older'
-type RemixWarmth = 'same' | 'lighter' | 'warmer'
+type RemixWarmth = 'balanced' | 'lighter' | 'warmer'
 type RemixPitch = 'same' | 'deeper' | 'brighter'
 type RemixPace = 'same' | 'slower' | 'faster'
 
@@ -131,34 +129,39 @@ export function VoicesView({
     const list: UnifiedVoiceCard[] = []
 
     // 1. Saved local Breeze voices (Mine)
+    const genericDescs = new Set(['工作台保存', '文字造音保存', '本地克隆参考音色', 'Saved take'])
     for (const lv of state.localBreezeVoices) {
-      const sourceTag =
+      const sourceLabel =
         lv.source === 'remix'
-          ? 'REMIX'
+          ? isZh
+            ? '微调'
+            : 'Remix'
           : lv.source === 'design'
-            ? 'DESIGN'
-            : lv.source === 'saved_take'
-              ? 'SAVED'
-              : 'CLONE'
+            ? isZh
+              ? '造音'
+              : 'Design'
+            : lv.denoised
+              ? isZh
+                ? '已降噪'
+                : 'Denoised'
+              : ''
+      const cleanDesc =
+        lv.desc && !genericDescs.has(lv.desc.trim())
+          ? lv.desc
+          : lv.persona || (lv.refText ? `“${lv.refText.slice(0, 48)}”` : '')
       list.push({
         id: lv.id,
         name: lv.name,
         code: lv.source === 'remix' ? 'RX' : lv.source === 'design' ? 'DS' : 'CL',
-        badge: `${sourceTag} · BREEZE`,
+        badge: sourceLabel,
         category: 'mine',
         compatibility: 'breeze',
         kind: 'local_saved',
         lang: lv.lang || 'zh-CN',
         gender: lv.gender || 'neutral',
-        desc:
-          lv.desc ||
-          lv.persona ||
-          (lv.refText ? `“${lv.refText.slice(0, 48)}”` : isZh ? '本地克隆参考音色' : 'Local cloned reference voice'),
+        desc: cleanDesc,
         accentColor: lv.source === 'remix' ? '#f59e0b' : '#10b981',
-        tags: [
-          lv.denoised ? (isZh ? '已降噪' : 'Denoised') : isZh ? '本地音色' : 'Local',
-          sourceTag,
-        ],
+        tags: [],
         duration: lv.dur || 6.0,
         previewAudio: lv.previewAudio || lv.refAudio,
         refAudio: lv.refAudio,
@@ -177,39 +180,24 @@ export function VoicesView({
       const isCustom = cv.type === 'prompted' || cv.type === 'replicated'
       const lang = cv.language_code || cv.language_codes?.[0] || 'en-US'
       const displayName = cv.display_name || cv.name || id
-      const code = displayName
-        .replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '')
-        .slice(0, 2)
-        .toUpperCase() || 'GM'
+      const code =
+        displayName
+          .replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '')
+          .slice(0, 2)
+          .toUpperCase() || 'GM'
       list.push({
         id,
         name: displayName,
         code,
-        badge: isCustom
-          ? cv.type === 'replicated'
-            ? 'GEMINI · CLONE'
-            : 'GEMINI · CUSTOM'
-          : 'GEMINI · OFFICIAL',
+        badge: cv.gender ? cv.gender.toLowerCase() : '',
         category: isCustom ? 'mine' : 'builtin',
         compatibility: 'gemini',
         kind: isCustom ? 'cloud_custom' : 'cloud_standard',
         lang,
         gender: (cv.gender || 'neutral').toLowerCase(),
-        desc:
-          cv.description ||
-          (isCustom
-            ? isZh
-              ? 'Gemini 云端个人专属音色'
-              : 'Personal Gemini Cloud custom voice'
-            : isZh
-              ? 'Gemini 3.8 Flash 官方高清晰度音色'
-              : 'Official Gemini 3.8 Flash studio voice'),
+        desc: cv.description || '',
         accentColor: isCustom ? '#a855f7' : '#38bdf8',
-        tags: [
-          isZh ? '云端' : 'Cloud',
-          cv.gender ? cv.gender.toLowerCase() : 'studio',
-          ...(cv.pitch ? [cv.pitch.toLowerCase()] : []),
-        ],
+        tags: [],
         duration: 5.0,
         previewAudio: cv.preview_url || cachedPreviews[id]?.url,
         canRename: false,
@@ -225,7 +213,7 @@ export function VoicesView({
         id: preset.id,
         name: isZh ? preset.nameZh : preset.nameEn,
         code: preset.num,
-        badge: isLocalPreset ? `PRESET · ${preset.num}` : `RECIPE · ${preset.num}`,
+        badge: `${preset.age}${isZh ? '岁' : 'yo'}`,
         category: 'builtin',
         compatibility: isLocalPreset ? 'breeze' : 'both',
         kind: isLocalPreset ? 'local_preset' : 'recipe',
@@ -233,11 +221,7 @@ export function VoicesView({
         gender: preset.gender,
         desc: isZh ? preset.descZh : preset.descEn,
         accentColor: pickAccent(preset.id),
-        tags: [
-          isLocalPreset ? (isZh ? '本地样音' : 'Real Sample') : isZh ? '人设配方' : 'Persona',
-          `${preset.age}${isZh ? '岁' : 'yo'}`,
-          preset.gender === 'female' ? (isZh ? '女声' : 'Female') : isZh ? '男声' : 'Male',
-        ],
+        tags: [],
         duration: preset.dur || cachedPreviews[preset.id]?.dur || 5.0,
         previewAudio: preset.audio || cachedPreviews[preset.id]?.url,
         refAudio: preset.audio || undefined,
@@ -245,12 +229,12 @@ export function VoicesView({
         persona: preset.persona,
         canRename: false,
         canDelete: false,
-        canRemix: isLocalPreset,
+        canRemix: isLocalPreset || engine === 'breeze-tts-2',
       })
     }
 
     return list
-  }, [state.localBreezeVoices, cloudVoices, cachedPreviews, isZh])
+  }, [state.localBreezeVoices, cloudVoices, cachedPreviews, isZh, engine])
 
   const mineCount = useMemo(
     () =>
@@ -300,6 +284,7 @@ export function VoicesView({
       '/api/tts/synthesize',
       {
         model: 'breeze-tts-2',
+        voice_id: voice.id,
         text: sampleText,
         style: '',
         voice_persona: voice.persona || '',
@@ -364,7 +349,7 @@ export function VoicesView({
               voice_persona: voice.refAudio ? '' : voice.persona || '',
               language: voice.lang,
               guidance_scale: state.breeze.guidanceScale,
-              seed: Number.isFinite(parsedSeed) && parsedSeed > 0 ? parsedSeed : null,
+              seed: Number.isFinite(parsedSeed) && parsedSeed >= 0 ? parsedSeed : null,
             },
           )
           if (auditionTokenRef.current !== token) return
@@ -496,6 +481,18 @@ export function VoicesView({
     setRemixSaving(false)
   }
 
+  useEffect(() => {
+    if (!remixSource) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !remixSaving && !remixPreviewing) {
+        e.preventDefault()
+        closeRemixModal()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [remixSource, remixSaving, remixPreviewing])
+
   const markRemixDirty = () => {
     if (remixPreviewAudio) setRemixPreviewAudio(null)
   }
@@ -505,6 +502,7 @@ export function VoicesView({
     const isBreeze =
       remixSource.kind === 'local_saved' ||
       remixSource.kind === 'local_preset' ||
+      (remixSource.kind === 'recipe' && state.model === 'breeze-tts-2') ||
       remixSource.id.startsWith('breeze_')
     return {
       base_voice: remixSource.id,
@@ -662,7 +660,8 @@ export function VoicesView({
     : ''
 
   return (
-    <div className="max-w-6xl mx-auto space-y-5 pb-28">
+    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
+      <div className="max-w-6xl mx-auto space-y-5">
       {/* Header Control Bar — Rule #1 Subtraction: clean category tabs + engine filter; NO redundant + Clone/Design button */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SlidingTabs<'mine' | 'builtin'>
@@ -727,9 +726,6 @@ export function VoicesView({
           >
             <Filter className="w-3.5 h-3.5" />
             <span>{isZh ? '仅当前引擎可用' : 'Current engine only'}</span>
-            <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-full bg-white/[0.06] text-[#c7cddb]">
-              {engine === 'breeze-tts-2' ? 'Breeze' : 'Gemini'}
-            </span>
             <span
               className={`relative w-8 h-5 rounded-full transition-colors flex items-center px-0.5 ${
                 onlyCurrentEngine ? 'bg-amber-400' : 'bg-white/[0.12]'
@@ -920,45 +916,46 @@ export function VoicesView({
                                 )}
                               </div>
                             )}
-                            <div className="flex items-center gap-2 mt-0.5 text-[11px] text-[#7a8296] font-mono-tabular">
-                              <span className="truncate">{voice.badge}</span>
-                              <span>·</span>
+                            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-[#7a8296] font-mono-tabular">
                               <span className="truncate">{voice.lang}</span>
+                              {voice.badge && (
+                                <>
+                                  <span>·</span>
+                                  <span className="truncate">{voice.badge}</span>
+                                </>
+                              )}
                             </div>
                           </div>
                         </div>
 
-                        <span
-                          className={`shrink-0 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full border ${badge.cls}`}
-                        >
-                          {badge.label}
-                        </span>
-                      </div>
-
-                      {/* Description */}
-                      <p className="text-[12.5px] leading-relaxed text-[#9ca3b5] line-clamp-2 min-h-[38px]">
-                        {voice.desc}
-                      </p>
-
-                      {/* Tags */}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {voice.tags.map((tag) => (
-                          <span
-                            key={tag}
-                            className="text-[11px] px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-[#8d95a7]"
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                        {!compatible && (
-                          <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-rose-500/10 border border-rose-400/25 text-rose-300">
+                        {!compatible ? (
+                          <span className="shrink-0 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full border bg-rose-500/10 border-rose-400/25 text-rose-300">
                             {isZh ? '需切换引擎' : 'Switch engine'}
+                          </span>
+                        ) : (
+                          <span
+                            className={`shrink-0 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full border ${badge.cls}`}
+                          >
+                            {badge.label}
                           </span>
                         )}
                       </div>
 
-                      {/* Recessed Real-Audio Interactive Mini Waveform */}
-                      <div className="rounded-xl bg-[#0b0d12]/90 border border-white/[0.06] px-3 py-2">
+                      {/* Concise 1-line Description (only when non-empty) */}
+                      {voice.desc && (
+                        <p className="text-[12.5px] leading-relaxed text-[#9ca3b5] line-clamp-1">
+                          {voice.desc}
+                        </p>
+                      )}
+
+                      {/* Recessed Real-Audio Interactive Mini Waveform (single Play/Audition control) */}
+                      <div className="rounded-xl bg-[#0b0d12]/90 border border-white/[0.06] px-3 py-2 space-y-1">
+                        {isLoadingAudio && (
+                          <div className="flex items-center gap-1.5 text-[11px] text-amber-300">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>{isZh ? '正在合成试听…' : 'Synthesizing audition…'}</span>
+                          </div>
+                        )}
                         <WaveformPlayer
                           audioUrl={
                             voice.previewAudio ? normalizeAudioUrl(voice.previewAudio) : undefined
@@ -976,38 +973,9 @@ export function VoicesView({
                       </div>
                     </div>
 
-                    {/* Card Actions */}
+                    {/* Card Actions — clean, non-redundant */}
                     <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2.5 border-t border-white/[0.06]">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <PillButton
-                          variant={isPlaying ? 'primary' : 'secondary'}
-                          size="xs"
-                          disabled={isLoadingAudio}
-                          soundEnabled={soundEnabled}
-                          onClick={() => handleAudition(voice)}
-                        >
-                          {isLoadingAudio ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : isPlaying ? (
-                            <Pause className="w-3 h-3 fill-current" />
-                          ) : (
-                            <Play className="w-3 h-3 fill-current" />
-                          )}
-                          <span>
-                            {isLoadingAudio
-                              ? isZh
-                                ? '合成中…'
-                                : 'Loading…'
-                              : isPlaying
-                                ? isZh
-                                  ? '暂停'
-                                  : 'Pause'
-                                : isZh
-                                  ? '试听'
-                                  : 'Audition'}
-                          </span>
-                        </PillButton>
-
                         <PillButton
                           variant="secondary"
                           size="xs"
@@ -1207,7 +1175,7 @@ export function VoicesView({
                       className="w-full justify-between"
                       options={[
                         { value: 'lighter', label: isZh ? '清亮' : 'Lighter' },
-                        { value: 'same', label: isZh ? '均衡' : 'Same' },
+                        { value: 'balanced', label: isZh ? '均衡' : 'Balanced' },
                         { value: 'warmer', label: isZh ? '醇厚' : 'Warmer' },
                       ]}
                     />
@@ -1456,6 +1424,7 @@ export function VoicesView({
           </motion.div>
         )}
       </AnimatePresence>
+      </div>
     </div>
   )
 }

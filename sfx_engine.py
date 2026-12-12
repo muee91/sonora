@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import atexit
+from collections import deque
+import fnmatch
 import http.client
 import json
 import os
@@ -17,11 +19,48 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 IS_WINDOWS = sys.platform == "win32"
-SFX_MODEL_ID = "mlx-community/stable-audio-3-small-sfx"
-SFX_MODEL_CACHE_DIRNAME = "models--mlx-community--stable-audio-3-small-sfx"
+DEFAULT_SFX_MODEL_KEY = "medium"
+SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
+    {
+        "id": "medium",
+        "repo_id": "mlx-community/stable-audio-3-medium",
+        "size_gb": 5.83,
+        "recommended": True,
+        "capabilities": ["sfx", "music", "instrument"],
+        "label_zh": "Stable Audio 3 Medium · 全能主力",
+        "label_en": "Stable Audio 3 Medium · All-in-One",
+        "desc_zh": "拟音、配乐 BGM 与乐器分轨全精通，音质与结构感最佳（推荐 16GB+ 内存）",
+        "desc_en": "All-in-one foley, BGM & instrument loops with top fidelity (16GB+ RAM recommended)",
+    },
+    {
+        "id": "small-sfx",
+        "repo_id": "mlx-community/stable-audio-3-small-sfx",
+        "size_gb": 3.49,
+        "recommended": False,
+        "capabilities": ["sfx"],
+        "label_zh": "Stable Audio 3 Small-SFX · 轻量拟音",
+        "label_en": "Stable Audio 3 Small-SFX · Fast Foley",
+        "desc_zh": "轻量快速，专注环境拟音与短音效",
+        "desc_en": "Lightweight and fast, focused on foley & short sound effects",
+    },
+    {
+        "id": "small-music",
+        "repo_id": "mlx-community/stable-audio-3-small-music",
+        "size_gb": 3.49,
+        "recommended": False,
+        "capabilities": ["music", "instrument"],
+        "label_zh": "Stable Audio 3 Small-Music · 轻量配乐",
+        "label_en": "Stable Audio 3 Small-Music · Fast BGM",
+        "desc_zh": "轻量快速，专注背景配乐与乐器循环",
+        "desc_en": "Lightweight and fast, focused on BGM & instrument loops",
+    },
+]
+SFX_MODEL_MAP: Dict[str, Dict[str, Any]] = {spec["id"]: spec for spec in SFX_MODEL_CATALOG}
+SFX_MODEL_ID = SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]["repo_id"]
+SFX_MODEL_CACHE_DIRNAME = f"models--{SFX_MODEL_ID.replace('/', '--')}"
 SFX_TORCH_MODEL_ID = os.environ.get("SFX_TORCH_MODEL_ID", "stabilityai/stable-audio-open-small").strip()
 DEFAULT_SFX_PORT = 17869
 MAX_LOG_BYTES = 2 * 1024 * 1024
@@ -69,8 +108,12 @@ def has_nvidia_gpu() -> bool:
         return False
 
 
-def active_sfx_model_id() -> str:
-    return SFX_MODEL_ID if is_apple_silicon() else SFX_TORCH_MODEL_ID
+def active_sfx_model_id(model_key: Optional[str] = None) -> str:
+    if is_apple_silicon():
+        key = (model_key or DEFAULT_SFX_MODEL_KEY).strip()
+        spec = SFX_MODEL_MAP.get(key) or SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]
+        return str(spec["repo_id"])
+    return SFX_TORCH_MODEL_ID
 
 
 def detect_apple_chip_name() -> str:
@@ -153,19 +196,126 @@ def check_sfx_env_ready(base_dir: Path) -> bool:
     return False
 
 
-def find_sfx_model_snapshot() -> Tuple[Optional[Path], float]:
-    """Locate cached SFX model snapshot (MLX or PyTorch/Diffusers) and size in GB."""
+def _hf_repo_cache_dir(repo_id: str) -> Path:
     hf_home = Path(os.environ.get("HF_HOME", str(Path.home() / ".cache" / "huggingface")))
-    model_id = active_sfx_model_id()
-    cache_dirname = f"models--{model_id.replace('/', '--')}"
-    snaps_dir = hf_home / "hub" / cache_dirname / "snapshots"
+    return hf_home / "hub" / f"models--{repo_id.replace('/', '--')}"
+
+
+def _measure_hf_blobs_bytes(repo_id: str) -> int:
+    """Measure total bytes written inside HF hub blobs/ (.incomplete + completed, excluding .lock)."""
+    blobs_dir = _hf_repo_cache_dir(repo_id) / "blobs"
+    if not blobs_dir.is_dir():
+        return 0
+    total = 0
+    try:
+        entries = list(blobs_dir.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        name = entry.name
+        if name.endswith(".lock"):
+            continue
+        try:
+            if entry.is_file():
+                total += entry.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def _resolve_hf_repo_total_bytes(
+    repo_id: str,
+    fallback_bytes: int,
+    allow_patterns: Optional[List[str]] = None,
+) -> int:
+    """Query HF Hub metadata for exact repo download size, falling back to estimated size."""
+    try:
+        from huggingface_hub import HfApi
+
+        info = HfApi().model_info(repo_id, files_metadata=True)
+        total = 0
+        for sib in getattr(info, "siblings", None) or []:
+            rfilename = getattr(sib, "rfilename", "") or ""
+            if allow_patterns and not any(fnmatch.fnmatch(rfilename, pat) for pat in allow_patterns):
+                continue
+            sz = getattr(sib, "size", None)
+            if isinstance(sz, (int, float)) and sz > 0:
+                total += int(sz)
+        if total > 0:
+            return total
+    except Exception:
+        pass
+    return max(0, int(fallback_bytes))
+
+
+def _compute_download_progress(
+    downloaded_bytes: int,
+    total_bytes: int,
+    samples: Deque[Tuple[float, int]],
+    now: float,
+    min_pct: int = 10,
+    max_pct: int = 98,
+    window_sec: float = 2.0,
+) -> Dict[str, Any]:
+    """Compute smoothed MB/s over a sliding window and mapped percentage."""
+    dl_bytes = max(0, int(downloaded_bytes))
+    tot_bytes = max(0, int(total_bytes))
+    samples.append((now, dl_bytes))
+    while len(samples) > 2 and (now - samples[0][0]) > window_sec:
+        samples.popleft()
+
+    speed_mbps = 0.0
+    if len(samples) >= 2:
+        dt = samples[-1][0] - samples[0][0]
+        db = max(0, samples[-1][1] - samples[0][1])
+        if dt >= 0.15:
+            speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
+
+    downloaded_mb = round(dl_bytes / (1024.0 * 1024.0), 1)
+    total_mb = round(tot_bytes / (1024.0 * 1024.0), 1)
+    if tot_bytes > 0:
+        ratio = max(0.0, min(1.0, dl_bytes / float(tot_bytes)))
+        percent = int(round(min_pct + ratio * (max_pct - min_pct)))
+        percent = max(min_pct, min(max_pct, percent))
+    else:
+        percent = min_pct
+
+    return {
+        "percent": percent,
+        "downloaded_mb": downloaded_mb,
+        "total_mb": total_mb,
+        "speed_mbps": speed_mbps,
+    }
+
+
+def _format_download_message(label: str, downloaded_mb: float, total_mb: float, speed_mbps: float) -> str:
+    if total_mb >= 1024.0:
+        size_part = f"{downloaded_mb / 1024.0:.2f} / {total_mb / 1024.0:.2f} GB"
+    elif total_mb > 0.0:
+        size_part = f"{downloaded_mb:.0f} / {total_mb:.0f} MB"
+    else:
+        size_part = f"{downloaded_mb:.1f} MB"
+    speed_part = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
+    return f"正在下载 {label}… {size_part}{speed_part}"
+
+
+def _scan_hf_repo_snapshot(repo_id: str) -> Tuple[Optional[Path], float, float]:
+    """Locate cached HF snapshot for repo_id and return (snap_path, size_gb, size_mb)."""
+    snaps_dir = _hf_repo_cache_dir(repo_id) / "snapshots"
     if not snaps_dir.is_dir():
-        return None, 0.0
+        return None, 0.0, 0.0
+    apple_si = is_apple_silicon()
     for snap in sorted(snaps_dir.iterdir(), reverse=True):
-        if is_apple_silicon():
-            main_w = snap / "model.safetensors"
-            t5_w = snap / "t5gemma-b-b-ul2" / "model.safetensors"
-            valid = main_w.is_file() and t5_w.is_file()
+        if not snap.is_dir():
+            continue
+        if apple_si:
+            main_ok = (snap / "model.safetensors").is_file() or any(snap.glob("model-*.safetensors"))
+            t5_dirs = [p for p in snap.iterdir() if p.is_dir() and "t5" in p.name.lower()]
+            if t5_dirs:
+                t5_ok = any(any(d.glob("*.safetensors")) for d in t5_dirs)
+            else:
+                t5_ok = (snap / "t5gemma-b-b-ul2" / "model.safetensors").is_file()
+            valid = main_ok and t5_ok
         else:
             valid = (snap / "model_index.json").is_file() or any(snap.rglob("*.safetensors"))
         if valid:
@@ -176,8 +326,15 @@ def find_sfx_model_snapshot() -> Tuple[Optional[Path], float]:
                         total_bytes += f.stat().st_size
                     except OSError:
                         pass
-            return snap, round(total_bytes / (1024 ** 3), 2)
-    return None, 0.0
+            return snap, round(total_bytes / (1024 ** 3), 2), round(total_bytes / (1024 ** 2), 1)
+    return None, 0.0, 0.0
+
+
+def find_sfx_model_snapshot(repo_id: Optional[str] = None) -> Tuple[Optional[Path], float]:
+    """Locate cached SFX model snapshot (MLX or PyTorch/Diffusers) and size in GB."""
+    target_repo = (repo_id or active_sfx_model_id()).strip()
+    snap, size_gb, _ = _scan_hf_repo_snapshot(target_repo)
+    return snap, size_gb
 
 
 def _pid_rss_mb(pid: int) -> float:
@@ -220,8 +377,13 @@ class SfxEngineManager:
         self._install_state: Dict[str, Any] = {
             "state": "idle",
             "stage": "",
+            "model_id": "",
             "percent": 0,
+            "downloaded_mb": 0.0,
+            "total_mb": 0.0,
+            "speed_mbps": 0.0,
             "message": "",
+            "error": "",
         }
         atexit.register(self.shutdown)
 
@@ -252,6 +414,63 @@ class SfxEngineManager:
 
     def _log_file(self) -> Path:
         return self.work_dir / "sfx_worker.log"
+
+    def _active_model_file(self) -> Path:
+        return self.work_dir / "active_model.txt"
+
+    def get_active_model_id(self) -> str:
+        mf = self._active_model_file()
+        try:
+            if mf.is_file():
+                val = mf.read_text(encoding="utf-8").strip()
+                if val in SFX_MODEL_MAP:
+                    return val
+        except OSError:
+            pass
+        return DEFAULT_SFX_MODEL_KEY
+
+    def _persist_active_model_id(self, model_id: str) -> None:
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        mf = self._active_model_file()
+        tmp = mf.with_suffix(".txt.tmp")
+        tmp.write_text(f"{model_id}\n", encoding="utf-8")
+        os.replace(tmp, mf)
+
+    def get_active_repo_id(self) -> str:
+        return active_sfx_model_id(self.get_active_model_id())
+
+    def select_model(self, model_id: str) -> dict:
+        mid = (model_id or "").strip()
+        if mid not in SFX_MODEL_MAP:
+            raise ValueError(f"Unknown Stable Audio 3 model: {mid}")
+        with self._lock:
+            self._persist_active_model_id(mid)
+            target_repo = self.get_active_repo_id()
+            health = self._probe_worker_health()
+            if health is not None and (health.get("model_id") or "") != target_repo:
+                self.unload()
+            self.invalidate_status_cache()
+        return self.get_status(force=True)
+
+    def delete_model(self, model_id: str) -> dict:
+        mid = (model_id or "").strip()
+        if mid not in SFX_MODEL_MAP:
+            raise ValueError(f"Unknown Stable Audio 3 model: {mid}")
+        with self._lock:
+            if (
+                self._install_state.get("state") == "running"
+                and self._install_state.get("model_id") == mid
+            ):
+                raise RuntimeError(f"模型 {mid} 正在下载中，请稍后再试。")
+            target_repo = SFX_MODEL_MAP[mid]["repo_id"] if is_apple_silicon() else SFX_TORCH_MODEL_ID
+            health = self._probe_worker_health()
+            if health is not None and (health.get("model_id") or "") == target_repo:
+                self.unload()
+            cache_dir = _hf_repo_cache_dir(target_repo)
+            if cache_dir.is_dir():
+                shutil.rmtree(cache_dir)
+            self.invalidate_status_cache()
+        return self.get_status(force=True)
 
     def _loopback_request(
         self,
@@ -367,8 +586,52 @@ class SfxEngineManager:
             return cached
 
         env_ready = check_sfx_env_ready(self.base_dir)
-        snap, size_gb = find_sfx_model_snapshot()
-        model_ready = snap is not None
+        apple_si = is_apple_silicon()
+        active_mid = self.get_active_model_id()
+        active_repo = self.get_active_repo_id()
+
+        models_status: List[Dict[str, Any]] = []
+        installed_models: List[str] = []
+        active_snap = None
+        active_size_gb = 0.0
+        torch_snap: Optional[Path] = None
+        torch_sz_gb = 0.0
+        torch_sz_mb = 0.0
+        if not apple_si:
+            torch_snap, torch_sz_gb, torch_sz_mb = _scan_hf_repo_snapshot(SFX_TORCH_MODEL_ID)
+
+        for spec in SFX_MODEL_CATALOG:
+            mid = spec["id"]
+            if apple_si:
+                repo = spec["repo_id"]
+                snap, sz_gb, sz_mb = _scan_hf_repo_snapshot(repo)
+            else:
+                repo = SFX_TORCH_MODEL_ID
+                if mid == active_mid:
+                    snap, sz_gb, sz_mb = torch_snap, torch_sz_gb, torch_sz_mb
+                else:
+                    snap, sz_gb, sz_mb = None, 0.0, 0.0
+            is_inst = snap is not None
+            if is_inst:
+                installed_models.append(mid)
+            if mid == active_mid:
+                active_snap = snap
+                active_size_gb = sz_gb
+            models_status.append({
+                "id": mid,
+                "repo_id": repo,
+                "label_zh": spec["label_zh"],
+                "label_en": spec["label_en"],
+                "desc_zh": spec["desc_zh"],
+                "desc_en": spec["desc_en"],
+                "size_gb": spec["size_gb"],
+                "installed": is_inst,
+                "size_mb": sz_mb,
+                "recommended": spec["recommended"],
+                "capabilities": list(spec["capabilities"]),
+            })
+
+        active_model_ready = active_snap is not None
         health = self._probe_worker_health()
         running = health is not None
         model_loaded = bool(health.get("model_loaded")) if health else False
@@ -378,15 +641,20 @@ class SfxEngineManager:
         if model_loaded and peak_gb > 0 and mem_mb < peak_gb * 1024 * 0.5:
             # Metal unified allocations may not fully show in RSS on macOS
             mem_mb = round(max(mem_mb, peak_gb * 1024), 1)
-        apple_si = is_apple_silicon()
         backend_name = "mlx-metal" if apple_si else ("torch-cuda" if has_nvidia_gpu() else "torch-cpu")
         res = {
             "supported": True,
-            "ready": bool(env_ready and model_ready),
+            "ready": bool(env_ready and active_model_ready),
             "env_ready": env_ready,
-            "model_ready": model_ready,
-            "model_size_gb": size_gb,
-            "model_id": active_sfx_model_id(),
+            "model_ready": active_model_ready,
+            "active_model_id": active_mid,
+            "active_model_ready": active_model_ready,
+            "any_model_installed": bool(installed_models),
+            "installed_models": installed_models,
+            "models": models_status,
+            "model_size_gb": active_size_gb,
+            "model_id": active_repo,
+            "loaded_model_id": (health.get("model_id") or "") if health else "",
             "running": running,
             "model_loaded": model_loaded,
             "memory_mb": round(mem_mb, 1),
@@ -400,14 +668,21 @@ class SfxEngineManager:
 
     def ensure_running(self, warmup: bool = False) -> dict:
         with self._lock:
+            active_mid = self.get_active_model_id()
+            active_repo = self.get_active_repo_id()
             health = self._probe_worker_health()
+            if health is not None and (health.get("model_id") or "") != active_repo:
+                self.unload()
+                health = None
+
             if health is None:
                 py = find_sfx_python(self.base_dir)
                 if py is None or not check_sfx_env_ready(self.base_dir):
-                    raise RuntimeError("本地音效环境尚未安装，请先点击「一键下载安装」。")
-                snap, _ = find_sfx_model_snapshot()
+                    raise RuntimeError("本地音效环境尚未安装，请先前往「引擎与设置」点击下载安装。")
+                snap, _ = find_sfx_model_snapshot(active_repo)
                 if snap is None:
-                    raise RuntimeError("Stable Audio SFX 模型权重尚未下载，请先点击「一键下载安装」。")
+                    label = SFX_MODEL_MAP.get(active_mid, {}).get("label_zh", active_mid)
+                    raise RuntimeError(f"当前选中的 {label} 权重尚未下载，请前往「引擎与设置」点击一键下载。")
 
                 worker_script = self.bundle_dir / "sfx_worker.py"
                 if not worker_script.is_file():
@@ -432,7 +707,7 @@ class SfxEngineManager:
                             "--port",
                             str(self._port),
                             "--model",
-                            active_sfx_model_id(),
+                            active_repo,
                             "--allowed-out-dir",
                             str(sfx_out_dir),
                         ],
@@ -487,6 +762,8 @@ class SfxEngineManager:
         cfg_scale: float = 1.0,
         negative_prompt: Optional[str] = None,
         seed: Optional[int] = None,
+        track_type: str = "sfx",
+        normalize: bool = True,
     ) -> dict:
         self.ensure_running(warmup=False)
         payload: Dict[str, Any] = {
@@ -495,17 +772,20 @@ class SfxEngineManager:
             "steps": int(steps),
             "cfg_scale": float(cfg_scale),
             "out_path": str(out_path),
+            "track_type": (track_type or "sfx").strip().lower(),
+            "normalize": bool(normalize),
         }
         if negative_prompt and negative_prompt.strip():
             payload["negative_prompt"] = negative_prompt.strip()
         if seed is not None:
             payload["seed"] = int(seed)
 
+        req_timeout = 360 if float(duration) > 30.0 else 240
         try:
-            _, res = self._loopback_request("/generate", payload=payload, method="POST", timeout=240)
+            _, res = self._loopback_request("/generate", payload=payload, method="POST", timeout=req_timeout)
         except TimeoutError as exc:
             self.unload()
-            raise RuntimeError("SFX 生成超时（240s），已自动重置音效进程，请重试。") from exc
+            raise RuntimeError(f"音频生成超时（{req_timeout}s），已自动重置引擎进程，请重试。") from exc
         if not res.get("ok"):
             raise RuntimeError(res.get("detail") or "SFX generation failed")
         self.invalidate_status_cache()
@@ -557,26 +837,71 @@ class SfxEngineManager:
         except Exception:
             pass
 
-    def start_install(self) -> dict:
+    def start_install(self, model_id: Optional[str] = None) -> dict:
+        target_mid = (model_id or "").strip() or self.get_active_model_id()
+        if target_mid not in SFX_MODEL_MAP:
+            raise ValueError(f"Unknown Stable Audio 3 model: {target_mid}")
         with self._lock:
             if self._install_state.get("state") == "running":
+                running_mid = self._install_state.get("model_id") or ""
+                if running_mid and running_mid != target_mid:
+                    raise RuntimeError(f"正在下载 {running_mid}，请等待当前下载完成后再下载 {target_mid}。")
                 return dict(self._install_state)
+            self._persist_active_model_id(target_mid)
+            target_repo = active_sfx_model_id(target_mid)
+            health = self._probe_worker_health()
+            if health is not None and (health.get("model_id") or "") != target_repo:
+                self.unload()
+            label = SFX_MODEL_MAP[target_mid]["label_zh"]
+            est_total_mb = round(float(SFX_MODEL_MAP[target_mid]["size_gb"]) * 1024.0, 1)
             self._install_state = {
                 "state": "running",
                 "stage": "init",
-                "percent": 5,
-                "message": "准备安装 MLX 音效环境…",
+                "model_id": target_mid,
+                "percent": 2,
+                "downloaded_mb": 0.0,
+                "total_mb": est_total_mb,
+                "speed_mbps": 0.0,
+                "message": f"准备下载安装 {label}…",
+                "error": "",
             }
-        threading.Thread(target=self._install_worker, daemon=True, name="sfx-install").start()
+            self.invalidate_status_cache()
+        threading.Thread(
+            target=self._install_worker,
+            args=(target_mid,),
+            daemon=True,
+            name=f"sfx-install-{target_mid}",
+        ).start()
         return dict(self._install_state)
 
-    def _set_install(self, state: str, stage: str, percent: int, message: str) -> None:
+    def _set_install(
+        self,
+        state: str,
+        stage: str,
+        percent: int,
+        message: str,
+        model_id: str = "",
+        downloaded_mb: Optional[float] = None,
+        total_mb: Optional[float] = None,
+        speed_mbps: Optional[float] = None,
+        error: str = "",
+    ) -> None:
         with self._lock:
+            prev = self._install_state
             self._install_state = {
                 "state": state,
                 "stage": stage,
+                "model_id": model_id or prev.get("model_id") or self.get_active_model_id(),
                 "percent": max(0, min(100, int(percent))),
+                "downloaded_mb": round(
+                    float(prev.get("downloaded_mb", 0.0) if downloaded_mb is None else downloaded_mb), 1
+                ),
+                "total_mb": round(float(prev.get("total_mb", 0.0) if total_mb is None else total_mb), 1),
+                "speed_mbps": round(
+                    float(prev.get("speed_mbps", 0.0) if speed_mbps is None else speed_mbps), 1
+                ),
                 "message": message,
+                "error": error,
             }
             self.invalidate_status_cache()
 
@@ -609,7 +934,10 @@ class SfxEngineManager:
             tail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-400:]
             raise RuntimeError(f"{step_label}失败：{tail}")
 
-    def _install_worker(self) -> None:
+    def _install_worker(self, target_model_key: Optional[str] = None) -> None:
+        mid = (target_model_key or self.get_active_model_id()).strip()
+        if mid not in SFX_MODEL_MAP:
+            mid = DEFAULT_SFX_MODEL_KEY
         try:
             uv_bin = self._find_uv_binary()
             if not uv_bin:
@@ -622,14 +950,15 @@ class SfxEngineManager:
 
             venv_dir = self.base_dir / "models" / "sfx" / ".venv"
             py_bin = venv_dir / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
-            model_id = active_sfx_model_id()
+            repo_id = active_sfx_model_id(mid)
+            label = SFX_MODEL_MAP[mid]["label_zh"]
 
             if not check_sfx_env_ready(self.base_dir):
-                self._set_install("running", "venv", 15, "正在创建独立 Python 3.12 音效环境…")
+                self._set_install("running", "venv", 15, "正在创建独立 Python 3.12 音效与配乐环境…", mid)
                 venv_dir.parent.mkdir(parents=True, exist_ok=True)
                 self._run_install_cmd([uv_bin, "venv", "--python", "3.12", str(venv_dir)], "创建 Python 3.12 虚拟环境")
                 if is_apple_silicon():
-                    self._set_install("running", "deps", 35, "正在安装 mlx-audio 与 Metal 运行时…")
+                    self._set_install("running", "deps", 35, "正在安装 mlx-audio 与 Metal 运行时…", mid)
                     self._run_install_cmd(
                         [
                             uv_bin, "pip", "install", "--python", str(py_bin),
@@ -644,6 +973,7 @@ class SfxEngineManager:
                         "deps",
                         30,
                         f"正在安装 PyTorch ({'CUDA' if use_cuda else 'CPU'}) 与 Diffusers 音效运行时…",
+                        mid,
                     )
                     torch_cmd = [uv_bin, "pip", "install", "--python", str(py_bin), "torch", "torchaudio"]
                     if use_cuda:
@@ -658,21 +988,83 @@ class SfxEngineManager:
                         "安装 Diffusers 音效依赖",
                     )
 
-            snap, _ = find_sfx_model_snapshot()
+            snap, _ = find_sfx_model_snapshot(repo_id)
+            fallback_bytes = int(float(SFX_MODEL_MAP[mid]["size_gb"]) * (1024 ** 3))
+            total_bytes = _resolve_hf_repo_total_bytes(repo_id, fallback_bytes)
+            total_mb = round(total_bytes / (1024.0 * 1024.0), 1)
             if snap is None:
-                self._set_install("running", "weights", 55, f"正在从 HuggingFace 下载 {model_id} 权重…")
-                dl_code = (
-                    "from huggingface_hub import snapshot_download; "
-                    f"snapshot_download({model_id!r})"
+                self._set_install(
+                    "running",
+                    "weights",
+                    10,
+                    _format_download_message(label, 0.0, total_mb, 0.0),
+                    mid,
+                    downloaded_mb=0.0,
+                    total_mb=total_mb,
+                    speed_mbps=0.0,
+                    error="",
                 )
-                dl_env = os.environ.copy()
-                dl_env["HF_HUB_DISABLE_XET"] = "1"
-                self._run_install_cmd([str(py_bin), "-c", dl_code], "下载 Stable Audio 权重", env=dl_env)
+                stop_evt = threading.Event()
+                samples: Deque[Tuple[float, int]] = deque()
 
-            snap2, size_gb = find_sfx_model_snapshot()
+                def _watch_blobs() -> None:
+                    while not stop_evt.is_set():
+                        dl_bytes = _measure_hf_blobs_bytes(repo_id)
+                        prog = _compute_download_progress(
+                            dl_bytes, total_bytes, samples, time.monotonic(), min_pct=10, max_pct=98
+                        )
+                        self._set_install(
+                            "running",
+                            "weights",
+                            prog["percent"],
+                            _format_download_message(
+                                label, prog["downloaded_mb"], prog["total_mb"], prog["speed_mbps"]
+                            ),
+                            mid,
+                            downloaded_mb=prog["downloaded_mb"],
+                            total_mb=prog["total_mb"],
+                            speed_mbps=prog["speed_mbps"],
+                            error="",
+                        )
+                        stop_evt.wait(0.4)
+
+                watcher = threading.Thread(target=_watch_blobs, daemon=True, name=f"sfx-dl-watch-{mid}")
+                watcher.start()
+                try:
+                    dl_code = (
+                        "from huggingface_hub import snapshot_download; "
+                        f"snapshot_download({repo_id!r})"
+                    )
+                    dl_env = os.environ.copy()
+                    dl_env["HF_HUB_DISABLE_XET"] = "1"
+                    self._run_install_cmd([str(py_bin), "-c", dl_code], f"下载 {label} 权重", env=dl_env)
+                finally:
+                    stop_evt.set()
+                    watcher.join(timeout=2.0)
+
+            snap2, size_gb = find_sfx_model_snapshot(repo_id)
             if snap2 is None:
                 raise RuntimeError("权重下载完成但未找到预期的 safetensors 文件。")
 
-            self._set_install("done", "done", 100, f"安装完成 ({size_gb} GB)，可立即生成音效。")
+            final_mb = round(size_gb * 1024.0, 1) if size_gb > 0 else total_mb
+            self._set_install(
+                "done",
+                "done",
+                100,
+                f"{label} 安装完成 ({size_gb} GB)，可立即生成。",
+                mid,
+                downloaded_mb=final_mb,
+                total_mb=final_mb,
+                speed_mbps=0.0,
+                error="",
+            )
         except Exception as e:
-            self._set_install("error", "error", 0, f"安装失败：{e}")
+            self._set_install(
+                "error",
+                "error",
+                0,
+                f"安装失败：{e}",
+                mid,
+                speed_mbps=0.0,
+                error=str(e),
+            )

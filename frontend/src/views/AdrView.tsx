@@ -442,6 +442,7 @@ export function AdrView({
         duration: number
         segments: AdrSegment[]
       }>('/api/adr/patch', {
+        session_id: adrSession.sessionId,
         audio_url: baseAudioUrl,
         target_index: targetIndex,
         new_text: newText,
@@ -529,7 +530,8 @@ export function AdrView({
   }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-5 pb-28">
+    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
+      <div className="max-w-5xl mx-auto space-y-5">
       <input
         ref={fileInputRef}
         type="file"
@@ -568,25 +570,20 @@ export function AdrView({
               <div className="flex items-center gap-2">
                 <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8] truncate">
                   {adrSession
-                    ? `${isZh ? '会话' : 'Session'} #${adrSession.sessionId}`
+                    ? `${isZh ? '已导入录音' : 'Loaded Track'} · ${formatTimecode(adrSession.duration)}`
                     : isZh
-                      ? '录音改词 · 局部无痕补录'
-                      : 'ADR Speech Repair'}
+                      ? '导入人声录音'
+                      : 'Import Vocal Track'}
                 </h2>
-                {adrSession && (
-                  <span className="shrink-0 font-mono-tabular text-[11px] px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-[#9aa1b2]">
-                    {formatTimecode(adrSession.duration)} · 48 kHz
-                  </span>
-                )}
               </div>
               <p className="text-[12px] text-[#7a8296] mt-0.5">
                 {adrSession
                   ? isZh
-                    ? `已切分 ${segments.length} 句 · 待补录 ${modifiedCount} 句 · 已补录 ${patchedCount} 句`
-                    : `${segments.length} aligned sentences · ${modifiedCount} edited · ${patchedCount} patched`
+                    ? `${segments.length} 句${modifiedCount > 0 ? ` · 待补录 ${modifiedCount} 句` : ''}${patchedCount > 0 ? ` · 已补录 ${patchedCount} 句` : ''}`
+                    : `${segments.length} lines${modifiedCount > 0 ? ` · ${modifiedCount} edited` : ''}${patchedCount > 0 ? ` · ${patchedCount} patched` : ''}`
                   : isZh
-                    ? '拖入人声录音、麦克风录制或载入示例，自动按句切分并原声补录错词'
-                    : 'Drop a vocal track, record live, or load a demo to patch misspoken words seamlessly'}
+                    ? '拖入录音、实时录制或载入示例，自动按句切分并无痕补录错词'
+                    : 'Drop a track, record live, or load a demo to patch misspoken words'}
               </p>
             </div>
           </div>
@@ -812,8 +809,8 @@ export function AdrView({
               </p>
               <p className="text-[12px] text-[#737c91] mt-1">
                 {isZh
-                  ? '本地 Breeze 引擎会自动提取相邻干净句作参考音色，实现无缝交叉淡化补录'
-                  : 'Local Breeze automatically slices a clean neighbor sentence as reference for seamless crossfaded patching'}
+                  ? '自动按句对齐时间轴，修改错词后点击「局部补录」即可无缝衔接替换'
+                  : 'Aligns sentence timestamps automatically — edit any line and patch seamlessly'}
               </p>
             </div>
           </ConcentricCard>
@@ -871,18 +868,11 @@ export function AdrView({
       {/* Sentence-Level Concentric Timeline Cards */}
       {adrSession && segments.length > 0 && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-2">
-              <AudioWaveform className="w-4 h-4 text-amber-300" />
-              <h3 className="font-display text-[14px] font-semibold text-[#e6e9f1]">
-                {isZh ? '句级时间轴改词区' : 'Sentence Timeline Editor'}
-              </h3>
-            </div>
-            <span className="text-[12px] text-[#757e92]">
-              {isZh
-                ? '直接修改错词，点「局部补录」即刻无缝替换原音'
-                : 'Edit misspoken words directly, then click Patch Line'}
-            </span>
+          <div className="flex items-center gap-2 px-1">
+            <AudioWaveform className="w-4 h-4 text-amber-300" />
+            <h3 className="font-display text-[14px] font-semibold text-[#e6e9f1]">
+              {isZh ? '句级时间轴改词' : 'Sentence Timeline'}
+            </h3>
           </div>
 
           <AnimatePresence initial={false}>
@@ -933,11 +923,6 @@ export function AdrView({
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300">
                             <Check className="w-3 h-3" />
                             {isZh ? '已补录' : 'Patched'}
-                          </span>
-                        )}
-                        {!seg.patched && !isModified && (
-                          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-[#757e92]">
-                            {isZh ? '原文未改' : 'Original'}
                           </span>
                         )}
                       </div>
@@ -1022,6 +1007,7 @@ export function AdrView({
           </AnimatePresence>
         </div>
       )}
+      </div>
     </div>
   )
 }
