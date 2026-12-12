@@ -102,8 +102,13 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@cargo-binstall
+
       - name: Install Tauri CLI v2
-        uses: taiki-e/install-action@cargo-tauri
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: cargo binstall --no-confirm "tauri-cli@^2"
 
       - name: Build Tauri 2 native installers
         working-directory: src-tauri
