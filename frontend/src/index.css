@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #08090d;
+    --bg-surface: #101218;
+    --bg-elevated: #171a22;
+    --bg-recessed: #0b0d12;
+    --border-hairline: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.13);
+    --accent-amber: #f59e0b;
+    --accent-amber-soft: #fbbf24;
+    --accent-emerald: #10b981;
+    --text-primary: #f4f5f8;
+    --text-secondary: #a1a7b5;
+    --text-muted: #687082;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--border-hairline);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC',
+      'Hiragino Sans GB', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', 'PingFang SC', 'Noto Sans SC', sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  .font-mono-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Signature beUI ambient studio glow */
+.studio-ambient-bg {
+  background-color: #08090d;
+  background-image:
+    radial-gradient(65% 42% at 50% -8%, rgba(245, 158, 11, 0.085) 0%, rgba(245, 158, 11, 0.015) 48%, transparent 78%),
+    radial-gradient(40% 35% at 88% 12%, rgba(16, 185, 129, 0.045) 0%, transparent 70%);
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.09);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* Custom range slider for beUI studio controls */
+input[type='range'].beui-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].beui-slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+input[type='range'].beui-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #fbbf24;
+  border: 2px solid #08090d;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.45), 0 2px 8px rgba(0, 0, 0, 0.5);
+  margin-top: -5.5px;
+  transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+input[type='range'].beui-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+}
+
+/* Native macOS WKWebView / Tauri 2 overlay titlebar traffic-light clearance */
+html.is-desktop-app.is-macos .sidebar-brand,
+body.is-desktop-app.is-macos .sidebar-brand {
+  padding-top: 32px;
+  height: auto;
+  padding-bottom: 12px;
+}
+
+[data-drag-region],
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+}
+
+[data-drag-region] button,
+[data-drag-region] select,
+[data-drag-region] input,
+[data-tauri-drag-region] button,
+[data-tauri-drag-region] select,
+[data-tauri-drag-region] input {
+  -webkit-app-region: no-drag;
+}
+

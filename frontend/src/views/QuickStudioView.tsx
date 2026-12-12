@@ -1,0 +1,1868 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import {
+  AudioLines,
+  BookmarkCheck,
+  BookmarkPlus,
+  Check,
+  Download,
+  Loader2,
+  Mic,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Trash2,
+  Trophy,
+  Upload,
+  Wand2,
+  Zap,
+} from 'lucide-react'
+import {
+  BEUI_SPRING_SNAPPY,
+  BEUI_SPRING_TACTILE,
+  BreezeTunePopover,
+  ConcentricCard,
+  PillButton,
+  SlidingTabs,
+  WaveformPlayer,
+  playUiSound,
+} from '../components/beui'
+import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
+import {
+  CASTING_POOL,
+  ENGINE_CUES,
+  QUICK_MOODS,
+  STARTER_RECIPES,
+} from '../lib/storage'
+import type {
+  ArenaCandidate,
+  BreezeTuning,
+  LocalVoice,
+  QuickTake,
+  QuickVoiceMode,
+  SharedViewProps,
+  StarterRecipe,
+} from '../types'
+
+export interface QuickStudioViewProps extends SharedViewProps {
+  selectedVoiceId: string
+  setSelectedVoiceId: (id: string) => void
+  quickMode: QuickVoiceMode
+  setQuickMode: (mode: QuickVoiceMode) => void
+  scriptText: string
+  setScriptText: (text: string) => void
+  stylePrompt: string
+  setStylePrompt: (text: string) => void
+  onApplyRecipe: (recipe: StarterRecipe) => void
+}
+
+interface UnifiedVoiceOption {
+  id: string
+  name: string
+  code: string
+  badge: string
+  group: 'mine' | 'preset' | 'cloud'
+  lang: string
+  desc: string
+  accent: string
+  previewAudio?: string
+  refAudio?: string
+  refText?: string
+  persona?: string
+  dur: number
+}
+
+export function QuickStudioView({
+  locale,
+  state,
+  setState,
+  backend,
+  cloudVoices,
+  refreshCloudVoices,
+  player,
+  onPlayTrack,
+  onTogglePlay,
+  onSeek,
+  onNotify,
+  confirmDialog,
+  onOpenSettings,
+  onOpenReplicate,
+  selectedVoiceId,
+  setSelectedVoiceId,
+  quickMode,
+  setQuickMode,
+  scriptText,
+  setScriptText,
+  stylePrompt,
+  setStylePrompt,
+  onApplyRecipe,
+}: QuickStudioViewProps) {
+  const isZh = locale === 'zh'
+  const isBreeze = state.model === 'breeze-tts-2'
+  const soundEnabled = state.uiSound
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // Clone workbench state (real upload + mic + denoise + retranscribe)
+  const [cloneRecording, setCloneRecording] = useState(false)
+  const [cloneUploading, setCloneUploading] = useState(false)
+  const [cloneRefAudio, setCloneRefAudio] = useState<string>('')
+  const [cloneOrigAudio, setCloneOrigAudio] = useState<string>('')
+  const [cloneRefDur, setCloneRefDur] = useState<number>(0)
+  const [cloneRefLabel, setCloneRefLabel] = useState<string>('')
+  const [cloneRefText, setCloneRefText] = useState<string>('')
+  const [cloneDenoised, setCloneDenoised] = useState<boolean>(false)
+  const [cloneDenoiseStrength, setCloneDenoiseStrength] = useState<'standard' | 'strong'>('standard')
+  const [cloneDenoising, setCloneDenoising] = useState<boolean>(false)
+  const [cloneRetranscribing, setCloneRetranscribing] = useState<boolean>(false)
+  const [cloneSaveName, setCloneSaveName] = useState<string>('')
+  const [cloneDragging, setCloneDragging] = useState<boolean>(false)
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const mediaStreamRef = useRef<MediaStream | null>(null)
+  const recChunksRef = useRef<Blob[]>([])
+
+  // Voice Design & 4-Way Cast Arena state
+  const [designLangGender, setDesignLangGender] = useState('zh-CN|male')
+  const [designPersona, setDesignPersona] = useState(
+    '30岁左右沉稳温和的普通话男声，吐字清晰柔和、适合纪录片旁白与深度专栏。',
+  )
+  const [designName, setDesignName] = useState('')
+  const [arenaLoading, setArenaLoading] = useState(false)
+  const [arenaCandidates, setArenaCandidates] = useState<ArenaCandidate[]>([])
+  const [arenaPicking, setArenaPicking] = useState(false)
+
+  // Synthesis state with real AbortController + elapsed timer
+  const [isSynthesizing, setIsSynthesizing] = useState(false)
+  const [synthElapsed, setSynthElapsed] = useState(0)
+  const synthAbortRef = useRef<AbortController | null>(null)
+  const synthTimerRef = useRef<number | null>(null)
+
+  const stopMicTracks = () => {
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop()
+      }
+    } catch {
+      // ignore
+    }
+    mediaRecorderRef.current = null
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop())
+      mediaStreamRef.current = null
+    }
+    setCloneRecording(false)
+  }
+
+  useEffect(() => {
+    return () => {
+      stopMicTracks()
+      synthAbortRef.current?.abort()
+      if (synthTimerRef.current) window.clearInterval(synthTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (quickMode !== 'clone') stopMicTracks()
+  }, [quickMode])
+
+  // Engine-compatible voices (Rule #4)
+  const voiceOptions = useMemo<UnifiedVoiceOption[]>(() => {
+    if (isBreeze) {
+      const mine: UnifiedVoiceOption[] = state.localBreezeVoices.map((lv) => ({
+        id: lv.id,
+        name: lv.name,
+        code: (lv.name || 'MY').slice(0, 2).toUpperCase(),
+        badge: lv.source === 'design' ? 'DESIGN' : lv.source === 'remix' ? 'REMIX' : 'CLONE',
+        group: 'mine',
+        lang: lv.lang || 'zh-CN',
+        desc: lv.desc || lv.refText || (isZh ? '我的本地克隆音色' : 'My local voice'),
+        accent: '#10b981',
+        previewAudio: lv.previewAudio || lv.refAudio,
+        refAudio: lv.refAudio,
+        refText: lv.refText,
+        persona: lv.persona,
+        dur: lv.dur || 6,
+      }))
+      const presets: UnifiedVoiceOption[] = CASTING_POOL.filter((p) => p.isLocalPreset).map((p) => ({
+        id: p.id,
+        name: isZh ? p.nameZh : p.nameEn,
+        code: p.num,
+        badge: `PRESET · ${p.num}`,
+        group: 'preset',
+        lang: p.lang,
+        desc: isZh ? p.descZh : p.descEn,
+        accent: '#f59e0b',
+        previewAudio: p.audio || undefined,
+        refAudio: p.audio || undefined,
+        refText: '',
+        persona: p.persona,
+        dur: p.dur || 15,
+      }))
+      return [...mine, ...presets]
+    }
+
+    // Gemini Cloud voices
+    const clouds: UnifiedVoiceOption[] = cloudVoices.map((cv) => {
+      const vid = cv.voice_id || cv.id
+      const name = cv.display_name || cv.name || vid
+      const isCustom = cv.type === 'prompted' || cv.type === 'replicated'
+      return {
+        id: vid,
+        name,
+        code: name.slice(0, 2).toUpperCase(),
+        badge: isCustom ? `CLOUD · ${(cv.type || 'CUSTOM').toUpperCase()}` : 'GEMINI · STD',
+        group: isCustom ? 'mine' : 'cloud',
+        lang: cv.language_code || cv.language_codes?.[0] || 'zh-CN',
+        desc: cv.description || (isZh ? 'Gemini 3.8 Flash 官方云端音色' : 'Gemini 3.8 Flash Cloud Voice'),
+        accent: isCustom ? '#a855f7' : '#38bdf8',
+        previewAudio: cv.preview_url,
+        dur: 5,
+      }
+    })
+    return clouds
+  }, [isBreeze, state.localBreezeVoices, cloudVoices, isZh])
+
+  const activeVoice = useMemo<UnifiedVoiceOption | null>(() => {
+    const exact = voiceOptions.find((v) => v.id === selectedVoiceId)
+    return exact ?? voiceOptions[0] ?? null
+  }, [voiceOptions, selectedVoiceId])
+
+  useEffect(() => {
+    if (activeVoice && activeVoice.id !== selectedVoiceId) {
+      setSelectedVoiceId(activeVoice.id)
+    }
+  }, [activeVoice, selectedVoiceId, setSelectedVoiceId])
+
+  // BreezeTuning adapter for BreezeTunePopover
+  const tuning: BreezeTuning = useMemo(() => {
+    const rawSeed = String(state.breeze.seed || '').trim()
+    return {
+      mode: state.breeze.guidanceScale == null ? 'auto' : 'custom',
+      cfg: state.breeze.guidanceScale ?? 2.5,
+      seed: rawSeed === '' ? null : Number(rawSeed),
+    }
+  }, [state.breeze])
+
+  const handleTuningChange = (next: BreezeTuning) => {
+    setState((prev) => ({
+      ...prev,
+      breeze: {
+        ...prev.breeze,
+        guidanceScale: next.mode === 'auto' ? null : next.cfg,
+        seed: next.seed == null ? '' : String(next.seed),
+        guidanceAutoMigrated: true,
+      },
+    }))
+  }
+
+  // Keyboard shortcuts 1-4 for Cast Arena audition
+  useEffect(() => {
+    if (arenaCandidates.length === 0) return
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+      const idx = Number(e.key) - 1
+      if (idx >= 0 && idx < arenaCandidates.length) {
+        const c = arenaCandidates[idx]
+        if (c?.preview_url) {
+          onPlayTrack({
+            id: `arena-${c.voice_id}`,
+            url: c.preview_url,
+            title: `${c.slot} · ${c.angle}`,
+            subtitle: c.persona.slice(0, 44),
+            duration: c.duration || 5,
+            source: 'voice',
+          })
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [arenaCandidates, onPlayTrack])
+
+  const insertCue = (cue: string) => {
+    playUiSound('tick', soundEnabled)
+    const el = textareaRef.current
+    if (!el) {
+      setScriptText(`${scriptText} ${cue}`)
+      return
+    }
+    const start = el.selectionStart ?? scriptText.length
+    const end = el.selectionEnd ?? scriptText.length
+    const next = `${scriptText.slice(0, start)}${cue}${scriptText.slice(end)}`
+    setScriptText(next)
+    requestAnimationFrame(() => {
+      el.focus()
+      const pos = start + cue.length
+      el.setSelectionRange(pos, pos)
+    })
+  }
+
+  const handleAuditionActiveVoice = async () => {
+    if (!activeVoice) return
+    if (activeVoice.previewAudio) {
+      onPlayTrack({
+        id: `voice-aud-${activeVoice.id}`,
+        url: activeVoice.previewAudio,
+        title: activeVoice.name,
+        subtitle: `${activeVoice.badge} · ${isZh ? '音色试听' : 'Audition'}`,
+        duration: activeVoice.dur || 6,
+        source: 'voice',
+      })
+      return
+    }
+    // Cloud voice on-demand preview
+    try {
+      const qs = new URLSearchParams({ lang: activeVoice.lang || 'zh-CN' })
+      const res = await fetch(`/api/voices/cloud/${encodeURIComponent(activeVoice.id)}/preview?${qs}`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      if (data.audio_url) {
+        onPlayTrack({
+          id: `voice-aud-${activeVoice.id}`,
+          url: data.audio_url,
+          title: activeVoice.name,
+          subtitle: `${activeVoice.badge} · ${isZh ? '云端试听' : 'Cloud Audition'}`,
+          duration: data.duration || 5,
+          source: 'voice',
+        })
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }
+
+  // Real upload reference audio -> POST /api/local/breeze/upload-ref
+  const uploadCloneReference = async (fileOrBlob: Blob, filename: string) => {
+    setCloneUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('source_audio', fileOrBlob, filename)
+      fd.append('language_code', state.lang === 'en' ? 'en-US' : 'zh-CN')
+      fd.append('asr_engine', state.asrEngine || 'auto')
+      const res = await apiPostForm<{
+        ok: boolean
+        ref_audio: string
+        ref_text: string
+        duration: number
+        trimmed?: boolean
+        asr_warning?: string
+      }>('/api/local/breeze/upload-ref', fd)
+
+      setCloneRefAudio(res.ref_audio)
+      setCloneOrigAudio(res.ref_audio)
+      setCloneRefDur(res.duration || 0)
+      setCloneRefLabel(`${filename} (${(res.duration || 0).toFixed(1)}s)`)
+      setCloneRefText(res.ref_text || '')
+      setCloneDenoised(false)
+      playUiSound('success', soundEnabled)
+      if (res.asr_warning) {
+        onNotify(res.asr_warning, 'warning')
+      } else {
+        onNotify(
+          isZh
+            ? `参考音已规范化 (${(res.duration || 0).toFixed(1)}s)${res.trimmed ? '，已截取前 30s' : ''}`
+            : `Reference normalized (${(res.duration || 0).toFixed(1)}s)`,
+          'success',
+        )
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setCloneUploading(false)
+    }
+  }
+
+  const handleToggleCloneMic = async () => {
+    if (cloneRecording) {
+      stopMicTracks()
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      mediaStreamRef.current = stream
+      recChunksRef.current = []
+      const recorder = new MediaRecorder(stream)
+      mediaRecorderRef.current = recorder
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recChunksRef.current.push(ev.data)
+      }
+      recorder.onstop = () => {
+        const blob = new Blob(recChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        stream.getTracks().forEach((t) => t.stop())
+        if (mediaStreamRef.current === stream) mediaStreamRef.current = null
+        setCloneRecording(false)
+        if (blob.size > 0) {
+          uploadCloneReference(blob, 'mic_reference.webm')
+        }
+      }
+      recorder.start()
+      setCloneRecording(true)
+      playUiSound('pop', soundEnabled)
+    } catch (err) {
+      onNotify(
+        isZh
+          ? `麦克风权限或录制失败：${err instanceof Error ? err.message : String(err)}`
+          : `Mic error: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      )
+    }
+  }
+
+  const handleDenoiseCloneRef = async () => {
+    if (!cloneOrigAudio) return
+    if (cloneDenoised) {
+      setCloneRefAudio(cloneOrigAudio)
+      setCloneDenoised(false)
+      onNotify(isZh ? '已切回原始参考音' : 'Switched back to raw reference')
+      return
+    }
+    setCloneDenoising(true)
+    try {
+      const res = await apiPost<{
+        ok: boolean
+        clean_audio: string
+        ref_text?: string
+        asr_warning?: string
+      }>('/api/audio/denoise', {
+        audio_url: cloneOrigAudio,
+        strength: cloneDenoiseStrength,
+        language_code: state.lang === 'en' ? 'en-US' : 'zh-CN',
+        re_transcribe: true,
+        asr_engine: state.asrEngine || 'auto',
+      })
+      setCloneRefAudio(res.clean_audio)
+      setCloneDenoised(true)
+      if (res.ref_text) setCloneRefText(res.ref_text)
+      playUiSound('success', soundEnabled)
+      if (res.asr_warning) onNotify(res.asr_warning, 'warning')
+      else onNotify(isZh ? '人声降噪完成，可点试听对比原音' : 'Denoise complete', 'success')
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setCloneDenoising(false)
+    }
+  }
+
+  const handleRetranscribeCloneRef = async () => {
+    if (!cloneRefAudio) return
+    setCloneRetranscribing(true)
+    try {
+      const res = await apiPost<{ ok: boolean; ref_text: string; asr_warning?: string }>(
+        '/api/audio/transcribe',
+        {
+          audio_url: cloneRefAudio,
+          language_code: state.lang === 'en' ? 'en-US' : 'zh-CN',
+          asr_engine: state.asrEngine || 'auto',
+        },
+      )
+      setCloneRefText(res.ref_text || '')
+      if (res.asr_warning) onNotify(res.asr_warning, 'warning')
+      else onNotify(isZh ? '已重新识别参考音频台词' : 'Re-transcribed reference audio', 'success')
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setCloneRetranscribing(false)
+    }
+  }
+
+  const handleSaveCloneVoice = () => {
+    if (!cloneRefAudio) {
+      onNotify(isZh ? '请先录制或上传参考音频' : 'Upload or record reference audio first', 'warning')
+      return
+    }
+    const name = cloneSaveName.trim() || (isZh ? `克隆声优 ${state.localBreezeVoices.length + 1}` : `Cloned Voice ${state.localBreezeVoices.length + 1}`)
+    const created: LocalVoice = {
+      id: `breeze_clone_${Date.now()}`,
+      name,
+      lang: state.lang === 'en' ? 'en-US' : 'zh-CN',
+      refAudio: cloneRefAudio,
+      origRefAudio: cloneOrigAudio || cloneRefAudio,
+      refText: cloneRefText.trim(),
+      previewAudio: cloneRefAudio,
+      dur: cloneRefDur || 6,
+      desc: cloneRefText.trim().slice(0, 44) || (isZh ? '零样本本地克隆音色' : 'Zero-shot local clone'),
+      denoised: cloneDenoised,
+      denoiseStrength: cloneDenoiseStrength,
+      source: 'clone',
+      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    }
+    setState((prev) => ({
+      ...prev,
+      localBreezeVoices: [created, ...prev.localBreezeVoices],
+    }))
+    setSelectedVoiceId(created.id)
+    setCloneSaveName('')
+    playUiSound('success', soundEnabled)
+    onNotify(isZh ? `已保存声优「${name}」至声优库` : `Saved "${name}" to Voice Library`, 'success')
+  }
+
+  // Real Synthesis (Preset / Clone / Design)
+  const startTimer = () => {
+    const t0 = performance.now()
+    setSynthElapsed(0)
+    synthTimerRef.current = window.setInterval(() => {
+      setSynthElapsed((performance.now() - t0) / 1000)
+    }, 80)
+  }
+
+  const stopTimer = () => {
+    if (synthTimerRef.current) {
+      window.clearInterval(synthTimerRef.current)
+      synthTimerRef.current = null
+    }
+  }
+
+  const handleGenerate = async () => {
+    const cleanText = scriptText.trim()
+    if (!cleanText) {
+      onNotify(isZh ? '请先输入要合成的台词' : 'Please enter script text first', 'warning')
+      return
+    }
+    if (isSynthesizing) return
+
+    if (quickMode === 'clone' && !cloneRefAudio) {
+      onNotify(isZh ? '克隆模式请先上传或录制 5–30 秒参考人声' : 'Upload or record reference audio first', 'warning')
+      return
+    }
+
+    const controller = new AbortController()
+    synthAbortRef.current = controller
+    setIsSynthesizing(true)
+    startTimer()
+    playUiSound('spark', soundEnabled)
+
+    try {
+      if (quickMode === 'design') {
+        const [langCode, gender] = designLangGender.split('|')
+        const res = await apiPost<{
+          ok: boolean
+          voice_id: string
+          preview_url: string
+          ref_audio?: string
+          ref_text?: string
+          duration: number
+          display_name: string
+          persona?: string
+          local?: boolean
+          translation_note?: string
+        }>(
+          '/api/voices/design',
+          {
+            display_name: designName.trim() || (isZh ? '文字造音定制声' : 'Designed Voice'),
+            language_code: langCode || 'zh-CN',
+            gender: gender || 'male',
+            persona: designPersona.trim(),
+            sample_text: cleanText,
+            model: state.model,
+            auto_translate_persona: true,
+            llm_config: state.llm,
+          },
+          { signal: controller.signal },
+        )
+
+        if (res.translation_note) onNotify(res.translation_note, 'default')
+
+        const newTake: QuickTake = {
+          id: `take-${Date.now()}`,
+          text: cleanText,
+          style: designPersona.trim().slice(0, 60),
+          voiceId: res.voice_id,
+          voiceName: res.display_name || (isZh ? '文字造音' : 'Voice Design'),
+          model: state.model,
+          audioUrl: res.preview_url,
+          duration: res.duration || 4,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          refAudio: res.ref_audio || res.preview_url,
+          refText: res.ref_text || cleanText,
+          isSaved: !res.local,
+        }
+
+        if (res.local) {
+          const savedLocal: LocalVoice = {
+            id: res.voice_id,
+            name: res.display_name,
+            lang: langCode || 'zh-CN',
+            gender: (gender as 'male' | 'female') || 'male',
+            refAudio: res.ref_audio || res.preview_url,
+            refText: res.ref_text || cleanText,
+            previewAudio: res.preview_url,
+            dur: res.duration || 4,
+            persona: res.persona || designPersona.trim(),
+            desc: designPersona.trim().slice(0, 48),
+            source: 'design',
+          }
+          setState((prev) => ({
+            ...prev,
+            localBreezeVoices: [savedLocal, ...prev.localBreezeVoices],
+            quickHistory: [newTake, ...prev.quickHistory].slice(0, 30),
+          }))
+        } else {
+          setState((prev) => ({
+            ...prev,
+            quickHistory: [newTake, ...prev.quickHistory].slice(0, 30),
+          }))
+          refreshCloudVoices(true)
+        }
+
+        playUiSound('success', soundEnabled)
+        onPlayTrack({
+          id: newTake.id,
+          url: newTake.audioUrl,
+          title: newTake.voiceName,
+          subtitle: newTake.text.slice(0, 48),
+          duration: newTake.duration,
+          source: 'quick',
+        })
+        onNotify(isZh ? '文字造音完成，已载入播放' : 'Voice design complete', 'success')
+        return
+      }
+
+      // Preset / Saved OR Clone synthesis -> POST /api/tts/synthesize
+      const effectiveVoiceId =
+        quickMode === 'clone' ? 'breeze_clone_live' : activeVoice?.id || 'breeze_preset_06'
+      const effectiveRefAudio =
+        quickMode === 'clone' ? cloneRefAudio : activeVoice?.refAudio
+      const effectiveRefText =
+        quickMode === 'clone' ? cloneRefText.trim() : activeVoice?.refText || ''
+      const parsedSeed =
+        state.breeze.seed.trim() === '' ? null : Number(state.breeze.seed.trim())
+
+      const res = await apiPost<{
+        ok: boolean
+        audio_url: string
+        duration: number
+        asr_warning?: string
+        translation_note?: string
+      }>(
+        '/api/tts/synthesize',
+        {
+          model: quickMode === 'clone' ? 'breeze-tts-2' : state.model,
+          voice_id: effectiveVoiceId,
+          text: cleanText,
+          style: stylePrompt.trim(),
+          voice_persona: activeVoice?.persona || '',
+          ref_audio: effectiveRefAudio || null,
+          ref_text: effectiveRefText,
+          language: activeVoice?.lang || (state.lang === 'en' ? 'en-US' : 'zh-CN'),
+          guidance_scale: isBreeze ? state.breeze.guidanceScale : null,
+          seed: isBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
+        },
+        { signal: controller.signal },
+      )
+
+      if (res.asr_warning) onNotify(res.asr_warning, 'warning')
+      else if (res.translation_note) onNotify(res.translation_note, 'default')
+
+      const voiceLabel =
+        quickMode === 'clone'
+          ? cloneSaveName.trim() || (isZh ? '即时克隆声源' : 'Zero-Shot Clone')
+          : activeVoice?.name || 'Sonora Voice'
+
+      const newTake: QuickTake = {
+        id: `take-${Date.now()}`,
+        text: cleanText,
+        style: stylePrompt.trim() || undefined,
+        voiceId: effectiveVoiceId,
+        voiceName: voiceLabel,
+        model: quickMode === 'clone' ? 'breeze-tts-2' : state.model,
+        audioUrl: res.audio_url,
+        duration: res.duration || 4,
+        createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        refAudio: effectiveRefAudio || res.audio_url,
+        refText: effectiveRefText || cleanText,
+        guidanceScale: isBreeze ? state.breeze.guidanceScale : null,
+        seed: isBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
+      }
+
+      setState((prev) => ({
+        ...prev,
+        quickHistory: [newTake, ...prev.quickHistory].slice(0, 30),
+      }))
+      playUiSound('success', soundEnabled)
+      onPlayTrack({
+        id: newTake.id,
+        url: newTake.audioUrl,
+        title: newTake.voiceName,
+        subtitle: newTake.text.slice(0, 48),
+        duration: newTake.duration,
+        source: 'quick',
+      })
+      onNotify(isZh ? '语音合成完成' : 'Synthesis complete', 'success')
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        onNotify(isZh ? '已取消本次合成' : 'Synthesis cancelled')
+      } else {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      }
+    } finally {
+      stopTimer()
+      synthAbortRef.current = null
+      setIsSynthesizing(false)
+    }
+  }
+
+  // 4-Way Cast Arena -> POST /api/voices/cast-arena
+  const handleRunCastArena = async () => {
+    if (!designPersona.trim()) {
+      onNotify(isZh ? '请先输入声音描述 (Persona)' : 'Enter a voice persona first', 'warning')
+      return
+    }
+    setArenaLoading(true)
+    setArenaCandidates([])
+    playUiSound('spark', soundEnabled)
+    try {
+      const [langCode, gender] = designLangGender.split('|')
+      const res = await apiPost<{
+        ok: boolean
+        candidates: ArenaCandidate[]
+        translation_note?: string
+      }>('/api/voices/cast-arena', {
+        brief: designPersona.trim(),
+        language_code: langCode || 'zh-CN',
+        gender: gender || 'male',
+        audition_text: scriptText.trim() || (isZh ? '有些故事，不需要大声宣讲，时间会替它说话。' : 'Every story begins with a voice.'),
+        model: state.model,
+        auto_translate_brief: true,
+        llm_config: state.llm,
+      })
+      setArenaCandidates(res.candidates || [])
+      if (res.translation_note) onNotify(res.translation_note)
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh
+          ? '4 路音色对比已就绪，按键盘 1–4 快速试听挑选'
+          : '4 candidates ready — press 1–4 to audition',
+        'success',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setArenaLoading(false)
+    }
+  }
+
+  const handlePickArenaWinner = async (winner: ArenaCandidate) => {
+    setArenaPicking(true)
+    try {
+      const rejectIds = arenaCandidates
+        .filter((c) => c.voice_id !== winner.voice_id)
+        .map((c) => c.voice_id)
+      await apiPost('/api/voices/arena-pick', {
+        winner_id: winner.voice_id,
+        reject_ids: rejectIds,
+      })
+
+      const [langCode, gender] = designLangGender.split('|')
+      if (winner.local || isBreeze) {
+        const saved: LocalVoice = {
+          id: winner.voice_id,
+          name: designName.trim() || `${winner.slot} · ${winner.angle}`,
+          lang: langCode || 'zh-CN',
+          gender: (gender as 'male' | 'female') || 'male',
+          refAudio: winner.ref_audio || winner.preview_url,
+          refText: winner.ref_text || scriptText.trim(),
+          previewAudio: winner.preview_url,
+          dur: winner.duration || 4,
+          persona: winner.persona,
+          desc: winner.persona.slice(0, 48),
+          source: 'design',
+        }
+        setState((prev) => ({
+          ...prev,
+          localBreezeVoices: [saved, ...prev.localBreezeVoices],
+        }))
+        setSelectedVoiceId(saved.id)
+      } else {
+        await refreshCloudVoices(true)
+        setSelectedVoiceId(winner.voice_id)
+      }
+      setArenaCandidates([])
+      setQuickMode('preset')
+      playUiSound('success', soundEnabled)
+      onNotify(isZh ? `已保留「${winner.slot} · ${winner.angle}」并清理其余候选` : `Kept ${winner.slot} and cleaned up rejected takes`, 'success')
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setArenaPicking(false)
+    }
+  }
+
+  const handleSaveTakeToVoices = (take: QuickTake) => {
+    if (take.isSaved) return
+    const created: LocalVoice = {
+      id: `breeze_take_${Date.now()}`,
+      name: `${take.voiceName} · 收藏`,
+      lang: state.lang === 'en' ? 'en-US' : 'zh-CN',
+      refAudio: take.audioUrl,
+      origRefAudio: take.audioUrl,
+      refText: take.text,
+      previewAudio: take.audioUrl,
+      dur: take.duration,
+      desc: take.style || take.text.slice(0, 42),
+      source: 'saved_take',
+    }
+    setState((prev) => ({
+      ...prev,
+      localBreezeVoices: [created, ...prev.localBreezeVoices],
+      quickHistory: prev.quickHistory.map((t) => (t.id === take.id ? { ...t, isSaved: true } : t)),
+    }))
+    playUiSound('success', soundEnabled)
+    onNotify(isZh ? '已保存至声优库「我的声优」' : 'Saved to My Voices', 'success')
+  }
+
+  const handleDeleteTake = (takeId: string) => {
+    playUiSound('tap', soundEnabled)
+    setState((prev) => ({
+      ...prev,
+      quickHistory: prev.quickHistory.filter((t) => t.id !== takeId),
+    }))
+  }
+
+  const handleClearHistory = async () => {
+    const ok = await confirmDialog({
+      title: isZh ? '清空快速配音记录？' : 'Clear Quick Studio history?',
+      message: isZh
+        ? '仅清空本页列表记录，已保存到声优库的音色不受影响。'
+        : 'Clears the recent take list; voices saved to your library stay intact.',
+      okLabel: isZh ? '清空记录' : 'Clear',
+      danger: true,
+    })
+    if (!ok) return
+    setState((prev) => ({ ...prev, quickHistory: [] }))
+    onNotify(isZh ? '已清空历史记录' : 'History cleared')
+  }
+
+  const cues = isBreeze ? ENGINE_CUES.breeze : ENGINE_CUES.gemini
+  const myGroup = voiceOptions.filter((v) => v.group === 'mine')
+  const presetGroup = voiceOptions.filter((v) => v.group !== 'mine')
+
+  return (
+    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-28">
+      <div className="max-w-[1360px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* ==================== LEFT COLUMN: COMPOSER ==================== */}
+        <div className="lg:col-span-7 flex flex-col gap-4">
+          {/* STEP 01: VOICE SOURCE */}
+          <ConcentricCard level="outer" padding="md">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2.5">
+                <span className="font-mono-tabular text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-400/14 text-amber-300 border border-amber-400/25">
+                  01
+                </span>
+                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  {isZh ? '声源与音色' : 'Voice Source'}
+                </h2>
+              </div>
+
+              <SlidingTabs<QuickVoiceMode>
+                layoutId="quick-voice-mode-pill"
+                size="sm"
+                soundEnabled={soundEnabled}
+                value={quickMode}
+                onChange={setQuickMode}
+                options={[
+                  { value: 'preset', label: isZh ? '选声优' : 'Select' },
+                  { value: 'clone', label: isZh ? '克隆声音' : 'Clone' },
+                  { value: 'design', label: isZh ? '文字造音' : 'Design' },
+                ]}
+              />
+            </div>
+
+            <AnimatePresence mode="wait" initial={false}>
+              {/* MODE 1: SELECT VOICE */}
+              {quickMode === 'preset' && (
+                <motion.div
+                  key="qs-mode-preset"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={BEUI_SPRING_SNAPPY}
+                  className="space-y-3"
+                >
+                  {activeVoice ? (
+                    <div className="flex items-center gap-3.5 p-3.5 rounded-2xl bg-[#161922] border border-white/[0.08] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]">
+                      <div
+                        className="w-11 h-11 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[13px] font-bold text-[#08090d]"
+                        style={{
+                          background: `linear-gradient(145deg, ${activeVoice.accent}, ${activeVoice.accent}cc)`,
+                        }}
+                      >
+                        {activeVoice.code}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[14.5px] font-semibold text-[#f4f5f8] truncate">
+                            {activeVoice.name}
+                          </span>
+                          <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0] border border-white/[0.06]">
+                            {activeVoice.badge}
+                          </span>
+                          <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-400/20">
+                            {activeVoice.lang}
+                          </span>
+                        </div>
+                        <p className="text-[12.5px] text-[#8d95a7] mt-1 line-clamp-1">
+                          {activeVoice.desc}
+                        </p>
+                      </div>
+                      <PillButton
+                        variant="secondary"
+                        size="sm"
+                        sound="pop"
+                        soundEnabled={soundEnabled}
+                        onClick={handleAuditionActiveVoice}
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
+                        <span>{isZh ? '试听' : 'Audition'}</span>
+                      </PillButton>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-2xl bg-amber-500/8 border border-amber-400/25 flex items-center justify-between gap-3">
+                      <span className="text-[12.5px] text-amber-200">
+                        {isZh
+                          ? '当前为 Gemini 云端引擎，尚未加载到可用云端音色（请检查 API Key）。'
+                          : 'No Gemini cloud voices available yet — configure your API Key in Settings.'}
+                      </span>
+                      <PillButton
+                        size="xs"
+                        variant="primary"
+                        soundEnabled={soundEnabled}
+                        onClick={() => onOpenSettings(true)}
+                      >
+                        {isZh ? '配置 Key' : 'Configure Key'}
+                      </PillButton>
+                    </div>
+                  )}
+
+                  {voiceOptions.length > 0 && (
+                    <select
+                      aria-label={isZh ? '选择声优' : 'Select Voice'}
+                      value={activeVoice?.id || ''}
+                      onChange={(e) => {
+                        playUiSound('tick', soundEnabled)
+                        setSelectedVoiceId(e.target.value)
+                      }}
+                      className="w-full h-10 px-4 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45 transition-colors cursor-pointer"
+                    >
+                      {myGroup.length > 0 && (
+                        <optgroup label={isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}>
+                          {myGroup.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.name} · {v.badge}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup
+                        label={
+                          isBreeze
+                            ? isZh
+                              ? 'Breeze 内置中文预设 (01–09)'
+                              : 'Breeze Local Presets'
+                            : isZh
+                              ? 'Gemini 官方云端音色'
+                              : 'Gemini Cloud Voices'
+                        }
+                      >
+                        {presetGroup.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name} · {v.badge}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+                  )}
+
+                  {!isBreeze && (
+                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-sky-500/8 border border-sky-400/20 text-[12px] text-sky-200">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-sky-400" />
+                        {isZh
+                          ? '云端 Gemini 真人克隆需录制授权声明'
+                          : 'Gemini cloud replication requires spoken consent'}
+                      </span>
+                      <PillButton
+                        size="xs"
+                        variant="secondary"
+                        soundEnabled={soundEnabled}
+                        onClick={onOpenReplicate}
+                      >
+                        {isZh ? 'Gemini 授权克隆' : 'Authorized Clone'}
+                      </PillButton>
+                    </div>
+                  )}
+                </motion.div>
+              )}
+
+              {/* MODE 2: ZERO-SHOT CLONE WORKBENCH */}
+              {quickMode === 'clone' && (
+                <motion.div
+                  key="qs-mode-clone"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={BEUI_SPRING_SNAPPY}
+                  className="space-y-3"
+                >
+                  {!isBreeze && (
+                    <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
+                      <span>
+                        {isZh
+                          ? '零样本免授权克隆由本地 Breeze-TTS-2 驱动；或使用 Gemini 授权克隆。'
+                          : 'Zero-shot cloning runs on local Breeze-TTS-2, or use Gemini Authorized Clone.'}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <PillButton
+                          size="xs"
+                          variant="secondary"
+                          soundEnabled={soundEnabled}
+                          onClick={onOpenReplicate}
+                        >
+                          {isZh ? 'Gemini 授权克隆' : 'Gemini Clone'}
+                        </PillButton>
+                        <PillButton
+                          size="xs"
+                          variant="primary"
+                          soundEnabled={soundEnabled}
+                          onClick={() => onOpenSettings(false)}
+                        >
+                          {isZh ? '切至 Breeze' : 'Use Breeze'}
+                        </PillButton>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Real Drag-and-Drop / Upload / Mic Dropzone */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault()
+                      setCloneDragging(true)
+                    }}
+                    onDragLeave={() => setCloneDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      setCloneDragging(false)
+                      const file = e.dataTransfer.files?.[0]
+                      if (file) uploadCloneReference(file, file.name)
+                    }}
+                    className={`p-3.5 rounded-2xl border border-dashed transition-colors flex flex-wrap items-center justify-between gap-3 ${
+                      cloneDragging
+                        ? 'bg-amber-500/10 border-amber-400/55'
+                        : 'bg-[#0b0d12] border-white/[0.12]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                          cloneRecording
+                            ? 'bg-rose-500 animate-ping'
+                            : cloneUploading
+                              ? 'bg-amber-400 animate-pulse'
+                              : cloneRefAudio
+                                ? 'bg-emerald-400'
+                                : 'bg-white/20'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="font-mono-tabular text-[12.5px] text-[#e7eaf2] truncate">
+                          {cloneRecording
+                            ? isZh
+                              ? '正在录制麦克风参考人声…'
+                              : 'Recording microphone…'
+                            : cloneUploading
+                              ? isZh
+                                ? '正在规范化 24kHz 并自动识别台词…'
+                                : 'Normalizing 24kHz & transcribing…'
+                              : cloneRefLabel ||
+                                (isZh
+                                  ? '拖入或上传 5–30 秒清晰人声 WAV/MP3/M4A'
+                                  : 'Drop or upload 5–30s clean vocal')}
+                        </div>
+                        <div className="text-[11px] text-[#757e92]">
+                          {cloneRefAudio
+                            ? cloneDenoised
+                              ? isZh
+                                ? `已开启 ${cloneDenoiseStrength === 'strong' ? '强力双阶' : '标准 FFT'} 降噪`
+                                : `Denoised (${cloneDenoiseStrength})`
+                              : isZh
+                                ? '24kHz 单声道参考音就绪'
+                                : '24kHz mono reference ready'
+                            : isZh
+                              ? '自动转码 24kHz · 自动 Whisper 校对台词'
+                              : 'Auto 24kHz normalize + Whisper transcript'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <PillButton
+                        size="xs"
+                        variant={cloneRecording ? 'danger' : 'secondary'}
+                        disabled={cloneUploading}
+                        soundEnabled={soundEnabled}
+                        onClick={handleToggleCloneMic}
+                      >
+                        {cloneRecording ? (
+                          <Square className="w-3 h-3 fill-current" />
+                        ) : (
+                          <Mic className="w-3 h-3" />
+                        )}
+                        <span>
+                          {cloneRecording
+                            ? isZh
+                              ? '停止'
+                              : 'Stop'
+                            : isZh
+                              ? '录制'
+                              : 'Record'}
+                        </span>
+                      </PillButton>
+                      <PillButton
+                        size="xs"
+                        variant="secondary"
+                        disabled={cloneUploading}
+                        soundEnabled={soundEnabled}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        {cloneUploading ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Upload className="w-3 h-3" />
+                        )}
+                        <span>{isZh ? '上传' : 'Upload'}</span>
+                      </PillButton>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="audio/*"
+                        hidden
+                        onChange={(e) => {
+                          const file = e.target.files?.[0]
+                          if (file) uploadCloneReference(file, file.name)
+                          e.target.value = ''
+                        }}
+                      />
+
+                      {cloneRefAudio && (
+                        <>
+                          <PillButton
+                            size="xs"
+                            variant="secondary"
+                            soundEnabled={soundEnabled}
+                            onClick={() =>
+                              onPlayTrack({
+                                id: `clone-ref-${cloneRefAudio}`,
+                                url: cloneRefAudio,
+                                title: isZh ? '参考音频试听' : 'Reference Audio',
+                                subtitle: cloneDenoised
+                                  ? isZh
+                                    ? '降噪后参考音'
+                                    : 'Denoised Reference'
+                                  : isZh
+                                    ? '原始参考音'
+                                    : 'Raw Reference',
+                                duration: cloneRefDur || 6,
+                                source: 'voice',
+                              })
+                            }
+                          >
+                            <Play className="w-3 h-3 fill-current text-amber-400" />
+                            <span>{isZh ? '试听' : 'Play'}</span>
+                          </PillButton>
+                          <PillButton
+                            size="xs"
+                            variant={cloneDenoised ? 'emerald' : 'secondary'}
+                            disabled={cloneDenoising}
+                            soundEnabled={soundEnabled}
+                            onClick={handleDenoiseCloneRef}
+                          >
+                            {cloneDenoising ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Sparkles className="w-3 h-3" />
+                            )}
+                            <span>{cloneDenoised ? (isZh ? '对比原音' : 'A/B Raw') : isZh ? '降噪' : 'Denoise'}</span>
+                          </PillButton>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCloneDenoiseStrength((s) => (s === 'standard' ? 'strong' : 'standard'))
+                            }
+                            className="h-7 px-2 rounded-full bg-white/[0.04] border border-white/[0.08] font-mono-tabular text-[10.5px] text-[#9ea5b6] hover:text-white cursor-pointer"
+                            title={isZh ? '切换标准 / 强力降噪' : 'Toggle denoise strength'}
+                          >
+                            {cloneDenoiseStrength === 'strong'
+                              ? isZh
+                                ? '强力'
+                                : 'Strong'
+                              : isZh
+                                ? '标准'
+                                : 'Std'}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Reference Transcript */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5 px-1">
+                      <label className="text-[12px] font-medium text-[#9ea5b6]">
+                        {isZh ? '参考音频台词（校对可大幅提升克隆还原度）' : 'Reference Transcript'}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-tabular text-[11px] text-[#6d7588]">
+                          {cloneRefText.length} {isZh ? '字' : 'chars'}
+                        </span>
+                        {cloneRefAudio && (
+                          <button
+                            type="button"
+                            disabled={cloneRetranscribing}
+                            onClick={handleRetranscribeCloneRef}
+                            className="inline-flex items-center gap-1 text-[11px] text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${cloneRetranscribing ? 'animate-spin' : ''}`} />
+                            <span>{isZh ? '重识' : 'Re-ASR'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={cloneRefText}
+                      onChange={(e) => setCloneRefText(e.target.value)}
+                      placeholder={
+                        isZh
+                          ? '上传或录制参考音后自动识别台词，也可手动修改校对…'
+                          : 'Auto-transcribed after upload/recording…'
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#e7eaf2] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45 resize-none"
+                    />
+                  </div>
+
+                  {cloneRefAudio && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={cloneSaveName}
+                        onChange={(e) => setCloneSaveName(e.target.value)}
+                        placeholder={
+                          isZh ? '给克隆声优命名并永久存至声优库' : 'Name this cloned voice to save'
+                        }
+                        className="flex-1 h-9 px-4 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#f4f5f8] placeholder:text-[#5f6779] focus:outline-none focus:border-amber-400/45"
+                      />
+                      <PillButton
+                        size="sm"
+                        variant="secondary"
+                        soundEnabled={soundEnabled}
+                        onClick={handleSaveCloneVoice}
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>{isZh ? '存为声优' : 'Save Voice'}</span>
+                      </PillButton>
+                    </div>
+                  )}
+                </motion.div>
+              )}
+
+              {/* MODE 3: VOICE DESIGN & 4-WAY CAST ARENA */}
+              {quickMode === 'design' && (
+                <motion.div
+                  key="qs-mode-design"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={BEUI_SPRING_SNAPPY}
+                  className="space-y-3"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                        {isZh ? '语种与性别' : 'Language & Gender'}
+                      </label>
+                      <select
+                        value={designLangGender}
+                        onChange={(e) => setDesignLangGender(e.target.value)}
+                        className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                      >
+                        <option value="zh-CN|male">普通话 (zh-CN) · 男声</option>
+                        <option value="zh-CN|female">普通话 (zh-CN) · 女声</option>
+                        <option value="en-US|male">English (en-US) · Male</option>
+                        <option value="en-US|female">English (en-US) · Female</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                        {isZh ? '音色名称（可选）' : 'Voice Name (optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={designName}
+                        onChange={(e) => setDesignName(e.target.value)}
+                        placeholder={isZh ? '例如：深海纪实男声' : 'e.g. Deep Narrator'}
+                        className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                      {isZh ? '声音描述 (Persona)' : 'Voice Persona Prompt'}
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={designPersona}
+                      onChange={(e) => setDesignPersona(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45 resize-none"
+                    />
+                  </div>
+
+                  {/* 4-Way Cast Arena Candidates */}
+                  {arenaCandidates.length > 0 && (
+                    <div className="pt-1 space-y-2">
+                      <div className="flex items-center justify-between text-[12px] text-amber-300 px-1">
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Trophy className="w-3.5 h-3.5" />
+                          {isZh
+                            ? '4 路选角对比（按键盘 1–4 试听，择优保留）'
+                            : '4-Way Cast Arena (Press 1–4 to audition)'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {arenaCandidates.map((c, idx) => {
+                          const isThis = player.track?.id === `arena-${c.voice_id}`
+                          return (
+                            <div
+                              key={c.voice_id}
+                              className={`p-3 rounded-2xl border transition-colors ${
+                                isThis
+                                  ? 'bg-amber-500/10 border-amber-400/40'
+                                  : 'bg-[#0b0d12] border-white/[0.08]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-2">
+                                <span className="text-[12.5px] font-semibold text-[#f4f5f8]">
+                                  <span className="font-mono-tabular text-amber-300 mr-1.5">
+                                    [{idx + 1}] {c.slot}
+                                  </span>
+                                  {c.angle}
+                                </span>
+                                <PillButton
+                                  size="xs"
+                                  variant="emerald"
+                                  disabled={arenaPicking}
+                                  soundEnabled={soundEnabled}
+                                  onClick={() => handlePickArenaWinner(c)}
+                                >
+                                  <Check className="w-3 h-3" />
+                                  <span>{isZh ? '选定' : 'Pick'}</span>
+                                </PillButton>
+                              </div>
+                              <WaveformPlayer
+                                compact
+                                audioUrl={c.preview_url}
+                                duration={c.duration || 5}
+                                isActive={isThis}
+                                isPlaying={isThis && player.isPlaying}
+                                currentTime={isThis ? player.currentTime : 0}
+                                soundEnabled={soundEnabled}
+                                onPlayPause={() =>
+                                  isThis
+                                    ? onTogglePlay()
+                                    : onPlayTrack({
+                                        id: `arena-${c.voice_id}`,
+                                        url: c.preview_url,
+                                        title: `${c.slot} · ${c.angle}`,
+                                        subtitle: c.persona.slice(0, 44),
+                                        duration: c.duration || 5,
+                                        source: 'voice',
+                                      })
+                                }
+                                onSeek={(t) =>
+                                  isThis
+                                    ? onSeek(t)
+                                    : onPlayTrack(
+                                        {
+                                          id: `arena-${c.voice_id}`,
+                                          url: c.preview_url,
+                                          title: `${c.slot} · ${c.angle}`,
+                                          subtitle: c.persona.slice(0, 44),
+                                          duration: c.duration || 5,
+                                          source: 'voice',
+                                        },
+                                        t,
+                                      )
+                                }
+                              />
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </ConcentricCard>
+
+          {/* STEP 02: SCRIPT & DELIVERY */}
+          <ConcentricCard level="outer" padding="md">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3.5">
+              <div className="flex items-center gap-2.5">
+                <span className="font-mono-tabular text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-400/14 text-amber-300 border border-amber-400/25">
+                  02
+                </span>
+                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  {isZh ? '台词与语气编排' : 'Script & Delivery'}
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {isBreeze && (
+                  <BreezeTunePopover
+                    tuning={tuning}
+                    onChange={handleTuningChange}
+                    locale={locale}
+                    soundEnabled={soundEnabled}
+                  />
+                )}
+                <span className="font-mono-tabular text-[11.5px] text-[#757e92]">
+                  {scriptText.length} {isZh ? '字' : 'chars'}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.08] focus-within:border-amber-400/45 transition-colors p-3.5 mb-3">
+              <textarea
+                ref={textareaRef}
+                rows={4}
+                value={scriptText}
+                onChange={(e) => setScriptText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault()
+                    handleGenerate()
+                  }
+                }}
+                placeholder={
+                  isZh ? '输入要合成的台词… 支持 ⌘↵ 立即生成' : 'Type your script… Press ⌘↵ to synthesize'
+                }
+                className="w-full bg-transparent text-[15px] leading-relaxed text-[#f4f5f8] placeholder:text-[#575f71] focus:outline-none resize-none"
+              />
+
+              <div className="flex items-center gap-1.5 flex-wrap pt-2.5 mt-2 border-t border-white/[0.06]">
+                <span className="text-[11px] text-[#6d7588] mr-1">
+                  {isZh ? '插入提示:' : 'Insert cue:'}
+                </span>
+                {cues.map((c) => (
+                  <motion.button
+                    key={c.tag}
+                    type="button"
+                    whileTap={{ scale: 0.94 }}
+                    transition={BEUI_SPRING_TACTILE}
+                    onClick={() => insertCue(c.tag)}
+                    className="h-6 px-2.5 rounded-full bg-white/[0.04] hover:bg-amber-400/14 hover:text-amber-200 border border-white/[0.07] hover:border-amber-400/30 font-mono-tabular text-[11px] text-[#9ea5b6] transition-colors cursor-pointer"
+                  >
+                    {isZh ? `${c.labelZh} ${c.tag}` : `${c.labelEn} ${c.tag}`}
+                  </motion.button>
+                ))}
+              </div>
+            </div>
+
+            {quickMode !== 'design' && (
+              <div className="space-y-2.5">
+                <input
+                  type="text"
+                  value={stylePrompt}
+                  onChange={(e) => setStylePrompt(e.target.value)}
+                  placeholder={
+                    isZh
+                      ? '语气 / 情绪指令（可选）：例如「语速稍缓，语气平静克制」'
+                      : 'Delivery style (optional): e.g. slow cadence, calm and restrained'
+                  }
+                  className="w-full h-9 px-4 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#e7eaf2] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                />
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {QUICK_MOODS.map((m) => {
+                    const label = isZh ? m.zh : m.en
+                    const selected = stylePrompt === label
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => {
+                          playUiSound('tick', soundEnabled)
+                          setStylePrompt(selected ? '' : label)
+                        }}
+                        className={`h-7 px-3 rounded-full text-[11.5px] border transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-amber-400/15 text-amber-200 border-amber-400/40'
+                            : 'bg-white/[0.03] text-[#8c93a4] border-white/[0.06] hover:text-[#e2e6ef] hover:border-white/[0.13]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Generate Row */}
+            <div className="mt-5 pt-4 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-[12px] text-[#7c8497]">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    (isBreeze ? backend.breeze_ready : backend.has_gemini_key)
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400'
+                  }`}
+                />
+                <span>
+                  {isBreeze
+                    ? backend.breeze_ready
+                      ? isZh
+                        ? `Breeze-TTS-2 · ${backend.breeze?.backend || 'Local'} 就绪`
+                        : `Breeze-TTS-2 · ${backend.breeze?.backend || 'Local'} Ready`
+                      : isZh
+                        ? 'Breeze-TTS-2 未安装（去设置一键下载）'
+                        : 'Breeze-TTS-2 not installed'
+                    : backend.has_gemini_key
+                      ? isZh
+                        ? 'Gemini 3.8 Flash 云端就绪'
+                        : 'Gemini 3.8 Flash Ready'
+                      : isZh
+                        ? '请先在设置填入 GEMINI_API_KEY'
+                        : 'GEMINI_API_KEY required in Settings'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {quickMode === 'design' && !isSynthesizing && (
+                  <PillButton
+                    variant="secondary"
+                    size="md"
+                    disabled={arenaLoading}
+                    soundEnabled={soundEnabled}
+                    onClick={handleRunCastArena}
+                  >
+                    {arenaLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                    ) : (
+                      <Zap className="w-3.5 h-3.5 text-amber-400" />
+                    )}
+                    <span>
+                      {arenaLoading
+                        ? isZh
+                          ? '生成 4 路候选中…'
+                          : 'Generating 4…'
+                        : isZh
+                          ? '4 路对比选角'
+                          : '4-Way Arena'}
+                    </span>
+                  </PillButton>
+                )}
+
+                {isSynthesizing ? (
+                  <div className="flex items-center gap-3 h-11 pl-4 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35">
+                    <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                    <span className="font-mono-tabular text-[12px] font-medium text-amber-200">
+                      {isZh ? '合成中' : 'Rendering'} · {synthElapsed.toFixed(1)}s
+                    </span>
+                    <PillButton
+                      size="xs"
+                      variant="danger"
+                      soundEnabled={soundEnabled}
+                      onClick={() => synthAbortRef.current?.abort()}
+                    >
+                      {isZh ? '取消' : 'Cancel'}
+                    </PillButton>
+                  </div>
+                ) : (
+                  <PillButton
+                    variant="primary"
+                    size="lg"
+                    sound="spark"
+                    soundEnabled={soundEnabled}
+                    onClick={handleGenerate}
+                    className="min-w-[168px]"
+                  >
+                    {quickMode === 'design' ? (
+                      <Wand2 className="w-4 h-4" />
+                    ) : (
+                      <AudioLines className="w-4 h-4" />
+                    )}
+                    <span>
+                      {quickMode === 'design'
+                        ? isZh
+                          ? '造音并试听'
+                          : 'Design & Audition'
+                        : isZh
+                          ? '生成语音'
+                          : 'Generate Voice'}
+                    </span>
+                    <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full bg-black/18 text-[#0b0d12]/80">
+                      ⌘↵
+                    </kbd>
+                  </PillButton>
+                )}
+              </div>
+            </div>
+          </ConcentricCard>
+        </div>
+
+        {/* ==================== RIGHT COLUMN: LIVING OUTPUT STAGE ==================== */}
+        <div className="lg:col-span-5 flex flex-col gap-4">
+          <ConcentricCard level="outer" padding="md">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <div className="flex items-center gap-2.5">
+                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  {isZh ? '生成与试听' : 'Takes & Audition'}
+                </h2>
+                <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0] border border-white/[0.07]">
+                  {state.quickHistory.length}{' '}
+                  {state.quickHistory.length === 1 ? 'TAKE' : 'TAKES'}
+                </span>
+              </div>
+              {state.quickHistory.length > 0 && (
+                <PillButton
+                  variant="ghost"
+                  size="xs"
+                  soundEnabled={soundEnabled}
+                  onClick={handleClearHistory}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>{isZh ? '清空' : 'Clear'}</span>
+                </PillButton>
+              )}
+            </div>
+
+            {state.quickHistory.length === 0 ? (
+              <div className="py-8 px-4 rounded-2xl bg-[#0b0d12] border border-dashed border-white/[0.09] text-center">
+                <AudioLines className="w-7 h-7 text-amber-400/60 mx-auto mb-2.5" />
+                <div className="text-[13.5px] font-medium text-[#d5dae6]">
+                  {isZh ? '还没有生成记录' : 'No takes rendered yet'}
+                </div>
+                <p className="text-[12px] text-[#767f92] mt-1">
+                  {isZh
+                    ? '按 ⌘↵ 立即生成，或点击下方灵感配方一键载入'
+                    : 'Press ⌘↵ to synthesize, or pick a starter recipe below'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <AnimatePresence initial={false}>
+                  {state.quickHistory.map((take, idx) => {
+                    const isThisActive = player.track?.id === take.id
+                    return (
+                      <motion.div
+                        key={take.id}
+                        layout
+                        initial={{ opacity: 0, y: -12, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.96 }}
+                        transition={BEUI_SPRING_SNAPPY}
+                        className={`p-4 rounded-2xl border transition-colors ${
+                          isThisActive
+                            ? 'bg-[#171b26] border-amber-400/35 ring-1 ring-amber-400/15'
+                            : 'bg-[#141720] border-white/[0.07] hover:border-white/[0.12]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2 mb-2.5">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-[13px] font-semibold text-[#f4f5f8]">
+                                {take.voiceName}
+                              </span>
+                              {idx === 0 && (
+                                <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/25">
+                                  LATEST
+                                </span>
+                              )}
+                              <span className="font-mono-tabular text-[10.5px] text-[#7c8497]">
+                                {take.model === 'breeze-tts-2'
+                                  ? take.guidanceScale == null
+                                    ? 'Breeze · Auto'
+                                    : `Breeze · CFG ${take.guidanceScale.toFixed(1)}`
+                                  : 'Gemini 3.8'}
+                                {take.seed != null ? ` · #${take.seed}` : ''}
+                              </span>
+                            </div>
+                            <p className="text-[12.5px] text-[#a5acc0] mt-1 line-clamp-2 leading-relaxed">
+                              “{take.text}”
+                            </p>
+                          </div>
+                          <span className="font-mono-tabular text-[11px] text-[#687082] shrink-0">
+                            {take.createdAt}
+                          </span>
+                        </div>
+
+                        <WaveformPlayer
+                          audioUrl={take.audioUrl}
+                          duration={take.duration}
+                          isActive={isThisActive}
+                          isPlaying={isThisActive && player.isPlaying}
+                          currentTime={isThisActive ? player.currentTime : 0}
+                          soundEnabled={soundEnabled}
+                          onPlayPause={() =>
+                            isThisActive
+                              ? onTogglePlay()
+                              : onPlayTrack({
+                                  id: take.id,
+                                  url: take.audioUrl,
+                                  title: take.voiceName,
+                                  subtitle: take.text.slice(0, 48),
+                                  duration: take.duration,
+                                  source: 'quick',
+                                })
+                          }
+                          onSeek={(t) =>
+                            isThisActive
+                              ? onSeek(t)
+                              : onPlayTrack(
+                                  {
+                                    id: take.id,
+                                    url: take.audioUrl,
+                                    title: take.voiceName,
+                                    subtitle: take.text.slice(0, 48),
+                                    duration: take.duration,
+                                    source: 'quick',
+                                  },
+                                  t,
+                                )
+                          }
+                        />
+
+                        <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-white/[0.06] flex-wrap">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <PillButton
+                              size="xs"
+                              variant={take.isSaved ? 'emerald' : 'ghost'}
+                              soundEnabled={soundEnabled}
+                              onClick={() => handleSaveTakeToVoices(take)}
+                            >
+                              {take.isSaved ? (
+                                <>
+                                  <BookmarkCheck className="w-3 h-3" />
+                                  <span>{isZh ? '已存声优' : 'Saved'}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <BookmarkPlus className="w-3 h-3" />
+                                  <span>{isZh ? '存为声优' : 'Save Voice'}</span>
+                                </>
+                              )}
+                            </PillButton>
+                            <PillButton
+                              size="xs"
+                              variant="ghost"
+                              soundEnabled={soundEnabled}
+                              onClick={() => {
+                                setScriptText(take.text)
+                                if (take.style) setStylePrompt(take.style)
+                                if (take.seed != null) {
+                                  setState((prev) => ({
+                                    ...prev,
+                                    breeze: { ...prev.breeze, seed: String(take.seed) },
+                                  }))
+                                }
+                                onNotify(isZh ? '已复用本条台词与参数' : 'Reused script & params')
+                              }}
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              <span>{isZh ? '复用' : 'Reuse'}</span>
+                            </PillButton>
+                            <PillButton
+                              size="xs"
+                              variant="ghost"
+                              soundEnabled={soundEnabled}
+                              onClick={() =>
+                                downloadAudioFile(take.audioUrl, `sonora_${take.id}.wav`).catch(
+                                  (err) =>
+                                    onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                )
+                              }
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>WAV</span>
+                            </PillButton>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTake(take.id)}
+                            aria-label="Delete take"
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-[#687082] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </motion.div>
+                    )
+                  })}
+                </AnimatePresence>
+              </div>
+            )}
+          </ConcentricCard>
+
+          {/* 3 STARTER RECIPES */}
+          <ConcentricCard level="outer" padding="md">
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <h3 className="font-display text-[14px] font-semibold text-[#f4f5f8]">
+                  {isZh ? '一键灵感配方' : 'Starter Recipes'}
+                </h3>
+                <p className="text-[11.5px] text-[#767f92] mt-0.5">
+                  {isZh
+                    ? '点选即刻载入声优、台词与语气编排'
+                    : 'Load curated voice, script & delivery in one click'}
+                </p>
+              </div>
+              <Sparkles className="w-4 h-4 text-amber-400/80" />
+            </div>
+
+            <div className="space-y-2">
+              {STARTER_RECIPES.map((recipe) => {
+                const isApplied = scriptText === (isZh ? recipe.text : recipe.textEn)
+                return (
+                  <motion.button
+                    key={recipe.id}
+                    type="button"
+                    whileHover={{ y: -1 }}
+                    whileTap={{ scale: 0.985 }}
+                    transition={BEUI_SPRING_TACTILE}
+                    onClick={() => {
+                      playUiSound('switch', soundEnabled)
+                      onApplyRecipe(recipe)
+                    }}
+                    className={`w-full text-left p-3.5 rounded-2xl border transition-colors cursor-pointer group ${
+                      isApplied
+                        ? 'bg-amber-500/10 border-amber-400/35'
+                        : 'bg-[#141720] border-white/[0.07] hover:bg-[#191d29] hover:border-white/[0.14]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[13px] font-semibold text-[#f4f5f8] group-hover:text-amber-200 transition-colors">
+                        {isZh ? recipe.title : recipe.titleEn}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0]">
+                        {isApplied && <Check className="w-3 h-3 text-amber-400" />}
+                        {isZh ? recipe.tag : recipe.tagEn}
+                      </span>
+                    </div>
+                    <p className="text-[12px] text-[#8890a4] line-clamp-2 leading-relaxed">
+                      {isZh ? recipe.text : recipe.textEn}
+                    </p>
+                  </motion.button>
+                )
+              })}
+            </div>
+          </ConcentricCard>
+        </div>
+      </div>
+    </div>
+  )
+}

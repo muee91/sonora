@@ -657,16 +657,56 @@ class ServerUnitTests(unittest.TestCase):
 
     def test_static_serving_security_and_favicon(self):
         client = TestClient(server.app)
-        self.assertEqual(client.get("/.env").status_code, 404)
-        self.assertEqual(client.get("/.env.example").status_code, 404)
-        self.assertEqual(client.get("/server.py").status_code, 404)
-        self.assertEqual(client.get("/requirements.txt").status_code, 404)
-        self.assertEqual(client.get("/workspace_audio/breeze/server.json").status_code, 404)
-        self.assertEqual(client.get("/workspace_audio/breeze/server.log").status_code, 404)
+        for blocked in (
+            "/.env",
+            "/.env.example",
+            "/server.py",
+            "/requirements.txt",
+            "/workspace_audio/breeze/server.json",
+            "/workspace_audio/breeze/server.log",
+            "/workspace_audio/sfx_engine/server.log",
+            "/app.js",
+            "/i18n.js",
+            "/styles.css",
+            "/assets/../../.env",
+            "/assets/%2e%2e/%2e%2e/server.py",
+            "/assets/nonexistent_bundle.js",
+        ):
+            self.assertEqual(client.get(blocked).status_code, 404, f"Expected 404 for {blocked}")
 
         root_res = client.get("/")
         self.assertEqual(root_res.status_code, 200)
         self.assertIn("text/html", root_res.headers.get("content-type", ""))
+        self.assertIn('id="root"', root_res.text)
+        self.assertIn("/assets/", root_res.text)
+
+        idx_res = client.get("/index.html")
+        self.assertEqual(idx_res.status_code, 200)
+        self.assertIn('id="root"', idx_res.text)
+
+        assets_dir = server._get_web_dist_dir() / "assets"
+        js_files = sorted(assets_dir.glob("*.js"))
+        css_files = sorted(assets_dir.glob("*.css"))
+        self.assertTrue(js_files, "Expected at least one built JS asset in frontend/dist/assets")
+        self.assertTrue(css_files, "Expected at least one built CSS asset in frontend/dist/assets")
+
+        js_res = client.get(f"/assets/{js_files[0].name}")
+        self.assertEqual(js_res.status_code, 200)
+        self.assertIn("javascript", js_res.headers.get("content-type", ""))
+
+        css_res = client.get(f"/assets/{css_files[0].name}")
+        self.assertEqual(css_res.status_code, 200)
+        self.assertIn("text/css", css_res.headers.get("content-type", ""))
+
+        # Missing frontend/dist returns clear HTTP 503 build hint
+        with tempfile.TemporaryDirectory() as empty_td:
+            with (
+                patch.object(server, "WEB_DIST_DIR", server.Path(empty_td) / "missing_dist"),
+                patch.object(server, "APP_BUNDLE_DIR", server.Path(empty_td)),
+            ):
+                missing_res = client.get("/")
+                self.assertEqual(missing_res.status_code, 503)
+                self.assertIn("npm run build", missing_res.text)
 
         fav_res = client.get("/favicon.ico")
         self.assertEqual(fav_res.status_code, 200)

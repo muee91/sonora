@@ -10,6 +10,8 @@ build/
 dist/
 *.spec
 *.app/
+frontend/node_modules/
+frontend/dist/
 src-tauri/target/
 src-tauri/binaries/
 src-tauri/gen/schemas/

@@ -92,7 +92,32 @@ def stage_ffmpeg_resources() -> None:
         print(f"Staged ffprobe resource: {dst_fp}")
 
 
+def ensure_frontend_dist() -> Path:
+    frontend_dir = PROJECT_DIR / "frontend"
+    dist_dir = frontend_dir / "dist"
+    index_html = dist_dir / "index.html"
+    if index_html.is_file():
+        return dist_dir
+
+    pkg_json = frontend_dir / "package.json"
+    npm_bin = shutil.which("npm")
+    if pkg_json.is_file() and npm_bin:
+        print("frontend/dist/index.html missing; building React frontend via npm...")
+        if not (frontend_dir / "node_modules").is_dir():
+            install_cmd = [npm_bin, "ci"] if (frontend_dir / "package-lock.json").is_file() else [npm_bin, "install"]
+            subprocess.run(install_cmd, cwd=str(frontend_dir), check=True)
+        subprocess.run([npm_bin, "run", "build"], cwd=str(frontend_dir), check=True)
+
+    if not index_html.is_file():
+        raise RuntimeError(
+            "Frontend build not found at frontend/dist/index.html. "
+            "Run 'cd frontend && npm install && npm run build' before building the sidecar."
+        )
+    return dist_dir
+
+
 def build_sidecar(target_triple: str, bundle_ffmpeg: bool = False) -> Path:
+    ensure_frontend_dist()
     BINARIES_DIR.mkdir(parents=True, exist_ok=True)
     is_win = "windows" in target_triple or sys.platform == "win32"
     exe_ext = ".exe" if is_win else ""
@@ -101,10 +126,7 @@ def build_sidecar(target_triple: str, bundle_ffmpeg: bool = False) -> Path:
 
     sep = ";" if sys.platform == "win32" else ":"
     data_items = [
-        ("index.html", "."),
-        ("app.js", "."),
-        ("i18n.js", "."),
-        ("styles.css", "."),
+        (str(Path("frontend") / "dist"), "frontend/dist"),
         ("VERSION", "."),
         ("sfx_worker.py", "."),
         ("demo_audio", "demo_audio"),

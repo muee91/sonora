@@ -1,0 +1,440 @@
+import { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Check, Loader2, Mic, ShieldCheck, Square, Upload, X } from 'lucide-react'
+import { apiPostForm } from '../../lib/api'
+import { CONSENT_PHRASES } from '../../lib/storage'
+import type { AudioTrack, Locale } from '../../types'
+import { PillButton } from './PillButton'
+import { BEUI_SPRING_SNAPPY } from './springs'
+import { playUiSound } from './uiSound'
+
+export interface ReplicateModalProps {
+  open: boolean
+  onClose: () => void
+  locale: Locale
+  model: string
+  soundEnabled?: boolean
+  onPlayTrack: (track: AudioTrack) => void
+  onSuccess: (voice: { voice_id: string; display_name: string; preview_url: string; duration: number }) => void
+  onNotify: (msg: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
+}
+
+export function ReplicateModal({
+  open,
+  onClose,
+  locale,
+  model,
+  soundEnabled = true,
+  onPlayTrack,
+  onSuccess,
+  onNotify,
+}: ReplicateModalProps) {
+  const isZh = locale === 'zh'
+  const [displayName, setDisplayName] = useState('')
+  const [lang, setLang] = useState<'zh-CN' | 'en-US'>('zh-CN')
+  const [sampleText, setSampleText] = useState('')
+  const [denoise, setDenoise] = useState(true)
+  const [sourceBlob, setSourceBlob] = useState<Blob | null>(null)
+  const [sourceLabel, setSourceLabel] = useState('')
+  const [consentBlob, setConsentBlob] = useState<Blob | null>(null)
+  const [consentLabel, setConsentLabel] = useState('')
+  const [recordingSlot, setRecordingSlot] = useState<'source' | 'consent' | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const chunksRef = useRef<Blob[]>([])
+  const srcInputRef = useRef<HTMLInputElement>(null)
+  const conInputRef = useRef<HTMLInputElement>(null)
+
+  const stopActiveMic = () => {
+    try {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop()
+      }
+    } catch {
+      // ignore
+    }
+    recorderRef.current = null
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
+    }
+    setRecordingSlot(null)
+  }
+
+  useEffect(() => {
+    if (!open) stopActiveMic()
+    return () => stopActiveMic()
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        stopActiveMic()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, submitting, onClose])
+
+  const toggleRecord = async (slot: 'source' | 'consent') => {
+    if (recordingSlot === slot) {
+      stopActiveMic()
+      return
+    }
+    stopActiveMic()
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      streamRef.current = stream
+      chunksRef.current = []
+      const recorder = new MediaRecorder(stream)
+      recorderRef.current = recorder
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data)
+      }
+      recorder.onstop = () => {
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        const label =
+          slot === 'source'
+            ? isZh
+              ? '麦克风参考人声已录制'
+              : 'Mic source recorded'
+            : isZh
+              ? '麦克风授权声明已录制'
+              : 'Mic consent recorded'
+        if (slot === 'source') {
+          setSourceBlob(blob)
+          setSourceLabel(label)
+        } else {
+          setConsentBlob(blob)
+          setConsentLabel(label)
+        }
+        stream.getTracks().forEach((t) => t.stop())
+        if (streamRef.current === stream) streamRef.current = null
+        setRecordingSlot(null)
+      }
+      recorder.start()
+      setRecordingSlot(slot)
+      playUiSound('pop', soundEnabled)
+    } catch (err) {
+      onNotify(
+        isZh
+          ? `无法访问麦克风：${err instanceof Error ? err.message : String(err)}`
+          : `Microphone error: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      )
+    }
+  }
+
+  const handleSubmit = async () => {
+    if (!displayName.trim()) {
+      onNotify(isZh ? '请输入声优名称' : 'Enter a display name', 'warning')
+      return
+    }
+    if (!sourceBlob || !consentBlob) {
+      onNotify(
+        isZh ? '请先提供参考人声与授权声明录音' : 'Both reference and consent audio are required',
+        'warning',
+      )
+      return
+    }
+    setSubmitting(true)
+    try {
+      const fd = new FormData()
+      fd.append('display_name', displayName.trim())
+      fd.append('language_code', lang)
+      fd.append('sample_text', sampleText.trim())
+      fd.append('store', 'true')
+      fd.append('model', model === 'breeze-tts-2' ? 'gemini-3.8-flash-tts' : model)
+      fd.append('denoise', denoise ? 'true' : 'false')
+      fd.append('source_audio', sourceBlob, 'source.webm')
+      fd.append('consent_audio', consentBlob, 'consent.webm')
+
+      const res = await apiPostForm<{
+        ok: boolean
+        voice_id: string
+        display_name: string
+        preview_url: string
+        duration: number
+      }>('/api/voices/replicate', fd)
+
+      playUiSound('success', soundEnabled)
+      onSuccess(res)
+      if (res.preview_url) {
+        onPlayTrack({
+          id: `rep-${res.voice_id}`,
+          url: res.preview_url,
+          title: res.display_name,
+          subtitle: isZh ? 'Gemini 授权克隆试听' : 'Gemini Replicated Preview',
+          duration: res.duration || 4,
+          source: 'voice',
+        })
+      }
+      onClose()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onClick={() => !submitting && onClose()}
+          className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={BEUI_SPRING_SNAPPY}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto rounded-3xl bg-[#11141c]/98 border border-white/[0.11] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.92)]"
+          >
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-[16px] font-semibold text-[#f8f9fb]">
+                    {isZh ? 'Gemini 云端授权声音克隆' : 'Gemini Authorized Voice Replication'}
+                  </h3>
+                  <p className="text-[12px] text-[#848c9f]">
+                    {isZh
+                      ? '需提供清晰参考人声 + 声音本人朗读的授权声明'
+                      : 'Requires clean reference audio + spoken consent statement'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={onClose}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[#7c8497] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                    {isZh ? '声优名称' : 'Voice Name'}
+                  </label>
+                  <input
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder={isZh ? '例如：我的专属云端声线' : 'e.g. Studio Narrator'}
+                    className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                    {isZh ? '语言' : 'Language'}
+                  </label>
+                  <select
+                    value={lang}
+                    onChange={(e) => setLang(e.target.value as 'zh-CN' | 'en-US')}
+                    className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                  >
+                    <option value="zh-CN">普通话 (zh-CN)</option>
+                    <option value="en-US">English (en-US)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* 1. Reference Vocal */}
+              <div className="p-3.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08]">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-[12.5px] font-medium text-[#e7eaf2]">
+                    1. {isZh ? '参考人声样本（10–30 秒）' : 'Reference Vocal Sample (10–30s)'}
+                  </span>
+                  {sourceBlob && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                      <Check className="w-3 h-3" /> {sourceLabel}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <PillButton
+                    size="xs"
+                    variant={recordingSlot === 'source' ? 'danger' : 'secondary'}
+                    soundEnabled={soundEnabled}
+                    onClick={() => toggleRecord('source')}
+                  >
+                    {recordingSlot === 'source' ? (
+                      <Square className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Mic className="w-3 h-3" />
+                    )}
+                    <span>
+                      {recordingSlot === 'source'
+                        ? isZh
+                          ? '停止录制'
+                          : 'Stop'
+                        : isZh
+                          ? '麦克风录制'
+                          : 'Record'}
+                    </span>
+                  </PillButton>
+                  <PillButton
+                    size="xs"
+                    variant="secondary"
+                    soundEnabled={soundEnabled}
+                    onClick={() => srcInputRef.current?.click()}
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>{isZh ? '上传音频文件' : 'Upload File'}</span>
+                  </PillButton>
+                  <input
+                    ref={srcInputRef}
+                    type="file"
+                    accept="audio/*"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) {
+                        setSourceBlob(f)
+                        setSourceLabel(f.name)
+                      }
+                      e.target.value = ''
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* 2. Spoken Consent */}
+              <div className="p-3.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08]">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[12.5px] font-medium text-[#e7eaf2]">
+                    2. {isZh ? '本人朗读授权声明' : 'Spoken Consent Statement'}
+                  </span>
+                  {consentBlob && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                      <Check className="w-3 h-3" /> {consentLabel}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[12px] text-amber-200/90 bg-amber-500/8 border border-amber-400/20 rounded-xl px-3 py-2 mb-2.5 leading-relaxed">
+                  “{CONSENT_PHRASES[lang]}”
+                </p>
+                <div className="flex items-center gap-2">
+                  <PillButton
+                    size="xs"
+                    variant={recordingSlot === 'consent' ? 'danger' : 'secondary'}
+                    soundEnabled={soundEnabled}
+                    onClick={() => toggleRecord('consent')}
+                  >
+                    {recordingSlot === 'consent' ? (
+                      <Square className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Mic className="w-3 h-3" />
+                    )}
+                    <span>
+                      {recordingSlot === 'consent'
+                        ? isZh
+                          ? '停止录制'
+                          : 'Stop'
+                        : isZh
+                          ? '朗读并录制声明'
+                          : 'Record Consent'}
+                    </span>
+                  </PillButton>
+                  <PillButton
+                    size="xs"
+                    variant="secondary"
+                    soundEnabled={soundEnabled}
+                    onClick={() => conInputRef.current?.click()}
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>{isZh ? '上传声明音频' : 'Upload Consent'}</span>
+                  </PillButton>
+                  <input
+                    ref={conInputRef}
+                    type="file"
+                    accept="audio/*"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) {
+                        setConsentBlob(f)
+                        setConsentLabel(f.name)
+                      }
+                      e.target.value = ''
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Optional Sample Line + Denoise */}
+              <div className="flex items-center justify-between gap-3 px-1">
+                <label className="inline-flex items-center gap-2 text-[12.5px] text-[#b4bac8] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={denoise}
+                    onChange={(e) => setDenoise(e.target.checked)}
+                    className="accent-amber-400"
+                  />
+                  <span>{isZh ? '上传前自动标准人声降噪' : 'Auto-denoise before replication'}</span>
+                </label>
+              </div>
+
+              <input
+                type="text"
+                value={sampleText}
+                onChange={(e) => setSampleText(e.target.value)}
+                placeholder={
+                  isZh
+                    ? '试听句（可选，留空使用默认试听文案）'
+                    : 'Preview line (optional)'
+                }
+                className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 mt-6">
+              <PillButton
+                variant="secondary"
+                size="sm"
+                disabled={submitting}
+                soundEnabled={soundEnabled}
+                onClick={onClose}
+              >
+                {isZh ? '取消' : 'Cancel'}
+              </PillButton>
+              <PillButton
+                variant="primary"
+                size="sm"
+                disabled={submitting}
+                soundEnabled={soundEnabled}
+                onClick={handleSubmit}
+              >
+                {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {submitting
+                    ? isZh
+                      ? '正在提交云端克隆…'
+                      : 'Replicating…'
+                    : isZh
+                      ? '创建云端克隆音色'
+                      : 'Create Replicated Voice'}
+                </span>
+              </PillButton>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  )
+}

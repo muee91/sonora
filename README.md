@@ -51,6 +51,7 @@ Sonora 桌面版采用 **Tauri 2（Windows WebView2 / macOS WKWebView）+ 打包
 ### 环境要求
 
 * Python `>= 3.10`（主服务端依赖见 [requirements.txt](requirements.txt)）
+* Node.js `>= 20`（推荐 Node 22，用于构建 `frontend/` 中的 React 19 + TypeScript + Tailwind v4 + Framer Motion + beUI 前端）
 * [`ffmpeg`](https://ffmpeg.org/)（音频转码、降噪、母带响度与 ADR 拼接）
 * [`uv`](https://docs.astral.sh/uv/)（用于隔离安装本地音效环境，不污染主 `.venv`）
 * Rust + Cargo（仅构建 Tauri 2 原生桌面壳时需要）
@@ -61,24 +62,36 @@ Sonora 桌面版采用 **Tauri 2（Windows WebView2 / macOS WKWebView）+ 打包
 # macOS Homebrew 示例（Windows 可使用 winget/choco 安装 ffmpeg 与 uv）
 brew install ffmpeg uv
 
-# 创建虚拟环境并安装主服务依赖
+# 1. 构建 beUI 前端（输出至 frontend/dist/）
+cd frontend && npm install && npm run build && cd ..
+
+# 2. 创建虚拟环境并安装主服务依赖
 uv venv .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 
-# 启动工作台（默认监听 http://127.0.0.1:8788）
+# 3. 启动工作台（默认监听 http://127.0.0.1:8788）
 .venv/bin/python server.py
 ```
 
-### 2. 构建 Tauri 2 原生桌面端（Sidecar + 桌面安装包）
+前端热更新开发模式（将 `/api`、`/demo_audio`、`/workspace_audio` 代理至本地 `127.0.0.1:8788`）：
 
 ```bash
-# 1. 安装开发/打包依赖（含 PyInstaller）
+cd frontend && npm run dev
+```
+
+### 2. 构建 Tauri 2 原生桌面端（Frontend + Sidecar + 桌面安装包）
+
+```bash
+# 1. 构建前端静态产物（frontend/dist/）
+cd frontend && npm ci && npm run build && cd ..
+
+# 2. 安装开发/打包依赖（含 PyInstaller）
 uv pip install --python .venv/bin/python -r requirements-dev.txt
 
-# 2. 使用 PyInstaller 构建当前平台的 Sidecar（可选 --bundle-ffmpeg 同步打包 ffmpeg）
+# 3. 使用 PyInstaller 构建当前平台的 Sidecar（内置 frontend/dist/，可选 --bundle-ffmpeg 同步打包 ffmpeg）
 .venv/bin/python build_sidecar.py --bundle-ffmpeg
 
-# 3. 安装 Tauri CLI v2 并打包桌面安装包（Windows 输出 .exe/.msi，macOS 输出 .dmg）
+# 4. 安装 Tauri CLI v2 并打包桌面安装包（Windows 输出 .exe/.msi，macOS 输出 .dmg）
 cargo install tauri-cli --version "^2" --locked
 cd src-tauri && cargo tauri build
 ```
@@ -93,14 +106,15 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 
 ### 自动发版（GitHub Actions）
 
-推送语义化版本标签（如 `git tag v1.0.0 && git push origin v1.0.0`）或在 Actions 页面手动触发 **Release Desktop Installers**，CI 将自动在 `windows-latest` 与 `macos-latest` 并行打包 Sidecar、内置 FFmpeg 与 Tauri 2 安装包（`.exe` / `.msi` / `.dmg`），并发布到 GitHub Release。
+推送语义化版本标签（如 `git tag v1.1.0 && git push origin v1.1.0`）或在 Actions 页面手动触发 **Release Desktop Installers**，CI 将自动在 `windows-latest` 与 `macos-latest` 并行构建 `frontend/dist`、打包 Sidecar 与内置 FFmpeg，并生成 Tauri 2 安装包（`.exe` / `.msi` / `.dmg`）发布到 GitHub Release。
 
 ---
 
 ## 服务端口与安全架构 | Architecture & Security
 
+* **beUI 现代前端 (`frontend/`)**：基于 React 19 + TypeScript + Tailwind CSS v4 + Framer Motion + Lucide 的同心圆角深色工作台（支持 `⌘K` 命令面板、交互式点击定位波形、悬浮胶囊全局播放器、可选 Web Audio 微交互音效与中英双语），编译为静态 `frontend/dist/` 由后端白名单路由安全托管。
 * **Tauri 2 桌面外壳 (`src-tauri/`)**：启动时自动探测 `127.0.0.1:8788`（若被非 Sonora 进程占用则自动分配空闲本地端口），无黑窗静默拉起 `sonora-backend`，健康检查就绪后平滑切换至主界面；外部链接统一由系统默认浏览器打开，窗口关闭或退出时完整清理子进程树。
-* `127.0.0.1:<port>`（默认 `8788`）— 主 FastAPI 服务 & 严格白名单静态前端（[server.py](server.py)，仅暴露前端静态文件与音频子目录，禁止访问 `.env`、源码及引擎日志）
+* `127.0.0.1:<port>`（默认 `8788`）— 主 FastAPI 服务 & 严格白名单静态前端（[server.py](server.py)，仅暴露 `frontend/dist/` 静态产物与音频子目录，禁止访问 `.env`、源码及引擎日志）
 * `127.0.0.1:17868` — 托管本地 `audio.cpp` 服务（[breeze_engine.py](breeze_engine.py)，按需启动，可随时一键卸载释放内存）
 * `127.0.0.1:17869` — 独立 `uv` 隔离的音效 Worker（[sfx_engine.py](sfx_engine.py) / [sfx_worker.py](sfx_worker.py)，仅允许向 `workspace_audio/sfx/` 写入，可随时一键卸载释放内存）
 
@@ -121,16 +135,18 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 ## 开发与测试 | Development & Tests
 
 ```bash
+# 构建前端（TypeScript 类型检查 + Vite 生产打包）
+cd frontend && npm run build && cd ..
+
 # 运行全部后端单元测试
 .venv/bin/python -m unittest discover -s tests -v
 
 # 后端语法与 Lint 检查
-ruff check server.py breeze_engine.py sfx_engine.py sfx_worker.py build_macos_app.py build_sidecar.py tests/test_server.py
+ruff check --select E4,E7,E9,F server.py breeze_engine.py sfx_engine.py sfx_worker.py build_macos_app.py build_sidecar.py tests/test_server.py
 .venv/bin/python -m py_compile server.py breeze_engine.py sfx_engine.py sfx_worker.py build_macos_app.py build_sidecar.py tests/test_server.py
 
-# 前端 JS 语法校验
-node --check app.js && node --check i18n.js
-
-# Rust / Tauri 2 桌面壳编译校验
+# Rust / Tauri 2 桌面壳编译、静态检查与测试
 cargo check --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
 ```

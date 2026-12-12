@@ -1,0 +1,1452 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import {
+  AlertTriangle,
+  AudioLines,
+  Download,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PenLine,
+  Plus,
+  Search,
+  Settings2,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Users,
+  Wand2,
+  Zap,
+} from 'lucide-react'
+import {
+  BEUI_SPRING_SNAPPY,
+  BEUI_SPRING_TACTILE,
+  CommandPalette,
+  ConfirmDialog,
+  ExportModal,
+  FloatingAudioDock,
+  NewProjectModal,
+  PillButton,
+  ReplicateModal,
+  SlidingTabs,
+  playUiSound,
+} from './components/beui'
+import { apiGet, apiPost } from './lib/api'
+import { normalizeAudioUrl } from './lib/audio'
+import {
+  CASTING_POOL,
+  ROLE_COLORS,
+  STARTER_RECIPES,
+  getDefaultState,
+  loadState,
+  saveState,
+} from './lib/storage'
+import type {
+  AdrSession,
+  AppState,
+  AudioTrack,
+  BackendHealth,
+  CloudVoice,
+  ConfirmOptions,
+  PlayerState,
+  Project,
+  QuickVoiceMode,
+  StarterRecipe,
+  StudioSubMode,
+  UpdateInfo,
+  WorkspaceTab,
+} from './types'
+import { QuickStudioView } from './views/QuickStudioView'
+import { LongformView } from './views/LongformView'
+import { VoicesView } from './views/VoicesView'
+import { SfxView } from './views/SfxView'
+import { AdrView } from './views/AdrView'
+import { SettingsView } from './views/SettingsView'
+
+const PLAYBACK_RATES = [0.85, 1.0, 1.25, 1.5]
+
+const INITIAL_BACKEND: BackendHealth = {
+  ok: true,
+  checked: false,
+  has_gemini_key: false,
+  ffmpeg_ready: false,
+  whisper_ready: false,
+  breeze_ready: false,
+  sfx_ready: false,
+}
+
+export function App() {
+  const [state, setState] = useState<AppState>(() => loadState())
+  const [backend, setBackend] = useState<BackendHealth>(INITIAL_BACKEND)
+  const [cloudVoices, setCloudVoices] = useState<CloudVoice[]>([])
+  const [cloudVoicesLoading, setCloudVoicesLoading] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
+  const [adrSession, setAdrSession] = useState<AdrSession | null>(null)
+
+  // Quick Studio working inputs
+  const [selectedVoiceId, setSelectedVoiceId] = useState<string>('breeze_preset_06')
+  const [quickMode, setQuickMode] = useState<QuickVoiceMode>('preset')
+  const [scriptText, setScriptText] = useState('有些故事，不需要大声宣讲，时间会替它说话。')
+  const [stylePrompt, setStylePrompt] = useState('语速稍缓，语气平静克制')
+
+  // UI Overlays & Modals
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [directorOpen, setDirectorOpen] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [newProjOpen, setNewProjOpen] = useState(false)
+  const [replicateOpen, setReplicateOpen] = useState(false)
+  const [focusKeyNonce, setFocusKeyNonce] = useState(0)
+
+  // Longform batch render progress
+  const [batchProgress, setBatchProgress] = useState({ active: false, current: 0, total: 0 })
+  const batchAbortRef = useRef<AbortController | null>(null)
+
+  // Confirm Dialog Promise Bridge
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean
+    options: ConfirmOptions | null
+  }>({ open: false, options: null })
+  const confirmResolverRef = useRef<((v: boolean) => void) | null>(null)
+
+  // Real HTML5 <audio> Unified Engine (Rule #2 Single Source of Truth)
+  const audioElRef = useRef<HTMLAudioElement | null>(null)
+  const activeTrackRef = useRef<AudioTrack | null>(null)
+  const seekAbortRef = useRef<AbortController | null>(null)
+
+  const [player, setPlayer] = useState<PlayerState>({
+    track: null,
+    isPlaying: false,
+    currentTime: 0,
+    duration: 0,
+    playbackRate: 1.0,
+    error: null,
+  })
+
+  // Toast
+  const [toast, setToast] = useState<{
+    id: number
+    message: string
+    tone: 'default' | 'success' | 'warning' | 'error'
+  } | null>(null)
+
+  const isZh = state.lang === 'zh'
+  const soundEnabled = state.uiSound
+
+  // Persist state cleanly to localStorage
+  useEffect(() => {
+    saveState(state)
+  }, [state])
+
+  // Desktop OS class detection + native macOS Main.swift / Tauri 2 window drag & zoom
+  useEffect(() => {
+    const win = window as unknown as {
+      __TAURI__?: {
+        window?: {
+          getCurrentWindow?: () => {
+            startDragging: () => Promise<void>
+            toggleMaximize: () => Promise<void>
+          }
+        }
+      }
+      webkit?: {
+        messageHandlers?: {
+          windowAction?: { postMessage: (payload: { action: string }) => void }
+        }
+      }
+    }
+    const isDesktop =
+      Boolean(win.__TAURI__) || Boolean(win.webkit?.messageHandlers?.windowAction)
+    const ua = navigator.userAgent || ''
+    document.documentElement.classList.toggle('is-desktop-app', isDesktop)
+    document.documentElement.classList.toggle('is-macos', /Mac/i.test(ua))
+    document.documentElement.classList.toggle('is-windows', /Win/i.test(ua))
+    document.body.classList.toggle('is-desktop-app', isDesktop)
+    document.body.classList.toggle('is-macos', /Mac/i.test(ua))
+    document.body.classList.toggle('is-windows', /Win/i.test(ua))
+
+    const isDragTarget = (target: EventTarget | null): target is HTMLElement => {
+      if (!(target instanceof HTMLElement)) return false
+      if (target.closest('button, a, input, select, textarea, [role="tab"], [role="slider"]')) {
+        return false
+      }
+      return Boolean(target.closest('[data-drag-region], [data-tauri-drag-region]'))
+    }
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || !isDragTarget(e.target)) return
+      const tauriWin = win.__TAURI__?.window?.getCurrentWindow
+      if (typeof tauriWin === 'function') {
+        if (e.detail === 1 && !e.target.hasAttribute('data-tauri-drag-region')) {
+          e.preventDefault()
+          tauriWin().startDragging().catch(() => {})
+        }
+        return
+      }
+      const handler = win.webkit?.messageHandlers?.windowAction
+      if (handler) {
+        e.preventDefault()
+        handler.postMessage({ action: 'startDrag' })
+      }
+    }
+
+    const onDblClick = (e: MouseEvent) => {
+      if (!isDragTarget(e.target)) return
+      const tauriWin = win.__TAURI__?.window?.getCurrentWindow
+      if (typeof tauriWin === 'function') {
+        if (!e.target.hasAttribute('data-tauri-drag-region')) {
+          e.preventDefault()
+          tauriWin().toggleMaximize().catch(() => {})
+        }
+        return
+      }
+      const handler = win.webkit?.messageHandlers?.windowAction
+      if (handler) {
+        e.preventDefault()
+        handler.postMessage({ action: 'toggleZoom' })
+      }
+    }
+
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('dblclick', onDblClick)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('dblclick', onDblClick)
+    }
+  }, [])
+
+  const onNotify = useCallback(
+    (message: string, tone: 'default' | 'success' | 'warning' | 'error' = 'default') => {
+      const id = Date.now()
+      setToast({ id, message, tone })
+      window.setTimeout(() => {
+        setToast((curr) => (curr?.id === id ? null : curr))
+      }, tone === 'error' ? 4800 : 3000)
+    },
+    [],
+  )
+
+  const confirmDialog = useCallback((options: ConfirmOptions): Promise<boolean> => {
+    return new Promise<boolean>((resolve) => {
+      confirmResolverRef.current = resolve
+      setConfirmState({ open: true, options })
+    })
+  }, [])
+
+  const resolveConfirm = useCallback((confirmed: boolean) => {
+    setConfirmState({ open: false, options: null })
+    const fn = confirmResolverRef.current
+    confirmResolverRef.current = null
+    fn?.(confirmed)
+  }, [])
+
+  // Real HTML5 Audio Lifecycle
+  useEffect(() => {
+    const audio = new Audio()
+    audio.preload = 'auto'
+    audioElRef.current = audio
+
+    const onTimeUpdate = () => {
+      const track = activeTrackRef.current
+      if (track?.stopAt != null && audio.currentTime >= track.stopAt) {
+        audio.pause()
+        setPlayer((p) => ({
+          ...p,
+          isPlaying: false,
+          currentTime: track.stopAt ?? audio.currentTime,
+        }))
+        return
+      }
+      setPlayer((p) => ({
+        ...p,
+        currentTime: audio.currentTime,
+        duration: Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : p.duration,
+      }))
+    }
+
+    const onLoadedMeta = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setPlayer((p) => ({ ...p, duration: audio.duration }))
+      }
+    }
+
+    const onEnded = () => {
+      const track = activeTrackRef.current
+      setPlayer((p) => ({ ...p, isPlaying: false, currentTime: 0 }))
+      if (track?.onEnded) {
+        track.onEnded()
+      }
+    }
+
+    const onPlay = () => setPlayer((p) => ({ ...p, isPlaying: true, error: null }))
+    const onPause = () => setPlayer((p) => ({ ...p, isPlaying: false }))
+    const onError = () => {
+      const msg = isZh ? '音频加载或播放失败' : 'Audio playback failed'
+      setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
+      onNotify(msg, 'error')
+    }
+
+    audio.addEventListener('timeupdate', onTimeUpdate)
+    audio.addEventListener('loadedmetadata', onLoadedMeta)
+    audio.addEventListener('ended', onEnded)
+    audio.addEventListener('play', onPlay)
+    audio.addEventListener('pause', onPause)
+    audio.addEventListener('error', onError)
+
+    return () => {
+      seekAbortRef.current?.abort()
+      audio.pause()
+      audio.src = ''
+      audio.removeEventListener('timeupdate', onTimeUpdate)
+      audio.removeEventListener('loadedmetadata', onLoadedMeta)
+      audio.removeEventListener('ended', onEnded)
+      audio.removeEventListener('play', onPlay)
+      audio.removeEventListener('pause', onPause)
+      audio.removeEventListener('error', onError)
+    }
+  }, [isZh, onNotify])
+
+  const onPlayTrack = useCallback(
+    (track: AudioTrack, seekTime?: number) => {
+      const audio = audioElRef.current
+      if (!audio) return
+      const url = normalizeAudioUrl(track.url)
+      if (!url) {
+        onNotify(isZh ? '该条记录没有可播放音频' : 'No audio URL available', 'warning')
+        return
+      }
+
+      seekAbortRef.current?.abort()
+      const seekCtrl = new AbortController()
+      seekAbortRef.current = seekCtrl
+
+      const startAt = seekTime ?? track.startTime ?? 0
+      activeTrackRef.current = { ...track, url }
+
+      setPlayer((prev) => ({
+        ...prev,
+        track: { ...track, url },
+        isPlaying: true,
+        currentTime: startAt,
+        duration: track.duration || prev.duration,
+        error: null,
+      }))
+
+      const currentSrcPath = audio.src ? new URL(audio.src, window.location.origin).pathname : ''
+      const targetPath = new URL(url, window.location.origin).pathname
+      const sameSrc = currentSrcPath === targetPath && audio.readyState >= 1
+
+      audio.playbackRate = player.playbackRate
+      if (!sameSrc) {
+        audio.src = url
+        audio.load()
+      }
+
+      const startPlayback = () => {
+        if (seekCtrl.signal.aborted) return
+        if (startAt > 0 && Number.isFinite(audio.duration)) {
+          audio.currentTime = Math.min(startAt, Math.max(0, audio.duration - 0.05))
+        } else {
+          audio.currentTime = startAt
+        }
+        audio.play().catch((err) => {
+          if (err?.name === 'AbortError') return
+          const msg = err instanceof Error ? err.message : String(err)
+          setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
+          onNotify(msg, 'error')
+        })
+      }
+
+      if (audio.readyState >= 1) {
+        startPlayback()
+      } else {
+        audio.addEventListener('loadedmetadata', startPlayback, {
+          once: true,
+          signal: seekCtrl.signal,
+        })
+      }
+    },
+    [isZh, onNotify, player.playbackRate],
+  )
+
+  const onTogglePlay = useCallback(() => {
+    const audio = audioElRef.current
+    if (!audio || !activeTrackRef.current) return
+    if (audio.paused) {
+      const track = activeTrackRef.current
+      if (track.stopAt != null && audio.currentTime >= track.stopAt - 0.05) {
+        audio.currentTime = track.startTime ?? 0
+      }
+      audio.play().catch((err) => {
+        if (err?.name !== 'AbortError') {
+          onNotify(err instanceof Error ? err.message : String(err), 'error')
+        }
+      })
+    } else {
+      audio.pause()
+    }
+  }, [onNotify])
+
+  const onSeek = useCallback((time: number) => {
+    const audio = audioElRef.current
+    if (!audio || !activeTrackRef.current) return
+    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : activeTrackRef.current.duration
+    const clamped = Math.max(0, Math.min(dur || time, time))
+    audio.currentTime = clamped
+    setPlayer((p) => ({ ...p, currentTime: clamped }))
+  }, [])
+
+  const onStopPlayback = useCallback(() => {
+    const audio = audioElRef.current
+    seekAbortRef.current?.abort()
+    if (audio) {
+      audio.pause()
+      audio.currentTime = 0
+    }
+    activeTrackRef.current = null
+    setPlayer((prev) => ({ ...prev, track: null, isPlaying: false, currentTime: 0, error: null }))
+  }, [])
+
+  const onCycleRate = useCallback(() => {
+    setPlayer((prev) => {
+      const idx = PLAYBACK_RATES.indexOf(prev.playbackRate)
+      const nextRate = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length]
+      if (audioElRef.current) audioElRef.current.playbackRate = nextRate
+      return { ...prev, playbackRate: nextRate }
+    })
+  }, [])
+
+  // Real Backend APIs: /api/health, /api/voices/cloud, /api/app/check-update
+  const refreshCloudVoices = useCallback(
+    async (force = false) => {
+      if (!force && cloudVoicesLoading) return
+      setCloudVoicesLoading(true)
+      try {
+        const res = await apiGet<{ ok: boolean; voices: CloudVoice[] }>(
+          '/api/voices/cloud?page_size=100',
+        )
+        setCloudVoices(Array.isArray(res.voices) ? res.voices : [])
+      } catch (err) {
+        if (force) {
+          onNotify(err instanceof Error ? err.message : String(err), 'error')
+        }
+      } finally {
+        setCloudVoicesLoading(false)
+      }
+    },
+    [cloudVoicesLoading, onNotify],
+  )
+
+  const refreshHealth = useCallback(async (): Promise<BackendHealth | null> => {
+    try {
+      const data = await apiGet<BackendHealth>('/api/health')
+      const next: BackendHealth = { ...data, ok: true, checked: true }
+      setBackend(next)
+      if (next.has_gemini_key) {
+        refreshCloudVoices(false)
+      } else {
+        setCloudVoices([])
+      }
+      return next
+    } catch {
+      setBackend((prev) => ({ ...prev, ok: false, checked: true }))
+      return null
+    }
+  }, [refreshCloudVoices])
+
+  useEffect(() => {
+    refreshHealth()
+    const updateTimer = window.setTimeout(() => {
+      apiGet<UpdateInfo>('/api/app/check-update')
+        .then((res) => {
+          if (res && res.ok) setUpdateInfo(res)
+        })
+        .catch(() => {})
+    }, 3000)
+    return () => window.clearTimeout(updateTimer)
+  }, []) // run once on boot
+
+  // Global Keyboard Shortcuts: ⌘K Command Palette, Space play/pause outside inputs
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        playUiSound('pop', soundEnabled)
+        setPaletteOpen((v) => !v)
+        return
+      }
+      if (e.code === 'Space') {
+        const target = e.target as HTMLElement | null
+        if (
+          target &&
+          (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName) ||
+            target.isContentEditable)
+        ) {
+          return
+        }
+        if (activeTrackRef.current) {
+          e.preventDefault()
+          onTogglePlay()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [soundEnabled, onTogglePlay])
+
+  const activeProject = useMemo(
+    () => state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0],
+    [state.projects, state.activeProjectId],
+  )
+
+  const handleUpdateProject = useCallback((next: Project) => {
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === next.id ? next : p)),
+    }))
+  }, [])
+
+  const handleDeleteCurrentProject = async () => {
+    if (state.projects.length <= 1) {
+      onNotify(isZh ? '至少保留一个剧本项' : 'Keep at least one project', 'warning')
+      return
+    }
+    const ok = await confirmDialog({
+      title: isZh ? '删除当前剧本？' : 'Delete current project?',
+      message: isZh
+        ? `将永久移除「${activeProject.nameZh}」及其分句台词，无法恢复。`
+        : `Permanently delete "${activeProject.nameEn}"?`,
+      okLabel: isZh ? '确认删除' : 'Delete',
+      danger: true,
+    })
+    if (!ok) return
+    const remaining = state.projects.filter((p) => p.id !== activeProject.id)
+    setState((prev) => ({
+      ...prev,
+      projects: remaining,
+      activeProjectId: remaining[0].id,
+    }))
+    onNotify(isZh ? '已删除剧本' : 'Project deleted')
+  }
+
+  // Real Batch Render All Segments in Longform
+  const handleBatchRenderLongform = async () => {
+    if (batchProgress.active) return
+    const segments = activeProject.segments.filter((s) => s.text.trim())
+    if (!segments.length) {
+      onNotify(isZh ? '当前剧本没有可合成的台词' : 'No segments to render', 'warning')
+      return
+    }
+    const snapshotModel = state.model
+    const isBreezeSnap = snapshotModel === 'breeze-tts-2'
+    const parsedSeed =
+      state.breeze.seed.trim() === '' ? null : Number(state.breeze.seed.trim())
+    const ctrl = new AbortController()
+    batchAbortRef.current = ctrl
+    setBatchProgress({ active: true, current: 0, total: segments.length })
+    playUiSound('spark', soundEnabled)
+
+    let workingProj: Project = activeProject
+    let completed = 0
+
+    try {
+      for (const seg of segments) {
+        if (ctrl.signal.aborted) break
+        const role = workingProj.cast.find((r) => r.roleId === seg.roleId) ?? workingProj.cast[0]
+        const localVoice = state.localBreezeVoices.find((v) => v.id === role?.voiceId)
+        const preset = CASTING_POOL.find((p) => p.id === role?.voiceId)
+
+        const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
+          '/api/tts/synthesize',
+          {
+            model: snapshotModel,
+            voice_id: role?.voiceId || 'breeze_preset_06',
+            text: seg.text.trim(),
+            style: seg.style.trim(),
+            voice_persona: role?.persona || preset?.persona || '',
+            ref_audio: role?.refAudio || localVoice?.refAudio || preset?.audio || null,
+            ref_text: role?.refText ?? localVoice?.refText ?? '',
+            language: role?.lang || workingProj.lang || 'zh-CN',
+            guidance_scale: isBreezeSnap ? state.breeze.guidanceScale : null,
+            seed: isBreezeSnap && Number.isFinite(parsedSeed) ? parsedSeed : null,
+          },
+          { signal: ctrl.signal },
+        )
+
+        completed += 1
+        setBatchProgress({ active: true, current: completed, total: segments.length })
+
+        workingProj = {
+          ...workingProj,
+          segments: workingProj.segments.map((s) => {
+            if (s.id !== seg.id) return s
+            const nextNum = s.takes.length + 1
+            const nextTakes = [
+              ...s.takes.map((t) => ({ ...t, label: t.label.replace(/\s*★$/, '') })),
+              {
+                label: isZh ? `版本 ${nextNum} ★` : `Take ${nextNum} ★`,
+                dur: res.duration || 3,
+                audio: res.audio_url,
+                seed: isBreezeSnap && Number.isFinite(parsedSeed) ? parsedSeed : null,
+                synthText: s.text.trim(),
+                synthStyle: s.style.trim(),
+                synthRoleId: s.roleId,
+              },
+            ]
+            return { ...s, takes: nextTakes, selectedTake: nextTakes.length - 1 }
+          }),
+        }
+        handleUpdateProject(workingProj)
+      }
+
+      if (ctrl.signal.aborted) {
+        onNotify(
+          isZh ? `已取消批量合成（已完成 ${completed}/${segments.length} 句）` : `Cancelled (${completed}/${segments.length})`,
+        )
+      } else {
+        playUiSound('success', soundEnabled)
+        onNotify(
+          isZh ? `全部 ${completed} 句台词合成完成` : `Rendered all ${completed} segments`,
+          'success',
+        )
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        onNotify(isZh ? '已停止批量合成' : 'Batch synthesis cancelled')
+      } else {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      }
+    } finally {
+      batchAbortRef.current = null
+      setBatchProgress({ active: false, current: 0, total: 0 })
+    }
+  }
+
+  const handleApplyRecipe = useCallback(
+    (recipe: StarterRecipe) => {
+      setState((prev) => ({ ...prev, activeTab: 'studio', studioMode: 'quick' }))
+      setQuickMode(recipe.mode)
+      setSelectedVoiceId(recipe.voiceId)
+      setScriptText(state.lang === 'zh' ? recipe.text : recipe.textEn)
+      setStylePrompt(state.lang === 'zh' ? recipe.style : recipe.styleEn)
+      onNotify(
+        state.lang === 'zh'
+          ? `已载入配方「${recipe.title}」`
+          : `Loaded recipe "${recipe.titleEn}"`,
+        'success',
+      )
+    },
+    [state.lang, onNotify],
+  )
+
+  const handleUseInQuickStudio = useCallback(
+    (voiceId: string) => {
+      const isCloud = cloudVoices.some((c) => (c.voice_id || c.id) === voiceId)
+      const isLocal =
+        state.localBreezeVoices.some((v) => v.id === voiceId) ||
+        CASTING_POOL.some((p) => p.id === voiceId && p.isLocalPreset)
+      setState((prev) => ({
+        ...prev,
+        activeTab: 'studio',
+        studioMode: 'quick',
+        model: isCloud ? 'gemini-3.8-flash-tts' : isLocal ? 'breeze-tts-2' : prev.model,
+      }))
+      setSelectedVoiceId(voiceId)
+      setQuickMode('preset')
+    },
+    [cloudVoices, state.localBreezeVoices],
+  )
+
+  const handleAddToLongform = useCallback(
+    (voice: {
+      voiceId: string
+      name: string
+      lang: string
+      refAudio?: string
+      refText?: string
+      previewAudio?: string
+      persona?: string
+      desc?: string
+    }) => {
+      const idx = activeProject.cast.length
+      const newRole = {
+        roleId: `role_${Date.now()}`,
+        roleNameZh: voice.name,
+        roleNameEn: voice.name,
+        voiceId: voice.voiceId,
+        color: ROLE_COLORS[idx % ROLE_COLORS.length],
+        lang: voice.lang || 'zh-CN',
+        descZh: voice.desc,
+        descEn: voice.desc,
+        previewAudio: voice.previewAudio,
+        refAudio: voice.refAudio,
+        refText: voice.refText || '',
+        persona: voice.persona,
+      }
+      handleUpdateProject({ ...activeProject, cast: [...activeProject.cast, newRole] })
+      setState((prev) => ({
+        ...prev,
+        activeTab: 'studio',
+        studioMode: 'longform',
+        inspectorOpen: true,
+        inspectorTab: 'cast',
+      }))
+      onNotify(
+        isZh ? `已将「${voice.name}」加入当前剧本角色` : `Added "${voice.name}" to script cast`,
+        'success',
+      )
+    },
+    [activeProject, handleUpdateProject, isZh, onNotify],
+  )
+
+  const handleOpenSettings = useCallback((focusKey = false) => {
+    setState((prev) => ({ ...prev, activeTab: 'settings' }))
+    if (focusKey) setFocusKeyNonce((n) => n + 1)
+  }, [])
+
+  const handleResetDemoData = useCallback(() => {
+    const fresh = getDefaultState()
+    setState({ ...fresh, lang: state.lang })
+    onNotify(isZh ? '已重置演示数据与默认设置' : 'Demo data reset', 'success')
+  }, [state.lang, isZh, onNotify])
+
+  const sharedProps = {
+    locale: state.lang,
+    state,
+    setState,
+    backend,
+    refreshHealth,
+    cloudVoices,
+    cloudVoicesLoading,
+    refreshCloudVoices,
+    updateInfo,
+    setUpdateInfo,
+    player,
+    onPlayTrack,
+    onTogglePlay,
+    onSeek,
+    onStopPlayback,
+    onNotify,
+    confirmDialog,
+    onOpenSettings: handleOpenSettings,
+    onOpenReplicate: () => setReplicateOpen(true),
+  }
+
+  const engineShortLabel = state.model === 'breeze-tts-2' ? 'Breeze' : 'Gemini'
+  const engineReady =
+    state.model === 'breeze-tts-2' ? backend.breeze_ready : backend.has_gemini_key
+  const totalVoicesCount =
+    state.localBreezeVoices.length +
+    CASTING_POOL.filter((p) => p.isLocalPreset).length +
+    cloudVoices.length
+
+  const navPrimary: {
+    id: WorkspaceTab
+    labelZh: string
+    labelEn: string
+    icon: React.ReactNode
+  }[] = [
+    {
+      id: 'studio',
+      labelZh: '配音台',
+      labelEn: 'Studio',
+      icon: <AudioLines className="w-[17px] h-[17px]" />,
+    },
+    {
+      id: 'sfx',
+      labelZh: '音效工坊',
+      labelEn: 'SFX Lab',
+      icon: <Sparkles className="w-[17px] h-[17px]" />,
+    },
+    {
+      id: 'adr',
+      labelZh: '录音改词',
+      labelEn: 'ADR Patch',
+      icon: <PenLine className="w-[17px] h-[17px]" />,
+    },
+  ]
+
+  return (
+    <div className="h-screen w-screen studio-ambient-bg text-[#f4f5f8] flex overflow-hidden p-2.5 gap-2.5">
+      {/* ==================== FLOATING CONCENTRIC SIDEBAR ==================== */}
+      <motion.aside
+        animate={{ width: state.sidebarCompact ? 74 : 232 }}
+        transition={BEUI_SPRING_SNAPPY}
+        aria-label="Studio Navigation"
+        className="h-full shrink-0 rounded-3xl bg-[#0e1017]/92 backdrop-blur-xl border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_20px_50px_-20px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden"
+      >
+        <div
+          className="sidebar-brand h-16 px-4 flex items-center gap-3 shrink-0"
+          data-drag-region
+          data-tauri-drag-region
+        >
+          <div className="w-9 h-9 rounded-2xl shrink-0 bg-gradient-to-br from-amber-400 via-amber-500 to-orange-500 text-[#08090d] flex items-center justify-center shadow-[0_6px_20px_-4px_rgba(245,158,11,0.65),inset_0_1px_0_0_rgba(255,255,255,0.5)]">
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
+              <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" />
+              <path
+                d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              />
+            </svg>
+          </div>
+          {!state.sidebarCompact && (
+            <div className="min-w-0" data-tauri-drag-region>
+              <div className="font-display text-[15.5px] font-bold tracking-tight text-[#f8f9fb] leading-tight">
+                Sonora
+              </div>
+              <div className="text-[11px] text-[#7c8497] truncate mt-0.5">
+                {isZh ? '声澜 · 本地 + 云端' : 'Local + Cloud Audio'}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <nav className="flex-1 px-2.5 py-2 space-y-1 overflow-y-auto flex flex-col">
+          {!state.sidebarCompact && (
+            <div className="px-3 pt-1 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#5f6779]">
+              {isZh ? '创作' : 'Create'}
+            </div>
+          )}
+
+          {navPrimary.map((item) => {
+            const active = state.activeTab === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                title={isZh ? item.labelZh : item.labelEn}
+                onClick={() => {
+                  if (!active) playUiSound('switch', soundEnabled)
+                  setState((prev) => ({ ...prev, activeTab: item.id }))
+                }}
+                className={`relative w-full h-10 rounded-full flex items-center gap-3 px-3 transition-colors cursor-pointer select-none ${
+                  state.sidebarCompact ? 'justify-center px-0' : ''
+                } ${active ? 'text-[#f8f9fb]' : 'text-[#8c93a4] hover:text-[#dfe3ec]'}`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="sidebar-nav-pill"
+                    transition={BEUI_SPRING_SNAPPY}
+                    className="absolute inset-0 rounded-full bg-white/[0.08] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.07)]"
+                  />
+                )}
+                <span className={`relative z-10 ${active ? 'text-amber-400' : ''}`}>
+                  {item.icon}
+                </span>
+                {!state.sidebarCompact && (
+                  <span className="relative z-10 text-[13.5px] font-medium truncate">
+                    {isZh ? item.labelZh : item.labelEn}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+
+          {!state.sidebarCompact && (
+            <div className="px-3 pt-4 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#5f6779]">
+              {isZh ? '资产' : 'Library'}
+            </div>
+          )}
+
+          <button
+            type="button"
+            title={isZh ? '声优库' : 'Voices'}
+            onClick={() => {
+              if (state.activeTab !== 'voices') playUiSound('switch', soundEnabled)
+              setState((prev) => ({ ...prev, activeTab: 'voices' }))
+            }}
+            className={`relative w-full h-10 rounded-full flex items-center justify-between px-3 transition-colors cursor-pointer select-none ${
+              state.sidebarCompact ? 'justify-center px-0' : ''
+            } ${state.activeTab === 'voices' ? 'text-[#f8f9fb]' : 'text-[#8c93a4] hover:text-[#dfe3ec]'}`}
+          >
+            {state.activeTab === 'voices' && (
+              <motion.span
+                layoutId="sidebar-nav-pill"
+                transition={BEUI_SPRING_SNAPPY}
+                className="absolute inset-0 rounded-full bg-white/[0.08] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.07)]"
+              />
+            )}
+            <span className="relative z-10 flex items-center gap-3">
+              <Users
+                className={`w-[17px] h-[17px] ${state.activeTab === 'voices' ? 'text-amber-400' : ''}`}
+              />
+              {!state.sidebarCompact && (
+                <span className="text-[13.5px] font-medium">{isZh ? '声优库' : 'Voices'}</span>
+              )}
+            </span>
+            {!state.sidebarCompact && (
+              <span className="relative z-10 font-mono-tabular text-[11px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#9ea5b6]">
+                {totalVoicesCount}
+              </span>
+            )}
+          </button>
+
+          <div
+            className="sidebar-drag-spacer flex-1 min-h-4"
+            data-drag-region
+            data-tauri-drag-region
+          />
+        </nav>
+
+        {/* Bottom Dock: Single Source of Truth Engine & Settings Entry */}
+        <div className="p-2.5 border-t border-white/[0.06]">
+          <button
+            type="button"
+            title={isZh ? '引擎与设置' : 'Engines & Settings'}
+            onClick={() => {
+              if (state.activeTab !== 'settings') playUiSound('switch', soundEnabled)
+              setState((prev) => ({ ...prev, activeTab: 'settings' }))
+            }}
+            className={`relative w-full h-11 rounded-full flex items-center justify-between px-3 transition-colors cursor-pointer select-none ${
+              state.sidebarCompact ? 'justify-center px-0' : ''
+            } ${
+              state.activeTab === 'settings'
+                ? 'text-[#f8f9fb]'
+                : 'text-[#9aa1b2] hover:text-[#f4f5f8] hover:bg-white/[0.04]'
+            }`}
+          >
+            {state.activeTab === 'settings' && (
+              <motion.span
+                layoutId="sidebar-nav-pill"
+                transition={BEUI_SPRING_SNAPPY}
+                className="absolute inset-0 rounded-full bg-white/[0.08] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.07)]"
+              />
+            )}
+            <span className="relative z-10 flex items-center gap-2.5 min-w-0">
+              <span className="relative">
+                <Settings2
+                  className={`w-[17px] h-[17px] shrink-0 ${
+                    state.activeTab === 'settings' ? 'text-amber-400' : ''
+                  }`}
+                />
+                {updateInfo?.has_update && (
+                  <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-[#0e1017]" />
+                )}
+              </span>
+              {!state.sidebarCompact && (
+                <span className="text-[13px] font-medium truncate">
+                  {isZh ? '引擎与设置' : 'Settings'}
+                </span>
+              )}
+            </span>
+
+            {!state.sidebarCompact && (
+              <span className="relative z-10 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#090b10] border border-white/[0.08] font-mono-tabular text-[10.5px] text-[#cfd5e2]">
+                <span>{engineShortLabel}</span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    engineReady ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+              </span>
+            )}
+          </button>
+        </div>
+      </motion.aside>
+
+      {/* ==================== RIGHT WORKSPACE STAGE ==================== */}
+      <div className="flex-1 min-w-0 h-full rounded-3xl bg-[#0c0e14]/82 border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] flex flex-col overflow-hidden relative">
+        {/* PERSISTENT SEAMLESS TOPBAR */}
+        <header
+          id="studio-topbar"
+          data-drag-region
+          data-tauri-drag-region
+          className="h-[60px] px-4 sm:px-5 border-b border-white/[0.06] flex items-center justify-between gap-3 shrink-0 bg-[#0e1017]/65 backdrop-blur-xl"
+        >
+          <div
+            className="topbar-left flex items-center gap-2.5 min-w-0 flex-1 overflow-hidden"
+            data-tauri-drag-region
+          >
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.92 }}
+              transition={BEUI_SPRING_TACTILE}
+              onClick={() => {
+                playUiSound('tap', soundEnabled)
+                setState((prev) => ({ ...prev, sidebarCompact: !prev.sidebarCompact }))
+              }}
+              aria-label={isZh ? '收起/展开侧栏' : 'Toggle Sidebar'}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-[#8c93a4] hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer shrink-0"
+            >
+              {state.sidebarCompact ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </motion.button>
+
+            {state.activeTab === 'studio' && (
+              <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
+                <SlidingTabs<StudioSubMode>
+                  layoutId="topbar-studio-mode"
+                  size="sm"
+                  soundEnabled={soundEnabled}
+                  value={state.studioMode}
+                  onChange={(mode) => setState((prev) => ({ ...prev, studioMode: mode }))}
+                  options={[
+                    { value: 'quick', label: isZh ? '快速配音' : 'Quick Studio' },
+                    { value: 'longform', label: isZh ? '长篇剧本' : 'Longform Script' },
+                  ]}
+                />
+
+                {state.studioMode === 'longform' && (
+                  <div className="hidden md:flex items-center gap-1.5 min-w-0">
+                    <select
+                      aria-label="Active Project"
+                      value={activeProject.id}
+                      onChange={(e) => {
+                        playUiSound('tick', soundEnabled)
+                        setState((prev) => ({ ...prev, activeProjectId: e.target.value }))
+                      }}
+                      className="h-8 px-3 rounded-full bg-[#141720] border border-white/[0.08] text-[12.5px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45 cursor-pointer max-w-[130px] xl:max-w-[190px] truncate"
+                    >
+                      {state.projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {isZh ? p.nameZh : p.nameEn}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      title={isZh ? '新建剧本' : 'New Script'}
+                      onClick={() => {
+                        playUiSound('pop', soundEnabled)
+                        setNewProjOpen(true)
+                      }}
+                      className="w-8 h-8 rounded-full bg-[#141720] hover:bg-[#1c202c] border border-white/[0.08] flex items-center justify-center text-[#9ea5b6] hover:text-amber-300 cursor-pointer transition-colors shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                    {state.projects.length > 1 && (
+                      <button
+                        type="button"
+                        title={isZh ? '删除当前剧本' : 'Delete Project'}
+                        onClick={handleDeleteCurrentProject}
+                        className="w-8 h-8 rounded-full bg-[#141720] hover:bg-rose-500/15 border border-white/[0.08] hover:border-rose-400/30 flex items-center justify-center text-[#8c93a4] hover:text-rose-300 cursor-pointer transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {state.activeTab === 'sfx' && (
+              <div className="topbar-context flex items-center gap-2.5" data-tauri-drag-region>
+                <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  {isZh ? '音效工坊' : 'SFX Workshop'}
+                </h1>
+                <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-400/20">
+                  Stable Audio 3 · 44.1kHz
+                </span>
+              </div>
+            )}
+
+            {state.activeTab === 'adr' && (
+              <div className="topbar-context flex items-center gap-2.5" data-tauri-drag-region>
+                <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  {isZh ? '录音改词' : 'ADR Vocal Patch'}
+                </h1>
+                {adrSession && (
+                  <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#9ea5b6] border border-white/[0.07]">
+                    {adrSession.segments.length} {isZh ? '句' : 'segs'}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {state.activeTab === 'voices' && (
+              <div className="topbar-context flex items-center gap-2.5" data-tauri-drag-region>
+                <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  {isZh ? '声优库' : 'Voice Library'}
+                </h1>
+                <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#9ea5b6] border border-white/[0.07]">
+                  {totalVoicesCount} {isZh ? '个音色' : 'voices'}
+                </span>
+              </div>
+            )}
+
+            {state.activeTab === 'settings' && (
+              <div className="topbar-context" data-tauri-drag-region>
+                <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  {isZh ? '引擎与设置' : 'Engines & Settings'}
+                </h1>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {state.activeTab === 'studio' && state.studioMode === 'longform' && (
+              <div className="hidden sm:flex items-center gap-1.5 mr-1">
+                <PillButton
+                  size="sm"
+                  variant="secondary"
+                  active={directorOpen}
+                  soundEnabled={soundEnabled}
+                  aria-label={isZh ? 'AI 导演' : 'Director'}
+                  title={isZh ? 'AI 导演' : 'Director'}
+                  onClick={() => setDirectorOpen((v) => !v)}
+                  className="px-2.5 xl:px-3.5"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="hidden xl:inline">{isZh ? 'AI 导演' : 'Director'}</span>
+                </PillButton>
+                <PillButton
+                  size="sm"
+                  variant="secondary"
+                  disabled={batchProgress.active}
+                  soundEnabled={soundEnabled}
+                  aria-label={isZh ? '生成全部' : 'Render All'}
+                  title={isZh ? '生成全部' : 'Render All'}
+                  onClick={handleBatchRenderLongform}
+                  className="px-2.5 xl:px-3.5"
+                >
+                  <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="hidden xl:inline">{isZh ? '生成全部' : 'Render All'}</span>
+                </PillButton>
+                <PillButton
+                  size="sm"
+                  variant="primary"
+                  soundEnabled={soundEnabled}
+                  aria-label={isZh ? '导出' : 'Export'}
+                  title={isZh ? '导出' : 'Export'}
+                  onClick={() => setExportOpen(true)}
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isZh ? '导出' : 'Export'}</span>
+                </PillButton>
+                <PillButton
+                  size="sm"
+                  variant="secondary"
+                  active={state.inspectorOpen}
+                  soundEnabled={soundEnabled}
+                  aria-label={isZh ? '声优与润色' : 'Inspector'}
+                  title={isZh ? '声优与润色' : 'Inspector'}
+                  onClick={() =>
+                    setState((prev) => ({ ...prev, inspectorOpen: !prev.inspectorOpen }))
+                  }
+                  className="px-2.5 xl:px-3.5"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden xl:inline">{isZh ? '声优与润色' : 'Inspector'}</span>
+                </PillButton>
+              </div>
+            )}
+
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              transition={BEUI_SPRING_TACTILE}
+              aria-label={isZh ? '快速跳转 (⌘K)' : 'Jump (⌘K)'}
+              onClick={() => {
+                playUiSound('pop', soundEnabled)
+                setPaletteOpen(true)
+              }}
+              className="h-8 pl-2.5 pr-2 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] flex items-center gap-1.5 text-[12px] text-[#8c93a4] hover:text-[#e7eaf2] transition-colors cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">{isZh ? '快速跳转' : 'Jump'}</span>
+              <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-full bg-black/35 border border-white/[0.07] text-[#a5acc0]">
+                ⌘K
+              </kbd>
+            </motion.button>
+
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              transition={BEUI_SPRING_TACTILE}
+              onClick={() => {
+                playUiSound('switch', soundEnabled)
+                setState((prev) => ({ ...prev, lang: prev.lang === 'zh' ? 'en' : 'zh' }))
+              }}
+              title={isZh ? '切换为 English' : 'Switch to 简体中文'}
+              className="h-8 px-2.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] font-mono-tabular text-[11px] text-[#aeb4c3] hover:text-white transition-colors cursor-pointer"
+            >
+              {isZh ? 'EN' : '中文'}
+            </motion.button>
+          </div>
+        </header>
+
+        {/* BACKEND OFFLINE BANNER (Rule #5 Fail Loudly) */}
+        {backend.checked && !backend.ok && (
+          <div
+            id="offline-banner"
+            role="alert"
+            className="mx-5 mt-3 px-4 py-2.5 rounded-2xl bg-rose-500/12 border border-rose-400/35 flex items-center justify-between gap-3 shrink-0"
+          >
+            <div className="flex items-center gap-2.5 text-[12.5px] text-rose-200">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>
+                <strong>{isZh ? '本地后端服务未连接' : 'Local backend unreachable'}</strong>
+                {' — '}
+                {isZh
+                  ? '请重启 Sonora 或运行 server.py，否则无法合成语音与识别音频。'
+                  : 'Restart Sonora or start server.py to synthesize and transcribe.'}
+              </span>
+            </div>
+            <PillButton
+              size="xs"
+              variant="danger"
+              soundEnabled={soundEnabled}
+              onClick={() => refreshHealth()}
+            >
+              {isZh ? '重试连接' : 'Retry'}
+            </PillButton>
+          </div>
+        )}
+
+        {/* ACTIVE VIEW STAGE */}
+        <main className="flex-1 min-h-0 relative overflow-hidden">
+          <AnimatePresence mode="wait" initial={false}>
+            {state.activeTab === 'studio' && state.studioMode === 'quick' && (
+              <motion.div
+                key="view-quick"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="h-full"
+              >
+                <QuickStudioView
+                  {...sharedProps}
+                  selectedVoiceId={selectedVoiceId}
+                  setSelectedVoiceId={setSelectedVoiceId}
+                  quickMode={quickMode}
+                  setQuickMode={setQuickMode}
+                  scriptText={scriptText}
+                  setScriptText={setScriptText}
+                  stylePrompt={stylePrompt}
+                  setStylePrompt={setStylePrompt}
+                  onApplyRecipe={handleApplyRecipe}
+                />
+              </motion.div>
+            )}
+
+            {state.activeTab === 'studio' && state.studioMode === 'longform' && (
+              <motion.div
+                key="view-longform"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="h-full"
+              >
+                <LongformView
+                  {...sharedProps}
+                  project={activeProject}
+                  onUpdateProject={handleUpdateProject}
+                  directorOpen={directorOpen}
+                  setDirectorOpen={setDirectorOpen}
+                  inspectorOpen={state.inspectorOpen}
+                  setInspectorOpen={(v) => setState((p) => ({ ...p, inspectorOpen: v }))}
+                  batchProgress={batchProgress}
+                  onCancelBatch={() => batchAbortRef.current?.abort()}
+                  onOpenExport={() => setExportOpen(true)}
+                  onGoVoices={() => setState((p) => ({ ...p, activeTab: 'voices' }))}
+                />
+              </motion.div>
+            )}
+
+            {state.activeTab === 'voices' && (
+              <motion.div
+                key="view-voices"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="h-full"
+              >
+                <VoicesView
+                  {...sharedProps}
+                  onUseInQuickStudio={handleUseInQuickStudio}
+                  onAddToLongform={handleAddToLongform}
+                />
+              </motion.div>
+            )}
+
+            {state.activeTab === 'sfx' && (
+              <motion.div
+                key="view-sfx"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="h-full"
+              >
+                <SfxView {...sharedProps} />
+              </motion.div>
+            )}
+
+            {state.activeTab === 'adr' && (
+              <motion.div
+                key="view-adr"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="h-full"
+              >
+                <AdrView
+                  {...sharedProps}
+                  adrSession={adrSession}
+                  setAdrSession={setAdrSession}
+                />
+              </motion.div>
+            )}
+
+            {state.activeTab === 'settings' && (
+              <motion.div
+                key="view-settings"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="h-full"
+              >
+                <SettingsView
+                  {...sharedProps}
+                  focusKeyNonce={focusKeyNonce}
+                  onResetDemoData={handleResetDemoData}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </main>
+      </div>
+
+      {/* UNIFIED FLOATING CAPSULE AUDIO DOCK */}
+      <FloatingAudioDock
+        player={player}
+        locale={state.lang}
+        soundEnabled={soundEnabled}
+        onToggleSound={() => {
+          const next = !soundEnabled
+          setState((p) => ({ ...p, uiSound: next }))
+          if (next) playUiSound('pop', true)
+        }}
+        onTogglePlay={onTogglePlay}
+        onSeek={onSeek}
+        onCycleRate={onCycleRate}
+        onDismiss={onStopPlayback}
+      />
+
+      {/* ⌘K COMMAND PALETTE */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        locale={state.lang}
+        soundEnabled={soundEnabled}
+        presets={CASTING_POOL}
+        localVoices={state.localBreezeVoices}
+        cloudVoices={cloudVoices}
+        recipes={STARTER_RECIPES}
+        onNavigate={(tab, mode) =>
+          setState((prev) => ({ ...prev, activeTab: tab, studioMode: mode ?? prev.studioMode }))
+        }
+        onSelectVoice={handleUseInQuickStudio}
+        onApplyRecipe={handleApplyRecipe}
+        onToggleLocale={() =>
+          setState((prev) => ({ ...prev, lang: prev.lang === 'zh' ? 'en' : 'zh' }))
+        }
+        onToggleSound={() => setState((prev) => ({ ...prev, uiSound: !prev.uiSound }))}
+      />
+
+      {/* REUSABLE PRODUCTION MODALS */}
+      <ConfirmDialog
+        open={confirmState.open}
+        options={confirmState.options}
+        locale={state.lang}
+        soundEnabled={soundEnabled}
+        onResolve={resolveConfirm}
+      />
+
+      <ReplicateModal
+        open={replicateOpen}
+        onClose={() => setReplicateOpen(false)}
+        locale={state.lang}
+        model={state.model}
+        soundEnabled={soundEnabled}
+        onPlayTrack={(tr) => onPlayTrack(tr)}
+        onSuccess={(v) => {
+          refreshCloudVoices(true)
+          onNotify(
+            isZh ? `云端授权克隆「${v.display_name}」创建成功` : `Created "${v.display_name}"`,
+            'success',
+          )
+        }}
+        onNotify={onNotify}
+      />
+
+      <ExportModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        locale={state.lang}
+        project={activeProject}
+        fx={state.fx}
+        sampleRate={state.sampleRate}
+        defaultGapSec={state.defaultGapSec}
+        asrEngine={state.asrEngine}
+        soundEnabled={soundEnabled}
+        onNotify={onNotify}
+      />
+
+      <NewProjectModal
+        open={newProjOpen}
+        onClose={() => setNewProjOpen(false)}
+        locale={state.lang}
+        defaultGapSec={state.defaultGapSec}
+        soundEnabled={soundEnabled}
+        onCreate={(proj) => {
+          setState((prev) => ({
+            ...prev,
+            projects: [proj, ...prev.projects],
+            activeProjectId: proj.id,
+          }))
+          onNotify(isZh ? `已创建剧本「${proj.nameZh}」` : `Created "${proj.nameEn}"`, 'success')
+        }}
+      />
+
+      {/* FLOATING GLASS TOAST */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            key={toast.id}
+            initial={{ opacity: 0, y: -10, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.96 }}
+            transition={BEUI_SPRING_SNAPPY}
+            className="fixed top-[76px] right-7 z-50 pointer-events-none max-w-[440px]"
+          >
+            <div
+              className={`min-h-9 py-2 px-4 rounded-full backdrop-blur-2xl border flex items-center gap-2 text-[12.5px] font-medium shadow-[0_14px_36px_-10px_rgba(0,0,0,0.8)] ${
+                toast.tone === 'success'
+                  ? 'bg-[#121a17]/95 border-emerald-400/35 text-emerald-200'
+                  : toast.tone === 'warning'
+                    ? 'bg-[#1c1610]/95 border-amber-400/35 text-amber-200'
+                    : toast.tone === 'error'
+                      ? 'bg-[#1f1215]/95 border-rose-400/40 text-rose-200'
+                      : 'bg-[#141722]/95 border-white/[0.12] text-[#f4f5f8]'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  toast.tone === 'success'
+                    ? 'bg-emerald-400'
+                    : toast.tone === 'warning'
+                      ? 'bg-amber-400'
+                      : toast.tone === 'error'
+                        ? 'bg-rose-400'
+                        : 'bg-sky-400'
+                }`}
+              />
+              <span className="truncate">{toast.message}</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+export default App

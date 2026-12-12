@@ -1,0 +1,334 @@
+import { useEffect, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Download, FileText, Loader2, Package, X } from 'lucide-react'
+import { apiPost, apiPostBlob, downloadBlob } from '../../lib/api'
+import type { FxConfig, Locale, Project } from '../../types'
+import { PillButton } from './PillButton'
+import { BEUI_SPRING_SNAPPY } from './springs'
+import { playUiSound } from './uiSound'
+
+export interface ExportModalProps {
+  open: boolean
+  onClose: () => void
+  locale: Locale
+  project: Project
+  fx: FxConfig
+  sampleRate: number
+  defaultGapSec: number
+  asrEngine: string
+  soundEnabled?: boolean
+  onNotify: (msg: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
+}
+
+export function ExportModal({
+  open,
+  onClose,
+  locale,
+  project,
+  fx,
+  sampleRate,
+  defaultGapSec,
+  asrEngine,
+  soundEnabled = true,
+  onNotify,
+}: ExportModalProps) {
+  const isZh = locale === 'zh'
+  const [format, setFormat] = useState<'wav_voice' | 'mp3_voice' | 'zip_stems'>('wav_voice')
+  const [includeStems, setIncludeStems] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [srtLoading, setSrtLoading] = useState(false)
+  const [srtPreview, setSrtPreview] = useState('')
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !exporting) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, exporting, onClose])
+
+  const buildItems = () => {
+    return project.segments.map((seg) => {
+      const tk = seg.takes[seg.selectedTake] ?? seg.takes[0]
+      const role = project.cast.find((c) => c.roleId === seg.roleId)
+      return {
+        title: seg.title,
+        text: seg.text,
+        role_id: seg.roleId,
+        role_name: role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.roleId,
+        audio_url: tk?.audio ?? '',
+        duration: tk?.dur ?? 0,
+        pause_after: seg.pauseAfter ?? defaultGapSec,
+      }
+    })
+  }
+
+  const missingCount = project.segments.filter((s) => !(s.takes[s.selectedTake] ?? s.takes[0])?.audio).length
+
+  const handleExportMaster = async () => {
+    const items = buildItems()
+    if (!items.length || missingCount > 0) {
+      onNotify(
+        isZh
+          ? `还有 ${missingCount} 句台词尚未生成音频，请先点击「生成全部」`
+          : `${missingCount} segment(s) have no audio yet — render them first.`,
+        'warning',
+      )
+      return
+    }
+    setExporting(true)
+    try {
+      const { blob, filename } = await apiPostBlob('/api/export/master', {
+        items,
+        fx,
+        format,
+        include_role_stems: format === 'zip_stems' && includeStems,
+        sample_rate: sampleRate,
+        language: project.lang || 'zh-CN',
+        asr_engine: asrEngine || 'auto',
+      })
+      const fallbackName =
+        format === 'wav_voice'
+          ? 'master_voice.wav'
+          : format === 'mp3_voice'
+            ? 'master_voice.mp3'
+            : 'voiceover_delivery_pack.zip'
+      await downloadBlob(blob, filename || fallbackName)
+      playUiSound('success', soundEnabled)
+      onNotify(isZh ? `已导出 ${filename || fallbackName}` : `Exported ${filename || fallbackName}`, 'success')
+      onClose()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleGenerateSrt = async () => {
+    const items = buildItems().filter((i) => i.audio_url)
+    if (!items.length) {
+      onNotify(isZh ? '暂无可生成字幕的音频片段' : 'No rendered segments for SRT', 'warning')
+      return
+    }
+    setSrtLoading(true)
+    try {
+      const res = await apiPost<{ ok: boolean; srt: string; engine_used?: string }>(
+        '/api/export/srt',
+        {
+          items,
+          language: project.lang || 'zh-CN',
+          asr_engine: asrEngine || 'auto',
+        },
+      )
+      setSrtPreview(res.srt || '')
+      playUiSound('success', soundEnabled)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSrtLoading(false)
+    }
+  }
+
+  const handleDownloadSrt = async () => {
+    if (!srtPreview.trim()) return
+    const blob = new Blob([srtPreview], { type: 'text/plain;charset=utf-8' })
+    await downloadBlob(blob, `${project.id}_subtitles.srt`)
+    playUiSound('success', soundEnabled)
+    onNotify(isZh ? '已保存 SRT 字幕文件' : 'Saved SRT subtitle file', 'success')
+  }
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onClick={() => !exporting && onClose()}
+          className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={BEUI_SPRING_SNAPPY}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto rounded-3xl bg-[#11141c]/98 border border-white/[0.11] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.92)]"
+          >
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300">
+                  <Package className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-[16px] font-semibold text-[#f8f9fb]">
+                    {isZh ? '导出母带成品与字幕' : 'Export Master & Subtitles'}
+                  </h3>
+                  <p className="text-[12px] text-[#848c9f]">
+                    {isZh ? project.nameZh : project.nameEn} · {sampleRate / 1000}kHz · {fx.lufs} LUFS
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={onClose}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[#7c8497] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {missingCount > 0 && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
+                {isZh
+                  ? `提示：当前剧本有 ${missingCount} 句尚未合成，导出整片前需全部生成。`
+                  : `Note: ${missingCount} segment(s) are not yet synthesized.`}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
+              {[
+                {
+                  id: 'wav_voice' as const,
+                  title: 'WAV 母带',
+                  titleEn: 'Master WAV',
+                  sub: `${sampleRate / 1000}kHz 无损`,
+                },
+                {
+                  id: 'mp3_voice' as const,
+                  title: 'MP3 320k',
+                  titleEn: 'Master MP3',
+                  sub: '轻便分发',
+                },
+                {
+                  id: 'zip_stems' as const,
+                  title: 'ZIP 分轨包',
+                  titleEn: 'ZIP Delivery',
+                  sub: '母带 + 分句 + SRT',
+                },
+              ].map((opt) => {
+                const active = format === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      playUiSound('switch', soundEnabled)
+                      setFormat(opt.id)
+                    }}
+                    className={`p-3.5 rounded-2xl border text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/12 border-amber-400/40 text-amber-100'
+                        : 'bg-[#0b0d12] border-white/[0.07] text-[#a5acc0] hover:border-white/[0.15]'
+                    }`}
+                  >
+                    <div className="text-[13px] font-semibold">
+                      {isZh ? opt.title : opt.titleEn}
+                    </div>
+                    <div className="text-[11px] text-[#7c8497] mt-0.5">{opt.sub}</div>
+                  </button>
+                )
+              })}
+            </div>
+
+            {format === 'zip_stems' && project.cast.length > 1 && (
+              <label className="flex items-center gap-2 text-[12.5px] text-[#c7cddb] mb-4 px-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeStems}
+                  onChange={(e) => setIncludeStems(e.target.checked)}
+                  className="accent-amber-400"
+                />
+                <span>
+                  {isZh
+                    ? '同时导出时间轴对齐的多角色独立分轨 (Role Stems)'
+                    : 'Include timeline-aligned per-role stems'}
+                </span>
+              </label>
+            )}
+
+            {/* SRT Preview Section */}
+            <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.07] p-3.5 mb-5">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-[12.5px] font-medium text-[#d5dae6] inline-flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{isZh ? 'SRT 时间轴字幕' : 'SRT Subtitles'}</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <PillButton
+                    size="xs"
+                    variant="secondary"
+                    disabled={srtLoading}
+                    soundEnabled={soundEnabled}
+                    onClick={handleGenerateSrt}
+                  >
+                    {srtLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>{isZh ? '生成预览' : 'Preview SRT'}</span>
+                  </PillButton>
+                  {srtPreview && (
+                    <PillButton
+                      size="xs"
+                      variant="emerald"
+                      soundEnabled={soundEnabled}
+                      onClick={handleDownloadSrt}
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>.srt</span>
+                    </PillButton>
+                  )}
+                </div>
+              </div>
+              {srtPreview ? (
+                <pre className="max-h-36 overflow-y-auto font-mono-tabular text-[11px] text-[#aeb4c3] whitespace-pre-wrap leading-relaxed">
+                  {srtPreview}
+                </pre>
+              ) : (
+                <p className="text-[11.5px] text-[#6d7588]">
+                  {isZh
+                    ? '点击「生成预览」使用本地 Whisper 或云端 ASR 自动对齐生成 SRT 字幕。'
+                    : 'Click Preview SRT to generate time-aligned subtitles.'}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <PillButton
+                variant="secondary"
+                size="sm"
+                disabled={exporting}
+                soundEnabled={soundEnabled}
+                onClick={onClose}
+              >
+                {isZh ? '关闭' : 'Close'}
+              </PillButton>
+              <PillButton
+                variant="primary"
+                size="sm"
+                disabled={exporting}
+                soundEnabled={soundEnabled}
+                onClick={handleExportMaster}
+              >
+                {exporting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {exporting
+                    ? isZh
+                      ? 'FFmpeg 母带混音中…'
+                      : 'Mastering…'
+                    : isZh
+                      ? '导出成品'
+                      : 'Export Master'}
+                </span>
+              </PillButton>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  )
+}

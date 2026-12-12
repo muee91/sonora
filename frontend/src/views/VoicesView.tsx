@@ -1,0 +1,1461 @@
+import { useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import {
+  AudioLines,
+  Check,
+  Cloud,
+  Filter,
+  ListPlus,
+  Loader2,
+  Pause,
+  Pencil,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  UserPlus,
+  Wand2,
+  X,
+} from 'lucide-react'
+import {
+  BEUI_SPRING_SHEET,
+  BEUI_SPRING_SNAPPY,
+  BEUI_SPRING_TACTILE,
+  ConcentricCard,
+  PillButton,
+  SlidingTabs,
+  WaveformPlayer,
+  playUiSound,
+} from '../components/beui'
+import { apiDelete, apiGet, apiPost } from '../lib/api'
+import { normalizeAudioUrl } from '../lib/audio'
+import { CASTING_POOL } from '../lib/storage'
+import type { AudioTrack, LocalVoice, VoicesViewProps } from '../types'
+
+type RemixAge = 'same' | 'younger' | 'older'
+type RemixWarmth = 'same' | 'lighter' | 'warmer'
+type RemixPitch = 'same' | 'deeper' | 'brighter'
+type RemixPace = 'same' | 'slower' | 'faster'
+
+interface UnifiedVoiceCard {
+  id: string
+  name: string
+  code: string
+  badge: string
+  category: 'mine' | 'builtin'
+  compatibility: 'breeze' | 'gemini' | 'both'
+  kind: 'local_saved' | 'local_preset' | 'recipe' | 'cloud_custom' | 'cloud_standard'
+  lang: string
+  gender: string
+  desc: string
+  accentColor: string
+  tags: string[]
+  duration: number
+  previewAudio?: string
+  refAudio?: string
+  refText?: string
+  persona?: string
+  canRename: boolean
+  canDelete: boolean
+  canRemix: boolean
+}
+
+const ACCENT_PALETTE = ['#f59e0b', '#10b981', '#38bdf8', '#a855f7', '#ec4899', '#14b8a6']
+
+function pickAccent(seed: string): string {
+  let h = 0
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0
+  return ACCENT_PALETTE[h % ACCENT_PALETTE.length]
+}
+
+export function VoicesView({
+  locale,
+  state,
+  setState,
+  backend,
+  cloudVoices,
+  cloudVoicesLoading,
+  refreshCloudVoices,
+  player,
+  onPlayTrack,
+  onTogglePlay,
+  onSeek,
+  onNotify,
+  confirmDialog,
+  onUseInQuickStudio,
+  onAddToLongform,
+  onOpenReplicate,
+}: VoicesViewProps) {
+  const isZh = locale === 'zh'
+  const engine = state.model
+  const soundEnabled = state.uiSound
+  const category = state.voicesTab
+  const onlyCurrentEngine = state.voicesCompatOnly
+
+  const [auditionLine, setAuditionLine] = useState('')
+  const [auditioningId, setAuditioningId] = useState<string | null>(null)
+  const [cachedPreviews, setCachedPreviews] = useState<Record<string, { url: string; dur: number }>>(
+    {},
+  )
+  const auditionTokenRef = useRef(0)
+
+  // Inline rename state (local saved voices)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingName, setEditingName] = useState('')
+
+  // Audition-first Remix Modal state
+  const [remixSource, setRemixSource] = useState<UnifiedVoiceCard | null>(null)
+  const [remixName, setRemixName] = useState('')
+  const [remixAge, setRemixAge] = useState<RemixAge>('same')
+  const [remixWarmth, setRemixWarmth] = useState<RemixWarmth>('warmer')
+  const [remixPitch, setRemixPitch] = useState<RemixPitch>('same')
+  const [remixPace, setRemixPace] = useState<RemixPace>('same')
+  const [remixNote, setRemixNote] = useState('')
+  const [remixAuditionText, setRemixAuditionText] = useState('')
+  const [remixPreviewing, setRemixPreviewing] = useState(false)
+  const [remixSaving, setRemixSaving] = useState(false)
+  const [remixPreviewAudio, setRemixPreviewAudio] = useState<{ url: string; dur: number } | null>(
+    null,
+  )
+  const [remixCompare, setRemixCompare] = useState<'original' | 'remixed'>('original')
+
+  const isCompatible = (compat: UnifiedVoiceCard['compatibility']): boolean => {
+    if (engine === 'breeze-tts-2') return compat === 'breeze' || compat === 'both'
+    return compat === 'gemini' || compat === 'both'
+  }
+
+  // Build unified voice catalog from real local saved voices, local presets, recipes, and cloud voices
+  const allVoices = useMemo<UnifiedVoiceCard[]>(() => {
+    const list: UnifiedVoiceCard[] = []
+
+    // 1. Saved local Breeze voices (Mine)
+    for (const lv of state.localBreezeVoices) {
+      const sourceTag =
+        lv.source === 'remix'
+          ? 'REMIX'
+          : lv.source === 'design'
+            ? 'DESIGN'
+            : lv.source === 'saved_take'
+              ? 'SAVED'
+              : 'CLONE'
+      list.push({
+        id: lv.id,
+        name: lv.name,
+        code: lv.source === 'remix' ? 'RX' : lv.source === 'design' ? 'DS' : 'CL',
+        badge: `${sourceTag} · BREEZE`,
+        category: 'mine',
+        compatibility: 'breeze',
+        kind: 'local_saved',
+        lang: lv.lang || 'zh-CN',
+        gender: lv.gender || 'neutral',
+        desc:
+          lv.desc ||
+          lv.persona ||
+          (lv.refText ? `“${lv.refText.slice(0, 48)}”` : isZh ? '本地克隆参考音色' : 'Local cloned reference voice'),
+        accentColor: lv.source === 'remix' ? '#f59e0b' : '#10b981',
+        tags: [
+          lv.denoised ? (isZh ? '已降噪' : 'Denoised') : isZh ? '本地音色' : 'Local',
+          sourceTag,
+        ],
+        duration: lv.dur || 6.0,
+        previewAudio: lv.previewAudio || lv.refAudio,
+        refAudio: lv.refAudio,
+        refText: lv.refText || '',
+        persona: lv.persona || '',
+        canRename: true,
+        canDelete: true,
+        canRemix: true,
+      })
+    }
+
+    // 2. Cloud custom voices (Mine) & Cloud standard voices (Built-in)
+    for (const cv of cloudVoices) {
+      const id = cv.id || cv.voice_id || ''
+      if (!id) continue
+      const isCustom = cv.type === 'prompted' || cv.type === 'replicated'
+      const lang = cv.language_code || cv.language_codes?.[0] || 'en-US'
+      const displayName = cv.display_name || cv.name || id
+      const code = displayName
+        .replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '')
+        .slice(0, 2)
+        .toUpperCase() || 'GM'
+      list.push({
+        id,
+        name: displayName,
+        code,
+        badge: isCustom
+          ? cv.type === 'replicated'
+            ? 'GEMINI · CLONE'
+            : 'GEMINI · CUSTOM'
+          : 'GEMINI · OFFICIAL',
+        category: isCustom ? 'mine' : 'builtin',
+        compatibility: 'gemini',
+        kind: isCustom ? 'cloud_custom' : 'cloud_standard',
+        lang,
+        gender: (cv.gender || 'neutral').toLowerCase(),
+        desc:
+          cv.description ||
+          (isCustom
+            ? isZh
+              ? 'Gemini 云端个人专属音色'
+              : 'Personal Gemini Cloud custom voice'
+            : isZh
+              ? 'Gemini 3.8 Flash 官方高清晰度音色'
+              : 'Official Gemini 3.8 Flash studio voice'),
+        accentColor: isCustom ? '#a855f7' : '#38bdf8',
+        tags: [
+          isZh ? '云端' : 'Cloud',
+          cv.gender ? cv.gender.toLowerCase() : 'studio',
+          ...(cv.pitch ? [cv.pitch.toLowerCase()] : []),
+        ],
+        duration: 5.0,
+        previewAudio: cv.preview_url || cachedPreviews[id]?.url,
+        canRename: false,
+        canDelete: isCustom && id.startsWith('voice_'),
+        canRemix: true,
+      })
+    }
+
+    // 3. Built-in CASTING_POOL presets (real demo_audio/casting/v01..v09.wav) & persona recipes
+    for (const preset of CASTING_POOL) {
+      const isLocalPreset = Boolean(preset.hasRealAudio && preset.isLocalPreset)
+      list.push({
+        id: preset.id,
+        name: isZh ? preset.nameZh : preset.nameEn,
+        code: preset.num,
+        badge: isLocalPreset ? `PRESET · ${preset.num}` : `RECIPE · ${preset.num}`,
+        category: 'builtin',
+        compatibility: isLocalPreset ? 'breeze' : 'both',
+        kind: isLocalPreset ? 'local_preset' : 'recipe',
+        lang: preset.lang,
+        gender: preset.gender,
+        desc: isZh ? preset.descZh : preset.descEn,
+        accentColor: pickAccent(preset.id),
+        tags: [
+          isLocalPreset ? (isZh ? '本地样音' : 'Real Sample') : isZh ? '人设配方' : 'Persona',
+          `${preset.age}${isZh ? '岁' : 'yo'}`,
+          preset.gender === 'female' ? (isZh ? '女声' : 'Female') : isZh ? '男声' : 'Male',
+        ],
+        duration: preset.dur || cachedPreviews[preset.id]?.dur || 5.0,
+        previewAudio: preset.audio || cachedPreviews[preset.id]?.url,
+        refAudio: preset.audio || undefined,
+        refText: '',
+        persona: preset.persona,
+        canRename: false,
+        canDelete: false,
+        canRemix: isLocalPreset,
+      })
+    }
+
+    return list
+  }, [state.localBreezeVoices, cloudVoices, cachedPreviews, isZh])
+
+  const mineCount = useMemo(
+    () =>
+      allVoices.filter((v) => v.category === 'mine' && (!onlyCurrentEngine || isCompatible(v.compatibility)))
+        .length,
+    [allVoices, onlyCurrentEngine, engine],
+  )
+  const builtinCount = useMemo(
+    () =>
+      allVoices.filter(
+        (v) => v.category === 'builtin' && (!onlyCurrentEngine || isCompatible(v.compatibility)),
+      ).length,
+    [allVoices, onlyCurrentEngine, engine],
+  )
+
+  const visibleVoices = useMemo(
+    () =>
+      allVoices.filter((v) => {
+        if (v.category !== category) return false
+        if (onlyCurrentEngine && !isCompatible(v.compatibility)) return false
+        return true
+      }),
+    [allVoices, category, onlyCurrentEngine, engine],
+  )
+
+  const resolveDefaultPreviewUrl = async (voice: UnifiedVoiceCard): Promise<{ url: string; dur: number }> => {
+    if (voice.previewAudio) {
+      return { url: normalizeAudioUrl(voice.previewAudio), dur: voice.duration }
+    }
+    if (cachedPreviews[voice.id]) {
+      return cachedPreviews[voice.id]
+    }
+    if (voice.kind === 'cloud_custom' || voice.kind === 'cloud_standard') {
+      const qs = new URLSearchParams({ lang: voice.lang })
+      const res = await apiGet<{ ok: boolean; audio_url: string; duration: number }>(
+        `/api/voices/cloud/${encodeURIComponent(voice.id)}/preview?${qs.toString()}`,
+      )
+      const hit = { url: normalizeAudioUrl(res.audio_url), dur: res.duration || 5.0 }
+      setCachedPreviews((prev) => ({ ...prev, [voice.id]: hit }))
+      return hit
+    }
+    // Recipe voice without static sample -> synthesize via local Breeze persona
+    const sampleText = voice.lang.toLowerCase().startsWith('zh')
+      ? '有些故事，不需要大声宣讲，时间会替它说话。'
+      : 'Every great story begins with a voice that feels unmistakably real.'
+    const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
+      '/api/tts/synthesize',
+      {
+        model: 'breeze-tts-2',
+        text: sampleText,
+        style: '',
+        voice_persona: voice.persona || '',
+        language: voice.lang,
+        guidance_scale: state.breeze.guidanceScale,
+      },
+    )
+    const hit = { url: normalizeAudioUrl(res.audio_url), dur: res.duration || 5.0 }
+    setCachedPreviews((prev) => ({ ...prev, [voice.id]: hit }))
+    return hit
+  }
+
+  const handleAudition = async (voice: UnifiedVoiceCard, seekTime?: number) => {
+    const customText = auditionLine.trim()
+    const trackId = customText ? `voice-custom-${voice.id}` : `voice-audition-${voice.id}`
+
+    if (player.track?.id === trackId && seekTime === undefined && !auditioningId) {
+      onTogglePlay()
+      return
+    }
+    if (player.track?.id === trackId && seekTime !== undefined) {
+      onSeek(seekTime)
+      return
+    }
+
+    const token = ++auditionTokenRef.current
+    try {
+      let audioUrl = ''
+      let dur = voice.duration
+
+      if (!customText) {
+        if (voice.previewAudio) {
+          audioUrl = normalizeAudioUrl(voice.previewAudio)
+        } else {
+          setAuditioningId(voice.id)
+          const hit = await resolveDefaultPreviewUrl(voice)
+          if (auditionTokenRef.current !== token) return
+          audioUrl = hit.url
+          dur = hit.dur
+        }
+      } else {
+        setAuditioningId(voice.id)
+        if (voice.kind === 'cloud_custom' || voice.kind === 'cloud_standard') {
+          const qs = new URLSearchParams({ lang: voice.lang, text: customText })
+          const res = await apiGet<{ ok: boolean; audio_url: string; duration: number }>(
+            `/api/voices/cloud/${encodeURIComponent(voice.id)}/preview?${qs.toString()}`,
+          )
+          if (auditionTokenRef.current !== token) return
+          audioUrl = normalizeAudioUrl(res.audio_url)
+          dur = res.duration || 5.0
+        } else {
+          const parsedSeed = Number.parseInt(state.breeze.seed.trim(), 10)
+          const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
+            '/api/tts/synthesize',
+            {
+              model: 'breeze-tts-2',
+              text: customText,
+              style: '',
+              voice_id: voice.id,
+              ref_audio: voice.refAudio || null,
+              ref_text: voice.refText || '',
+              voice_persona: voice.refAudio ? '' : voice.persona || '',
+              language: voice.lang,
+              guidance_scale: state.breeze.guidanceScale,
+              seed: Number.isFinite(parsedSeed) && parsedSeed > 0 ? parsedSeed : null,
+            },
+          )
+          if (auditionTokenRef.current !== token) return
+          audioUrl = normalizeAudioUrl(res.audio_url)
+          dur = res.duration || 5.0
+        }
+      }
+
+      if (auditionTokenRef.current !== token) return
+      const track: AudioTrack = {
+        id: trackId,
+        url: audioUrl,
+        title: voice.name,
+        subtitle: customText || voice.desc,
+        duration: dur,
+        source: 'voice',
+        meta: `${voice.badge} · ${voice.lang}`,
+      }
+      onPlayTrack(track, seekTime)
+    } catch (err) {
+      if (auditionTokenRef.current !== token) return
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(isZh ? `试听失败：${msg}` : `Audition failed: ${msg}`, 'error')
+    } finally {
+      if (auditionTokenRef.current === token) {
+        setAuditioningId(null)
+      }
+    }
+  }
+
+  const startInlineRename = (voice: UnifiedVoiceCard) => {
+    setEditingId(voice.id)
+    setEditingName(voice.name)
+  }
+
+  const commitInlineRename = (voiceId: string) => {
+    const trimmed = editingName.trim()
+    setEditingId(null)
+    if (!trimmed) return
+    playUiSound('success', soundEnabled)
+    setState((prev) => ({
+      ...prev,
+      localBreezeVoices: prev.localBreezeVoices.map((v) =>
+        v.id === voiceId ? { ...v, name: trimmed } : v,
+      ),
+    }))
+    onNotify(isZh ? `已重命名为「${trimmed}」` : `Renamed to "${trimmed}"`, 'success')
+  }
+
+  const cleanupOrphanVoiceRefs = (deletedId: string) => {
+    setState((prev) => ({
+      ...prev,
+      localBreezeVoices: prev.localBreezeVoices.filter((v) => v.id !== deletedId),
+      projects: prev.projects.map((p) => ({
+        ...p,
+        cast: p.cast.map((role) =>
+          role.voiceId === deletedId
+            ? {
+                ...role,
+                voiceId: 'breeze_preset_06',
+                refAudio: 'demo_audio/casting/v06.wav',
+                previewAudio: 'demo_audio/casting/v06.wav',
+                refText: '',
+              }
+            : role,
+        ),
+      })),
+    }))
+  }
+
+  const handleDeleteVoice = async (voice: UnifiedVoiceCard) => {
+    const ok = await confirmDialog({
+      title: isZh ? `删除声优「${voice.name}」` : `Delete "${voice.name}"`,
+      message:
+        voice.kind === 'cloud_custom'
+          ? isZh
+            ? '将从 Gemini 云端永久删除该自定义音色，并自动清理剧本中的失效绑定。确认继续？'
+            : 'This permanently deletes the custom voice from Gemini Cloud and resets orphan project assignments.'
+          : isZh
+            ? '将从我的声优库移除该本地音色，并自动清理剧本中的失效绑定。确认继续？'
+            : 'Removes this local voice from your library and resets any orphan project bindings.',
+      okLabel: isZh ? '确认删除' : 'Delete',
+      cancelLabel: isZh ? '取消' : 'Cancel',
+      danger: true,
+    })
+    if (!ok) return
+
+    try {
+      if (voice.kind === 'cloud_custom') {
+        await apiDelete(`/api/voices/cloud/${encodeURIComponent(voice.id)}`)
+        cleanupOrphanVoiceRefs(voice.id)
+        await refreshCloudVoices(true)
+      } else {
+        cleanupOrphanVoiceRefs(voice.id)
+      }
+      playUiSound('tap', soundEnabled)
+      onNotify(
+        isZh ? `已删除声优「${voice.name}」` : `Deleted voice "${voice.name}"`,
+        'success',
+      )
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(isZh ? `删除失败：${msg}` : `Delete failed: ${msg}`, 'error')
+    }
+  }
+
+  const openRemixModal = (voice: UnifiedVoiceCard) => {
+    playUiSound('pop', soundEnabled)
+    setRemixSource(voice)
+    setRemixName(isZh ? `${voice.name} · 微调` : `${voice.name} · Remix`)
+    setRemixAge('same')
+    setRemixWarmth('warmer')
+    setRemixPitch('same')
+    setRemixPace('same')
+    setRemixNote('')
+    setRemixAuditionText(
+      auditionLine.trim() ||
+        (voice.lang.toLowerCase().startsWith('zh')
+          ? '有些故事，不需要大声宣讲，时间会替它说话。'
+          : 'Every great story begins with a voice that feels unmistakably real.'),
+    )
+    setRemixPreviewAudio(null)
+    setRemixCompare('original')
+  }
+
+  const closeRemixModal = () => {
+    setRemixSource(null)
+    setRemixPreviewing(false)
+    setRemixSaving(false)
+  }
+
+  const markRemixDirty = () => {
+    if (remixPreviewAudio) setRemixPreviewAudio(null)
+  }
+
+  const buildRemixPayload = (previewOnly: boolean) => {
+    if (!remixSource) return null
+    const isBreeze =
+      remixSource.kind === 'local_saved' ||
+      remixSource.kind === 'local_preset' ||
+      remixSource.id.startsWith('breeze_')
+    return {
+      base_voice: remixSource.id,
+      base_persona: remixSource.persona || remixSource.desc || '',
+      display_name: remixName.trim() || `${remixSource.name} Remix`,
+      language_code: remixSource.lang || 'zh-CN',
+      age_shift: remixAge,
+      warmth: remixWarmth,
+      pitch_shift: remixPitch,
+      pace_shift: remixPace,
+      note: remixNote.trim(),
+      audition_text: remixAuditionText.trim(),
+      model: isBreeze ? 'breeze-tts-2' : 'gemini-3.8-flash-tts',
+      ref_audio: remixSource.refAudio || null,
+      ref_text: remixSource.refText || '',
+      preview_only: previewOnly,
+      auto_translate_note: true,
+      llm_config: state.llm,
+    }
+  }
+
+  const handleAuditionRemix = async () => {
+    const payload = buildRemixPayload(true)
+    if (!payload || !remixSource || remixPreviewing) return
+    playUiSound('spark', soundEnabled)
+    setRemixPreviewing(true)
+    try {
+      const res = await apiPost<{
+        ok: boolean
+        preview_url?: string
+        audio?: string
+        duration?: number
+        translation_note?: string
+      }>('/api/voices/remix', payload)
+      const url = normalizeAudioUrl(res.preview_url || res.audio || '')
+      if (!url) throw new Error(isZh ? '后端未返回试听音频' : 'No preview audio returned')
+      const dur = res.duration || 5.0
+      setRemixPreviewAudio({ url, dur })
+      setRemixCompare('remixed')
+      playUiSound('success', soundEnabled)
+      if (res.translation_note) {
+        onNotify(res.translation_note, 'warning')
+      }
+      onPlayTrack({
+        id: `remix-preview-${remixSource.id}`,
+        url,
+        title: `${remixName.trim() || remixSource.name} (${isZh ? '微调预览' : 'Remix Preview'})`,
+        subtitle: remixAuditionText.trim() || remixSource.desc,
+        duration: dur,
+        source: 'voice',
+        meta: 'REMIX PREVIEW',
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(isZh ? `微调试听失败：${msg}` : `Remix preview failed: ${msg}`, 'error')
+    } finally {
+      setRemixPreviewing(false)
+    }
+  }
+
+  const handleSaveRemix = async () => {
+    const payload = buildRemixPayload(false)
+    if (!payload || !remixSource || remixSaving) return
+    playUiSound('spark', soundEnabled)
+    setRemixSaving(true)
+    try {
+      const res = await apiPost<{
+        ok: boolean
+        voice_id: string
+        preview_url?: string
+        audio?: string
+        duration?: number
+        display_name?: string
+        ref_audio?: string
+        ref_text?: string
+        persona?: string
+        direction?: string
+        local?: boolean
+        translation_note?: string
+      }>('/api/voices/remix', payload)
+
+      if (res.translation_note) {
+        onNotify(res.translation_note, 'warning')
+      }
+
+      if (res.local) {
+        const savedUrl = normalizeAudioUrl(res.ref_audio || res.preview_url || res.audio || '')
+        const newLocal: LocalVoice = {
+          id: res.voice_id || `breeze_remix_${Date.now().toString(36)}`,
+          name: res.display_name || remixName.trim() || `${remixSource.name} · 微调`,
+          lang: remixSource.lang || 'zh-CN',
+          gender: (remixSource.gender as 'male' | 'female' | 'neutral') || 'neutral',
+          refAudio: savedUrl,
+          refText: res.ref_text || remixAuditionText.trim(),
+          previewAudio: normalizeAudioUrl(res.preview_url || res.audio || savedUrl),
+          dur: res.duration || 5.0,
+          desc: res.direction || res.persona || '',
+          persona: res.persona || '',
+          source: 'remix',
+          createdAt: new Date().toISOString(),
+        }
+        setState((prev) => ({
+          ...prev,
+          voicesTab: 'mine',
+          localBreezeVoices: [newLocal, ...prev.localBreezeVoices],
+        }))
+      } else {
+        setState((prev) => ({ ...prev, voicesTab: 'mine' }))
+        await refreshCloudVoices(true)
+      }
+
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh
+          ? `已保存微调音色「${res.display_name || remixName.trim()}」`
+          : `Saved remixed voice "${res.display_name || remixName.trim()}"`,
+        'success',
+      )
+      closeRemixModal()
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(isZh ? `保存微调失败：${msg}` : `Save remix failed: ${msg}`, 'error')
+    } finally {
+      setRemixSaving(false)
+    }
+  }
+
+  const compatBadge = (compat: UnifiedVoiceCard['compatibility']) => {
+    if (compat === 'both') {
+      return {
+        label: isZh ? '双引擎' : 'Dual Engine',
+        cls: 'bg-emerald-500/12 text-emerald-300 border-emerald-400/25',
+      }
+    }
+    if (compat === 'breeze') {
+      return {
+        label: isZh ? '仅限 Breeze' : 'Breeze Only',
+        cls: 'bg-amber-500/12 text-amber-300 border-amber-400/25',
+      }
+    }
+    return {
+      label: isZh ? '仅限 Gemini' : 'Gemini Only',
+      cls: 'bg-sky-500/12 text-sky-300 border-sky-400/25',
+    }
+  }
+
+  const remixActiveUrl =
+    remixCompare === 'remixed' && remixPreviewAudio
+      ? remixPreviewAudio.url
+      : normalizeAudioUrl(remixSource?.previewAudio || cachedPreviews[remixSource?.id || '']?.url)
+  const remixActiveTrackId = remixSource
+    ? remixCompare === 'remixed'
+      ? `remix-preview-${remixSource.id}`
+      : `voice-audition-${remixSource.id}`
+    : ''
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-5 pb-28">
+      {/* Header Control Bar — Rule #1 Subtraction: clean category tabs + engine filter; NO redundant + Clone/Design button */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SlidingTabs<'mine' | 'builtin'>
+          layoutId="voices-category-tab"
+          value={category}
+          onChange={(next) => setState((prev) => ({ ...prev, voicesTab: next }))}
+          soundEnabled={soundEnabled}
+          options={[
+            {
+              value: 'mine',
+              label: isZh ? '我的声优' : 'My Voices',
+              badge: mineCount,
+            },
+            {
+              value: 'builtin',
+              label: isZh ? '内置与官方' : 'Built-in & Official',
+              badge: builtinCount,
+            },
+          ]}
+        />
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Cloud-only actions when Gemini Cloud is active */}
+          {engine === 'gemini-3.8-flash-tts' && (
+            <>
+              <PillButton
+                variant="secondary"
+                size="sm"
+                disabled={cloudVoicesLoading || !backend.has_gemini_key}
+                soundEnabled={soundEnabled}
+                onClick={() => refreshCloudVoices(true)}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${cloudVoicesLoading ? 'animate-spin' : ''}`} />
+                <span>{isZh ? '刷新云端' : 'Refresh Cloud'}</span>
+              </PillButton>
+              <PillButton
+                variant="secondary"
+                size="sm"
+                disabled={!backend.has_gemini_key}
+                soundEnabled={soundEnabled}
+                onClick={onOpenReplicate}
+              >
+                <UserPlus className="w-3.5 h-3.5 text-sky-300" />
+                <span>{isZh ? 'Gemini 授权克隆' : 'Gemini Replicate'}</span>
+              </PillButton>
+            </>
+          )}
+
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={BEUI_SPRING_TACTILE}
+            onClick={() => {
+              playUiSound('switch', soundEnabled)
+              setState((prev) => ({ ...prev, voicesCompatOnly: !prev.voicesCompatOnly }))
+            }}
+            className={`inline-flex items-center gap-2.5 h-9 pl-3.5 pr-2 rounded-full border text-[12.5px] font-medium transition-colors cursor-pointer select-none ${
+              onlyCurrentEngine
+                ? 'bg-amber-500/12 border-amber-400/35 text-amber-200'
+                : 'bg-[#12151d] border-white/[0.08] text-[#9aa1b2] hover:text-[#e5e8f0] hover:border-white/[0.14]'
+            }`}
+          >
+            <Filter className="w-3.5 h-3.5" />
+            <span>{isZh ? '仅当前引擎可用' : 'Current engine only'}</span>
+            <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-full bg-white/[0.06] text-[#c7cddb]">
+              {engine === 'breeze-tts-2' ? 'Breeze' : 'Gemini'}
+            </span>
+            <span
+              className={`relative w-8 h-5 rounded-full transition-colors flex items-center px-0.5 ${
+                onlyCurrentEngine ? 'bg-amber-400' : 'bg-white/[0.12]'
+              }`}
+            >
+              <motion.span
+                layout
+                transition={BEUI_SPRING_SNAPPY}
+                className={`w-4 h-4 rounded-full bg-[#08090d] shadow-sm ${
+                  onlyCurrentEngine ? 'ml-auto' : 'ml-0'
+                }`}
+              />
+            </span>
+          </motion.button>
+        </div>
+      </div>
+
+      {/* Full-width Tactile Custom Audition Line Pill Bar */}
+      <ConcentricCard level="outer" padding="sm" className="!rounded-full">
+        <div className="flex items-center gap-3 px-2">
+          <div className="w-8 h-8 rounded-full bg-amber-500/14 border border-amber-400/25 flex items-center justify-center text-amber-300 shrink-0">
+            <AudioLines className="w-4 h-4" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <input
+              type="text"
+              value={auditionLine}
+              onChange={(e) => setAuditionLine(e.target.value)}
+              placeholder={
+                isZh
+                  ? '输入任意试听句后点下方声优实时合成试听（留空则直接播放样音）…'
+                  : 'Type a custom audition line to synthesize on click (leave empty for instant sample)…'
+              }
+              className="w-full bg-transparent text-[13.5px] text-[#f4f5f8] placeholder:text-[#5d6577] focus:outline-none"
+            />
+          </div>
+          {auditionLine.trim().length > 0 && (
+            <>
+              <span className="hidden sm:inline-flex font-mono-tabular text-[11px] text-amber-300 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-400/25">
+                {isZh ? '实时试听模式' : 'Live Custom Line'}
+              </span>
+              <PillButton
+                variant="ghost"
+                size="xs"
+                soundEnabled={soundEnabled}
+                onClick={() => setAuditionLine('')}
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{isZh ? '清空' : 'Clear'}</span>
+              </PillButton>
+            </>
+          )}
+        </div>
+      </ConcentricCard>
+
+      {/* Cloud hint banner if on Gemini without key */}
+      {engine === 'gemini-3.8-flash-tts' && !backend.has_gemini_key && (
+        <ConcentricCard level="inner" accent="amber" padding="sm">
+          <div className="flex items-center justify-between gap-3 text-[12.5px]">
+            <div className="flex items-center gap-2 text-amber-200">
+              <Cloud className="w-4 h-4 shrink-0" />
+              <span>
+                {isZh
+                  ? '当前为 Gemini 云端引擎，但尚未配置 API Key，无法加载云端声优列表。'
+                  : 'Gemini Cloud is active without an API Key. Configure your key in Settings to load cloud voices.'}
+              </span>
+            </div>
+          </div>
+        </ConcentricCard>
+      )}
+
+      {/* Voice Cards Grid */}
+      {visibleVoices.length === 0 ? (
+        <ConcentricCard level="outer" padding="lg" className="text-center py-14">
+          <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.08] mx-auto flex items-center justify-center text-[#788094] mb-3">
+            <AudioLines className="w-5 h-5" />
+          </div>
+          <p className="text-[14px] font-medium text-[#d6dbe6]">
+            {category === 'mine'
+              ? isZh
+                ? '还没有保存的个人声优'
+                : 'No personal voices saved yet'
+              : isZh
+                ? '当前筛选条件下暂无可用声优'
+                : 'No voices match the current filter'}
+          </p>
+          <p className="text-[12.5px] text-[#757d90] mt-1">
+            {category === 'mine'
+              ? isZh
+                ? '在「快速配音」中完成克隆或文字造音后点击保存，或对内置声优进行微调即可出现在这里。'
+                : 'Save cloned or designed voices in Quick Studio, or remix any built-in voice to see it here.'
+              : isZh
+                ? '关闭「仅当前引擎可用」或切换声优分类即可查看全部音色。'
+                : 'Disable "Current engine only" or switch category to inspect all voices.'}
+          </p>
+          {onlyCurrentEngine && (
+            <div className="mt-4">
+              <PillButton
+                variant="secondary"
+                size="sm"
+                soundEnabled={soundEnabled}
+                onClick={() => setState((prev) => ({ ...prev, voicesCompatOnly: false }))}
+              >
+                {isZh ? '显示全部声优' : 'Show all voices'}
+              </PillButton>
+            </div>
+          )}
+        </ConcentricCard>
+      ) : (
+        <motion.div layout className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <AnimatePresence mode="popLayout">
+            {visibleVoices.map((voice) => {
+              const compatible = isCompatible(voice.compatibility)
+              const trackId = auditionLine.trim()
+                ? `voice-custom-${voice.id}`
+                : `voice-audition-${voice.id}`
+              const isActive =
+                player.track?.id === trackId ||
+                player.track?.id === `voice-audition-${voice.id}` ||
+                player.track?.id === `voice-custom-${voice.id}`
+              const isPlaying = isActive && player.isPlaying
+              const isLoadingAudio = auditioningId === voice.id
+              const badge = compatBadge(voice.compatibility)
+              const isEditing = editingId === voice.id
+
+              return (
+                <motion.div
+                  key={voice.id}
+                  layout
+                  initial={{ opacity: 0, y: 10, scale: 0.985 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
+                  transition={BEUI_SPRING_TACTILE}
+                >
+                  <ConcentricCard
+                    level="inner"
+                    accent={isActive ? 'amber' : 'none'}
+                    padding="md"
+                    className={`h-full flex flex-col justify-between gap-4 transition-all ${
+                      compatible ? '' : 'opacity-72'
+                    }`}
+                  >
+                    <div className="space-y-3.5">
+                      {/* Top Identity Row */}
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div
+                            className="w-11 h-11 rounded-2xl flex items-center justify-center font-display font-bold text-[14px] shrink-0 border"
+                            style={{
+                              backgroundColor: `${voice.accentColor}1c`,
+                              borderColor: `${voice.accentColor}48`,
+                              color: voice.accentColor,
+                              boxShadow: `inset 0 1px 0 0 ${voice.accentColor}30`,
+                            }}
+                          >
+                            {voice.code}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            {isEditing ? (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingName}
+                                  onChange={(e) => setEditingName(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitInlineRename(voice.id)
+                                    if (e.key === 'Escape') setEditingId(null)
+                                  }}
+                                  onBlur={() => commitInlineRename(voice.id)}
+                                  className="w-full h-7 px-2 rounded-lg bg-[#0b0d12] border border-amber-400/50 text-[13.5px] text-[#f4f5f8] focus:outline-none"
+                                />
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                <h3 className="font-display text-[15px] font-semibold text-[#f4f5f8] truncate">
+                                  {voice.name}
+                                </h3>
+                                {voice.canRename && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startInlineRename(voice)}
+                                    className="text-[#6d7588] hover:text-amber-300 cursor-pointer shrink-0 transition-colors"
+                                    title={isZh ? '重命名' : 'Rename'}
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                            <div className="flex items-center gap-2 mt-0.5 text-[11px] text-[#7a8296] font-mono-tabular">
+                              <span className="truncate">{voice.badge}</span>
+                              <span>·</span>
+                              <span className="truncate">{voice.lang}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <span
+                          className={`shrink-0 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full border ${badge.cls}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+
+                      {/* Description */}
+                      <p className="text-[12.5px] leading-relaxed text-[#9ca3b5] line-clamp-2 min-h-[38px]">
+                        {voice.desc}
+                      </p>
+
+                      {/* Tags */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {voice.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="text-[11px] px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-[#8d95a7]"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                        {!compatible && (
+                          <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-rose-500/10 border border-rose-400/25 text-rose-300">
+                            {isZh ? '需切换引擎' : 'Switch engine'}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Recessed Real-Audio Interactive Mini Waveform */}
+                      <div className="rounded-xl bg-[#0b0d12]/90 border border-white/[0.06] px-3 py-2">
+                        <WaveformPlayer
+                          audioUrl={
+                            voice.previewAudio ? normalizeAudioUrl(voice.previewAudio) : undefined
+                          }
+                          duration={isActive && player.duration > 0 ? player.duration : voice.duration}
+                          isActive={isActive}
+                          isPlaying={isPlaying}
+                          currentTime={isActive ? player.currentTime : 0}
+                          onPlayPause={() => handleAudition(voice)}
+                          onSeek={(t) => handleAudition(voice, t)}
+                          compact
+                          accent="amber"
+                          soundEnabled={soundEnabled}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Card Actions */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2.5 border-t border-white/[0.06]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <PillButton
+                          variant={isPlaying ? 'primary' : 'secondary'}
+                          size="xs"
+                          disabled={isLoadingAudio}
+                          soundEnabled={soundEnabled}
+                          onClick={() => handleAudition(voice)}
+                        >
+                          {isLoadingAudio ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : isPlaying ? (
+                            <Pause className="w-3 h-3 fill-current" />
+                          ) : (
+                            <Play className="w-3 h-3 fill-current" />
+                          )}
+                          <span>
+                            {isLoadingAudio
+                              ? isZh
+                                ? '合成中…'
+                                : 'Loading…'
+                              : isPlaying
+                                ? isZh
+                                  ? '暂停'
+                                  : 'Pause'
+                                : isZh
+                                  ? '试听'
+                                  : 'Audition'}
+                          </span>
+                        </PillButton>
+
+                        <PillButton
+                          variant="secondary"
+                          size="xs"
+                          disabled={!compatible}
+                          soundEnabled={soundEnabled}
+                          onClick={() => onUseInQuickStudio(voice.id)}
+                          title={
+                            !compatible
+                              ? isZh
+                                ? '该声优与当前激活引擎不兼容，请先在设置切换引擎'
+                                : 'Incompatible with current active engine'
+                              : undefined
+                          }
+                        >
+                          <Wand2 className="w-3 h-3 text-amber-300" />
+                          <span>{isZh ? '去配音' : 'Use'}</span>
+                        </PillButton>
+
+                        <PillButton
+                          variant="ghost"
+                          size="xs"
+                          disabled={!compatible}
+                          soundEnabled={soundEnabled}
+                          onClick={() =>
+                            onAddToLongform({
+                              voiceId: voice.id,
+                              name: voice.name,
+                              lang: voice.lang,
+                              refAudio: voice.refAudio,
+                              refText: voice.refText,
+                              previewAudio: voice.previewAudio,
+                              persona: voice.persona,
+                              desc: voice.desc,
+                            })
+                          }
+                        >
+                          <ListPlus className="w-3 h-3" />
+                          <span>{isZh ? '+ 剧本' : '+ Script'}</span>
+                        </PillButton>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {voice.canRemix && (
+                          <PillButton
+                            variant="ghost"
+                            size="xs"
+                            soundEnabled={soundEnabled}
+                            onClick={() => openRemixModal(voice)}
+                          >
+                            <SlidersHorizontal className="w-3 h-3 text-amber-300" />
+                            <span>{isZh ? '微调' : 'Remix'}</span>
+                          </PillButton>
+                        )}
+
+                        {voice.canDelete && (
+                          <PillButton
+                            variant="danger"
+                            size="xs"
+                            soundEnabled={soundEnabled}
+                            onClick={() => handleDeleteVoice(voice)}
+                            aria-label={isZh ? '删除声优' : 'Delete voice'}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </PillButton>
+                        )}
+                      </div>
+                    </div>
+                  </ConcentricCard>
+                </motion.div>
+              )
+            })}
+          </AnimatePresence>
+        </motion.div>
+      )}
+
+      {/* Real Audition-First Voice Remix Modal */}
+      <AnimatePresence>
+        {remixSource && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
+            onClick={closeRemixModal}
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 20, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 14, scale: 0.97 }}
+              transition={BEUI_SPRING_SHEET}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl max-h-[90vh] overflow-y-auto"
+            >
+              <ConcentricCard level="outer" padding="lg" className="space-y-4 border-white/[0.11]">
+                {/* Modal Header */}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="w-10 h-10 rounded-2xl flex items-center justify-center font-display font-bold text-[13px] border"
+                      style={{
+                        backgroundColor: `${remixSource.accentColor}1c`,
+                        borderColor: `${remixSource.accentColor}48`,
+                        color: remixSource.accentColor,
+                      }}
+                    >
+                      {remixSource.code}
+                    </div>
+                    <div>
+                      <h3 className="font-display text-[17px] font-semibold text-[#f4f5f8]">
+                        {isZh ? '音色微调 · Remix' : 'Voice Remix'}
+                      </h3>
+                      <p className="text-[12px] text-[#8d95a7]">
+                        {isZh
+                          ? `母版音色：${remixSource.name} · 真实合成 A/B 对比，满意后再保存`
+                          : `Source: ${remixSource.name} · Audition real A/B synthesis before saving`}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={closeRemixModal}
+                    className="w-8 h-8 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] flex items-center justify-center text-[#9ca3b5] hover:text-white cursor-pointer transition-colors"
+                    aria-label="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* New Name + Custom Note */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="text-[11.5px] font-medium text-[#8d95a7]">
+                      {isZh ? '新音色名称' : 'Remixed Voice Name'}
+                    </label>
+                    <input
+                      type="text"
+                      value={remixName}
+                      onChange={(e) => setRemixName(e.target.value)}
+                      className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-[11.5px] font-medium text-[#8d95a7]">
+                      {isZh ? '微调补充说明（可选）' : 'Extra Direction (Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={remixNote}
+                      onChange={(e) => {
+                        setRemixNote(e.target.value)
+                        markRemixDirty()
+                      }}
+                      placeholder={isZh ? '例如：略带气声、更贴近话筒' : 'e.g. slightly airy, close mic'}
+                      className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#f4f5f8] placeholder:text-[#586073] focus:outline-none focus:border-amber-400/45"
+                    />
+                  </div>
+                </div>
+
+                {/* 4 Tactile Acoustic Control Pill Groups mapped to real server.py enums */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <span className="text-[11.5px] text-[#8d95a7] block">
+                      {isZh ? '年龄感' : 'Age Shift'}
+                    </span>
+                    <SlidingTabs<RemixAge>
+                      layoutId="remix-age"
+                      size="sm"
+                      value={remixAge}
+                      onChange={(v) => {
+                        setRemixAge(v)
+                        markRemixDirty()
+                      }}
+                      soundEnabled={soundEnabled}
+                      className="w-full justify-between"
+                      options={[
+                        { value: 'younger', label: isZh ? '年轻' : 'Younger' },
+                        { value: 'same', label: isZh ? '原声' : 'Keep' },
+                        { value: 'older', label: isZh ? '成熟' : 'Older' },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-[11.5px] text-[#8d95a7] block">
+                      {isZh ? '温暖度' : 'Warmth'}
+                    </span>
+                    <SlidingTabs<RemixWarmth>
+                      layoutId="remix-warmth"
+                      size="sm"
+                      value={remixWarmth}
+                      onChange={(v) => {
+                        setRemixWarmth(v)
+                        markRemixDirty()
+                      }}
+                      soundEnabled={soundEnabled}
+                      className="w-full justify-between"
+                      options={[
+                        { value: 'lighter', label: isZh ? '清亮' : 'Lighter' },
+                        { value: 'same', label: isZh ? '均衡' : 'Same' },
+                        { value: 'warmer', label: isZh ? '醇厚' : 'Warmer' },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-[11.5px] text-[#8d95a7] block">
+                      {isZh ? '音高偏移' : 'Pitch'}
+                    </span>
+                    <SlidingTabs<RemixPitch>
+                      layoutId="remix-pitch"
+                      size="sm"
+                      value={remixPitch}
+                      onChange={(v) => {
+                        setRemixPitch(v)
+                        markRemixDirty()
+                      }}
+                      soundEnabled={soundEnabled}
+                      className="w-full justify-between"
+                      options={[
+                        { value: 'deeper', label: isZh ? '更低沉' : 'Deeper' },
+                        { value: 'same', label: isZh ? '原调' : 'Same' },
+                        { value: 'brighter', label: isZh ? '更高亮' : 'Brighter' },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-[11.5px] text-[#8d95a7] block">
+                      {isZh ? '语速基调' : 'Pacing'}
+                    </span>
+                    <SlidingTabs<RemixPace>
+                      layoutId="remix-pace"
+                      size="sm"
+                      value={remixPace}
+                      onChange={(v) => {
+                        setRemixPace(v)
+                        markRemixDirty()
+                      }}
+                      soundEnabled={soundEnabled}
+                      className="w-full justify-between"
+                      options={[
+                        { value: 'slower', label: isZh ? '更舒缓' : 'Slower' },
+                        { value: 'same', label: isZh ? '原速' : 'Same' },
+                        { value: 'faster', label: isZh ? '更明快' : 'Faster' },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                {/* Audition Text for Remix */}
+                <div className="space-y-1.5">
+                  <label className="text-[11.5px] font-medium text-[#8d95a7]">
+                    {isZh ? '微调试听台词' : 'Remix Audition Line'}
+                  </label>
+                  <input
+                    type="text"
+                    value={remixAuditionText}
+                    onChange={(e) => setRemixAuditionText(e.target.value)}
+                    className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                  />
+                </div>
+
+                {/* Real Audition-First A/B Compare Stage */}
+                <ConcentricCard
+                  level="recessed"
+                  accent={remixPreviewAudio ? 'amber' : 'none'}
+                  padding="md"
+                  className="space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[12px] font-medium text-[#d6dbe6]">
+                        {isZh ? 'A/B 真实听感对比' : 'A/B Live Audition'}
+                      </span>
+                      {remixPreviewAudio && (
+                        <span className="inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+                          <Check className="w-3 h-3" />
+                          {isZh ? '微调预览就绪' : 'Preview ready'}
+                        </span>
+                      )}
+                    </div>
+
+                    <SlidingTabs<'original' | 'remixed'>
+                      layoutId="remix-ab-switch"
+                      size="sm"
+                      value={remixCompare}
+                      onChange={(next) => {
+                        if (next === 'remixed' && !remixPreviewAudio) {
+                          handleAuditionRemix()
+                          return
+                        }
+                        setRemixCompare(next)
+                        if (next === 'original') {
+                          handleAudition(remixSource)
+                        } else if (remixPreviewAudio) {
+                          onPlayTrack({
+                            id: `remix-preview-${remixSource.id}`,
+                            url: remixPreviewAudio.url,
+                            title: `${remixName.trim() || remixSource.name} (${
+                              isZh ? '微调预览' : 'Remix Preview'
+                            })`,
+                            subtitle: remixAuditionText.trim(),
+                            duration: remixPreviewAudio.dur,
+                            source: 'voice',
+                            meta: 'REMIX PREVIEW',
+                          })
+                        }
+                      }}
+                      soundEnabled={soundEnabled}
+                      options={[
+                        { value: 'original', label: isZh ? '原音 A' : 'Original A' },
+                        { value: 'remixed', label: isZh ? '微调预览 B' : 'Remixed B' },
+                      ]}
+                    />
+                  </div>
+
+                  <WaveformPlayer
+                    audioUrl={remixActiveUrl || undefined}
+                    duration={
+                      remixCompare === 'remixed' && remixPreviewAudio
+                        ? remixPreviewAudio.dur
+                        : remixSource.duration
+                    }
+                    isActive={player.track?.id === remixActiveTrackId}
+                    isPlaying={player.track?.id === remixActiveTrackId && player.isPlaying}
+                    currentTime={player.track?.id === remixActiveTrackId ? player.currentTime : 0}
+                    onPlayPause={() => {
+                      if (remixCompare === 'original') {
+                        handleAudition(remixSource)
+                      } else if (!remixPreviewAudio) {
+                        handleAuditionRemix()
+                      } else if (player.track?.id === remixActiveTrackId) {
+                        onTogglePlay()
+                      } else {
+                        onPlayTrack({
+                          id: `remix-preview-${remixSource.id}`,
+                          url: remixPreviewAudio.url,
+                          title: `${remixName.trim() || remixSource.name} (${
+                            isZh ? '微调预览' : 'Remix Preview'
+                          })`,
+                          subtitle: remixAuditionText.trim(),
+                          duration: remixPreviewAudio.dur,
+                          source: 'voice',
+                        })
+                      }
+                    }}
+                    onSeek={(t) => {
+                      if (player.track?.id === remixActiveTrackId) {
+                        onSeek(t)
+                      } else if (remixCompare === 'original') {
+                        handleAudition(remixSource, t)
+                      } else if (remixPreviewAudio) {
+                        onPlayTrack(
+                          {
+                            id: `remix-preview-${remixSource.id}`,
+                            url: remixPreviewAudio.url,
+                            title: `${remixName.trim() || remixSource.name} (${
+                              isZh ? '微调预览' : 'Remix Preview'
+                            })`,
+                            subtitle: remixAuditionText.trim(),
+                            duration: remixPreviewAudio.dur,
+                            source: 'voice',
+                          },
+                          t,
+                        )
+                      }
+                    }}
+                    accent={remixCompare === 'remixed' ? 'amber' : 'emerald'}
+                    soundEnabled={soundEnabled}
+                  />
+
+                  <div className="flex items-center justify-end pt-0.5">
+                    <PillButton
+                      variant="secondary"
+                      size="xs"
+                      disabled={remixPreviewing || remixSaving}
+                      soundEnabled={soundEnabled}
+                      onClick={handleAuditionRemix}
+                    >
+                      <Sparkles
+                        className={`w-3.5 h-3.5 text-amber-300 ${
+                          remixPreviewing ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>
+                        {remixPreviewing
+                          ? isZh
+                            ? '正在合成微调预览…'
+                            : 'Synthesizing preview…'
+                          : isZh
+                            ? '试听微调效果'
+                            : 'Audition Remix'}
+                      </span>
+                    </PillButton>
+                  </div>
+                </ConcentricCard>
+
+                {/* Modal Footer */}
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="text-[11.5px] text-[#767f94]">
+                    {remixPreviewAudio
+                      ? isZh
+                        ? '已听过微调预览，可直接保存为新音色'
+                        : 'Preview ready — save when satisfied'
+                      : isZh
+                        ? '建议先点击「试听微调效果」再保存'
+                        : 'Audition the remix before saving'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <PillButton
+                      variant="ghost"
+                      size="sm"
+                      disabled={remixSaving}
+                      soundEnabled={soundEnabled}
+                      onClick={closeRemixModal}
+                    >
+                      {isZh ? '取消' : 'Cancel'}
+                    </PillButton>
+                    <PillButton
+                      variant="primary"
+                      size="sm"
+                      disabled={remixSaving || remixPreviewing}
+                      soundEnabled={soundEnabled}
+                      onClick={handleSaveRemix}
+                    >
+                      {remixSaving ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {remixSaving
+                          ? isZh
+                            ? '保存中…'
+                            : 'Saving…'
+                          : isZh
+                            ? '保存为新音色'
+                            : 'Save as New Voice'}
+                      </span>
+                    </PillButton>
+                  </div>
+                </div>
+              </ConcentricCard>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}

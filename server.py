@@ -6,6 +6,7 @@ import importlib.util
 import json
 import logging
 import math
+import mimetypes
 import os
 import platform
 import re
@@ -72,6 +73,7 @@ APP_BUNDLE_DIR = _resolve_bundle_dir()
 DATA_DIR = _resolve_data_dir()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 BASE_DIR = APP_BUNDLE_DIR
+WEB_DIST_DIR = APP_BUNDLE_DIR / "frontend" / "dist"
 ENV_FILE = DATA_DIR / ".env"
 VERSION_FILE = APP_BUNDLE_DIR / "VERSION"
 _ENV_LOCK = threading.Lock()
@@ -1912,6 +1914,7 @@ def api_app_update():
             BASE_DIR / "macos_app" / "Main.swift",
             BASE_DIR / "build_macos_app.py",
             BASE_DIR / "VERSION",
+            BASE_DIR / "frontend" / "package-lock.json",
         )
         old_hashes = {p: _file_sha256(p) for p in watched_files}
 
@@ -1939,6 +1942,21 @@ def api_app_update():
                     timeout=180,
                 )
             deps_updated = True
+
+        frontend_rebuilt = False
+        frontend_dir = BASE_DIR / "frontend"
+        if (
+            old_head != new_head
+            and (frontend_dir / "package.json").is_file()
+            and shutil.which("npm") is not None
+        ):
+            npm_bin = shutil.which("npm")
+            lock_path = frontend_dir / "package-lock.json"
+            if not (frontend_dir / "node_modules").is_dir() or new_hashes[lock_path] != old_hashes[lock_path]:
+                npm_install_cmd = [npm_bin, "ci"] if lock_path.is_file() else [npm_bin, "install"]
+                _run_update_cmd(npm_install_cmd, "安装前端依赖", timeout=180, cwd=frontend_dir)
+            _run_update_cmd([npm_bin, "run", "build"], "构建前端界面", timeout=180, cwd=frontend_dir)
+            frontend_rebuilt = True
 
         app_rebuilt = False
         app_files_changed = any(
@@ -1973,6 +1991,7 @@ def api_app_update():
             "old_version": old_version,
             "new_version": new_version,
             "deps_updated": deps_updated,
+            "frontend_rebuilt": frontend_rebuilt,
             "app_rebuilt": app_rebuilt,
             "restart_required": updated,
             "message": msg,
@@ -3932,10 +3951,12 @@ def api_sfx_generate(req: SfxGenerateReq):
 async def _no_cache_ui_assets(request, call_next):
     response = await call_next(request)
     path = request.url.path or "/"
-    if path == "/" or path.endswith((".html", ".js", ".css")):
+    if path in ("/", "/index.html") or path.endswith(".html"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+    elif path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return response
 
 
@@ -3950,13 +3971,14 @@ _FAVICON_SVG = (
     "</svg>"
 )
 
-_SAFE_FRONTEND_FILES: Dict[str, Tuple[str, str]] = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/index.html": ("index.html", "text/html; charset=utf-8"),
-    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
-    "/i18n.js": ("i18n.js", "application/javascript; charset=utf-8"),
-    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
-}
+
+def _get_web_dist_dir() -> Path:
+    if WEB_DIST_DIR.is_dir():
+        return WEB_DIST_DIR.resolve()
+    alt = APP_BUNDLE_DIR / "web_dist"
+    if alt.is_dir():
+        return alt.resolve()
+    return WEB_DIST_DIR.resolve()
 
 
 @app.get("/favicon.ico")
@@ -3964,37 +3986,47 @@ def serve_favicon():
     return Response(content=_FAVICON_SVG, media_type="image/svg+xml")
 
 
-def _serve_frontend_asset(route_path: str):
-    fname, media_type = _SAFE_FRONTEND_FILES[route_path]
-    target = (APP_BUNDLE_DIR / fname).resolve()
-    if not target.is_file() or not target.is_relative_to(APP_BUNDLE_DIR.resolve()):
-        raise HTTPException(status_code=404, detail="Frontend asset not found.")
-    return FileResponse(target, media_type=media_type)
+def _serve_frontend_index():
+    dist_root = _get_web_dist_dir()
+    target = (dist_root / "index.html").resolve()
+    if not target.is_file() or not target.is_relative_to(dist_root):
+        raise HTTPException(
+            status_code=503,
+            detail="Frontend build not found (frontend/dist/index.html). Run 'cd frontend && npm install && npm run build'.",
+        )
+    return FileResponse(target, media_type="text/html; charset=utf-8")
 
 
 @app.get("/")
 def serve_index_root():
-    return _serve_frontend_asset("/")
+    return _serve_frontend_index()
 
 
 @app.get("/index.html")
 def serve_index_html():
-    return _serve_frontend_asset("/index.html")
+    return _serve_frontend_index()
 
 
-@app.get("/app.js")
-def serve_app_js():
-    return _serve_frontend_asset("/app.js")
-
-
-@app.get("/i18n.js")
-def serve_i18n_js():
-    return _serve_frontend_asset("/i18n.js")
-
-
-@app.get("/styles.css")
-def serve_styles_css():
-    return _serve_frontend_asset("/styles.css")
+@app.get("/assets/{file_path:path}")
+def serve_frontend_asset(file_path: str):
+    if not file_path or "\x00" in file_path:
+        raise HTTPException(status_code=404, detail="Frontend asset not found.")
+    assets_root = (_get_web_dist_dir() / "assets").resolve()
+    if not assets_root.is_dir():
+        raise HTTPException(status_code=404, detail="Frontend assets directory not found.")
+    target = (assets_root / file_path).resolve()
+    if not target.is_relative_to(assets_root) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Frontend asset not found.")
+    ext = target.suffix.lower()
+    if ext in (".js", ".mjs"):
+        media_type = "application/javascript; charset=utf-8"
+    elif ext == ".css":
+        media_type = "text/css; charset=utf-8"
+    elif ext == ".svg":
+        media_type = "image/svg+xml"
+    else:
+        media_type, _ = mimetypes.guess_type(str(target))
+    return FileResponse(target, media_type=media_type)
 
 
 app.mount("/demo_audio", StaticFiles(directory=str(DEMO_DIR)), name="demo_audio")
