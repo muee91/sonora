@@ -22,17 +22,9 @@
 
 ## 🎬 官方宣传片 | Official Demo Video
 
-> **《雨夜电台》全链路实录（03:46 · 1080p HD）**：全片配音、声音克隆、原声换声、长篇对白、ADR 局部改词、拟音配乐、AI 写歌与 AI 翻唱均由 **Sonora 本地离线实跑生成**。
+> **《雨夜电台》全链路实录（03:46）**：全片配音、声音克隆、原声换声、长篇对白、ADR 局部改词、拟音配乐、AI 写歌与 AI 翻唱均由 **Sonora 本地离线实跑生成**。
 
-<p align="center">
-  <a href="https://github.com/muee91/sonora/releases/download/v1.3.2/sonora-promo-16x9.mp4" title="点击观看 / 下载 Sonora 官方宣传片 (1080p HD)">
-    <img src="assets/brand/sonora-promo-poster.jpg" alt="Sonora 官方宣传片 — 一台电脑，从零做出《雨夜电台》全部声音" width="100%" />
-  </a>
-  <br />
-  <sub>
-    ▶ <a href="https://github.com/muee91/sonora/releases/download/v1.3.2/sonora-promo-16x9.mp4">点击观看 / 下载高清原画 MP4（1080p · 41.5 MB）</a>
-  </sub>
-</p>
+https://github.com/user-attachments/assets/c361605e-a29a-4ca0-aca9-65fd08358d0b
 
 ---
 
