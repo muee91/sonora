@@ -2001,6 +2001,7 @@ class ServerUnitTests(unittest.TestCase):
         import threading
         import time
         import audiocpp_addons
+        import breeze_engine
 
         # 1. ETA calculation accuracy
         self.assertEqual(
@@ -2018,8 +2019,8 @@ class ServerUnitTests(unittest.TestCase):
             td_path = server.Path(td)
             mgr = audiocpp_addons.AudioCppAddonManager(td_path, td_path / "work")
 
-            # Fake installed v0.9.8 binary so binary upgrade step is skipped
-            fake_bin = td_path / "models" / "breeze" / "bin" / "audiocpp_server"
+            # Fake installed v0.9.8 binary so binary upgrade step is skipped cross-platform
+            fake_bin = td_path / "models" / "breeze" / "bin" / breeze_engine.AUDIOCPP_BIN_NAME
             fake_bin.parent.mkdir(parents=True, exist_ok=True)
             fake_bin.write_bytes(b"#!/bin/sh\necho audio.cpp 0.9.8\n")
             fake_bin.chmod(0o755)
@@ -2120,15 +2121,18 @@ class ServerUnitTests(unittest.TestCase):
             client = TestClient(server.app)
             with (
                 patch.object(server, "addon_manager", mgr),
+                patch.object(breeze_engine, "probe_binary_version", return_value="v0.9.8"),
+                patch.object(audiocpp_addons, "probe_binary_version", return_value="v0.9.8"),
                 patch.object(audiocpp_addons.urllib.request, "urlopen", side_effect=fake_urlopen_concurrent),
             ):
+                both_paused_after_chunk1 = False
                 try:
                     r1 = client.post("/api/local/addons/install", json={"addon_id": "cosyvoice3_vc"})
                     r2 = client.post("/api/local/addons/install", json={"addon_id": "ace_step"})
                     self.assertEqual(r1.status_code, 200, r1.text)
                     self.assertEqual(r2.status_code, 200, r2.text)
 
-                    # Wait until both workers have written chunk 1 and paused on read #2 (avoiding NTFS un-flushed stat race)
+                    # Wait until both workers have written chunk 1 and paused on read #2
                     deadline = time.monotonic() + 3.0
                     st_live = {}
                     while time.monotonic() < deadline:
@@ -2143,9 +2147,10 @@ class ServerUnitTests(unittest.TestCase):
                         ):
                             break
                         time.sleep(0.02)
+                    self.assertTrue(both_paused_after_chunk1, st_live)
                     self.assertIn("cosyvoice3_vc", st_live["installs"])
                     self.assertIn("ace_step", st_live["installs"])
-                    self.assertGreaterEqual(st_live["active_downloads"], 2)
+                    self.assertGreaterEqual(st_live["active_downloads"], 2, st_live)
                     self.assertIn("total_speed_mbps", st_live)
 
                     # Cancel ace_step mid-download while letting cosyvoice3_vc proceed; verify .part preserved
