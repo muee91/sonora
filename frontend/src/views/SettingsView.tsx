@@ -28,6 +28,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  UserRound,
   Volume2,
   VolumeX,
   Waves,
@@ -1577,7 +1578,12 @@ export function SettingsView({
   const deviceBadge =
     breezeStatus?.device_name || sfxStatus?.device_name || breezeStatus?.backend || ''
 
-  const currentVersion = backend.version || updateInfo?.current_version || '1.3.0'
+  const currentVersion = backend.version || updateInfo?.current_version || '1.3.1'
+  const repoSlug = (backend.github_repo || 'muee91/sonora').trim()
+  const rawOwner = repoSlug.includes('/') ? repoSlug.split('/')[0].trim() : ''
+  const repoOwner = /^[A-Za-z0-9_.-]+$/.test(rawOwner) ? rawOwner : 'muee91'
+  const authorHandle = `@${repoOwner}`
+  const authorProfileUrl = `https://github.com/${repoOwner}`
   const releaseUrl =
     updateInfo?.release_url ||
     (backend.github_repo
@@ -4278,6 +4284,21 @@ export function SettingsView({
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>{isZh ? '发布页' : 'Releases'}</span>
+                    </a>
+
+                    <a
+                      href={authorProfileUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={
+                        isZh
+                          ? `访问作者 GitHub 主页 (${authorProfileUrl})`
+                          : `Visit author profile (${authorProfileUrl})`
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium text-[#9ca3b5] hover:text-[#f4f5f8] hover:bg-white/[0.06] transition-colors"
+                    >
+                      <UserRound className="w-3.5 h-3.5" />
+                      <span>{isZh ? `作者 ${authorHandle}` : `By ${authorHandle}`}</span>
                     </a>
                   </div>
                 </div>

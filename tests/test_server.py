@@ -1120,7 +1120,14 @@ class ServerUnitTests(unittest.TestCase):
             stale = td_path / "stale_v094"
             stale.write_bytes(b"#!/bin/sh\necho audio.cpp 0.9.4\n")
             stale.chmod(0o755)
-            with patch.dict(os.environ, {"BREEZE_AUDIOCPP_BIN": str(stale)}, clear=False):
+            with (
+                patch.dict(os.environ, {"BREEZE_AUDIOCPP_BIN": str(stale)}, clear=False),
+                patch.object(
+                    breeze_engine,
+                    "probe_binary_version",
+                    side_effect=lambda p: "v0.9.8" if p == managed else "v0.9.4",
+                ),
+            ):
                 picked = breeze_engine.find_audiocpp_binary(td_path)
             self.assertEqual(picked, managed)
 
@@ -2080,6 +2087,7 @@ class ServerUnitTests(unittest.TestCase):
 
             class SlowChunkResp:
                 def __init__(self, total_chunks: int = 8):
+                    self._total_chunks = total_chunks
                     self._chunks_left = total_chunks
                     self.status = 200
                     self.headers = {"Content-Length": str(total_chunks * 256 * 1024)}
@@ -2087,8 +2095,11 @@ class ServerUnitTests(unittest.TestCase):
                 def read(self, n: int = -1) -> bytes:
                     if self._chunks_left <= 0:
                         return b""
+                    is_first = self._chunks_left == self._total_chunks
                     self._chunks_left -= 1
-                    gate.wait(timeout=1.5)
+                    # Return chunk 1 immediately so .part is created on disk on Windows before blocking on gate
+                    if not is_first:
+                        gate.wait(timeout=2.0)
                     return b"Z" * (256 * 1024)
 
                 def __enter__(self):
@@ -2102,6 +2113,11 @@ class ServerUnitTests(unittest.TestCase):
                     started_ids.append(req.full_url)
                 return SlowChunkResp(total_chunks=4)
 
+            ace_dest = mgr.addon_file_paths("ace_step")[0]
+            ace_part = ace_dest.with_suffix(ace_dest.suffix + ".part")
+            cosy_dest = mgr.addon_file_paths("cosyvoice3_vc")[0]
+            cosy_part = cosy_dest.with_suffix(cosy_dest.suffix + ".part")
+
             client = TestClient(server.app)
             with (
                 patch.object(server, "addon_manager", mgr),
@@ -2112,15 +2128,19 @@ class ServerUnitTests(unittest.TestCase):
                 self.assertEqual(r1.status_code, 200, r1.text)
                 self.assertEqual(r2.status_code, 200, r2.text)
 
-                # Wait briefly until both threads enter running state
-                deadline = time.monotonic() + 2.0
+                # Wait briefly until both threads enter running state and write chunk 1 to .part
+                deadline = time.monotonic() + 3.0
                 st_live = {}
                 while time.monotonic() < deadline:
                     st_live = mgr.get_status(force=True)
+                    ace_started = ace_part.is_file() and ace_part.stat().st_size > 0
+                    cosy_started = (cosy_part.is_file() and cosy_part.stat().st_size > 0) or cosy_dest.is_file()
                     if (
                         "cosyvoice3_vc" in st_live.get("installs", {})
                         and "ace_step" in st_live.get("installs", {})
                         and st_live.get("active_downloads", 0) >= 2
+                        and ace_started
+                        and cosy_started
                     ):
                         break
                     time.sleep(0.05)
@@ -2141,8 +2161,6 @@ class ServerUnitTests(unittest.TestCase):
                     if w is not None:
                         w.join(timeout=3.0)
 
-                ace_dest = mgr.addon_file_paths("ace_step")[0]
-                ace_part = ace_dest.with_suffix(ace_dest.suffix + ".part")
                 self.assertFalse(ace_dest.exists())
                 self.assertTrue(ace_part.is_file())
                 self.assertGreater(ace_part.stat().st_size, 0)
@@ -2641,6 +2659,9 @@ class ServerUnitTests(unittest.TestCase):
             self.assertEqual(win_exe, win_bin_dir / "llama-server.exe")
             self.assertTrue((win_bin_dir / "llama-server-impl.dll").is_file())
             self.assertTrue((win_bin_dir / "ggml-vulkan.dll").is_file())
+            # Also populate bin_dir with llama-server.exe so Windows CI find_llama_binary resolves it
+            local_llm_engine.extract_llama_zip(zpath, bin_dir)
+            self.assertTrue((bin_dir / "llama-server.exe").is_file())
 
             # 4. Manager status, Range 206 breakpoint resume, cancel preserving .part, and delete_model
             mgr = local_llm_engine.LocalLlmManager(td_path, td_path / "work_llm")
