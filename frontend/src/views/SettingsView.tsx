@@ -490,6 +490,7 @@ export function SettingsView({
   const [songSelectBusy, setSongSelectBusy] = useState(false)
   const [coverSelectBusy, setCoverSelectBusy] = useState(false)
   const [addonUnloading, setAddonUnloading] = useState(false)
+  const [memPolicyBusy, setMemPolicyBusy] = useState(false)
   const [addonsLive, setAddonsLive] = useState<AddonsStatus | null>(null)
   const seenActiveAddonsRef = useRef<Set<string>>(new Set())
 
@@ -1807,13 +1808,64 @@ export function SettingsView({
 
               {/* Card 2 — Unified 7-Row Local Model Manager (2 core + 5 audio.cpp v0.9.8 addons, strict 4-col grid!) */}
               <ConcentricCard level="outer" padding="none" className="overflow-hidden">
-                <div className="px-5 py-2.5 border-b border-white/[0.06] flex items-center justify-between gap-2">
-                  <h2 className="font-display text-[14.5px] font-semibold text-[#f4f5f8]">
-                    {isZh ? '本地模型管理' : 'Local Models'}
-                  </h2>
-                  <span className="text-[11.5px] text-[#7a8296]">
-                    {isZh ? '按需下载与预热，不用时可随时卸载释放内存' : 'Download, warm up, or unload anytime'}
-                  </span>
+                <div className="px-5 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-baseline gap-2.5">
+                    <h2 className="font-display text-[14.5px] font-semibold text-[#f4f5f8]">
+                      {isZh ? '本地模型管理' : 'Local Models'}
+                    </h2>
+                    <span className="text-[11.5px] text-[#7a8296]">
+                      {isZh ? '按需下载与预热，不用时可随时卸载释放内存' : 'Download, warm up, or unload anytime'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    disabled={memPolicyBusy}
+                    aria-checked={backend.auto_evict_idle_models ?? true}
+                    title={
+                      isZh
+                        ? '开启后切换配音/音效/歌曲翻唱模型时自动卸载上一个闲置大模型，避免内存叠加'
+                        : 'Automatically unload idle heavy audio models when switching features to save RAM'
+                    }
+                    onClick={async () => {
+                      if (memPolicyBusy) return
+                      const nextVal = !(backend.auto_evict_idle_models ?? true)
+                      setMemPolicyBusy(true)
+                      playUiSound('switch', soundEnabled)
+                      try {
+                        await apiPost('/api/settings/memory-policy', {
+                          auto_evict_idle_models: nextVal,
+                        })
+                        await refreshHealth()
+                        onNotify(
+                          nextVal
+                            ? isZh
+                              ? '已开启单槽自动互斥（切模型时自动释放闲置内存）'
+                              : 'Auto-unload idle heavy models enabled'
+                            : isZh
+                              ? '已关闭自动互斥（多个大模型可同时驻留内存）'
+                              : 'Auto-unload idle heavy models disabled',
+                          'default',
+                        )
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : String(err), 'error')
+                      } finally {
+                        setMemPolicyBusy(false)
+                      }
+                    }}
+                    className={`inline-flex items-center gap-2 h-7 px-2.5 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      (backend.auto_evict_idle_models ?? true)
+                        ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
+                        : 'bg-white/[0.04] border-white/[0.08] text-[#8d95a7] hover:text-white'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        (backend.auto_evict_idle_models ?? true) ? 'bg-emerald-400' : 'bg-[#666f82]'
+                      }`}
+                    />
+                    <span>{isZh ? '自动释放闲置模型' : 'Auto-Evict Idle RAM'}</span>
+                  </button>
                 </div>
 
                 <div className="divide-y divide-white/[0.06]">

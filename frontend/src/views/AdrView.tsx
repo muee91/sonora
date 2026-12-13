@@ -28,6 +28,7 @@ import {
 } from '../components/beui'
 import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
 import { formatTimecode, normalizeAudioUrl } from '../lib/audio'
+import { getEffectivePolyphoneMap } from '../lib/storage'
 import type { AdrSegment, AdrSession, AdrViewProps, AudioTrack } from '../types'
 
 type AdrMonitorMode = 'original' | 'patched'
@@ -470,6 +471,9 @@ export function AdrView({
         model: state.model,
         voice_id: isGemini ? selectedCloudVoiceId : '',
         style: patchStyle.trim(), // Never inject "calm, natural" when blank
+        seed: Math.floor(1 + Math.random() * 2147483646),
+        tight_rhythm: false,
+        polyphone_fixes: isGemini ? null : getEffectivePolyphoneMap(state.breeze),
       })
 
       const nextUrl = normalizeAudioUrl(res.stitched_url)
@@ -968,12 +972,15 @@ export function AdrView({
                 onChange={(e) => setPatchStyle(e.target.value)}
                 placeholder={
                   isZh
-                    ? '留空自动贴合原录音自然语感…'
-                    : 'Leave blank to preserve natural original delivery…'
+                    ? '留空自动贴合原录音；每次重录自动随机换 Seed'
+                    : 'Leave blank to match original delivery; auto-randomizes Seed'
                 }
                 className="flex-1 h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-[#565f73] focus:outline-none focus:border-amber-400/45"
               />
             </div>
+            <span className="text-[11px] px-2.5 h-7 inline-flex items-center rounded-full bg-white/[0.03] border border-white/[0.06] text-[#7c8497] shrink-0">
+              {isZh ? '静音谷底过零切音 · 连点换 Seed 抽卡' : 'Silence-valley cut · Random Seed takes'}
+            </span>
           </div>
         )}
       </ConcentricCard>

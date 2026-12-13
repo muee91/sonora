@@ -414,6 +414,7 @@ class BreezeTTSManager:
         self._device_info: Optional[dict] = None
         self._probe_started: bool = False
         self._pre_upgrade_hook: Optional[Any] = None
+        self._before_start_hook: Optional[Any] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
         self._install_state: Dict[str, Any] = {
             "state": "idle",
@@ -433,6 +434,10 @@ class BreezeTTSManager:
     def set_pre_upgrade_hook(self, hook: Optional[Any]) -> None:
         """Register a callback invoked before swapping the shared audiocpp_server binary."""
         self._pre_upgrade_hook = hook
+
+    def set_before_start_hook(self, hook: Optional[Any]) -> None:
+        """Register a callback invoked before activating Breeze (for single-slot memory eviction)."""
+        self._before_start_hook = hook
 
     @staticmethod
     def _truncate_log_if_large(log_path: Path) -> None:
@@ -694,6 +699,9 @@ class BreezeTTSManager:
         return res
 
     def ensure_running(self) -> str:
+        before_hook = self._before_start_hook
+        if before_hook is not None and not self._external_url():
+            before_hook()
         with self._lock:
             ext = self._external_url()
             if ext:

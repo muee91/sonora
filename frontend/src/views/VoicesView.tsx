@@ -29,7 +29,7 @@ import {
 } from '../components/beui'
 import { apiDelete, apiGet, apiPost } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
-import { CASTING_POOL } from '../lib/storage'
+import { CASTING_POOL, getEffectivePolyphoneMap } from '../lib/storage'
 import type { AudioTrack, LocalVoice, VoicesViewProps } from '../types'
 
 type RemixAge = 'same' | 'younger' | 'older'
@@ -292,6 +292,8 @@ export function VoicesView({
         voice_persona: voice.persona || '',
         language: voice.lang,
         guidance_scale: effModel === 'breeze-tts-2' ? state.breeze.guidanceScale : null,
+        tight_rhythm: Boolean(state.breeze.tightRhythm),
+        polyphone_fixes: effModel === 'breeze-tts-2' ? getEffectivePolyphoneMap(state.breeze) : null,
       },
     )
     const hit = { url: normalizeAudioUrl(res.audio_url), dur: res.duration || 5.0 }
@@ -356,6 +358,8 @@ export function VoicesView({
                 effModel === 'breeze-tts-2' && Number.isFinite(parsedSeed) && parsedSeed >= 0
                   ? parsedSeed
                   : null,
+              tight_rhythm: Boolean(state.breeze.tightRhythm),
+              polyphone_fixes: effModel === 'breeze-tts-2' ? getEffectivePolyphoneMap(state.breeze) : null,
             },
           )
           if (auditionTokenRef.current !== token) return

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  AlertTriangle,
   Download,
   FileAudio,
   Loader2,
@@ -9,6 +10,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -24,11 +26,13 @@ import {
   PillButton,
   SlidingTabs,
   WaveformPlayer,
+  WaveformRangeSelector,
   playUiSound,
 } from '../components/beui'
 import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { CASTING_POOL } from '../lib/storage'
+import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import type { CoverHistoryItem, SharedViewProps } from '../types'
 
 interface TargetVoiceOption {
@@ -36,6 +40,7 @@ interface TargetVoiceOption {
   name: string
   code: string
   badge: string
+  gender?: 'male' | 'female' | 'neutral'
   desc: string
   refAudio: string
   refText: string
@@ -102,6 +107,7 @@ export function VocalCoverView({
         name: lv.name,
         code: lv.name.replace(/\s+/g, '').slice(0, 2).toUpperCase() || 'MY',
         badge: isZh ? '我的声优' : 'Saved',
+        gender: lv.gender,
         desc: lv.desc || lv.persona || (lv.refText ? `“${lv.refText.slice(0, 42)}”` : ''),
         refAudio: normalizeAudioUrl(audio),
         refText: lv.refText || '',
@@ -117,6 +123,7 @@ export function VocalCoverView({
         name: isZh ? p.nameZh : p.nameEn,
         code: p.num,
         badge: `#${p.num}`,
+        gender: p.gender,
         desc: isZh ? p.descZh : p.descEn,
         refAudio: normalizeAudioUrl(p.audio),
         refText: '',
@@ -161,7 +168,11 @@ export function VocalCoverView({
   const [preserveAccompaniment, setPreserveAccompaniment] = useState(true)
   const [autoPitchShift, setAutoPitchShift] = useState(true)
   const [pitchShift, setPitchShift] = useState(0) // Full native ±24 semitones (±2 octaves)
-  const [vocalGainDb, setVocalGainDb] = useState(0)
+  const [vocalGainDb, setVocalGainDb] = useState(2.5)
+  const [trimEnabled, setTrimEnabled] = useState(false)
+  const [trimStartSec, setTrimStartSec] = useState(0)
+  const [trimEndSec, setTrimEndSec] = useState(0)
+  const [coverError, setCoverError] = useState<string | null>(null)
 
   // Lyric Cover (YingMusic-Singer+) state
   const [lyrics, setLyrics] = useState('')
@@ -182,23 +193,35 @@ export function VocalCoverView({
     if (sourcePreviewUrlRef.current.startsWith('blob:')) {
       URL.revokeObjectURL(sourcePreviewUrlRef.current)
     }
+    const knownDur = Number(incomingSong.duration) || 0
     setSourceFile(null)
     setSourceRemoteUrl(normalized)
     setSourcePreviewUrl(normalized)
     setSourceTitle(incomingSong.title || (isZh ? 'AI 创作歌曲' : 'AI Song'))
-    setSourceDuration(0)
+    setSourceDuration(knownDur)
+    setTrimStartSec(0)
+    setTrimEndSec(knownDur)
+    setTrimEnabled(knownDur >= 40)
+    setCoverError(null)
     playUiSound('pop', soundEnabled)
 
     const probe = new Audio(normalized)
     probe.addEventListener('loadedmetadata', () => {
       if (Number.isFinite(probe.duration) && probe.duration > 0) {
-        setSourceDuration(probe.duration)
+        const dur = Math.round(probe.duration * 10) / 10
+        setSourceDuration(dur)
+        setTrimEndSec((prev) => (prev <= 0 ? dur : Math.min(prev, dur)))
+        if (dur >= 40) setTrimEnabled(true)
       }
     })
     onNotify(
       isZh
-        ? `已载入歌曲「${incomingSong.title || 'AI 创作歌曲'}」用于翻唱`
-        : `Loaded "${incomingSong.title || 'AI Song'}" for AI Cover`,
+        ? knownDur >= 40
+          ? `已载入歌曲「${incomingSong.title || 'AI 创作歌曲'}」，可在波形框选副歌避免纯前奏空跑`
+          : `已载入歌曲「${incomingSong.title || 'AI 创作歌曲'}」用于翻唱`
+        : knownDur >= 40
+          ? `Loaded "${incomingSong.title || 'AI Song'}" — crop the chorus range to skip long instrumental intros`
+          : `Loaded "${incomingSong.title || 'AI Song'}" for AI Cover`,
       'success',
     )
     onClearIncomingSong?.()
@@ -214,14 +237,16 @@ export function VocalCoverView({
   }, [activeTarget])
 
   // Portal tuning popover state (shared across both SVC & Lyric Cover)
-  const [numSteps, setNumSteps] = useState(32)
-  const [guidanceScale, setGuidanceScale] = useState(3.0)
+  const [numSteps, setNumSteps] = useState(36)
+  const [guidanceScale, setGuidanceScale] = useState(1.8)
+  const [vocalPolish, setVocalPolish] = useState(true)
   const [seedInput, setSeedInput] = useState('')
   const [tuningOpen, setTuningOpen] = useState(false)
   const [tuningPos, setTuningPos] = useState<{ top: number; left: number } | null>(null)
   const tuningBtnRef = useRef<HTMLButtonElement>(null)
   const tuningPopoverRef = useRef<HTMLDivElement>(null)
-  const isTuningCustomized = numSteps !== 32 || Math.abs(guidanceScale - 3.0) > 0.01 || seedInput.trim() !== ''
+  const isTuningCustomized =
+    numSteps !== 36 || Math.abs(guidanceScale - 1.8) > 0.01 || !vocalPolish || seedInput.trim() !== ''
 
   const computeTuningPos = useCallback(() => {
     const btn = tuningBtnRef.current
@@ -268,6 +293,7 @@ export function VocalCoverView({
   const [elapsedSec, setElapsedSec] = useState(0)
   const abortRef = useRef<AbortController | null>(null)
   const timerRef = useRef<number | null>(null)
+  const coverTask = useAddonTaskProgress(converting, 'cover')
 
   // Per-history-card A/B/C stem view ('mix' | 'vocals' | 'source')
   const [cardStemMap, setCardStemMap] = useState<Record<string, CoverStemView>>({})
@@ -298,12 +324,18 @@ export function VocalCoverView({
     setSourceTitle(file.name)
     setSourcePreviewUrl(objUrl)
     setSourceDuration(0)
+    setTrimEnabled(false)
+    setTrimStartSec(0)
+    setTrimEndSec(0)
+    setCoverError(null)
     playUiSound('pop', soundEnabled)
 
     const probe = new Audio(objUrl)
     probe.addEventListener('loadedmetadata', () => {
       if (Number.isFinite(probe.duration) && probe.duration > 0) {
-        setSourceDuration(probe.duration)
+        const dur = Math.round(probe.duration * 10) / 10
+        setSourceDuration(dur)
+        setTrimEndSec(dur)
       }
     })
   }
@@ -317,6 +349,10 @@ export function VocalCoverView({
     setSourceTitle('')
     setSourcePreviewUrl('')
     setSourceDuration(0)
+    setTrimEnabled(false)
+    setTrimStartSec(0)
+    setTrimEndSec(0)
+    setCoverError(null)
     playUiSound('tap', soundEnabled)
   }
 
@@ -374,6 +410,7 @@ export function VocalCoverView({
         vocals_only_url: item.vocalsOnlyUrl,
         instrumental_url: item.instrumentalUrl,
         vocal_gain_db: nextGain,
+        vocal_polish: vocalPolish,
       })
       const remixedUrl = normalizeAudioUrl(res.audio_url)
       const finalGain = typeof res.vocal_gain_db === 'number' ? res.vocal_gain_db : nextGain
@@ -474,6 +511,7 @@ export function VocalCoverView({
 
     const ctrl = new AbortController()
     abortRef.current = ctrl
+    setCoverError(null)
     setConverting(true)
     setElapsedSec(0)
     const t0 = performance.now()
@@ -494,8 +532,17 @@ export function VocalCoverView({
       fd.append('mode', mode)
       fd.append('preserve_accompaniment', preserveAccompaniment ? 'true' : 'false')
       fd.append('vocal_gain_db', String(vocalGainDb))
+      fd.append('vocal_polish', vocalPolish ? 'true' : 'false')
       fd.append('num_steps', String(numSteps))
       fd.append('guidance_scale', String(guidanceScale))
+      if (
+        trimEnabled &&
+        sourceDuration > 0 &&
+        (trimStartSec > 0.25 || (trimEndSec > 0 && trimEndSec < sourceDuration - 0.25))
+      ) {
+        fd.append('source_start_sec', String(Math.max(0, trimStartSec)))
+        fd.append('source_end_sec', String(Math.min(sourceDuration, trimEndSec || sourceDuration)))
+      }
       if (parsedSeed !== null) {
         fd.append('seed', String(parsedSeed))
       }
@@ -516,6 +563,8 @@ export function VocalCoverView({
         instrumental_url?: string
         source_audio_url?: string
         separated?: boolean
+        applied_pitch_shift?: number
+        accompaniment_pitch_shifted?: boolean
         duration: number
         elapsed_sec?: number
         target_voice_id?: string
@@ -524,6 +573,12 @@ export function VocalCoverView({
       }>('/api/music/cover', fd, { signal: ctrl.signal })
 
       const effectiveMode: CoverMode = res.mode || mode
+      const effectivePitchShift =
+        effectiveMode === 'svc'
+          ? typeof res.applied_pitch_shift === 'number'
+            ? res.applied_pitch_shift
+            : pitchShift
+          : 0
       const newItem: CoverHistoryItem = {
         id: `cover-${Date.now()}`,
         audioUrl: normalizeAudioUrl(res.audio_url),
@@ -534,7 +589,7 @@ export function VocalCoverView({
         targetVoiceName: activeTarget.name,
         separated: Boolean(res.separated ?? preserveAccompaniment),
         autoPitchShift: effectiveMode === 'svc' ? autoPitchShift : false,
-        pitchShift: effectiveMode === 'svc' ? pitchShift : 0,
+        pitchShift: effectivePitchShift,
         vocalGainDb,
         duration: res.duration || sourceDuration || 10,
         elapsedSec: res.elapsed_sec,
@@ -595,6 +650,7 @@ export function VocalCoverView({
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return
       const msg = err instanceof Error ? err.message : String(err)
+      setCoverError(msg)
       onNotify(isZh ? `AI 翻唱失败：${msg}` : `AI Cover failed: ${msg}`, 'error')
     } finally {
       if (timerRef.current) {
@@ -771,8 +827,9 @@ export function VocalCoverView({
                   type="button"
                   onClick={() => {
                     playUiSound('tick', soundEnabled)
-                    setNumSteps(32)
-                    setGuidanceScale(3.0)
+                    setNumSteps(36)
+                    setGuidanceScale(1.8)
+                    setVocalPolish(true)
                     setSeedInput('')
                   }}
                   className="text-[11px] px-2 py-0.5 rounded-full text-amber-300/90 hover:bg-amber-500/15 transition-colors cursor-pointer"
@@ -806,13 +863,13 @@ export function VocalCoverView({
               onChange={(e) => setNumSteps(Number(e.target.value))}
               onDoubleClick={() => {
                 playUiSound('tick', soundEnabled)
-                setNumSteps(32)
+                setNumSteps(36)
               }}
               aria-label={isZh ? '扩散步数' : 'Diffusion Steps'}
               className="w-full beui-slider"
             />
             <div className="text-[10.5px] text-[#6d7588]">
-              {isZh ? '16 极速 · 32 均衡 · 48 高保真精修' : '16 fast · 32 balanced · 48 high craft'}
+              {isZh ? '20 极速 · 36 清晰均衡 · 48 精修' : '20 fast · 36 crisp balanced · 48 craft'}
             </div>
           </div>
 
@@ -831,10 +888,35 @@ export function VocalCoverView({
               onChange={(e) => setGuidanceScale(Number(e.target.value))}
               onDoubleClick={() => {
                 playUiSound('tick', soundEnabled)
-                setGuidanceScale(3.0)
+                setGuidanceScale(1.8)
               }}
               aria-label={isZh ? '引导强度' : 'Guidance Scale'}
               className="w-full beui-slider"
+            />
+            <div className="text-[10.5px] text-[#6d7588]">
+              {isZh ? '推荐 1.6–2.0 减少鼻音与金属颗粒感' : '1.6–2.0 reduces nasal & metallic artifacts'}
+            </div>
+          </div>
+
+          {/* Studio Vocal Mix Polish */}
+          <div className="rounded-xl bg-[#0b0d12] border border-white/[0.06] px-2.5 py-2 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-medium text-[#e7eaf2]">
+                {isZh ? '棚录人声润色' : 'Studio Vocal Polish'}
+              </div>
+              <div className="text-[10px] text-[#757e92] truncate">
+                {isZh ? '轻柔去电话味 EQ + 微量混响粘合伴奏' : 'Softens 2–4kHz harshness & glues mix'}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label={isZh ? '棚录人声润色' : 'Studio Vocal Polish'}
+              checked={vocalPolish}
+              onChange={(e) => {
+                playUiSound('switch', soundEnabled)
+                setVocalPolish(e.target.checked)
+              }}
+              className="accent-amber-400 w-3.5 h-3.5 rounded cursor-pointer shrink-0"
             />
           </div>
 
@@ -928,19 +1010,45 @@ export function VocalCoverView({
                     >
                       {myGroup.length > 0 && (
                         <optgroup label={isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}>
-                          {myGroup.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.name} · {v.badge}
-                            </option>
-                          ))}
+                          {myGroup.map((v) => {
+                            const gTag =
+                              v.gender === 'male'
+                                ? isZh
+                                  ? ' · 男'
+                                  : ' · M'
+                                : v.gender === 'female'
+                                  ? isZh
+                                    ? ' · 女'
+                                    : ' · F'
+                                  : ''
+                            return (
+                              <option key={v.id} value={v.id}>
+                                {v.name}
+                                {gTag} · {v.badge}
+                              </option>
+                            )
+                          })}
                         </optgroup>
                       )}
                       <optgroup label={isZh ? '内置预设 (01–09)' : 'Built-in Presets'}>
-                        {presetGroup.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name} · {v.badge}
-                          </option>
-                        ))}
+                        {presetGroup.map((v) => {
+                          const gTag =
+                            v.gender === 'male'
+                              ? isZh
+                                ? ' · 男'
+                                : ' · M'
+                              : v.gender === 'female'
+                                ? isZh
+                                  ? ' · 女'
+                                  : ' · F'
+                                : ''
+                          return (
+                            <option key={v.id} value={v.id}>
+                              {v.name}
+                              {gTag} · {v.badge}
+                            </option>
+                          )
+                        })}
                       </optgroup>
                     </select>
                     <PillButton
@@ -1107,58 +1215,182 @@ export function VocalCoverView({
                         <span className="text-[12.5px] font-medium text-[#f4f5f8] truncate">
                           {displaySourceName}
                         </span>
+                        {sourceDuration > 0 && (
+                          <span className="font-mono-tabular text-[11px] text-[#7c8497] shrink-0">
+                            {sourceDuration.toFixed(1)}s
+                          </span>
+                        )}
                       </div>
-                      <PillButton
-                        variant="ghost"
-                        size="xs"
-                        soundEnabled={soundEnabled}
-                        onClick={handleClearSource}
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>{isZh ? '重选' : 'Change'}</span>
-                      </PillButton>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          aria-pressed={trimEnabled}
+                          title={
+                            isZh
+                              ? '框选要翻唱的人声高潮区间，避开纯音乐前奏'
+                              : 'Crop the vocal chorus section to skip long instrumental intros'
+                          }
+                          onClick={() => {
+                            playUiSound('switch', soundEnabled)
+                            setTrimEnabled((v) => {
+                              const next = !v
+                              if (next && trimEndSec <= trimStartSec && sourceDuration > 0) {
+                                setTrimStartSec(0)
+                                setTrimEndSec(sourceDuration)
+                              }
+                              return next
+                            })
+                          }}
+                          className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                            trimEnabled
+                              ? 'bg-amber-400/15 text-amber-200 border-amber-400/40'
+                              : 'bg-white/[0.04] text-[#9aa1b2] border-white/[0.08] hover:text-white'
+                          }`}
+                        >
+                          <Scissors className="w-3 h-3" />
+                          <span>{isZh ? '截取区间' : 'Crop'}</span>
+                        </button>
+                        <PillButton
+                          variant="ghost"
+                          size="xs"
+                          soundEnabled={soundEnabled}
+                          onClick={handleClearSource}
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{isZh ? '重选' : 'Change'}</span>
+                        </PillButton>
+                      </div>
                     </div>
-                    <WaveformPlayer
-                      audioUrl={sourcePreviewUrl}
-                      duration={sourceDuration || 10}
-                      isActive={isSourceActive}
-                      isPlaying={isSourcePlaying}
-                      currentTime={isSourceActive ? player.currentTime : 0}
-                      onPlayPause={() => {
-                        if (isSourceActive) {
-                          onTogglePlay()
-                          return
-                        }
-                        onPlayTrack({
-                          id: 'cover-source-preview',
-                          url: sourcePreviewUrl,
-                          title: displaySourceName,
-                          subtitle: isZh ? '原曲预览' : 'Source Preview',
-                          duration: sourceDuration || 10,
-                          source: 'cover',
-                        })
-                      }}
-                      onSeek={(t) => {
-                        if (isSourceActive) {
-                          onSeek(t)
-                        } else {
-                          onPlayTrack(
-                            {
-                              id: 'cover-source-preview',
-                              url: sourcePreviewUrl,
-                              title: displaySourceName,
-                              subtitle: isZh ? '原曲预览' : 'Source Preview',
-                              duration: sourceDuration || 10,
-                              source: 'cover',
-                            },
-                            t,
-                          )
-                        }
-                      }}
-                      compact
-                      accent="amber"
-                      soundEnabled={soundEnabled}
-                    />
+
+                    {trimEnabled ? (
+                      <div className="space-y-1.5">
+                        <WaveformRangeSelector
+                          audioUrl={sourcePreviewUrl}
+                          duration={sourceDuration || 30}
+                          startSec={trimStartSec}
+                          endSec={trimEndSec > trimStartSec ? trimEndSec : sourceDuration || 30}
+                          onChangeRange={(s, e) => {
+                            setTrimStartSec(s)
+                            setTrimEndSec(e)
+                          }}
+                          isPlaying={isSourcePlaying}
+                          currentTime={isSourceActive ? player.currentTime : trimStartSec}
+                          onTogglePlay={onTogglePlay}
+                          onPlayAt={(sec) => {
+                            const endVal = trimEndSec > trimStartSec ? trimEndSec : sourceDuration || 30
+                            onPlayTrack(
+                              {
+                                id: 'cover-source-preview',
+                                url: sourcePreviewUrl,
+                                title: displaySourceName,
+                                subtitle: `${trimStartSec.toFixed(1)}s – ${endVal.toFixed(1)}s`,
+                                duration: sourceDuration || 30,
+                                source: 'cover',
+                                startTime: sec,
+                                stopAt: sec >= trimStartSec && sec < endVal ? endVal : undefined,
+                              },
+                              sec,
+                            )
+                          }}
+                          isZh={isZh}
+                          accent="amber"
+                          startHandleLabel={isZh ? '拖动调整翻唱起点' : 'Drag cover start'}
+                          endHandleLabel={isZh ? '拖动调整翻唱终点' : 'Drag cover end'}
+                        />
+                        {sourceDuration >= 12 && (
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 px-0.5 text-[10.5px]">
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {sourceDuration >= 28 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    playUiSound('tick', soundEnabled)
+                                    const s = Math.min(20, Math.max(0, Math.round((sourceDuration - 10) * 10) / 10))
+                                    setTrimStartSec(s)
+                                    setTrimEndSec(sourceDuration)
+                                  }}
+                                  className="h-5.5 px-2 rounded-full bg-white/[0.04] hover:bg-amber-400/14 border border-white/[0.08] text-[#9ea5b6] hover:text-amber-200 cursor-pointer"
+                                >
+                                  {isZh ? '跳过前 20s 前奏' : 'Skip 20s Intro'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playUiSound('tick', soundEnabled)
+                                  setTrimStartSec(Math.round(sourceDuration * 0.45 * 2) / 2)
+                                  setTrimEndSec(sourceDuration)
+                                }}
+                                className="h-5.5 px-2 rounded-full bg-white/[0.04] hover:bg-amber-400/14 border border-white/[0.08] text-[#9ea5b6] hover:text-amber-200 cursor-pointer"
+                              >
+                                {isZh ? '后半段副歌' : 'Second Half'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playUiSound('tick', soundEnabled)
+                                  setTrimStartSec(0)
+                                  setTrimEndSec(sourceDuration)
+                                }}
+                                className="h-5.5 px-2 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[#848c9f] hover:text-white cursor-pointer"
+                              >
+                                {isZh ? '全曲' : 'Full'}
+                              </button>
+                            </div>
+                            <span className="font-mono-tabular text-[#8d95a7]">
+                              {isZh ? '将送入' : 'Sending'}{' '}
+                              {Math.max(
+                                1,
+                                (trimEndSec > trimStartSec ? trimEndSec : sourceDuration) - trimStartSec,
+                              ).toFixed(1)}
+                              s
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <WaveformPlayer
+                        audioUrl={sourcePreviewUrl}
+                        duration={sourceDuration || 10}
+                        isActive={isSourceActive}
+                        isPlaying={isSourcePlaying}
+                        currentTime={isSourceActive ? player.currentTime : 0}
+                        onPlayPause={() => {
+                          if (isSourceActive) {
+                            onTogglePlay()
+                            return
+                          }
+                          onPlayTrack({
+                            id: 'cover-source-preview',
+                            url: sourcePreviewUrl,
+                            title: displaySourceName,
+                            subtitle: isZh ? '原曲预览' : 'Source Preview',
+                            duration: sourceDuration || 10,
+                            source: 'cover',
+                          })
+                        }}
+                        onSeek={(t) => {
+                          if (isSourceActive) {
+                            onSeek(t)
+                          } else {
+                            onPlayTrack(
+                              {
+                                id: 'cover-source-preview',
+                                url: sourcePreviewUrl,
+                                title: displaySourceName,
+                                subtitle: isZh ? '原曲预览' : 'Source Preview',
+                                duration: sourceDuration || 10,
+                                source: 'cover',
+                              },
+                              t,
+                            )
+                          }
+                        }}
+                        compact
+                        accent="amber"
+                        soundEnabled={soundEnabled}
+                      />
+                    )}
                   </ConcentricCard>
                 )}
 
@@ -1227,7 +1459,13 @@ export function VocalCoverView({
                             {isZh ? '自动适配音域' : 'Auto Pitch Match'}
                           </div>
                           <div className="text-[10.5px] text-[#757e92] truncate">
-                            {isZh ? '匹配目标自然音区' : 'Matches target range'}
+                            {preserveAccompaniment
+                              ? isZh
+                                ? '整八度对齐原调，防跑调'
+                                : 'Octave-locked to backing key'
+                              : isZh
+                                ? '自由匹配目标自然音区'
+                                : 'Matches target vocal range'}
                           </div>
                         </div>
                         <span
@@ -1250,8 +1488,20 @@ export function VocalCoverView({
                     <div className="grid grid-cols-1 xl:grid-cols-2 gap-2 xl:gap-2.5 shrink-0">
                       <ConcentricCard level="recessed" padding="none" className="px-3 py-2 xl:p-3 space-y-1 xl:space-y-1.5">
                         <div className="flex items-center justify-between gap-1.5 text-[11.5px]">
-                          <span className="text-[#9aa1b2] shrink-0">
-                            {isZh ? '变调微调' : 'Pitch Shift'}
+                          <span className="text-[#9aa1b2] shrink-0 flex items-center gap-1.5">
+                            <span>{isZh ? '变调微调' : 'Pitch Shift'}</span>
+                            {preserveAccompaniment && pitchShift % 12 !== 0 && (
+                              <span
+                                title={
+                                  isZh
+                                    ? '非整八度半音将自动对伴奏同步移调以防跑调，追求纯原伴奏建议选 ±12'
+                                    : 'Non-octave shift also transposes backing track to stay in key; use ±12 for untouched backing'
+                                }
+                                className="text-[9.5px] px-1.5 py-0.25 rounded-full bg-amber-500/12 text-amber-300 border border-amber-400/25"
+                              >
+                                {isZh ? '伴奏同步移调' : 'Transposes backing'}
+                              </span>
+                            )}
                           </span>
                           <div className="flex items-center gap-1 shrink-0">
                             {([
@@ -1343,9 +1593,9 @@ export function VocalCoverView({
                           onDoubleClick={() => {
                             if (!preserveAccompaniment) return
                             playUiSound('tick', soundEnabled)
-                            setVocalGainDb(0)
+                            setVocalGainDb(2.5)
                           }}
-                          title={isZh ? '双击重置为 0 dB' : 'Double-click to reset to 0 dB'}
+                          title={isZh ? '双击重置为 +2.5 dB' : 'Double-click to reset to +2.5 dB'}
                           aria-label={isZh ? '人声混音增益' : 'Vocal Mix Gain'}
                           className="w-full beui-slider"
                         />
@@ -1497,9 +1747,9 @@ export function VocalCoverView({
                           onDoubleClick={() => {
                             if (!preserveAccompaniment) return
                             playUiSound('tick', soundEnabled)
-                            setVocalGainDb(0)
+                            setVocalGainDb(2.5)
                           }}
-                          title={isZh ? '双击重置为 0 dB' : 'Double-click to reset to 0 dB'}
+                          title={isZh ? '双击重置为 +2.5 dB' : 'Double-click to reset to +2.5 dB'}
                           aria-label={isZh ? '人声混音增益' : 'Vocal Mix Gain'}
                           className="w-full beui-slider"
                         />
@@ -1511,26 +1761,60 @@ export function VocalCoverView({
 
               {/* Bottom CTA Row */}
               <div className="space-y-2 shrink-0 mt-1">
+                {!converting && coverError && (
+                  <div
+                    role="alert"
+                    className="flex items-start justify-between gap-2 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-400/30 text-[12px] text-rose-200"
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                      <span className="leading-snug">{coverError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={isZh ? '关闭提示' : 'Dismiss error'}
+                      onClick={() => setCoverError(null)}
+                      className="text-rose-300/75 hover:text-rose-100 shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {converting && (
-                  <div className="flex items-center justify-between text-[11.5px] font-mono-tabular text-amber-300 px-1">
-                    <span>
-                      {mode === 'lyric_cover'
-                        ? preserveAccompaniment
-                          ? isZh
-                            ? '分离伴奏 → 新词填唱 (44.1kHz) → 混音…'
-                            : 'Separating → Lyric Singing (44.1kHz) → Mixing…'
-                          : isZh
-                            ? '正在按原曲旋律演唱新歌词…'
-                            : 'Singing new lyrics on original melody…'
-                        : preserveAccompaniment
-                          ? isZh
-                            ? '分离伴奏 → 音色翻唱 → 混音…'
-                            : 'Separating → Converting → Mixing…'
-                          : isZh
-                            ? '正在迁移歌唱音色…'
-                            : 'Converting singing timbre…'}
-                    </span>
-                    <span>{elapsedSec.toFixed(1)} s</span>
+                  <div className="rounded-xl bg-amber-500/10 border border-amber-400/25 px-3 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono-tabular text-amber-200">
+                      <span className="truncate">
+                        {coverTask.stage ||
+                          (mode === 'lyric_cover'
+                            ? preserveAccompaniment
+                              ? isZh
+                                ? '分离伴奏 → 新词填唱 (44.1kHz) → 混音…'
+                                : 'Separating → Lyric Singing (44.1kHz) → Mixing…'
+                              : isZh
+                                ? '正在按原曲旋律演唱新歌词…'
+                                : 'Singing new lyrics on original melody…'
+                            : preserveAccompaniment
+                              ? isZh
+                                ? '分离伴奏 → 音色翻唱 → 混音…'
+                                : 'Separating → Converting → Mixing…'
+                              : isZh
+                                ? '正在迁移歌唱音色…'
+                                : 'Converting singing timbre…')}
+                      </span>
+                      <span className="shrink-0">
+                        {coverTask.percent > 0 ? `${Math.round(coverTask.percent)}% · ` : ''}
+                        {elapsedSec.toFixed(1)}s
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                        style={{
+                          width: `${Math.max(6, Math.min(100, coverTask.percent || 10))}%`,
+                        }}
+                      />
+                    </div>
                   </div>
                 )}
 

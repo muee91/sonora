@@ -6,12 +6,14 @@ Runs a dedicated lazy-started `audiocpp_server v0.9.8` instance (with `ui_manage
 
 from __future__ import annotations
 
+import array
 import atexit
 import base64
 import binascii
 from collections import deque
 import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -22,6 +24,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
@@ -229,6 +232,13 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
     },
 ]
 ADDON_MAP: Dict[str, Dict[str, Any]] = {spec["id"]: spec for spec in ADDON_CATALOG}
+# Lightweight helper models exempt from single-slot heavy eviction so Breeze cloning & ADR stay warm
+LIGHTWEIGHT_ADDON_IDS = frozenset({"qwen3_asr", "qwen3_asr_1_7b", "voice_isolator"})
+LIGHTWEIGHT_SERVER_MODEL_IDS = frozenset({
+    "addon-qwen3-asr",
+    "addon-qwen3-asr-1-7b",
+    "addon-voice-isolator",
+})
 
 
 def _map_qwen3_lang(language: str) -> str:
@@ -355,9 +365,23 @@ class AudioCppAddonManager:
         self._proc: Optional[subprocess.Popen] = None
         self._loaded_model_id: str = ""
         self._loaded_stable_audio_path: str = ""
+        self._before_start_hook: Optional[Any] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
         self._download_sem = threading.Semaphore(MAX_CONCURRENT_DOWNLOADS)
         self._binary_upgrade_lock = threading.Lock()
+        self._task_lock = threading.Lock()
+        self._task_state: Dict[str, Any] = {
+            "active": False,
+            "task_type": "",
+            "model_id": "",
+            "step": 0,
+            "total_steps": 0,
+            "percent": 0,
+            "stage": "",
+            "started_at": 0.0,
+            "elapsed_sec": 0.0,
+            "error": "",
+        }
         self._install_states: Dict[str, Dict[str, Any]] = {}
         self._cancel_events: Dict[str, threading.Event] = {}
         self._worker_threads: Dict[str, threading.Thread] = {}
@@ -383,6 +407,315 @@ class AudioCppAddonManager:
 
     def invalidate_status_cache(self) -> None:
         self._status_cache = None
+
+    def set_before_start_hook(self, hook: Optional[Any]) -> None:
+        """Register callback invoked before starting/using the audio.cpp addon server."""
+        self._before_start_hook = hook
+
+    def _set_task_state(
+        self,
+        *,
+        active: bool,
+        task_type: str = "",
+        model_id: str = "",
+        step: int = 0,
+        total_steps: int = 0,
+        percent: int = 0,
+        stage: str = "",
+        error: str = "",
+    ) -> None:
+        now = time.monotonic()
+        with self._task_lock:
+            started_at = float(self._task_state.get("started_at") or 0.0) if active else 0.0
+            if active and (not self._task_state.get("active") or started_at <= 0.0):
+                started_at = now
+            self._task_state = {
+                "active": bool(active),
+                "task_type": task_type,
+                "model_id": model_id,
+                "step": int(step),
+                "total_steps": int(total_steps),
+                "percent": max(0, min(100, int(percent))),
+                "stage": stage,
+                "started_at": started_at,
+                "elapsed_sec": round(max(0.0, now - started_at), 1) if active and started_at > 0 else 0.0,
+                "error": error,
+            }
+
+    def _clear_task_state(self) -> None:
+        self._set_task_state(active=False)
+
+    def get_task_status(self) -> dict:
+        with self._task_lock:
+            st = dict(self._task_state)
+            if st.get("active") and float(st.get("started_at") or 0.0) > 0.0:
+                st["elapsed_sec"] = round(max(0.0, time.monotonic() - float(st["started_at"])), 1)
+            st.pop("started_at", None)
+            return st
+
+    @staticmethod
+    def validate_singing_vocals_activity(
+        wav_path: Path,
+        *,
+        min_active_sec: float = 0.6,
+        min_global_rms: float = 0.0025,
+        frame_ms: int = 50,
+        frame_rms_thresh: float = 0.008,
+    ) -> Tuple[float, float]:
+        """Reject pure-instrumental / silent separated vocal tracks before slow SVC inference."""
+        try:
+            with wave.open(str(wav_path), "rb") as wf:
+                nch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                sr = wf.getframerate()
+                nframes = wf.getnframes()
+                raw = wf.readframes(nframes)
+        except Exception:
+            return 0.0, 0.0
+
+        if sw != 2 or sr <= 0 or nch <= 0 or nframes <= 0 or not raw:
+            raise ValueError("未检测到有效人声轨（音频为空或格式异常），请确认源音频包含演唱部分。")
+
+        samples = array.array("h")
+        samples.frombytes(raw)
+        if not samples:
+            raise ValueError("未检测到有效人声轨，请截取包含演唱人声的片段再试。")
+
+        total_dur = nframes / float(sr)
+        step = max(1, (sr * nch * frame_ms) // 1000)
+        sq_total = 0.0
+        count_total = 0
+        active_frames = 0
+        total_windows = 0
+
+        for idx in range(0, len(samples), step):
+            chunk = samples[idx : idx + step]
+            if not chunk:
+                continue
+            sub_stride = max(1, len(chunk) // 240)
+            sq_w = 0.0
+            cnt_w = 0
+            for val in chunk[::sub_stride]:
+                fv = float(val) / 32768.0
+                sq_w += fv * fv
+                cnt_w += 1
+            win_rms = math.sqrt(sq_w / max(1, cnt_w))
+            sq_total += sq_w
+            count_total += cnt_w
+            total_windows += 1
+            if win_rms >= frame_rms_thresh:
+                active_frames += 1
+
+        global_rms = math.sqrt(sq_total / max(1, count_total))
+        active_sec = total_dur * (active_frames / float(max(1, total_windows)))
+        active_ratio = active_sec / max(0.01, total_dur)
+
+        if global_rms < min_global_rms or (active_sec < min_active_sec and (total_dur >= 1.2 or active_ratio < 0.04)):
+            raise ValueError(
+                f"未检测到清晰人声（有效演唱仅约 {active_sec:.1f}s），请裁剪掉纯前奏/间奏或换用包含主唱的片段再试。"
+            )
+        return round(global_rms, 5), round(active_sec, 2)
+
+    @staticmethod
+    def estimate_median_f0_hz(
+        wav_path: Path,
+        *,
+        fmin_hz: float = 75.0,
+        fmax_hz: float = 520.0,
+    ) -> Optional[float]:
+        """Lightweight zero-dependency autocorrelation F0 estimator returning median voiced pitch in Hz."""
+        try:
+            with wave.open(str(wav_path), "rb") as wf:
+                nch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                sr = wf.getframerate()
+                nframes = wf.getnframes()
+                raw = wf.readframes(nframes)
+        except Exception:
+            return None
+        if sw != 2 or sr < 4000 or nch <= 0 or nframes <= 0 or not raw:
+            return None
+
+        pcm = array.array("h")
+        pcm.frombytes(raw)
+        if not pcm:
+            return None
+
+        # Downsample cleanly to ~8-12 kHz mono for fast, crisp autocorrelation
+        decim = max(1, sr // 10000)
+        eff_sr = sr / float(decim)
+        mono: List[float] = []
+        stride = nch * decim
+        if nch == 1:
+            mono = [v / 32768.0 for v in pcm[::stride]]
+        else:
+            for i in range(0, len(pcm) - nch + 1, stride):
+                s = 0.0
+                for c in range(nch):
+                    s += pcm[i + c]
+                mono.append((s / nch) / 32768.0)
+
+        win = max(64, int(round(eff_sr * 0.040)))
+        if len(mono) < win:
+            return None
+        min_lag = max(4, int(math.floor(eff_sr / max(1.0, fmax_hz))))
+        max_lag = min(win - 2, int(math.ceil(eff_sr / max(1.0, fmin_hz))))
+        if max_lag <= min_lag:
+            return None
+
+        # Sample up to 90 evenly spaced windows across the clip
+        total_starts = max(1, (len(mono) - win) // win + 1)
+        hop = max(win, (len(mono) - win) // min(90, total_starts)) if total_starts > 90 else win
+
+        f0_vals: List[float] = []
+        for start in range(0, len(mono) - win + 1, max(1, hop)):
+            frame = mono[start : start + win]
+            mean = sum(frame) / win
+            centered = [x - mean for x in frame]
+            energy = sum(x * x for x in centered)
+            if energy / win < 0.00018:
+                continue
+            best_lag = -1
+            best_corr = 0.0
+            for lag in range(min_lag, max_lag + 1):
+                n = win - lag
+                num = 0.0
+                e1 = 0.0
+                e2 = 0.0
+                for j in range(n):
+                    a = centered[j]
+                    b = centered[j + lag]
+                    num += a * b
+                    e1 += a * a
+                    e2 += b * b
+                denom = math.sqrt(e1 * e2)
+                if denom > 1e-9:
+                    corr = num / denom
+                    if corr > best_corr:
+                        best_corr = corr
+                        best_lag = lag
+            if best_lag > 0 and best_corr >= 0.45:
+                f0 = eff_sr / float(best_lag)
+                if fmin_hz <= f0 <= fmax_hz:
+                    f0_vals.append(f0)
+
+        if len(f0_vals) < 3:
+            return None
+        f0_vals.sort()
+        mid = len(f0_vals) // 2
+        if len(f0_vals) % 2 == 1:
+            return round(f0_vals[mid], 2)
+        return round(0.5 * (f0_vals[mid - 1] + f0_vals[mid]), 2)
+
+    @classmethod
+    def infer_voice_gender_from_wav(cls, wav_path: Path) -> str:
+        """Infer 'male', 'female', or 'neutral' from median F0 Hz."""
+        f0 = cls.estimate_median_f0_hz(wav_path)
+        if f0 is None:
+            return "neutral"
+        return "male" if f0 < 165.0 else "female"
+
+    @staticmethod
+    def snap_octave_pitch_shift(src_f0_hz: Optional[float], ref_f0_hz: Optional[float]) -> int:
+        """Snap F0 ratio to the nearest musical octave (-12, 0, or +12 st) so vocals stay in key with accompaniment."""
+        if not src_f0_hz or not ref_f0_hz or src_f0_hz <= 0 or ref_f0_hz <= 0:
+            return 0
+        delta_st = 12.0 * math.log2(ref_f0_hz / src_f0_hz)
+        if abs(delta_st) <= 6.0:
+            return 0
+        snapped = int(round(delta_st / 12.0)) * 12
+        return max(-12, min(12, snapped))
+
+    @staticmethod
+    def _build_atempo_chain(tempo: float) -> str:
+        """Split arbitrary tempo ratio into FFmpeg-valid atempo stages in [0.5, 2.0]."""
+        t = max(0.2, min(5.0, float(tempo)))
+        parts: List[str] = []
+        while t < 0.5:
+            parts.append("atempo=0.5")
+            t /= 0.5
+        while t > 2.0:
+            parts.append("atempo=2.0")
+            t /= 2.0
+        parts.append(f"atempo={t:.6f}")
+        return ",".join(parts)
+
+    @classmethod
+    def _pitch_shift_wav_ffmpeg(
+        cls,
+        in_path: Path,
+        out_path: Path,
+        semitones: int,
+        ffmpeg_fn: Optional[Any],
+        err_prefix: str = "Accompaniment pitch-shift failed",
+    ) -> None:
+        """Transpose accompaniment by exact semitones while preserving original tempo/duration."""
+        sr = 44100
+        factor = 2.0 ** (float(semitones) / 12.0)
+        atempo = cls._build_atempo_chain(1.0 / factor)
+        af = f"aresample={sr},asetrate={sr * factor:.3f},aresample={sr},{atempo}"
+        cls._run_ffmpeg_helper(
+            [
+                "ffmpeg", "-y",
+                "-i", str(in_path),
+                "-af", af,
+                "-ar", str(sr), "-ac", "2", "-c:a", "pcm_s16le",
+                str(out_path),
+            ],
+            ffmpeg_fn,
+            err_prefix,
+        )
+
+    @staticmethod
+    def build_cover_mix_filter(vocal_gain_db: float, *, vocal_polish: bool = True) -> str:
+        """Build FFmpeg filter_complex for mixing converted vocals with accompaniment."""
+        gain = max(-12.0, min(12.0, float(vocal_gain_db)))
+        if vocal_polish:
+            # Subtle studio polish: clean rumble, soften 2.1k/3.8k nasal-metallic peaks, light room glue
+            v_chain = (
+                "aresample=44100,aformat=channel_layouts=stereo,"
+                "highpass=f=85,"
+                "equalizer=f=2100:t=q:w=1.8:g=-2.2,"
+                "equalizer=f=3800:t=q:w=2.0:g=-2.0,"
+                "aecho=0.85:0.88:32|58:0.12|0.08,"
+                f"volume={gain:.2f}dB"
+            )
+        else:
+            v_chain = f"aresample=44100,aformat=channel_layouts=stereo,volume={gain:.2f}dB"
+        return (
+            f"[0:a]{v_chain}[v];"
+            "[1:a]aresample=44100,aformat=channel_layouts=stereo[inst];"
+            "[v][inst]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]"
+        )
+
+    @classmethod
+    def _mix_vocals_and_instrumental(
+        cls,
+        vocals_path: Path,
+        instrumental_path: Path,
+        out_path: Path,
+        vocal_gain_db: float,
+        ffmpeg_fn: Optional[Any],
+        err_prefix: str,
+        *,
+        vocal_polish: bool = True,
+    ) -> bytes:
+        gain = max(-6.0, min(6.0, float(vocal_gain_db)))
+        fc = cls.build_cover_mix_filter(gain, vocal_polish=vocal_polish)
+        cls._run_ffmpeg_helper(
+            [
+                "ffmpeg", "-y",
+                "-i", str(vocals_path),
+                "-i", str(instrumental_path),
+                "-filter_complex", fc,
+                "-map", "[out]",
+                "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                str(out_path),
+            ],
+            ffmpeg_fn,
+            err_prefix,
+        )
+        return out_path.read_bytes()
 
     def _base_url(self) -> str:
         return f"http://127.0.0.1:{self._port}"
@@ -715,6 +1048,15 @@ class AudioCppAddonManager:
             return status == 200
         except Exception:
             return False
+
+    def is_heavy_model_loaded(self) -> bool:
+        """Return True only when the addon server currently hosts a heavy model (not lightweight ASR/Isolator)."""
+        if not self.is_running():
+            return False
+        loaded_ids = self._query_loaded_model_ids()
+        if not loaded_ids and self._loaded_model_id:
+            loaded_ids = [self._loaded_model_id]
+        return any(mid not in LIGHTWEIGHT_SERVER_MODEL_IDS for mid in loaded_ids)
 
     def get_status(self, force: bool = False) -> dict:
         installs, inst_copy, active_dl, queued_dl, total_speed = self._snapshot_installs()
@@ -1239,7 +1581,11 @@ class AudioCppAddonManager:
             self.invalidate_status_cache()
         return self.get_status(force=True)
 
-    def _ensure_server_running(self) -> None:
+    def _ensure_server_running(self, *, heavy: bool = True) -> None:
+        if heavy:
+            before_hook = self._before_start_hook
+            if before_hook is not None:
+                before_hook()
         with self._lock:
             if self.is_running():
                 return
@@ -1310,7 +1656,7 @@ class AudioCppAddonManager:
         spec = ADDON_MAP[addon_id]
         if not self.is_installed(addon_id):
             raise RuntimeError(f"尚未安装 {spec['label_zh']}，请前往「引擎与设置 -> 语音与模型」下载安装。")
-        self._ensure_server_running()
+        self._ensure_server_running(heavy=addon_id not in LIGHTWEIGHT_ADDON_IDS)
         model_id = spec["server_model_id"]
         if self._loaded_model_id == model_id:
             return model_id
@@ -1401,68 +1747,98 @@ class AudioCppAddonManager:
                 raise ValueError("局部重绘起止时间无效：结束时间必须大于开始时间。")
 
         with self._infer_lock:
-            model_id = self._ensure_addon_loaded("ace_step")
-            lang_val = (language or "").strip()
-            raw_dur = float(duration_sec)
-            eff_dur: float = -1.0 if raw_dur <= 0 else float(max(10, min(360, int(round(raw_dur)))))
-            eff_prompt = style_prompt.strip()
-            eff_lyrics = lyrics.strip()
-            if instrumental:
-                eff_lyrics = "[Instrumental]"
-                if "instrumental" not in eff_prompt.lower() and "纯音乐" not in eff_prompt:
-                    eff_prompt = f"{eff_prompt}, instrumental, no vocals".strip(", ")
-            options: Dict[str, Any] = {
-                "route": eff_route,
-                "lyrics": eff_lyrics,
-                "num_inference_steps": 8,
-                "guidance_scale": 1.0,
-            }
-            if eff_route in ("text2music", "complete"):
-                options["duration_sec"] = eff_dur
-            if lang_val and lang_val.lower() != "auto" and not instrumental:
-                options["language"] = lang_val
-            if bpm is not None:
-                options["bpm"] = int(bpm)
-            if keyscale and keyscale.strip() and keyscale.strip().lower() != "auto":
-                options["keyscale"] = keyscale.strip()
-            ts_val = (timesignature or "").strip()
-            if ts_val in ("2", "3", "4", "6"):
-                options["timesignature"] = ts_val
-            elif keyscale and keyscale.strip() and keyscale.strip().lower() != "auto":
-                options["timesignature"] = "4"
-            neg_val = (negative_prompt or "").strip()
-            if neg_val:
-                options["negative_prompt"] = neg_val
-            if seed is not None:
-                options["seed"] = int(seed)
-            if retake_variance is not None:
-                options["retake_variance"] = round(max(0.0, min(1.0, float(retake_variance))), 3)
-            if eff_route == "cover":
-                options["audio_cover_strength"] = max(0.0, min(1.0, float(cover_strength)))
-            elif eff_route == "repaint":
-                options["repainting_start"] = round(float(repainting_start), 3)
-                options["repainting_end"] = round(float(repainting_end), 3)
-                rm = (repaint_mode or "balanced").strip().lower()
-                if rm in ("balanced", "conservative", "aggressive"):
-                    options["repaint_mode"] = rm
-                if repaint_strength is not None:
-                    options["repaint_strength"] = max(0.0, min(1.0, float(repaint_strength)))
-            if reference_audio_path is not None and not instrumental:
-                options["reference_audio"] = str(Path(reference_audio_path).resolve())
-                # CRITICAL (#258): prevent planner from rewriting into instrumental when timbre reference is set
-                options["use_cot_caption"] = False
+            self._set_task_state(
+                active=True,
+                task_type="song",
+                model_id="ace_step",
+                step=1,
+                total_steps=3,
+                percent=18,
+                stage="1/3 · 加载 ACE-Step 1.5 并准备编曲参数…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("ace_step")
+                lang_val = (language or "").strip()
+                raw_dur = float(duration_sec)
+                eff_dur: float = -1.0 if raw_dur <= 0 else float(max(10, min(360, int(round(raw_dur)))))
+                eff_prompt = style_prompt.strip()
+                eff_lyrics = lyrics.strip()
+                if instrumental:
+                    eff_lyrics = "[Instrumental]"
+                    if "instrumental" not in eff_prompt.lower() and "纯音乐" not in eff_prompt:
+                        eff_prompt = f"{eff_prompt}, instrumental, no vocals".strip(", ")
+                options: Dict[str, Any] = {
+                    "route": eff_route,
+                    "lyrics": eff_lyrics,
+                    "num_inference_steps": 8,
+                    "guidance_scale": 1.0,
+                }
+                if eff_route in ("text2music", "complete"):
+                    options["duration_sec"] = eff_dur
+                if lang_val and lang_val.lower() != "auto" and not instrumental:
+                    options["language"] = lang_val
+                if bpm is not None:
+                    options["bpm"] = int(bpm)
+                if keyscale and keyscale.strip() and keyscale.strip().lower() != "auto":
+                    options["keyscale"] = keyscale.strip()
+                ts_val = (timesignature or "").strip()
+                if ts_val in ("2", "3", "4", "6"):
+                    options["timesignature"] = ts_val
+                elif keyscale and keyscale.strip() and keyscale.strip().lower() != "auto":
+                    options["timesignature"] = "4"
+                neg_val = (negative_prompt or "").strip()
+                if neg_val:
+                    options["negative_prompt"] = neg_val
+                if seed is not None:
+                    options["seed"] = int(seed)
+                if retake_variance is not None:
+                    options["retake_variance"] = round(max(0.0, min(1.0, float(retake_variance))), 3)
+                if eff_route == "cover":
+                    options["audio_cover_strength"] = max(0.0, min(1.0, float(cover_strength)))
+                elif eff_route == "repaint":
+                    options["repainting_start"] = round(float(repainting_start), 3)
+                    options["repainting_end"] = round(float(repainting_end), 3)
+                    rm = (repaint_mode or "balanced").strip().lower()
+                    if rm in ("balanced", "conservative", "aggressive"):
+                        options["repaint_mode"] = rm
+                    if repaint_strength is not None:
+                        options["repaint_strength"] = max(0.0, min(1.0, float(repaint_strength)))
+                if reference_audio_path is not None and not instrumental:
+                    options["reference_audio"] = str(Path(reference_audio_path).resolve())
+                    # CRITICAL (#258): prevent planner from rewriting into instrumental when timbre reference is set
+                    options["use_cot_caption"] = False
 
-            req_obj: Dict[str, Any] = {
-                "text": eff_prompt,
-                "options": options,
-            }
-            if source_song_path is not None and eff_route in ("cover", "repaint", "complete"):
-                req_obj["audio"] = str(Path(source_song_path).resolve())
+                req_obj: Dict[str, Any] = {
+                    "text": eff_prompt,
+                    "options": options,
+                }
+                if source_song_path is not None and eff_route in ("cover", "repaint", "complete"):
+                    req_obj["audio"] = str(Path(source_song_path).resolve())
 
-            payload = {"model": model_id, "request": req_obj}
-            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
-            wav_bytes = self._extract_wav_bytes(res, "ACE-Step 1.5")
-            return wav_bytes, int(res.get("sample_rate") or 48000)
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id="ace_step",
+                    step=2,
+                    total_steps=3,
+                    percent=58,
+                    stage="2/3 · 正在编曲并合成 48kHz 立体声人声歌曲…",
+                )
+                payload = {"model": model_id, "request": req_obj}
+                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id="ace_step",
+                    step=3,
+                    total_steps=3,
+                    percent=94,
+                    stage="3/3 · 正在导出立体声歌曲母带…",
+                )
+                wav_bytes = self._extract_wav_bytes(res, "ACE-Step 1.5")
+                return wav_bytes, int(res.get("sample_rate") or 48000)
+            finally:
+                self._clear_task_state()
 
     def generate_song_heartmula(
         self,
@@ -1485,24 +1861,54 @@ class AudioCppAddonManager:
         eff_infinite = bool(infinite_mode or dur_int > 240)
         eff_temp = max(0.5, min(1.5, float(temperature)))
         with self._infer_lock:
-            model_id = self._ensure_addon_loaded("heartmula")
-            options: Dict[str, Any] = {
-                "lyrics": lyr,
-                "tags": tg,
-                "duration_sec": dur_int,
-                "temperature": round(eff_temp, 2),
-                "top_k": 50,
-                "guidance_scale": float(guidance_scale),
-                "num_inference_steps": int(num_inference_steps),
-                "infinite_mode": eff_infinite,
-            }
-            if seed is not None:
-                options["seed"] = int(seed)
-            # Note (#258): HeartMuLa rejects requests carrying an `artifacts` key
-            payload = {"model": model_id, "request": {"options": options}}
-            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
-            wav_bytes = self._extract_wav_bytes(res, "HeartMuLa 3B")
-            return wav_bytes, int(res.get("sample_rate") or 48000)
+            self._set_task_state(
+                active=True,
+                task_type="song",
+                model_id="heartmula",
+                step=1,
+                total_steps=3,
+                percent=20,
+                stage="1/3 · 加载 HeartMuLa 3B 模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("heartmula")
+                options: Dict[str, Any] = {
+                    "lyrics": lyr,
+                    "tags": tg,
+                    "duration_sec": dur_int,
+                    "temperature": round(eff_temp, 2),
+                    "top_k": 50,
+                    "guidance_scale": float(guidance_scale),
+                    "num_inference_steps": int(num_inference_steps),
+                    "infinite_mode": eff_infinite,
+                }
+                if seed is not None:
+                    options["seed"] = int(seed)
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id="heartmula",
+                    step=2,
+                    total_steps=3,
+                    percent=60,
+                    stage="2/3 · 正在编写旋律与人声歌曲…",
+                )
+                # Note (#258): HeartMuLa rejects requests carrying an `artifacts` key
+                payload = {"model": model_id, "request": {"options": options}}
+                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id="heartmula",
+                    step=3,
+                    total_steps=3,
+                    percent=94,
+                    stage="3/3 · 正在导出 48kHz 立体声成品…",
+                )
+                wav_bytes = self._extract_wav_bytes(res, "HeartMuLa 3B")
+                return wav_bytes, int(res.get("sample_rate") or 48000)
+            finally:
+                self._clear_task_state()
 
     @staticmethod
     def _run_ffmpeg_helper(args: List[str], ffmpeg_fn: Optional[Any], err_prefix: str) -> None:
@@ -1577,95 +1983,158 @@ class AudioCppAddonManager:
         preserve_accompaniment: bool = True,
         auto_pitch_shift: bool = True,
         pitch_shift: int = 0,
-        num_steps: int = 32,
-        guidance_scale: float = 3.0,
+        num_steps: int = 36,
+        guidance_scale: float = 1.8,
         seed: Optional[int] = None,
-        vocal_gain_db: float = 0.0,
+        vocal_gain_db: float = 2.5,
+        vocal_polish: bool = True,
         ffmpeg_fn: Optional[Any] = None,
         timeout: int = 600,
     ) -> Dict[str, Any]:
-        """Full AI singing cover pipeline: optional BS-RoFormer split -> SoulX-Singer SVC -> FFmpeg mix."""
+        """Full AI singing cover pipeline: optional BS-RoFormer split -> vocal check -> SoulX-Singer SVC -> FFmpeg mix."""
         with self._infer_lock:
-            with tempfile.TemporaryDirectory(prefix="sonora_cover_") as td:
-                tmp_dir = Path(td)
-                instrumental_path: Optional[Path] = None
-                separated = False
-                if preserve_accompaniment:
-                    vocals_in, instrumental_path = self.separate_vocals_bs_roformer(
-                        source_audio_path, tmp_dir, ffmpeg_fn=ffmpeg_fn, timeout=min(timeout, 360)
+            self._set_task_state(
+                active=True,
+                task_type="cover",
+                model_id="soulx_singer_svc",
+                step=1,
+                total_steps=4,
+                percent=16,
+                stage="1/4 · BS-RoFormer 分离人声与伴奏…" if preserve_accompaniment else "1/4 · 规范化源唱人声音轨…",
+            )
+            try:
+                with tempfile.TemporaryDirectory(prefix="sonora_cover_") as td:
+                    tmp_dir = Path(td)
+                    instrumental_path: Optional[Path] = None
+                    separated = False
+                    if preserve_accompaniment:
+                        vocals_in, instrumental_path = self.separate_vocals_bs_roformer(
+                            source_audio_path, tmp_dir, ffmpeg_fn=ffmpeg_fn, timeout=min(timeout, 360)
+                        )
+                        separated = True
+                    else:
+                        vocals_in = tmp_dir / "source_vocals.wav"
+                        self._run_ffmpeg_helper(
+                            ["ffmpeg", "-y", "-i", str(source_audio_path), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(vocals_in)],
+                            ffmpeg_fn,
+                            "SVC source audio preparation failed",
+                        )
+
+                    self._set_task_state(
+                        active=True,
+                        task_type="cover",
+                        model_id="soulx_singer_svc",
+                        step=2,
+                        total_steps=4,
+                        percent=34,
+                        stage="2/4 · 检测有效演唱人声并加载 SoulX-Singer…",
                     )
-                    separated = True
-                else:
-                    vocals_in = tmp_dir / "source_vocals.wav"
+                    self.validate_singing_vocals_activity(vocals_in)
+
+                    ref_wav = tmp_dir / "target_ref.wav"
                     self._run_ffmpeg_helper(
-                        ["ffmpeg", "-y", "-i", str(source_audio_path), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(vocals_in)],
+                        ["ffmpeg", "-y", "-i", str(target_voice_path), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_wav)],
                         ffmpeg_fn,
-                        "SVC source audio preparation failed",
+                        "SVC target voice preparation failed",
                     )
 
-                ref_wav = tmp_dir / "target_ref.wav"
-                self._run_ffmpeg_helper(
-                    ["ffmpeg", "-y", "-i", str(target_voice_path), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_wav)],
-                    ffmpeg_fn,
-                    "SVC target voice preparation failed",
-                )
+                    model_id = self._ensure_addon_loaded("soulx_singer_svc")
+                    requested_shift = max(-24, min(24, int(pitch_shift)))
+                    if preserve_accompaniment:
+                        # Prevent out-of-key vocal/accompaniment clashes:
+                        # snap auto pitch matching to pure octaves (-12 / 0 / +12 st), never arbitrary semitones.
+                        if auto_pitch_shift and requested_shift == 0:
+                            src_f0 = self.estimate_median_f0_hz(vocals_in)
+                            ref_f0 = self.estimate_median_f0_hz(ref_wav)
+                            applied_pitch_shift = self.snap_octave_pitch_shift(src_f0, ref_f0)
+                        else:
+                            applied_pitch_shift = requested_shift
+                        model_auto_pitch = False
+                    else:
+                        applied_pitch_shift = requested_shift
+                        model_auto_pitch = bool(auto_pitch_shift) and requested_shift == 0
 
-                model_id = self._ensure_addon_loaded("soulx_singer_svc")
-                options: Dict[str, Any] = {
-                    "auto_pitch_shift": bool(auto_pitch_shift),
-                    "pitch_shift": max(-24, min(24, int(pitch_shift))),
-                    "num_steps": max(1, min(60, int(num_steps))),
-                    "guidance_scale": max(0.0, min(8.0, float(guidance_scale))),
-                }
-                if seed is not None:
-                    options["seed"] = int(seed)
+                    options: Dict[str, Any] = {
+                        "auto_pitch_shift": model_auto_pitch,
+                        "pitch_shift": applied_pitch_shift,
+                        "num_steps": max(1, min(60, int(num_steps))),
+                        "guidance_scale": max(0.0, min(8.0, float(guidance_scale))),
+                    }
+                    if seed is not None:
+                        options["seed"] = int(seed)
 
-                payload = {
-                    "model": model_id,
-                    "request": {
-                        "audio": str(vocals_in.resolve()),
-                        "voice_ref": str(ref_wav.resolve()),
-                        "options": options,
-                    },
-                }
-                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
-                vocals_only_bytes = self._extract_wav_bytes(res, "SoulX-Singer SVC")
-
-                if separated and instrumental_path is not None and instrumental_path.is_file():
-                    vocals_only_path = tmp_dir / "converted_vocals.wav"
-                    mixed_path = tmp_dir / "cover_mixed.wav"
-                    vocals_only_path.write_bytes(vocals_only_bytes)
-                    gain = max(-6.0, min(6.0, float(vocal_gain_db)))
-                    fc = (
-                        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={gain:.2f}dB[v];"
-                        f"[1:a]aresample=44100,aformat=channel_layouts=stereo[inst];"
-                        f"[v][inst]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]"
+                    self._set_task_state(
+                        active=True,
+                        task_type="cover",
+                        model_id="soulx_singer_svc",
+                        step=3,
+                        total_steps=4,
+                        percent=66,
+                        stage="3/4 · 提取音高旋律并合成目标唱腔（约 1–3 分钟）…",
                     )
-                    self._run_ffmpeg_helper(
-                        [
-                            "ffmpeg", "-y",
-                            "-i", str(vocals_only_path),
-                            "-i", str(instrumental_path),
-                            "-filter_complex", fc,
-                            "-map", "[out]",
-                            "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
-                            str(mixed_path),
-                        ],
-                        ffmpeg_fn,
-                        "Cover vocal + instrumental mix failed",
-                    )
-                    mixed_bytes = mixed_path.read_bytes()
-                    instrumental_bytes: Optional[bytes] = instrumental_path.read_bytes()
-                else:
-                    mixed_bytes = vocals_only_bytes
-                    instrumental_bytes = None
+                    payload = {
+                        "model": model_id,
+                        "request": {
+                            "audio": str(vocals_in.resolve()),
+                            "voice_ref": str(ref_wav.resolve()),
+                            "options": options,
+                        },
+                    }
+                    _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                    vocals_only_bytes = self._extract_wav_bytes(res, "SoulX-Singer SVC")
 
-                return {
-                    "mixed_bytes": mixed_bytes,
-                    "vocals_only_bytes": vocals_only_bytes,
-                    "instrumental_bytes": instrumental_bytes,
-                    "separated": separated,
-                }
+                    self._set_task_state(
+                        active=True,
+                        task_type="cover",
+                        model_id="soulx_singer_svc",
+                        step=4,
+                        total_steps=4,
+                        percent=92,
+                        stage="4/4 · 混音人声与伴奏并导出立体声母带…",
+                    )
+                    accompaniment_pitch_shifted = False
+                    if separated and instrumental_path is not None and instrumental_path.is_file():
+                        mix_inst_path = instrumental_path
+                        # If the user manually chose a non-octave shift (e.g. -3 st), transpose accompaniment to stay in key
+                        if applied_pitch_shift % 12 != 0:
+                            shifted_inst = tmp_dir / "instrumental_shifted.wav"
+                            self._pitch_shift_wav_ffmpeg(
+                                instrumental_path,
+                                shifted_inst,
+                                applied_pitch_shift,
+                                ffmpeg_fn,
+                                "Cover accompaniment pitch-shift failed",
+                            )
+                            mix_inst_path = shifted_inst
+                            accompaniment_pitch_shifted = True
+                        vocals_only_path = tmp_dir / "converted_vocals.wav"
+                        mixed_path = tmp_dir / "cover_mixed.wav"
+                        vocals_only_path.write_bytes(vocals_only_bytes)
+                        mixed_bytes = self._mix_vocals_and_instrumental(
+                            vocals_only_path,
+                            mix_inst_path,
+                            mixed_path,
+                            vocal_gain_db,
+                            ffmpeg_fn,
+                            "Cover vocal + instrumental mix failed",
+                            vocal_polish=bool(vocal_polish),
+                        )
+                        instrumental_bytes: Optional[bytes] = mix_inst_path.read_bytes()
+                    else:
+                        mixed_bytes = vocals_only_bytes
+                        instrumental_bytes = None
+
+                    return {
+                        "mixed_bytes": mixed_bytes,
+                        "vocals_only_bytes": vocals_only_bytes,
+                        "instrumental_bytes": instrumental_bytes,
+                        "separated": separated,
+                        "applied_pitch_shift": applied_pitch_shift,
+                        "accompaniment_pitch_shifted": accompaniment_pitch_shifted,
+                        "vocal_polish": bool(vocal_polish),
+                    }
+            finally:
+                self._clear_task_state()
 
     def singing_lyric_cover_yingmusic(
         self,
@@ -1676,10 +2145,11 @@ class AudioCppAddonManager:
         reference_text: str,
         lyric_alignment: str = "sentence_level",
         preserve_accompaniment: bool = True,
-        vocal_gain_db: float = 0.0,
-        num_inference_steps: int = 32,
-        guidance_scale: float = 3.0,
+        vocal_gain_db: float = 2.5,
+        num_inference_steps: int = 36,
+        guidance_scale: float = 1.8,
         seed: Optional[int] = None,
+        vocal_polish: bool = True,
         ffmpeg_fn: Optional[Any] = None,
         timeout: int = 600,
     ) -> Dict[str, Any]:
@@ -1696,94 +2166,127 @@ class AudioCppAddonManager:
             raise ValueError(f"Unsupported lyric_alignment: {align_val} (expected 'sentence_level' or 'put_to_front')")
 
         with self._infer_lock:
-            with tempfile.TemporaryDirectory(prefix="sonora_ymcover_") as td:
-                tmp_dir = Path(td)
-                instrumental_path: Optional[Path] = None
-                separated = False
-                if preserve_accompaniment:
-                    vocals_in, instrumental_path = self.separate_vocals_bs_roformer(
-                        source_audio_path, tmp_dir, ffmpeg_fn=ffmpeg_fn, timeout=min(timeout, 360)
+            self._set_task_state(
+                active=True,
+                task_type="cover",
+                model_id="yingmusic_singer_plus",
+                step=1,
+                total_steps=4,
+                percent=16,
+                stage="1/4 · BS-RoFormer 提取原曲人声与伴奏…" if preserve_accompaniment else "1/4 · 规范化原曲旋律参考音轨…",
+            )
+            try:
+                with tempfile.TemporaryDirectory(prefix="sonora_ymcover_") as td:
+                    tmp_dir = Path(td)
+                    instrumental_path: Optional[Path] = None
+                    separated = False
+                    if preserve_accompaniment:
+                        vocals_in, instrumental_path = self.separate_vocals_bs_roformer(
+                            source_audio_path, tmp_dir, ffmpeg_fn=ffmpeg_fn, timeout=min(timeout, 360)
+                        )
+                        separated = True
+                    else:
+                        vocals_in = tmp_dir / "melody_vocals.wav"
+                        self._run_ffmpeg_helper(
+                            ["ffmpeg", "-y", "-i", str(source_audio_path), "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(vocals_in)],
+                            ffmpeg_fn,
+                            "YingMusic melody source preparation failed",
+                        )
+
+                    self._set_task_state(
+                        active=True,
+                        task_type="cover",
+                        model_id="yingmusic_singer_plus",
+                        step=2,
+                        total_steps=4,
+                        percent=34,
+                        stage="2/4 · 校验主唱旋律活动并加载 YingMusic-Singer+…",
                     )
-                    separated = True
-                else:
-                    vocals_in = tmp_dir / "melody_vocals.wav"
+                    self.validate_singing_vocals_activity(vocals_in)
+
+                    ref_wav = tmp_dir / "target_ref.wav"
                     self._run_ffmpeg_helper(
-                        ["ffmpeg", "-y", "-i", str(source_audio_path), "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(vocals_in)],
+                        ["ffmpeg", "-y", "-i", str(target_voice_path), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_wav)],
                         ffmpeg_fn,
-                        "YingMusic melody source preparation failed",
+                        "YingMusic target voice preparation failed",
                     )
 
-                ref_wav = tmp_dir / "target_ref.wav"
-                self._run_ffmpeg_helper(
-                    ["ffmpeg", "-y", "-i", str(target_voice_path), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_wav)],
-                    ffmpeg_fn,
-                    "YingMusic target voice preparation failed",
-                )
+                    model_id = self._ensure_addon_loaded("yingmusic_singer_plus")
+                    options: Dict[str, Any] = {
+                        "reference_text": ref_txt,
+                        "lyric_alignment": align_val,
+                        "num_inference_steps": max(1, min(60, int(num_inference_steps))),
+                        "guidance_scale": max(0.0, min(8.0, float(guidance_scale))),
+                    }
+                    if seed is not None:
+                        options["seed"] = int(seed)
 
-                model_id = self._ensure_addon_loaded("yingmusic_singer_plus")
-                options: Dict[str, Any] = {
-                    "reference_text": ref_txt,
-                    "lyric_alignment": align_val,
-                    "num_inference_steps": max(1, min(60, int(num_inference_steps))),
-                    "guidance_scale": max(0.0, min(8.0, float(guidance_scale))),
-                }
-                if seed is not None:
-                    options["seed"] = int(seed)
-
-                payload = {
-                    "model": model_id,
-                    "request": {
-                        "audio": str(vocals_in.resolve()),
-                        "voice_ref": str(ref_wav.resolve()),
-                        "text": norm_lyrics,
-                        "options": options,
-                    },
-                }
-                try:
-                    _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
-                except RuntimeError as exc:
-                    if "espeak" in str(exc).lower():
-                        raise RuntimeError(
-                            "英文填词翻唱需要系统安装 espeak-ng；纯中文歌词可直接使用。"
-                        ) from exc
-                    raise
-                vocals_only_bytes = self._extract_wav_bytes(res, "YingMusic-Singer+")
-
-                if separated and instrumental_path is not None and instrumental_path.is_file():
-                    vocals_only_path = tmp_dir / "converted_vocals.wav"
-                    mixed_path = tmp_dir / "cover_mixed.wav"
-                    vocals_only_path.write_bytes(vocals_only_bytes)
-                    gain = max(-6.0, min(6.0, float(vocal_gain_db)))
-                    fc = (
-                        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={gain:.2f}dB[v];"
-                        f"[1:a]aresample=44100,aformat=channel_layouts=stereo[inst];"
-                        f"[v][inst]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]"
+                    self._set_task_state(
+                        active=True,
+                        task_type="cover",
+                        model_id="yingmusic_singer_plus",
+                        step=3,
+                        total_steps=4,
+                        percent=66,
+                        stage="3/4 · 正在按新歌词填词对齐并合成演唱…",
                     )
-                    self._run_ffmpeg_helper(
-                        [
-                            "ffmpeg", "-y",
-                            "-i", str(vocals_only_path),
-                            "-i", str(instrumental_path),
-                            "-filter_complex", fc,
-                            "-map", "[out]",
-                            "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
-                            str(mixed_path),
-                        ],
-                        ffmpeg_fn,
-                        "Lyric cover vocal + instrumental mix failed",
-                    )
-                    mixed_bytes = mixed_path.read_bytes()
-                    instrumental_bytes: Optional[bytes] = instrumental_path.read_bytes()
-                else:
-                    mixed_bytes = vocals_only_bytes
-                    instrumental_bytes = None
+                    payload = {
+                        "model": model_id,
+                        "request": {
+                            "audio": str(vocals_in.resolve()),
+                            "voice_ref": str(ref_wav.resolve()),
+                            "text": norm_lyrics,
+                            "options": options,
+                        },
+                    }
+                    try:
+                        _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                    except RuntimeError as exc:
+                        if "espeak" in str(exc).lower():
+                            raise RuntimeError(
+                                "英文填词翻唱需要系统安装 espeak-ng；纯中文歌词可直接使用。"
+                            ) from exc
+                        raise
+                    vocals_only_bytes = self._extract_wav_bytes(res, "YingMusic-Singer+")
 
-                return {
-                    "mixed_bytes": mixed_bytes,
-                    "vocals_only_bytes": vocals_only_bytes,
-                    "instrumental_bytes": instrumental_bytes,
-                    "separated": separated,
-                }
+                    self._set_task_state(
+                        active=True,
+                        task_type="cover",
+                        model_id="yingmusic_singer_plus",
+                        step=4,
+                        total_steps=4,
+                        percent=92,
+                        stage="4/4 · 正在混音新词演唱与原曲伴奏…",
+                    )
+                    if separated and instrumental_path is not None and instrumental_path.is_file():
+                        vocals_only_path = tmp_dir / "converted_vocals.wav"
+                        mixed_path = tmp_dir / "cover_mixed.wav"
+                        vocals_only_path.write_bytes(vocals_only_bytes)
+                        mixed_bytes = self._mix_vocals_and_instrumental(
+                            vocals_only_path,
+                            instrumental_path,
+                            mixed_path,
+                            vocal_gain_db,
+                            ffmpeg_fn,
+                            "Lyric cover vocal + instrumental mix failed",
+                            vocal_polish=bool(vocal_polish),
+                        )
+                        instrumental_bytes: Optional[bytes] = instrumental_path.read_bytes()
+                    else:
+                        mixed_bytes = vocals_only_bytes
+                        instrumental_bytes = None
+
+                    return {
+                        "mixed_bytes": mixed_bytes,
+                        "vocals_only_bytes": vocals_only_bytes,
+                        "instrumental_bytes": instrumental_bytes,
+                        "separated": separated,
+                        "applied_pitch_shift": 0,
+                        "accompaniment_pitch_shifted": False,
+                        "vocal_polish": bool(vocal_polish),
+                    }
+            finally:
+                self._clear_task_state()
 
     def generate_stable_audio_gguf(
         self,
@@ -1852,24 +2355,54 @@ class AudioCppAddonManager:
         timeout: int = 240,
     ) -> bytes:
         with self._infer_lock:
-            model_id = self._ensure_addon_loaded("cosyvoice3_vc")
-            spd = max(0.5, min(2.0, float(speed)))
-            opts: Dict[str, Any] = {
-                "speed": f"{spd:.2f}",
-                "num_inference_steps": max(1, min(30, int(num_inference_steps))),
-            }
-            if seed is not None:
-                opts["seed"] = max(0, int(seed))
-            payload = {
-                "model": model_id,
-                "request": {
-                    "audio": str(source_wav.resolve()),
-                    "voice_ref": str(target_ref_wav.resolve()),
-                    "options": opts,
-                },
-            }
-            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
-            return self._extract_wav_bytes(res, "CosyVoice3 VC")
+            self._set_task_state(
+                active=True,
+                task_type="vc",
+                model_id="cosyvoice3_vc",
+                step=1,
+                total_steps=3,
+                percent=20,
+                stage="1/3 · 加载 CosyVoice3 换声模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("cosyvoice3_vc")
+                spd = max(0.5, min(2.0, float(speed)))
+                opts: Dict[str, Any] = {
+                    "speed": f"{spd:.2f}",
+                    "num_inference_steps": max(1, min(30, int(num_inference_steps))),
+                }
+                if seed is not None:
+                    opts["seed"] = max(0, int(seed))
+                self._set_task_state(
+                    active=True,
+                    task_type="vc",
+                    model_id="cosyvoice3_vc",
+                    step=2,
+                    total_steps=3,
+                    percent=62,
+                    stage="2/3 · 迁移目标音色与说话韵律…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "audio": str(source_wav.resolve()),
+                        "voice_ref": str(target_ref_wav.resolve()),
+                        "options": opts,
+                    },
+                }
+                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                self._set_task_state(
+                    active=True,
+                    task_type="vc",
+                    model_id="cosyvoice3_vc",
+                    step=3,
+                    total_steps=3,
+                    percent=94,
+                    stage="3/3 · 匹配响度并导出音频…",
+                )
+                return self._extract_wav_bytes(res, "CosyVoice3 VC")
+            finally:
+                self._clear_task_state()
 
     def run_voice_isolation(self, source_wav: Path, timeout: int = 180) -> bytes:
         with self._infer_lock:

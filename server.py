@@ -1,4 +1,5 @@
 import asyncio
+import array
 import base64
 from contextlib import asynccontextmanager
 import difflib
@@ -11,6 +12,7 @@ import math
 import mimetypes
 import os
 import platform
+import random
 import re
 import shutil
 import sqlite3
@@ -23,6 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -278,6 +281,43 @@ local_llm_manager = LocalLlmManager(DATA_DIR, WORK_DIR / "llm")
 sfx_manager.set_addon_manager(addon_manager)
 breeze_manager.set_pre_upgrade_hook(addon_manager.shutdown)
 
+_SLOT_EVICT_LOCK = threading.Lock()
+
+
+def _auto_evict_enabled() -> bool:
+    raw = os.environ.get("SONORA_AUTO_EVICT_IDLE", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _activate_heavy_audio_slot(target_slot: Literal["breeze", "addons", "sfx"]) -> None:
+    """Enforce single-slot memory eviction across heavy local audio engines when enabled."""
+    if not _auto_evict_enabled():
+        return
+    with _SLOT_EVICT_LOCK:
+        if target_slot != "breeze":
+            try:
+                if breeze_manager.is_running():
+                    breeze_manager.unload()
+            except Exception as exc:
+                logger.warning("Auto-evict breeze skipped: %s", exc)
+        if target_slot != "addons":
+            try:
+                if addon_manager.is_heavy_model_loaded():
+                    addon_manager.unload()
+            except Exception as exc:
+                logger.warning("Auto-evict addons skipped: %s", exc)
+        if target_slot != "sfx":
+            try:
+                if sfx_manager.is_running():
+                    sfx_manager.unload()
+            except Exception as exc:
+                logger.warning("Auto-evict sfx skipped: %s", exc)
+
+
+breeze_manager.set_before_start_hook(lambda: _activate_heavy_audio_slot("breeze"))
+addon_manager.set_before_start_hook(lambda: _activate_heavy_audio_slot("addons"))
+sfx_manager.set_before_start_hook(lambda: _activate_heavy_audio_slot("sfx"))
+
 GEMINI_API_BASE = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
 API_REVISION = os.environ.get("GEMINI_API_REVISION", "2026-05-20").strip()
 DEFAULT_GEMINI_TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip()
@@ -420,6 +460,245 @@ def denoise_wav_file(src: Path, dst: Path, strength: str = "standard") -> str:
         cwd=str(DATA_DIR),
     )
     return label
+
+
+DEFAULT_POLYPHONE_FIXES: Dict[str, str] = {
+    "干声": "甘声",
+    "重录": "崇录",
+    "重配": "崇配",
+    "重播": "崇播",
+    "调音台": "条音台",
+}
+
+
+def apply_polyphone_fixes(text: str, fixes: Optional[Dict[str, str]] = None) -> str:
+    """Apply explicit homophone substitutions right before TTS synthesis without mutating source text."""
+    out = str(text or "")
+    if not fixes or not isinstance(fixes, dict):
+        return out
+    pairs = [
+        (str(k).strip(), str(v).strip())
+        for k, v in fixes.items()
+        if str(k).strip() and str(v).strip() and str(k).strip() != str(v).strip()
+    ]
+    if not pairs:
+        return out
+    pairs.sort(key=lambda kv: len(kv[0]), reverse=True)
+    for src, dst in pairs:
+        out = out.replace(src, dst)
+    return out
+
+
+def _tighten_speech_pauses_wav(
+    wav_path: Path,
+    max_pause_ms: int = 260,
+    target_pause_ms: int = 170,
+    fade_ms: int = 15,
+    threshold_db: float = -38.0,
+) -> bool:
+    """Compress overlong mid-speech punctuation silences (>260ms -> 170ms) with a click-free 15ms crossfade."""
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            nch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            sr = wf.getframerate()
+            nframes = wf.getnframes()
+            if sw != 2 or sr <= 0 or nch <= 0:
+                return False
+            raw = wf.readframes(nframes)
+    except Exception:
+        return False
+
+    frame_ms = 10
+    win_frames = max(1, int(sr * frame_ms / 1000))
+    if nframes < int(sr * (max_pause_ms + 80) / 1000):
+        return False
+
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if len(samples) < nframes * nch:
+        return False
+
+    thresh = 10.0 ** (threshold_db / 20.0)
+    silent_flags: List[bool] = []
+    num_wins = nframes // win_frames
+    for w in range(num_wins):
+        start_idx = w * win_frames * nch
+        end_idx = start_idx + win_frames * nch
+        sq = 0.0
+        cnt = 0
+        for val in samples[start_idx:end_idx]:
+            fv = float(val) / 32768.0
+            sq += fv * fv
+            cnt += 1
+        win_rms = math.sqrt(sq / max(1, cnt))
+        silent_flags.append(win_rms < thresh)
+
+    min_silent_wins = max(1, int(math.ceil(max_pause_ms / float(frame_ms))))
+    target_frames = max(win_frames * 2, int(round(sr * target_pause_ms / 1000.0)))
+    fade_frames = max(8, int(round(sr * fade_ms / 1000.0)))
+
+    # Identify strictly internal silent runs > max_pause_ms (preserve leading & trailing silence)
+    cuts: List[Tuple[int, int]] = []
+    idx = 0
+    while idx < len(silent_flags):
+        if not silent_flags[idx]:
+            idx += 1
+            continue
+        run_end = idx
+        while run_end < len(silent_flags) and silent_flags[run_end]:
+            run_end += 1
+        if idx > 0 and run_end < len(silent_flags) and (run_end - idx) > min_silent_wins:
+            cuts.append((idx * win_frames, min(nframes, run_end * win_frames)))
+        idx = run_end
+
+    if not cuts:
+        return False
+
+    segments: List[array.array] = []
+    cursor = 0
+    for s_frame, e_frame in cuts:
+        run_len = e_frame - s_frame
+        if run_len <= target_frames + fade_frames:
+            continue
+        xf = min(fade_frames, target_frames // 3)
+        half_left = target_frames // 2
+        half_right = target_frames - half_left
+        left_keep = s_frame + max(0, half_left - xf)
+        right_keep = e_frame - half_right
+        if left_keep <= cursor or right_keep >= e_frame or right_keep <= left_keep + xf:
+            continue
+        segments.append(samples[cursor * nch : left_keep * nch])
+        if xf >= 4:
+            xfade = array.array("h")
+            for k in range(xf):
+                t = (k + 1) / float(xf + 1)
+                a_off = (left_keep + k) * nch
+                b_off = (right_keep - xf + k) * nch
+                for c in range(nch):
+                    v = int(round(samples[a_off + c] * (1.0 - t) + samples[b_off + c] * t))
+                    xfade.append(-32768 if v < -32768 else (32767 if v > 32767 else v))
+            segments.append(xfade)
+        cursor = right_keep
+
+    if not segments:
+        return False
+    segments.append(samples[cursor * nch : nframes * nch])
+    out_samples = array.array("h")
+    for seg in segments:
+        out_samples.extend(seg)
+
+    tmp = wav_path.with_name(f".{wav_path.stem}.{uuid.uuid4().hex[:6]}.tight.wav")
+    try:
+        with wave.open(str(tmp), "wb") as wout:
+            wout.setnchannels(nch)
+            wout.setsampwidth(2)
+            wout.setframerate(sr)
+            wout.writeframes(out_samples.tobytes())
+        os.replace(tmp, wav_path)
+        return True
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        return False
+
+
+def _finalize_speech_wav(
+    wav_path: Path,
+    *,
+    tight_rhythm: bool = False,
+    target_lufs: float = -16.0,
+) -> None:
+    if tight_rhythm:
+        _tighten_speech_pauses_wav(wav_path)
+    normalize_wav_loudness(wav_path, target_lufs=target_lufs)
+
+
+def _find_silence_valley_cut(
+    audio_path: Path,
+    search_start: float,
+    search_end: float,
+    fallback_sec: float,
+) -> float:
+    """Find the lowest-RMS zero-crossing cut point within [search_start, search_end] seconds."""
+    s_t = max(0.0, float(search_start))
+    e_t = max(s_t, float(search_end))
+    span = e_t - s_t
+    if span < 0.03:
+        return round(float(fallback_sec), 4)
+
+    ffmpeg_bin = _resolve_ffmpeg()
+    if not ffmpeg_bin:
+        return round(float(fallback_sec), 4)
+
+    sr = 24000
+    tmp_clip = audio_path.with_name(f".adr_probe_{uuid.uuid4().hex[:8]}.wav")
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-y",
+                "-i",
+                str(audio_path),
+                "-ss",
+                f"{s_t:.4f}",
+                "-to",
+                f"{e_t:.4f}",
+                "-ar",
+                str(sr),
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                str(tmp_clip),
+            ],
+            capture_output=True,
+            check=False,
+            **_subprocess_kwargs(text=False),
+        )
+        if proc.returncode != 0 or not tmp_clip.is_file():
+            return round(float(fallback_sec), 4)
+        with wave.open(str(tmp_clip), "rb") as wf:
+            if wf.getsampwidth() != 2 or wf.getframerate() <= 0:
+                return round(float(fallback_sec), 4)
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+    except Exception:
+        return round(float(fallback_sec), 4)
+    finally:
+        tmp_clip.unlink(missing_ok=True)
+
+    samples = array.array("h")
+    samples.frombytes(raw)
+    win = max(1, int(sr * 0.010))
+    step = max(1, int(sr * 0.005))
+    if len(samples) < win:
+        return round(float(fallback_sec), 4)
+
+    best_idx = 0
+    best_sq = float("inf")
+    for idx in range(0, len(samples) - win + 1, step):
+        sq = 0.0
+        for val in samples[idx : idx + win]:
+            fv = float(val)
+            sq += fv * fv
+        if sq < best_sq:
+            best_sq = sq
+            best_idx = idx
+
+    # Refine to the nearest zero-crossing inside that quietest 10ms window
+    best_sample_idx = best_idx + win // 2
+    min_abs = 1 << 30
+    for k in range(best_idx, min(len(samples), best_idx + win)):
+        av = abs(samples[k])
+        if av < min_abs:
+            min_abs = av
+            best_sample_idx = k
+        if k > best_idx and ((samples[k - 1] <= 0 < samples[k]) or (samples[k - 1] >= 0 > samples[k])):
+            best_sample_idx = k
+            break
+
+    return round(s_t + best_sample_idx / float(sr), 4)
 
 
 def normalize_wav_loudness(
@@ -1470,9 +1749,11 @@ def breeze_tts_call(
     language: str = "zh-CN",
     guidance_scale: Optional[float] = None,
     seed: Optional[int] = None,
+    polyphone_fixes: Optional[Dict[str, str]] = None,
 ) -> bytes:
     """Synthesize speech locally via Breeze-TTS-2 (Voice Clone / Design / Direction)."""
-    clean_text, adj_style = adapt_text_for_breeze(text, style)
+    spoken_text = apply_polyphone_fixes(text, polyphone_fixes)
+    clean_text, adj_style = adapt_text_for_breeze(spoken_text, style)
     if not clean_text:
         raise HTTPException(status_code=400, detail="Text is empty after tag processing.")
     ref_wav, resolved_ref_text = prepare_breeze_ref(ref_audio_url, ref_text, language)
@@ -1487,7 +1768,7 @@ def breeze_tts_call(
         parts = [p.strip() for p in (voice_persona or "", adj_style) if p and p.strip()]
         default_design = "声音清晰自然、沉稳温和的普通话配音" if re.search(r"[\u4e00-\u9fff]", clean_text) else "Warm, clear, natural studio voice"
         instructions = ", ".join(parts) if parts else default_design
-    effective_guidance = guidance_scale if guidance_scale is not None else (4.0 if ref_wav is None else (2.0 if instructions.strip() else 1.0))
+    effective_guidance = guidance_scale if guidance_scale is not None else (2.4 if ref_wav is None else (1.3 if instructions.strip() else 1.2))
     try:
         return breeze_manager.synthesize(
             clean_text,
@@ -1514,6 +1795,8 @@ class SynthesizeReq(BaseModel):
     language: str = "zh-CN"
     guidance_scale: Optional[float] = None
     seed: Optional[int] = None
+    tight_rhythm: bool = False
+    polyphone_fixes: Optional[Dict[str, str]] = None
 
 
 class BatchSplitReq(BaseModel):
@@ -1528,6 +1811,8 @@ class BatchSplitReq(BaseModel):
     language: str = "zh-CN"
     guidance_scale: Optional[float] = None
     seed: Optional[int] = None
+    tight_rhythm: bool = False
+    polyphone_fixes: Optional[Dict[str, str]] = None
 
 
 class DialogueTurn(BaseModel):
@@ -1542,6 +1827,8 @@ class DialogueTurn(BaseModel):
     language: str = "zh-CN"
     guidance_scale: Optional[float] = None
     seed: Optional[int] = None
+    tight_rhythm: bool = False
+    polyphone_fixes: Optional[Dict[str, str]] = None
 
 
 class DialogueSynthesizeReq(BaseModel):
@@ -1634,6 +1921,13 @@ class AdrPatchReq(BaseModel):
     voice_id: str = ""
     style: str = ""
     model: str = DEFAULT_GEMINI_TTS_MODEL
+    seed: Optional[int] = Field(None, ge=0, le=2147483647)
+    tight_rhythm: bool = False
+    polyphone_fixes: Optional[Dict[str, str]] = None
+
+
+class MemoryPolicyReq(BaseModel):
+    auto_evict_idle_models: bool = True
 
 
 @app.get("/api/health")
@@ -1657,6 +1951,7 @@ def api_health():
         "ffmpeg_ready": bool(_resolve_ffmpeg()),
         "gemini_transcribe_ready": has_key,
         "qwen3_asr_ready": qwen3_ready,
+        "auto_evict_idle_models": _auto_evict_enabled(),
         "asr_model": str(addons_status.get("asr_model") or "qwen3_asr"),
         "voice_isolator_ready": addon_manager.is_installed("voice_isolator"),
         "vc_ready": addon_manager.is_installed("cosyvoice3_vc"),
@@ -2196,6 +2491,37 @@ def api_set_llm_key(req: GeminiKeyReq):
     }
 
 
+@app.get("/api/settings/memory-policy")
+def api_get_memory_policy():
+    return {
+        "ok": True,
+        "auto_evict_idle_models": _auto_evict_enabled(),
+    }
+
+
+@app.post("/api/settings/memory-policy")
+def api_set_memory_policy(req: MemoryPolicyReq):
+    """Toggle automatic single-slot heavy-model eviction between local audio engines."""
+    val = "1" if req.auto_evict_idle_models else "0"
+    _write_dotenv_key("SONORA_AUTO_EVICT_IDLE", val)
+    with _ENV_LOCK:
+        os.environ["SONORA_AUTO_EVICT_IDLE"] = val
+    if req.auto_evict_idle_models:
+        # Leave at most one currently-running engine warm if user turns eviction on
+        running_flags = [
+            ("addons", addon_manager.is_running()),
+            ("sfx", sfx_manager.is_running()),
+            ("breeze", breeze_manager.is_running()),
+        ]
+        active = next((name for name, r in running_flags if r), None)
+        if active is not None:
+            _activate_heavy_audio_slot(active)  # type: ignore[arg-type]
+    return {
+        "ok": True,
+        "auto_evict_idle_models": _auto_evict_enabled(),
+    }
+
+
 def _stitch_wavs_24k(paths: List[Path], out_path: Path) -> None:
     """Normalize WAV files to 24kHz mono PCM and concatenate them seamlessly."""
     norm_paths: List[Path] = []
@@ -2230,6 +2556,7 @@ def api_synthesize(req: SynthesizeReq):
             req.language,
             req.guidance_scale,
             req.seed,
+            polyphone_fixes=req.polyphone_fixes,
         )
     else:
         key = get_gemini_key()
@@ -2237,7 +2564,7 @@ def api_synthesize(req: SynthesizeReq):
     fname = f"take_{uuid.uuid4().hex[:8]}.wav"
     out = TAKES_DIR / fname
     out.write_bytes(wav_bytes)
-    normalize_wav_loudness(out)
+    _finalize_speech_wav(out, tight_rhythm=bool(req.tight_rhythm))
     return {"ok": True, "audio_url": f"/workspace_audio/takes/{fname}", "duration": probe_duration(out)}
 
 
@@ -2263,11 +2590,12 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
                 t.language,
                 t.guidance_scale,
                 t.seed,
+                polyphone_fixes=t.polyphone_fixes,
             )
             fname = f"turn_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
             fpath = TAKES_DIR / fname
             fpath.write_bytes(wav_bytes)
-            normalize_wav_loudness(fpath)
+            _finalize_speech_wav(fpath, tight_rhythm=bool(t.tight_rhythm))
             seg_results.append({
                 "id": t.id or f"turn_{idx+1}",
                 "audio_url": f"/workspace_audio/takes/{fname}",
@@ -2383,11 +2711,12 @@ def api_batch_split(req: BatchSplitReq):
                 req.language,
                 req.guidance_scale,
                 seg.get("seed", req.seed),
+                polyphone_fixes=req.polyphone_fixes,
             )
             fname = f"take_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
             fpath = TAKES_DIR / fname
             fpath.write_bytes(wav_bytes)
-            normalize_wav_loudness(fpath)
+            _finalize_speech_wav(fpath, tight_rhythm=bool(req.tight_rhythm))
             results.append({
                 "id": seg.get("id") or f"seg_{idx+1}",
                 "audio_url": f"/workspace_audio/takes/{fname}",
@@ -3560,12 +3889,14 @@ def compute_adr_timestamps(
     has_before: bool,
     has_after: bool,
     cf: float,
+    orig_start_override: Optional[float] = None,
+    orig_end_override: Optional[float] = None,
 ) -> List[dict]:
     """Compute exact stitched timestamps after an ADR patch with crossfade overlap."""
     out = [dict(s) for s in segs]
     seg = out[target_index]
-    orig_start = float(seg["start"])
-    orig_end = float(seg["end"])
+    orig_start = float(orig_start_override) if orig_start_override is not None else float(seg["start"])
+    orig_end = float(orig_end_override) if orig_end_override is not None else float(seg["end"])
 
     actual_start = round(max(0.0, orig_start - (cf if has_before else 0.0)), 3) if has_before else 0.0
     actual_end = round(actual_start + new_line_dur, 3)
@@ -3614,6 +3945,7 @@ def api_adr_patch(req: AdrPatchReq):
     after_p = ADR_DIR / f"after_{pid}.wav"
     stitched = ADR_DIR / f"adr_patched_{pid}.wav"
 
+    eff_seed: Optional[int] = None
     try:
         if req.engine == "breeze_local":
             candidates = [
@@ -3650,12 +3982,15 @@ def api_adr_patch(req: AdrPatchReq):
                 ["ffmpeg", "-y", "-i", str(src_path), "-ss", f"{ref_start:.3f}", "-to", f"{ref_end:.3f}", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_24k)],
                 err_prefix="Failed to slice Breeze reference audio",
             )
+            eff_seed = req.seed if req.seed is not None else random.SystemRandom().randint(1, 2147483647)
             wav_bytes = breeze_tts_call(
                 req.new_text,
                 style=req.style,
                 ref_audio_url=f"/workspace_audio/adr/{ref_24k.name}",
                 ref_text=ref_text,
                 language="zh-CN" if re.search(r"[\u4e00-\u9fff]", req.new_text) else "en-US",
+                seed=eff_seed,
+                polyphone_fixes=req.polyphone_fixes,
             )
             raw_line.write_bytes(wav_bytes)
         else:
@@ -3677,21 +4012,56 @@ def api_adr_patch(req: AdrPatchReq):
             ["ffmpeg", "-y", "-i", str(raw_line), "-ar", "48000", "-ac", "2", "-af", f"highpass=f=80,loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA=11", "-c:a", "pcm_s16le", str(line_48k)],
             err_prefix="ADR line normalization failed",
         )
+        if req.tight_rhythm:
+            _tighten_speech_pauses_wav(line_48k)
         new_line_dur = probe_duration(line_48k)
 
-        has_before = seg_start > 0.08
-        has_after = (total_dur - seg_end) > 0.08
+        # Refine cut boundaries onto quietest silence-valley zero-crossings to prevent trailing syllable echoes
+        eff_start = seg_start
+        eff_end = seg_end
+        if seg_start > 0.08:
+            prev_end = None
+            if req.target_index > 0:
+                try:
+                    prev_end = float(segs[req.target_index - 1]["end"])
+                except (KeyError, TypeError, ValueError):
+                    prev_end = None
+            s_lo = (
+                max(0.0, prev_end + (seg_start - prev_end) * 0.35)
+                if (prev_end is not None and prev_end < seg_start - 0.02)
+                else max(0.0, seg_start - 0.16)
+            )
+            s_hi = min(seg_end - 0.05, seg_start + 0.02)
+            eff_start = max(0.0, min(_find_silence_valley_cut(src_path, s_lo, s_hi, seg_start), seg_end - 0.05))
+
+        if (total_dur - seg_end) > 0.08:
+            next_start = None
+            if req.target_index + 1 < len(segs):
+                try:
+                    next_start = float(segs[req.target_index + 1]["start"])
+                except (KeyError, TypeError, ValueError):
+                    next_start = None
+            e_lo = max(eff_start + 0.05, seg_end - 0.02)
+            e_hi = (
+                min(total_dur, seg_end + min(0.32, (next_start - seg_end) * 0.72))
+                if (next_start is not None and next_start > seg_end + 0.02)
+                else min(total_dur, seg_end + 0.25)
+            )
+            eff_end = max(eff_start + 0.05, min(_find_silence_valley_cut(src_path, e_lo, e_hi, seg_end), total_dur))
+
+        has_before = eff_start > 0.08
+        has_after = (total_dur - eff_end) > 0.08
         parts: List[Path] = []
         if has_before:
             run_ffmpeg(
-                ["ffmpeg", "-y", "-i", str(src_path), "-ss", "0", "-to", f"{seg_start:.3f}", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(before_p)],
+                ["ffmpeg", "-y", "-i", str(src_path), "-ss", "0", "-to", f"{eff_start:.3f}", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(before_p)],
                 err_prefix="Failed to slice pre-patch audio",
             )
             parts.append(before_p)
         parts.append(line_48k)
         if has_after:
             run_ffmpeg(
-                ["ffmpeg", "-y", "-i", str(src_path), "-ss", f"{seg_end:.3f}", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(after_p)],
+                ["ffmpeg", "-y", "-i", str(src_path), "-ss", f"{eff_end:.3f}", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(after_p)],
                 err_prefix="Failed to slice post-patch audio",
             )
             parts.append(after_p)
@@ -3722,12 +4092,24 @@ def api_adr_patch(req: AdrPatchReq):
                 err_prefix="ADR 3-way crossfade failed",
             )
 
-        updated_segs = compute_adr_timestamps(segs, req.target_index, req.new_text, new_line_dur, has_before, has_after, cf)
+        updated_segs = compute_adr_timestamps(
+            segs,
+            req.target_index,
+            req.new_text,
+            new_line_dur,
+            has_before,
+            has_after,
+            cf,
+            orig_start_override=eff_start,
+            orig_end_override=eff_end,
+        )
         return {
             "ok": True,
             "stitched_url": f"/workspace_audio/adr/{stitched.name}",
             "duration": probe_duration(stitched),
             "segments": updated_segs,
+            "seed": eff_seed,
+            "cut_window": [round(eff_start, 3), round(eff_end, 3)],
         }
     finally:
         for p in (ref_24k, raw_line, line_48k, before_p, after_p):
@@ -3742,6 +4124,8 @@ class BreezeTestReq(BaseModel):
     ref_text: str = ""
     guidance_scale: Optional[float] = None
     seed: Optional[int] = None
+    tight_rhythm: bool = False
+    polyphone_fixes: Optional[Dict[str, str]] = None
 
 
 @app.get("/api/local/breeze/status")
@@ -3782,12 +4166,13 @@ def api_breeze_test(req: BreezeTestReq):
         req.language,
         req.guidance_scale,
         req.seed,
+        polyphone_fixes=req.polyphone_fixes,
     )
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     fname = f"breeze_test_{uuid.uuid4().hex[:8]}.wav"
     out = TAKES_DIR / fname
     out.write_bytes(wav_bytes)
-    normalize_wav_loudness(out)
+    _finalize_speech_wav(out, tight_rhythm=bool(req.tight_rhythm))
     st = breeze_manager.get_status()
     return {
         "ok": True,
@@ -3806,6 +4191,11 @@ class AddonInstallReq(BaseModel):
 @app.get("/api/local/addons/status")
 def api_addons_status():
     return {"ok": True, **addon_manager.get_status()}
+
+
+@app.get("/api/local/addons/task-status")
+def api_addons_task_status():
+    return {"ok": True, **addon_manager.get_task_status()}
 
 
 @app.post("/api/local/addons/install")
@@ -4607,10 +4997,13 @@ async def api_music_cover(
     preserve_accompaniment: str = Form("true"),
     auto_pitch_shift: str = Form("true"),
     pitch_shift: int = Form(0),
-    vocal_gain_db: float = Form(0.0),
-    num_steps: int = Form(32),
-    guidance_scale: float = Form(3.0),
+    vocal_gain_db: float = Form(2.5),
+    vocal_polish: str = Form("true"),
+    num_steps: int = Form(36),
+    guidance_scale: float = Form(1.8),
     seed: Optional[str] = Form(None),
+    source_start_sec: Optional[float] = Form(None),
+    source_end_sec: Optional[float] = Form(None),
 ):
     """AI Singing Cover powered by audio.cpp v0.9.8 (SoulX-Singer SVC or YingMusic-Singer+ Lyric Cover + BS-RoFormer)."""
     eff_mode = (mode or "svc").strip().lower()
@@ -4655,6 +5048,7 @@ async def api_music_cover(
     ref_src, ref_label = _resolve_vc_target_audio(target_voice_audio_url, target_voice_id)
     preserve_acc = _parse_bool_form(preserve_accompaniment, default=True)
     auto_pitch = _parse_bool_form(auto_pitch_shift, default=True)
+    use_polish = _parse_bool_form(vocal_polish, default=True)
 
     uid = uuid.uuid4().hex[:8]
     uploaded_bytes: Optional[bytes] = None
@@ -4670,6 +5064,7 @@ async def api_music_cover(
     def _run_cover_sync() -> dict:
         t0 = time.monotonic()
         raw_tmp: Optional[Path] = None
+        sliced_clip: Optional[Path] = None
         persisted_src_wav = COVERS_DIR / f"cover_src_{uid}.wav"
         out_mix_wav = COVERS_DIR / f"cover_{uid}.wav"
         out_vocals_wav = COVERS_DIR / f"cover_vocals_{uid}.wav"
@@ -4688,6 +5083,30 @@ async def api_music_cover(
                 src_for_svc = existing_src_path
                 returned_src_url = src_url_clean
 
+            # Optional waveform chorus/range slice before BS-RoFormer & SVC (saves 35s+ pure intro compute)
+            if source_start_sec is not None or source_end_sec is not None:
+                full_dur = probe_duration(src_for_svc)
+                s_t = max(0.0, float(source_start_sec or 0.0))
+                e_t = float(source_end_sec) if source_end_sec is not None else full_dur
+                if full_dur > 0:
+                    s_t = min(s_t, max(0.0, full_dur - 0.5))
+                    e_t = min(e_t, full_dur)
+                if e_t <= s_t + 0.5:
+                    raise ValueError("截取的演唱片段过短（至少需 0.5 秒），请重新框选包含副歌人声的区间。")
+                if s_t > 0.05 or (full_dur > 0 and e_t < full_dur - 0.05):
+                    sliced_clip = COVERS_DIR / f"cover_src_clip_{uid}.wav"
+                    run_ffmpeg(
+                        [
+                            "ffmpeg", "-y", "-i", str(src_for_svc),
+                            "-ss", f"{s_t:.3f}", "-to", f"{e_t:.3f}",
+                            "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                            str(sliced_clip),
+                        ],
+                        err_prefix="Failed to trim cover source clip",
+                    )
+                    src_for_svc = sliced_clip
+                    returned_src_url = f"/workspace_audio/covers/{sliced_clip.name}"
+
             if eff_mode == "lyric_cover":
                 res = addon_manager.singing_lyric_cover_yingmusic(
                     source_audio_path=src_for_svc,
@@ -4700,6 +5119,7 @@ async def api_music_cover(
                     num_inference_steps=num_steps,
                     guidance_scale=guidance_scale,
                     seed=parsed_seed,
+                    vocal_polish=use_polish,
                     ffmpeg_fn=run_ffmpeg,
                     timeout=600,
                 )
@@ -4714,6 +5134,7 @@ async def api_music_cover(
                     guidance_scale=guidance_scale,
                     seed=parsed_seed,
                     vocal_gain_db=vocal_gain_db,
+                    vocal_polish=use_polish,
                     ffmpeg_fn=run_ffmpeg,
                     timeout=600,
                 )
@@ -4734,6 +5155,9 @@ async def api_music_cover(
                 "instrumental_url": inst_url,
                 "source_audio_url": returned_src_url,
                 "separated": bool(res["separated"]),
+                "applied_pitch_shift": int(res.get("applied_pitch_shift", pitch_shift)),
+                "accompaniment_pitch_shifted": bool(res.get("accompaniment_pitch_shifted", False)),
+                "vocal_polish": bool(res.get("vocal_polish", use_polish)),
                 "duration": round(dur, 3),
                 "elapsed_sec": round(time.monotonic() - t0, 2),
                 "target_voice_id": (target_voice_id or "").strip() or ref_label,
@@ -4741,6 +5165,8 @@ async def api_music_cover(
         except Exception:
             out_mix_wav.unlink(missing_ok=True)
             out_vocals_wav.unlink(missing_ok=True)
+            if sliced_clip is not None:
+                sliced_clip.unlink(missing_ok=True)
             if uploaded_bytes is not None:
                 persisted_src_wav.unlink(missing_ok=True)
             raise
@@ -4763,7 +5189,8 @@ async def api_music_cover(
 class CoverRemixReq(BaseModel):
     vocals_only_url: str = Field(..., min_length=1, max_length=512)
     instrumental_url: str = Field(..., min_length=1, max_length=512)
-    vocal_gain_db: float = Field(default=0.0, ge=-12.0, le=12.0)
+    vocal_gain_db: float = Field(default=2.5, ge=-12.0, le=12.0)
+    vocal_polish: bool = True
 
 
 @app.post("/api/music/cover/remix")
@@ -4774,11 +5201,7 @@ def api_music_cover_remix(req: CoverRemixReq):
     gain = max(-12.0, min(12.0, float(req.vocal_gain_db)))
     uid = uuid.uuid4().hex[:6]
     out_wav = COVERS_DIR / f"remix_{int(time.time())}_{uid}.wav"
-    fc = (
-        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,volume={gain:.2f}dB[v];"
-        f"[1:a]aresample=44100,aformat=channel_layouts=stereo[inst];"
-        f"[v][inst]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]"
-    )
+    fc = addon_manager.build_cover_mix_filter(gain, vocal_polish=bool(req.vocal_polish))
     try:
         run_ffmpeg(
             [
@@ -5205,6 +5628,7 @@ def api_breeze_upload_ref(
 
     actual_dur = probe_duration(ref_wav)
     trimmed = bool(orig_dur > BREEZE_MAX_REF_SEC + 0.25)
+    inferred_gender = addon_manager.infer_voice_gender_from_wav(ref_wav)
     return {
         "ok": True,
         "ref_audio": f"/workspace_audio/voices/{ref_wav.name}",
@@ -5213,6 +5637,7 @@ def api_breeze_upload_ref(
         "original_duration": round(orig_dur, 2) if orig_dur > 0 else round(actual_dur, 2),
         "trimmed": trimmed,
         "max_duration": BREEZE_MAX_REF_SEC,
+        "inferred_gender": inferred_gender,
         "asr_engine": used_asr,
         "asr_warning": asr_warning,
     }

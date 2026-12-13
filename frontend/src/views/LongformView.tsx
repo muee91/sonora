@@ -13,6 +13,7 @@ import {
   Users,
   Wand2,
   X,
+  Zap,
 } from 'lucide-react'
 import {
   BEUI_SPRING_SHEET,
@@ -31,6 +32,7 @@ import {
   ENGINE_CUES,
   MASTERING_PRESETS,
   ROLE_COLORS,
+  getEffectivePolyphoneMap,
 } from '../lib/storage'
 import type {
   BreezeTuning,
@@ -172,8 +174,10 @@ export function LongformView({
     const rawSeed = String(state.breeze.seed || '').trim()
     return {
       mode: state.breeze.guidanceScale == null ? 'auto' : 'custom',
-      cfg: state.breeze.guidanceScale ?? 2.5,
+      cfg: state.breeze.guidanceScale ?? 1.3,
       seed: rawSeed === '' ? null : Number(rawSeed),
+      polyphoneFixEnabled: state.breeze.polyphoneFixEnabled,
+      polyphoneRules: state.breeze.polyphoneRules,
     }
   }, [state.breeze])
 
@@ -185,6 +189,12 @@ export function LongformView({
         guidanceScale: next.mode === 'auto' ? null : next.cfg,
         seed: next.seed == null ? '' : String(next.seed),
         guidanceAutoMigrated: true,
+        ...(next.polyphoneFixEnabled !== undefined
+          ? { polyphoneFixEnabled: next.polyphoneFixEnabled }
+          : {}),
+        ...(next.polyphoneRules !== undefined
+          ? { polyphoneRules: next.polyphoneRules }
+          : {}),
       },
     }))
   }
@@ -227,6 +237,8 @@ export function LongformView({
         language: role?.lang || project.lang || 'zh-CN',
         guidance_scale: isBreeze ? state.breeze.guidanceScale : null,
         seed: isBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
+        tight_rhythm: Boolean(state.breeze.tightRhythm),
+        polyphone_fixes: isBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
       })
 
       if (res.asr_warning) onNotify(res.asr_warning, 'warning')
@@ -1076,21 +1088,57 @@ export function LongformView({
                     </ConcentricCard>
                   ))}
 
-                  {isBreeze && (
-                    <div className="pt-1">
-                      <div className="text-[11.5px] text-[#8d95a7] mb-2">
-                        {isZh ? '本地 Breeze 统一引导参数' : 'Shared Breeze Guidance'}
+                  <div className="pt-1 space-y-2.5">
+                    <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] px-3 py-2.5 flex items-center justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#e7eaf2]">
+                          <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span>{isZh ? '紧凑口播节奏' : 'Tight Speech Pacing'}</span>
+                        </div>
+                        <div className="text-[10.5px] text-[#757e92] truncate">
+                          {isZh ? '压缩句内长标点停顿至 ~170ms' : 'Tighten long internal pauses to ~170ms'}
+                        </div>
                       </div>
-                      <BreezeTunePopover
-                        fullWidth
-                        align="right"
-                        tuning={tuning}
-                        onChange={handleTuningChange}
-                        locale={locale}
-                        soundEnabled={soundEnabled}
-                      />
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(state.breeze.tightRhythm)}
+                        aria-label={isZh ? '开关紧凑口播节奏' : 'Toggle tight speech pacing'}
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          setState((prev) => ({
+                            ...prev,
+                            breeze: { ...prev.breeze, tightRhythm: !prev.breeze.tightRhythm },
+                          }))
+                        }}
+                        className={`relative shrink-0 w-9 h-5 rounded-full flex items-center px-0.5 transition-colors cursor-pointer ${
+                          state.breeze.tightRhythm ? 'bg-emerald-400' : 'bg-white/[0.14]'
+                        }`}
+                      >
+                        <span
+                          className={`w-4 h-4 rounded-full bg-[#08090d] transition-transform ${
+                            state.breeze.tightRhythm ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
                     </div>
-                  )}
+
+                    {isBreeze && (
+                      <div>
+                        <div className="text-[11.5px] text-[#8d95a7] mb-2">
+                          {isZh ? '本地 Breeze 统一引导参数' : 'Shared Breeze Guidance'}
+                        </div>
+                        <BreezeTunePopover
+                          fullWidth
+                          align="right"
+                          tuning={tuning}
+                          onChange={handleTuningChange}
+                          locale={locale}
+                          soundEnabled={soundEnabled}
+                        />
+                      </div>
+                    )}
+                  </div>
                 </>
               ) : (
                 <>

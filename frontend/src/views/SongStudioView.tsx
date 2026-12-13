@@ -28,11 +28,13 @@ import {
   ConcentricCard,
   PillButton,
   WaveformPlayer,
+  WaveformRangeSelector,
   playUiSound,
 } from '../components/beui'
 import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
-import { decodeWaveformPeaks, normalizeAudioUrl } from '../lib/audio'
+import { normalizeAudioUrl } from '../lib/audio'
 import { CASTING_POOL } from '../lib/storage'
+import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import type { SharedViewProps, SongHistoryItem } from '../types'
 
 const STYLE_CHIPS = [
@@ -167,195 +169,7 @@ const STYLE_TAG_GROUPS: {
 const TAG_POPOVER_W = 392
 const TAG_POPOVER_H = 386
 
-function RepaintWaveformRange({
-  audioUrl,
-  duration,
-  startSec,
-  endSec,
-  onChangeRange,
-  isPlaying,
-  currentTime,
-  onPlayAt,
-  onTogglePlay,
-  isZh,
-}: {
-  audioUrl: string
-  duration: number
-  startSec: number
-  endSec: number
-  onChangeRange: (start: number, end: number) => void
-  isPlaying: boolean
-  currentTime: number
-  onPlayAt: (sec: number) => void
-  onTogglePlay: () => void
-  isZh: boolean
-}) {
-  const trackRef = useRef<HTMLDivElement>(null)
-  const [peaks, setPeaks] = useState<number[]>(() =>
-    Array.from({ length: 56 }, (_, i) => 0.25 + 0.55 * Math.abs(Math.sin(i * 0.43 + 0.7))),
-  )
-  const dragModeRef = useRef<'start' | 'end' | null>(null)
-  const didDragRef = useRef(false)
-  const safeDur = Math.max(1, duration || 30)
-
-  useEffect(() => {
-    let alive = true
-    if (!audioUrl) return
-    decodeWaveformPeaks(audioUrl, 56)
-      .then((res) => {
-        if (alive && res.length) setPeaks(res)
-      })
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [audioUrl])
-
-  const startPct = Math.max(0, Math.min(96, (startSec / safeDur) * 100))
-  const endPct = Math.max(startPct + 2, Math.min(100, (endSec / safeDur) * 100))
-  const playheadPct = Math.max(0, Math.min(100, (currentTime / safeDur) * 100))
-
-  const secFromClientX = (clientX: number) => {
-    const rect = trackRef.current?.getBoundingClientRect()
-    if (!rect || rect.width <= 0) return 0
-    const padX = 8
-    const innerW = Math.max(1, rect.width - padX * 2)
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left - padX) / innerW))
-    return Number((ratio * safeDur).toFixed(1))
-  }
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const mode = dragModeRef.current
-    if (!mode) return
-    didDragRef.current = true
-    const sec = secFromClientX(e.clientX)
-    if (mode === 'start') {
-      const nextStart = Math.max(0, Math.min(endSec - 1, sec))
-      onChangeRange(Number(nextStart.toFixed(1)), endSec)
-    } else {
-      const nextEnd = Math.min(safeDur, Math.max(startSec + 1, sec))
-      onChangeRange(startSec, Number(nextEnd.toFixed(1)))
-    }
-  }
-
-  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragModeRef.current) {
-      dragModeRef.current = null
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId)
-      } catch {
-        // ignore
-      }
-      // Keep didDragRef set briefly so the trailing click event after pointerup does not trigger playback
-      window.setTimeout(() => {
-        didDragRef.current = false
-      }, 60)
-    }
-  }
-
-  return (
-    <div className="flex items-center gap-2 w-full">
-      <button
-        type="button"
-        title={isZh ? '试听选区' : 'Audition selection'}
-        onClick={() => (isPlaying ? onTogglePlay() : onPlayAt(startSec))}
-        className="w-7 h-7 rounded-full shrink-0 bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/35 text-purple-200 flex items-center justify-center cursor-pointer transition-colors"
-      >
-        {isPlaying ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current ml-0.5" />}
-      </button>
-
-      <div
-        ref={trackRef}
-        onPointerMove={handlePointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onClick={(e) => {
-          if (dragModeRef.current || didDragRef.current) {
-            didDragRef.current = false
-            return
-          }
-          const sec = secFromClientX(e.clientX)
-          onPlayAt(sec)
-        }}
-        className="relative flex-1 h-9 px-2 rounded-xl bg-[#07080c] border border-white/[0.08] overflow-hidden select-none touch-none cursor-pointer"
-      >
-        <div className="relative w-full h-full">
-          <div className="absolute inset-0 flex items-center gap-[2px] pointer-events-none">
-            {peaks.map((pk, idx) => {
-              const pct = ((idx + 0.5) / peaks.length) * 100
-              const inRange = pct >= startPct && pct <= endPct
-              return (
-                <span
-                  key={idx}
-                  style={{ height: `${Math.max(16, Math.round(pk * 82))}%` }}
-                  className={`flex-1 rounded-full transition-colors ${
-                    inRange ? 'bg-purple-400/85' : 'bg-white/[0.14]'
-                  }`}
-                />
-              )
-            })}
-          </div>
-
-          <div
-            style={{ left: `${startPct}%`, width: `${endPct - startPct}%` }}
-            className="absolute inset-y-0 bg-purple-500/18 border-y border-purple-400/45 pointer-events-none"
-          />
-
-          {isPlaying && (
-            <div
-              style={{ left: `${playheadPct}%` }}
-              className="absolute inset-y-0 w-[1.5px] bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.9)] pointer-events-none"
-            />
-          )}
-
-          <div
-            role="slider"
-            aria-label={isZh ? '重绘起点拖柄' : 'Repaint start handle'}
-            aria-valuemin={0}
-            aria-valuemax={safeDur}
-            aria-valuenow={startSec}
-            style={{ left: `calc(${startPct}% - 5px)` }}
-            onClick={(e) => e.stopPropagation()}
-            onPointerDown={(e) => {
-              e.stopPropagation()
-              didDragRef.current = true
-              dragModeRef.current = 'start'
-              trackRef.current?.setPointerCapture(e.pointerId)
-            }}
-            className="absolute inset-y-0 w-2.5 bg-purple-300 hover:bg-purple-200 rounded-l cursor-ew-resize flex items-center justify-center shadow"
-          >
-            <span className="w-[2px] h-3.5 rounded-full bg-[#0b0d12]/70" />
-          </div>
-
-          <div
-            role="slider"
-            aria-label={isZh ? '重绘终点拖柄' : 'Repaint end handle'}
-            aria-valuemin={0}
-            aria-valuemax={safeDur}
-            aria-valuenow={endSec}
-            style={{ left: `calc(${endPct}% - 5px)` }}
-            onClick={(e) => e.stopPropagation()}
-            onPointerDown={(e) => {
-              e.stopPropagation()
-              didDragRef.current = true
-              dragModeRef.current = 'end'
-              trackRef.current?.setPointerCapture(e.pointerId)
-            }}
-            className="absolute inset-y-0 w-2.5 bg-purple-300 hover:bg-purple-200 rounded-r cursor-ew-resize flex items-center justify-center shadow"
-          >
-            <span className="w-[2px] h-3.5 rounded-full bg-[#0b0d12]/70" />
-          </div>
-        </div>
-      </div>
-
-      <span className="font-mono-tabular text-[10.5px] text-purple-200 shrink-0">
-        {startSec.toFixed(0)}–{endSec.toFixed(0)}s
-      </span>
-    </div>
-  )
-}
-
-const ACE_DURATION_OPTIONS = [-1, 60, 120, 180, 240, 300]
+const ACE_DURATION_OPTIONS = [-1, 45, 60, 120, 180, 240, 300]
 const HEART_DURATION_OPTIONS = [60, 120, 180, 240]
 const HEART_INFINITE_DURATION_OPTIONS = [60, 120, 180, 240, 300]
 
@@ -510,6 +324,7 @@ export function SongStudioView({
   const [elapsed, setElapsed] = useState(0)
   const abortRef = useRef<AbortController | null>(null)
   const timerRef = useRef<number | null>(null)
+  const songTask = useAddonTaskProgress(generating, 'song')
 
   const preferredSongModel = backend.song_model || backend.addons?.song_model || 'ace_step'
   const aceReady = Boolean(
@@ -1620,7 +1435,14 @@ export function SongStudioView({
                       </select>
                     )}
 
-                    <div className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]">
+                    <div
+                      title={
+                        isZh
+                          ? '带歌词人声建议选择 ≥45s（前 20–30s 常包含吉他/钢琴前奏）；过短片段容易只哼唱不唱词'
+                          : 'Vocal songs work best at ≥45s (allows intro + chorus); shorter lengths often hum without clear lyrics'
+                      }
+                      className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]"
+                    >
                       {durationOptions.map((sec) => {
                         const selected = durationSec === sec
                         return (
@@ -1645,7 +1467,8 @@ export function SongStudioView({
                   </div>
 
                   <span className="font-mono-tabular text-[11px] text-[#757e92]">
-                    {effectiveSongModel === 'heartmula' ? 'HeartMuLa 3B' : 'ACE-Step 1.5 Turbo'}
+                    {isZh ? '带唱建议 ≥45s' : 'Vocals ≥45s'} ·{' '}
+                    {effectiveSongModel === 'heartmula' ? 'HeartMuLa 3B' : 'ACE-Step 1.5'}
                   </span>
                 </div>
 
@@ -1666,11 +1489,24 @@ export function SongStudioView({
                   </PillButton>
 
                   {generating ? (
-                    <div className="flex items-center gap-3 h-11 pl-4 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                      <span className="font-mono-tabular text-[12px] font-medium text-amber-200">
-                        {isZh ? '谱曲与演唱中' : 'Composing'} · {elapsed.toFixed(1)}s
-                      </span>
+                    <div className="flex items-center gap-2.5 h-11 pl-3.5 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35 max-w-full">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                      <div className="flex flex-col min-w-[132px] pr-1">
+                        <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-amber-200 leading-tight">
+                          <span className="truncate max-w-[168px]">
+                            {songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
+                          </span>
+                          <span className="shrink-0">{elapsed.toFixed(1)}s</span>
+                        </div>
+                        <div className="w-full h-1 mt-1 rounded-full bg-white/[0.08] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                            style={{
+                              width: `${Math.max(8, Math.min(100, songTask.percent || 12))}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
                       <PillButton
                         size="xs"
                         variant="danger"
@@ -1996,7 +1832,7 @@ export function SongStudioView({
 
                   {/* Interactive Draggable Waveform Range Selector when source song loaded in repaint mode */}
                   {effectiveRoute === 'repaint' && sourceSongUrl && (
-                    <RepaintWaveformRange
+                    <WaveformRangeSelector
                       audioUrl={sourceSongUrl}
                       duration={sourceSongDuration || Math.max(repaintEnd, 30)}
                       startSec={repaintStart}
@@ -2024,6 +1860,9 @@ export function SongStudioView({
                         )
                       }}
                       isZh={isZh}
+                      accent="purple"
+                      startHandleLabel={isZh ? '拖动调整重绘起点' : 'Drag repaint start'}
+                      endHandleLabel={isZh ? '拖动调整重绘终点' : 'Drag repaint end'}
                     />
                   )}
                 </div>
@@ -2046,7 +1885,14 @@ export function SongStudioView({
                     </select>
                   )}
 
-                  <div className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]">
+                  <div
+                    title={
+                      isZh
+                        ? '带歌词人声建议 ≥45s（留出前奏与主副歌展开空间）；过短容易只哼唱'
+                        : 'Vocal songs work best at ≥45s so intro & chorus unfold cleanly'
+                    }
+                    className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]"
+                  >
                     {durationOptions.map((sec) => {
                       const selected = durationSec === sec
                       return (
@@ -2201,14 +2047,28 @@ export function SongStudioView({
               <div className="shrink-0 pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
                 <span className="font-mono-tabular text-[11.5px] text-[#7c8497]">
                   {effectiveSongModel === 'heartmula' ? 'HeartMuLa 3B' : 'ACE-Step 1.5 Turbo'} · 48kHz Stereo
+                  {!(isAceStep && instrumental) && (isZh ? ' · 带唱建议 ≥45s' : ' · Vocals ≥45s')}
                 </span>
 
                 {generating ? (
-                  <div className="flex items-center gap-3 h-11 pl-4 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                    <span className="font-mono-tabular text-[12px] font-medium text-amber-200">
-                      {isZh ? '谱曲与演唱中' : 'Composing'} · {elapsed.toFixed(1)}s
-                    </span>
+                  <div className="flex items-center gap-2.5 h-11 pl-3.5 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35 max-w-full">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                    <div className="flex flex-col min-w-[132px] pr-1">
+                      <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-amber-200 leading-tight">
+                        <span className="truncate max-w-[168px]">
+                          {songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
+                        </span>
+                        <span className="shrink-0">{elapsed.toFixed(1)}s</span>
+                      </div>
+                      <div className="w-full h-1 mt-1 rounded-full bg-white/[0.08] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                          style={{
+                            width: `${Math.max(8, Math.min(100, songTask.percent || 12))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
                     <PillButton
                       size="xs"
                       variant="danger"
@@ -2460,6 +2320,7 @@ export function SongStudioView({
                                     onSendSongToCover(
                                       item.audioUrl,
                                       item.stylePrompt.slice(0, 28) || (isZh ? '已生成歌曲' : 'Generated Song'),
+                                      item.duration,
                                     )
                                   }}
                                   className="px-2 text-[11px] whitespace-nowrap"

@@ -36,6 +36,7 @@ import {
   ENGINE_CUES,
   QUICK_MOODS,
   STARTER_RECIPES,
+  getEffectivePolyphoneMap,
 } from '../lib/storage'
 import type {
   ArenaCandidate,
@@ -114,6 +115,7 @@ export function QuickStudioView({
   const [cloneRefDur, setCloneRefDur] = useState<number>(0)
   const [cloneRefLabel, setCloneRefLabel] = useState<string>('')
   const [cloneRefText, setCloneRefText] = useState<string>('')
+  const [cloneInferredGender, setCloneInferredGender] = useState<'male' | 'female' | 'neutral'>('neutral')
   const [cloneDenoised, setCloneDenoised] = useState<boolean>(false)
   const [cloneDenoiseEngine, setCloneDenoiseEngine] = useState<string>('')
   const [cloneDenoiseStrength, setCloneDenoiseStrength] = useState<'standard' | 'strong'>('standard')
@@ -256,8 +258,10 @@ export function QuickStudioView({
     const rawSeed = String(state.breeze.seed || '').trim()
     return {
       mode: state.breeze.guidanceScale == null ? 'auto' : 'custom',
-      cfg: state.breeze.guidanceScale ?? 2.5,
+      cfg: state.breeze.guidanceScale ?? 1.3,
       seed: rawSeed === '' ? null : Number(rawSeed),
+      polyphoneFixEnabled: state.breeze.polyphoneFixEnabled,
+      polyphoneRules: state.breeze.polyphoneRules,
     }
   }, [state.breeze])
 
@@ -269,6 +273,12 @@ export function QuickStudioView({
         guidanceScale: next.mode === 'auto' ? null : next.cfg,
         seed: next.seed == null ? '' : String(next.seed),
         guidanceAutoMigrated: true,
+        ...(next.polyphoneFixEnabled !== undefined
+          ? { polyphoneFixEnabled: next.polyphoneFixEnabled }
+          : {}),
+        ...(next.polyphoneRules !== undefined
+          ? { polyphoneRules: next.polyphoneRules }
+          : {}),
       },
     }))
   }
@@ -364,6 +374,7 @@ export function QuickStudioView({
         ref_text: string
         duration: number
         trimmed?: boolean
+        inferred_gender?: 'male' | 'female' | 'neutral'
         asr_warning?: string
       }>('/api/local/breeze/upload-ref', fd)
 
@@ -372,6 +383,7 @@ export function QuickStudioView({
       setCloneRefDur(res.duration || 0)
       setCloneRefLabel(`${filename} (${(res.duration || 0).toFixed(1)}s)`)
       setCloneRefText(res.ref_text || '')
+      setCloneInferredGender(res.inferred_gender || 'neutral')
       setCloneDenoised(false)
       setCloneDenoiseEngine('')
       playUiSound('success', soundEnabled)
@@ -524,6 +536,7 @@ export function QuickStudioView({
       id: `breeze_clone_${Date.now()}`,
       name,
       lang: state.lang === 'en' ? 'en-US' : 'zh-CN',
+      gender: cloneInferredGender,
       refAudio: cloneRefAudio,
       origRefAudio: cloneOrigAudio || cloneRefAudio,
       refText: cloneRefText.trim(),
@@ -695,6 +708,8 @@ export function QuickStudioView({
           language: activeVoice?.lang || (state.lang === 'en' ? 'en-US' : 'zh-CN'),
           guidance_scale: isBreeze ? state.breeze.guidanceScale : null,
           seed: isBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
+          tight_rhythm: Boolean(state.breeze.tightRhythm),
+          polyphone_fixes: isBreeze || quickMode === 'clone' ? getEffectivePolyphoneMap(state.breeze) : null,
         },
         { signal: controller.signal },
       )
@@ -1487,7 +1502,31 @@ export function QuickStudioView({
                 {isZh ? '台词与语气' : 'Script & Delivery'}
               </h2>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  aria-pressed={Boolean(state.breeze.tightRhythm)}
+                  title={
+                    isZh
+                      ? '开启后收紧句内长标点停顿（>260ms 压至 ~170ms），口播更紧凑流畅'
+                      : 'Compress long internal punctuation pauses (>260ms → ~170ms) for tighter speech pacing'
+                  }
+                  onClick={() => {
+                    playUiSound('switch', soundEnabled)
+                    setState((prev) => ({
+                      ...prev,
+                      breeze: { ...prev.breeze, tightRhythm: !prev.breeze.tightRhythm },
+                    }))
+                  }}
+                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                    state.breeze.tightRhythm
+                      ? 'bg-emerald-500/14 text-emerald-300 border-emerald-400/35'
+                      : 'bg-white/[0.04] text-[#9ea5b6] border-white/[0.08] hover:text-white hover:border-white/[0.15]'
+                  }`}
+                >
+                  <Zap className="w-3 h-3 shrink-0" />
+                  <span>{isZh ? '紧凑节奏' : 'Tight Pacing'}</span>
+                </button>
                 {isBreeze && (
                   <BreezeTunePopover
                     tuning={tuning}

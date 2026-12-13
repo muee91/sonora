@@ -41,6 +41,7 @@ import {
   ROLE_COLORS,
   STARTER_RECIPES,
   getDefaultState,
+  getEffectivePolyphoneMap,
   loadState,
   normalizeAppState,
   sanitizeStateForPersist,
@@ -91,7 +92,11 @@ export function App() {
   const [cloudVoices, setCloudVoices] = useState<CloudVoice[]>([])
   const [cloudVoicesLoading, setCloudVoicesLoading] = useState(false)
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
-  const [incomingSong, setIncomingSong] = useState<{ audioUrl: string; title: string } | null>(null)
+  const [incomingSong, setIncomingSong] = useState<{
+    audioUrl: string
+    title: string
+    duration?: number
+  } | null>(null)
 
   const adrSession = state.adrSession ?? null
   const setAdrSession: React.Dispatch<React.SetStateAction<AdrSession | null>> = useCallback(
@@ -811,6 +816,8 @@ export function App() {
             language: role?.lang || workingProj.lang || 'zh-CN',
             guidance_scale: isBreezeSnap ? state.breeze.guidanceScale : null,
             seed: isBreezeSnap && Number.isFinite(parsedSeed) ? parsedSeed : null,
+            tight_rhythm: Boolean(state.breeze.tightRhythm),
+            polyphone_fixes: isBreezeSnap ? getEffectivePolyphoneMap(state.breeze) : null,
           },
           { signal: ctrl.signal },
         )
@@ -956,10 +963,13 @@ export function App() {
     setIncomingSong(null)
   }, [])
 
-  const handleSendSongToCover = useCallback((audioUrl: string, title: string) => {
-    setIncomingSong({ audioUrl: normalizeAudioUrl(audioUrl), title })
-    setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'cover' }))
-  }, [])
+  const handleSendSongToCover = useCallback(
+    (audioUrl: string, title: string, duration?: number) => {
+      setIncomingSong({ audioUrl: normalizeAudioUrl(audioUrl), title, duration })
+      setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'cover' }))
+    },
+    [],
+  )
 
   const sharedProps = {
     locale: state.lang,

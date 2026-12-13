@@ -1,11 +1,14 @@
+import array
 import base64
 import io
+import math
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+import wave
 import zipfile
 from unittest.mock import patch
 
@@ -367,15 +370,15 @@ class ServerUnitTests(unittest.TestCase):
 
         with patch.object(server.breeze_manager, "synthesize", return_value=b"RIFF0000") as mock_syn:
             server.breeze_tts_call("你好世界", style="", voice_persona="沉稳男声", ref_audio_url=None, guidance_scale=None)
-            self.assertEqual(mock_syn.call_args.kwargs["guidance_scale"], 4.0)
+            self.assertEqual(mock_syn.call_args.kwargs["guidance_scale"], 2.4)
 
         with patch.object(server, "prepare_breeze_ref", return_value=(server.Path("/tmp/r.wav"), "参考")):
             with patch.object(server.breeze_manager, "synthesize", return_value=b"RIFF0000") as mock_syn2:
                 server.breeze_tts_call("你好世界", style="", ref_audio_url="/demo_audio/casting/v06.wav", ref_text="参考", guidance_scale=None)
-                self.assertEqual(mock_syn2.call_args.kwargs["guidance_scale"], 1.0)
+                self.assertEqual(mock_syn2.call_args.kwargs["guidance_scale"], 1.2)
             with patch.object(server.breeze_manager, "synthesize", return_value=b"RIFF0000") as mock_syn3:
                 server.breeze_tts_call("你好世界", style="语速稍缓", ref_audio_url="/demo_audio/casting/v06.wav", ref_text="参考", guidance_scale=None)
-                self.assertEqual(mock_syn3.call_args.kwargs["guidance_scale"], 2.0)
+                self.assertEqual(mock_syn3.call_args.kwargs["guidance_scale"], 1.3)
 
     def test_denoise_filter_and_endpoint(self):
         af_std, lbl_std = server.build_denoise_filter("standard")
@@ -1993,7 +1996,8 @@ class ServerUnitTests(unittest.TestCase):
                     svc_opts = svc_run["request"]["options"]
                     self.assertEqual(svc_opts["num_steps"], 28)
                     self.assertNotIn("num_inference_steps", svc_opts)
-                    self.assertTrue(svc_opts["auto_pitch_shift"])
+                    # preserve_accompaniment=True disables free-semitone auto_pitch_shift to prevent off-key clash
+                    self.assertFalse(svc_opts["auto_pitch_shift"])
                     self.assertEqual(svc_opts["pitch_shift"], -2)
                     self.assertEqual(svc_opts["seed"], 2026)
 
@@ -3167,6 +3171,462 @@ class ServerUnitTests(unittest.TestCase):
                 r_clr = client.post("/api/settings/llm-key", json={"api_key": ""})
                 self.assertEqual(r_clr.status_code, 200)
                 self.assertFalse(r_clr.json()["has_llm_api_key"])
+
+    @staticmethod
+    def _build_pcm_wav_bytes(
+        segments: list[tuple[float, int, float]],
+        *,
+        sr: int = 24000,
+        channels: int = 1,
+    ) -> bytes:
+        """Synthesize a PCM16 WAV buffer from `(duration_sec, amp, freq_hz)` tuples."""
+        pcm = array.array("h")
+        for dur_sec, amp, freq_hz in segments:
+            n_frames = max(0, int(round(sr * dur_sec)))
+            for idx in range(n_frames):
+                val = int(round(amp * math.sin(2.0 * math.pi * freq_hz * idx / sr))) if amp > 0 else 0
+                val = max(-32767, min(32767, val))
+                for _ in range(channels):
+                    pcm.append(val)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(channels)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+        return buf.getvalue()
+
+    def test_adr_silence_valley_cut_and_random_seed(self):
+        client = TestClient(server.app)
+        # 0.00-0.80s active tone, 0.80-0.90s trailing decay, 0.90-1.15s true silence, 1.15-2.00s next line
+        src_bytes = self._build_pcm_wav_bytes(
+            [
+                (0.80, 9000, 320.0),
+                (0.10, 4500, 320.0),
+                (0.25, 0, 0.0),
+                (0.85, 9000, 320.0),
+            ],
+            sr=48000,
+            channels=2,
+        )
+        src_file = server.ADR_DIR / "adr_valley_src.wav"
+        src_file.write_bytes(src_bytes)
+        try:
+            valley_cut = server._find_silence_valley_cut(src_file, 0.83, 1.07, 0.85)
+            self.assertGreaterEqual(valley_cut, 0.90)
+            self.assertLessEqual(valley_cut, 1.07)
+
+            synth_line = self._build_pcm_wav_bytes([(0.55, 7000, 440.0)], sr=24000, channels=1)
+            seen_seeds: list[int | None] = []
+
+            def fake_breeze_call(text, style="", voice_persona="", **kwargs):
+                seen_seeds.append(kwargs.get("seed"))
+                return synth_line
+
+            segs = [
+                {"start": 0.05, "end": 0.85, "text": "这里是雨夜电台", "orig_text": "这里是雨夜电台"},
+                {"start": 1.15, "end": 1.95, "text": "陪你度过长夜", "orig_text": "陪你度过长夜"},
+            ]
+            with patch.object(server, "breeze_tts_call", side_effect=fake_breeze_call):
+                r1 = client.post(
+                    "/api/adr/patch",
+                    json={
+                        "session_id": "sess_valley",
+                        "audio_url": f"/workspace_audio/adr/{src_file.name}",
+                        "target_index": 0,
+                        "new_text": "这里是深夜电台",
+                        "segments": segs,
+                        "engine": "breeze_local",
+                        "style": "",
+                    },
+                )
+                r2 = client.post(
+                    "/api/adr/patch",
+                    json={
+                        "session_id": "sess_valley",
+                        "audio_url": f"/workspace_audio/adr/{src_file.name}",
+                        "target_index": 0,
+                        "new_text": "这里是深夜电台",
+                        "segments": segs,
+                        "engine": "breeze_local",
+                        "style": "",
+                    },
+                )
+            self.assertEqual(r1.status_code, 200, r1.text)
+            self.assertEqual(r2.status_code, 200, r2.text)
+            d1, d2 = r1.json(), r2.json()
+            try:
+                self.assertEqual(len(seen_seeds), 2)
+                self.assertTrue(all(isinstance(s, int) and s > 0 for s in seen_seeds))
+                self.assertNotEqual(seen_seeds[0], seen_seeds[1])
+                self.assertEqual(d1["seed"], seen_seeds[0])
+                self.assertEqual(d2["seed"], seen_seeds[1])
+                self.assertGreaterEqual(d1["cut_window"][1], 0.90)
+                self.assertLessEqual(d1["cut_window"][1], 1.10)
+                self.assertLess(abs(d1["segments"][0]["end"] - d1["segments"][1]["start"]), 0.45)
+            finally:
+                for url in (d1.get("stitched_url"), d2.get("stitched_url")):
+                    if url:
+                        server.resolve_local_audio(url).unlink(missing_ok=True)
+        finally:
+            src_file.unlink(missing_ok=True)
+
+    def test_breeze_tight_rhythm_and_polyphone_fixes(self):
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            wav_p = server.Path(td) / "pause_test.wav"
+            wav_p.write_bytes(
+                self._build_pcm_wav_bytes(
+                    [
+                        (0.15, 0, 0.0),
+                        (0.30, 8000, 300.0),
+                        (0.55, 0, 0.0),
+                        (0.30, 8000, 360.0),
+                        (0.25, 0, 0.0),
+                    ],
+                    sr=24000,
+                    channels=1,
+                )
+            )
+            changed = server._tighten_speech_pauses_wav(wav_p)
+            self.assertTrue(changed)
+            dur_after = server.probe_duration(wav_p)
+            self.assertGreaterEqual(dur_after, 1.05)
+            self.assertLessEqual(dur_after, 1.28)
+
+        fixed = server.apply_polyphone_fixes("重录这段干声，调音台参数重播一遍", server.DEFAULT_POLYPHONE_FIXES)
+        self.assertEqual(fixed, "崇录这段甘声，条音台参数崇播一遍")
+
+        captured_texts: list[str] = []
+        synth_wav = self._build_pcm_wav_bytes(
+            [(0.25, 7500, 330.0), (0.50, 0, 0.0), (0.25, 7500, 330.0)],
+            sr=24000,
+            channels=1,
+        )
+
+        def fake_breeze_synthesize(text, **kwargs):
+            captured_texts.append(text)
+            return synth_wav
+
+        with (
+            patch.object(server, "prepare_breeze_ref", return_value=(None, "")),
+            patch.object(server.breeze_manager, "synthesize", side_effect=fake_breeze_synthesize),
+        ):
+            resp = client.post(
+                "/api/tts/synthesize",
+                json={
+                    "model": "breeze-tts-2",
+                    "voice_id": "breeze_preset_06",
+                    "text": "今晚重录这段干声。",
+                    "style": "",
+                    "tight_rhythm": True,
+                    "polyphone_fixes": {"重录": "崇录", "干声": "甘声"},
+                },
+            )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()
+        try:
+            self.assertEqual(captured_texts, ["今晚崇录这段甘声。"])
+            self.assertLess(data["duration"], 0.85)
+        finally:
+            if data.get("audio_url"):
+                server.resolve_local_audio(data["audio_url"]).unlink(missing_ok=True)
+
+        # Polyphone homophone substitution must NOT mutate text sent to Gemini API
+        gemini_texts: list[str] = []
+
+        def fake_gemini(key, model, text, *args, **kwargs):
+            gemini_texts.append(text)
+            return synth_wav
+
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaSyTestPolyphoneKey"}, clear=False),
+            patch.object(server, "gemini_tts_call", side_effect=fake_gemini),
+        ):
+            r_gem = client.post(
+                "/api/tts/synthesize",
+                json={
+                    "model": "gemini-3.8-flash-tts",
+                    "voice_id": "Puck",
+                    "text": "今晚重录这段干声。",
+                    "style": "",
+                    "polyphone_fixes": {"重录": "崇录", "干声": "甘声"},
+                },
+            )
+        self.assertEqual(r_gem.status_code, 200, r_gem.text)
+        try:
+            self.assertEqual(gemini_texts, ["今晚重录这段干声。"])
+        finally:
+            if r_gem.json().get("audio_url"):
+                server.resolve_local_audio(r_gem.json()["audio_url"]).unlink(missing_ok=True)
+
+    def test_cover_silence_rejection_trim_and_default_gain(self):
+        import audiocpp_addons
+
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            silent_p = server.Path(td) / "silent.wav"
+            silent_p.write_bytes(self._build_pcm_wav_bytes([(3.0, 0, 0.0)], sr=44100, channels=1))
+            with self.assertRaises(ValueError) as ctx:
+                audiocpp_addons.AudioCppAddonManager.validate_singing_vocals_activity(silent_p)
+            self.assertIn("人声", str(ctx.exception))
+
+            sung_p = server.Path(td) / "sung.wav"
+            sung_p.write_bytes(self._build_pcm_wav_bytes([(2.0, 7000, 440.0)], sr=44100, channels=1))
+            rms, active_sec = audiocpp_addons.AudioCppAddonManager.validate_singing_vocals_activity(sung_p)
+            self.assertGreater(rms, 0.05)
+            self.assertGreaterEqual(active_sec, 1.5)
+
+        src_song = server.SONGS_DIR / "test_intro_chorus.wav"
+        src_song.write_bytes(
+            self._build_pcm_wav_bytes(
+                [(0.5, 100, 220.0), (2.0, 8000, 440.0)],
+                sr=44100,
+                channels=2,
+            )
+        )
+        out_stub = self._build_pcm_wav_bytes([(1.2, 6000, 440.0)], sr=44100, channels=2)
+        seen_svc_calls: list[dict] = []
+
+        def fake_svc(**kwargs):
+            seen_svc_calls.append(
+                {
+                    "vocal_gain_db": kwargs.get("vocal_gain_db"),
+                    "src_dur": server.probe_duration(kwargs["source_audio_path"]),
+                }
+            )
+            return {"mixed_bytes": out_stub, "vocals_only_bytes": out_stub, "instrumental_bytes": out_stub, "separated": True}
+
+        try:
+            with patch.object(server.addon_manager, "is_installed", return_value=True):
+                with patch.object(server.addon_manager, "singing_voice_convert", side_effect=fake_svc):
+                    r_trim = client.post(
+                        "/api/music/cover",
+                        data={
+                            "mode": "svc",
+                            "source_audio_url": f"/workspace_audio/songs/{src_song.name}",
+                            "target_voice_id": "breeze_preset_06",
+                            "source_start_sec": "0.5",
+                            "source_end_sec": "1.7",
+                        },
+                    )
+                self.assertEqual(r_trim.status_code, 200, r_trim.text)
+                d_trim = r_trim.json()
+                try:
+                    self.assertEqual(seen_svc_calls[0]["vocal_gain_db"], 2.5)
+                    self.assertGreaterEqual(seen_svc_calls[0]["src_dur"], 1.05)
+                    self.assertLessEqual(seen_svc_calls[0]["src_dur"], 1.35)
+                    self.assertIn("cover_src_clip_", d_trim["source_audio_url"])
+                finally:
+                    for k in ("audio_url", "vocals_only_url", "instrumental_url", "source_audio_url"):
+                        u = d_trim.get(k)
+                        if u and "cover_" in u:
+                            server.resolve_local_audio(u).unlink(missing_ok=True)
+
+                with patch.object(
+                    server.addon_manager,
+                    "singing_voice_convert",
+                    side_effect=ValueError("未检测到清晰人声（有效演唱仅约 0.0s）"),
+                ):
+                    r_fail = client.post(
+                        "/api/music/cover",
+                        data={
+                            "mode": "svc",
+                            "source_audio_url": f"/workspace_audio/songs/{src_song.name}",
+                            "target_voice_id": "breeze_preset_06",
+                        },
+                    )
+                self.assertEqual(r_fail.status_code, 400)
+                self.assertIn("人声", r_fail.json()["detail"])
+        finally:
+            src_song.unlink(missing_ok=True)
+
+    def test_heavy_audio_slot_eviction_memory_policy_and_task_status(self):
+        client = TestClient(server.app)
+        with patch.dict(os.environ, {"SONORA_AUTO_EVICT_IDLE": "1"}, clear=False):
+            h1 = client.get("/api/health").json()
+            self.assertTrue(h1["auto_evict_idle_models"])
+
+            with (
+                patch.object(server.breeze_manager, "is_running", return_value=True),
+                patch.object(server.breeze_manager, "unload") as mock_b_unload,
+                patch.object(server.sfx_manager, "is_running", return_value=True),
+                patch.object(server.sfx_manager, "unload") as mock_s_unload,
+                patch.object(server.addon_manager, "is_heavy_model_loaded", return_value=False),
+            ):
+                server._activate_heavy_audio_slot("addons")
+                self.assertEqual(mock_b_unload.call_count, 1)
+                self.assertEqual(mock_s_unload.call_count, 1)
+
+            # Lightweight ASR / Voice Isolator in addon_manager must NOT be evicted when Breeze activates,
+            # and starting lightweight ASR must NOT invoke before_start_hook to evict Breeze!
+            with (
+                patch.object(server.addon_manager, "is_running", return_value=True),
+                patch.object(server.addon_manager, "_query_loaded_model_ids", return_value=["addon-qwen3-asr"]),
+                patch.object(server.addon_manager, "unload") as mock_a_keep,
+                patch.object(server.sfx_manager, "is_running", return_value=False),
+            ):
+                self.assertFalse(server.addon_manager.is_heavy_model_loaded())
+                server._activate_heavy_audio_slot("breeze")
+                self.assertEqual(mock_a_keep.call_count, 0)
+
+            with (
+                patch.object(server.addon_manager, "is_running", return_value=True),
+                patch.object(server.addon_manager, "_query_loaded_model_ids", return_value=["addon-ace-step"]),
+                patch.object(server.addon_manager, "unload") as mock_a_evict,
+                patch.object(server.sfx_manager, "is_running", return_value=False),
+            ):
+                self.assertTrue(server.addon_manager.is_heavy_model_loaded())
+                server._activate_heavy_audio_slot("breeze")
+                self.assertEqual(mock_a_evict.call_count, 1)
+
+            hook_calls: list[str] = []
+            orig_hook = server.addon_manager._before_start_hook
+            try:
+                server.addon_manager.set_before_start_hook(lambda: hook_calls.append("evict"))
+                with patch.object(server.addon_manager, "is_running", return_value=True):
+                    server.addon_manager._ensure_server_running(heavy=False)
+                    self.assertEqual(hook_calls, [])
+                    server.addon_manager._ensure_server_running(heavy=True)
+                    self.assertEqual(hook_calls, ["evict"])
+            finally:
+                server.addon_manager.set_before_start_hook(orig_hook)
+
+            r_off = client.post("/api/settings/memory-policy", json={"auto_evict_idle_models": False})
+            self.assertEqual(r_off.status_code, 200)
+            self.assertFalse(r_off.json()["auto_evict_idle_models"])
+            self.assertFalse(client.get("/api/health").json()["auto_evict_idle_models"])
+
+            with (
+                patch.object(server.breeze_manager, "is_running", return_value=True),
+                patch.object(server.breeze_manager, "unload") as mock_b_skip,
+                patch.object(server.sfx_manager, "is_running", return_value=True),
+                patch.object(server.sfx_manager, "unload") as mock_s_skip,
+            ):
+                server._activate_heavy_audio_slot("addons")
+                self.assertEqual(mock_b_skip.call_count, 0)
+                self.assertEqual(mock_s_skip.call_count, 0)
+
+            r_on = client.post("/api/settings/memory-policy", json={"auto_evict_idle_models": True})
+            self.assertEqual(r_on.status_code, 200)
+            self.assertTrue(r_on.json()["auto_evict_idle_models"])
+
+        server.addon_manager._set_task_state(
+            active=True,
+            task_type="cover",
+            model_id="soulx_singer_svc",
+            step=2,
+            total_steps=4,
+            percent=42,
+            stage="2/4 正在提取旋律音高并检测人声…",
+        )
+        try:
+            st = client.get("/api/local/addons/task-status")
+            self.assertEqual(st.status_code, 200, st.text)
+            sd = st.json()
+            self.assertTrue(sd["active"])
+            self.assertEqual(sd["task_type"], "cover")
+            self.assertEqual(sd["step"], 2)
+            self.assertEqual(sd["total_steps"], 4)
+            self.assertEqual(sd["percent"], 42)
+            self.assertIn("2/4", sd["stage"])
+        finally:
+            server.addon_manager._clear_task_state()
+
+    def test_cover_octave_pitch_snap_accompaniment_transpose_polish_and_gender(self):
+        import audiocpp_addons
+
+        mgr = audiocpp_addons.AudioCppAddonManager
+        with tempfile.TemporaryDirectory() as td:
+            td_p = server.Path(td)
+            male_wav = td_p / "male_120hz.wav"
+            female_wav = td_p / "female_240hz.wav"
+            inst_wav = td_p / "inst_440hz.wav"
+            male_wav.write_bytes(self._build_pcm_wav_bytes([(1.2, 8000, 120.0)], sr=24000, channels=1))
+            female_wav.write_bytes(self._build_pcm_wav_bytes([(1.2, 8000, 240.0)], sr=24000, channels=1))
+            inst_wav.write_bytes(self._build_pcm_wav_bytes([(1.2, 5000, 440.0)], sr=44100, channels=2))
+
+            f0_m = mgr.estimate_median_f0_hz(male_wav)
+            f0_f = mgr.estimate_median_f0_hz(female_wav)
+            self.assertIsNotNone(f0_m)
+            self.assertIsNotNone(f0_f)
+            assert f0_m is not None and f0_f is not None
+            self.assertAlmostEqual(f0_m, 120.0, delta=6.0)
+            self.assertAlmostEqual(f0_f, 240.0, delta=10.0)
+            self.assertEqual(mgr.infer_voice_gender_from_wav(male_wav), "male")
+            self.assertEqual(mgr.infer_voice_gender_from_wav(female_wav), "female")
+
+            # Cross-gender female(240Hz) -> male(120Hz) snaps cleanly to -12 st; same-range stays 0 st
+            self.assertEqual(mgr.snap_octave_pitch_shift(f0_f, f0_m), -12)
+            self.assertEqual(mgr.snap_octave_pitch_shift(f0_m, f0_f), 12)
+            self.assertEqual(mgr.snap_octave_pitch_shift(150.0, 180.0), 0)
+
+            # Mix filter includes studio polish EQ/reverb when enabled, and stays clean dry when disabled
+            fc_pol = mgr.build_cover_mix_filter(2.5, vocal_polish=True)
+            self.assertIn("highpass=f=85", fc_pol)
+            self.assertIn("equalizer=f=2100", fc_pol)
+            self.assertIn("aecho=", fc_pol)
+            fc_dry = mgr.build_cover_mix_filter(2.5, vocal_polish=False)
+            self.assertNotIn("equalizer=", fc_dry)
+            self.assertNotIn("aecho=", fc_dry)
+
+            # Non-octave accompaniment transposition via FFmpeg preserves duration cleanly
+            shifted_inst = td_p / "inst_shifted.wav"
+            mgr._pitch_shift_wav_ffmpeg(inst_wav, shifted_inst, -3, server.run_ffmpeg)
+            self.assertTrue(shifted_inst.is_file())
+            self.assertAlmostEqual(server.probe_duration(shifted_inst), 1.2, delta=0.12)
+
+            # Full singing_voice_convert pipeline with preserve_accompaniment=True:
+            # (1) auto_pitch_shift=True -> passes model auto_pitch_shift=False & pitch_shift=-12 (no off-key clash!)
+            seen_opts: list[dict] = []
+            stub_voc = self._build_pcm_wav_bytes([(1.0, 7000, 120.0)], sr=24000, channels=1)
+
+            def fake_sep(_src, out_dir, **_kw):
+                vp = out_dir / "vocals.wav"
+                ip = out_dir / "instrumental.wav"
+                shutil.copyfile(female_wav, vp)
+                shutil.copyfile(inst_wav, ip)
+                return vp, ip
+
+            def fake_loopback(path, payload=None, method="POST", timeout=120):
+                if path == "/v1/tasks/run":
+                    seen_opts.append(dict(payload["request"]["options"]))
+                    return 200, {"audio": base64.b64encode(stub_voc).decode("ascii")}
+                return 200, {"ok": True}
+
+            with (
+                patch.object(server.addon_manager, "separate_vocals_bs_roformer", side_effect=fake_sep),
+                patch.object(server.addon_manager, "_ensure_addon_loaded", return_value="addon-soulx-svc"),
+                patch.object(server.addon_manager, "_loopback_request", side_effect=fake_loopback),
+            ):
+                res_auto = server.addon_manager.singing_voice_convert(
+                    source_audio_path=female_wav,
+                    target_voice_path=male_wav,
+                    preserve_accompaniment=True,
+                    auto_pitch_shift=True,
+                    pitch_shift=0,
+                    ffmpeg_fn=server.run_ffmpeg,
+                )
+                self.assertEqual(res_auto["applied_pitch_shift"], -12)
+                self.assertFalse(res_auto["accompaniment_pitch_shifted"])
+                self.assertTrue(res_auto["vocal_polish"])
+                self.assertFalse(seen_opts[-1]["auto_pitch_shift"])
+                self.assertEqual(seen_opts[-1]["pitch_shift"], -12)
+                self.assertEqual(seen_opts[-1]["guidance_scale"], 1.8)
+                self.assertEqual(seen_opts[-1]["num_steps"], 36)
+
+                # (2) Manual non-octave shift (-3 st) transposes accompaniment in sync
+                res_manual = server.addon_manager.singing_voice_convert(
+                    source_audio_path=female_wav,
+                    target_voice_path=male_wav,
+                    preserve_accompaniment=True,
+                    auto_pitch_shift=False,
+                    pitch_shift=-3,
+                    ffmpeg_fn=server.run_ffmpeg,
+                )
+                self.assertEqual(res_manual["applied_pitch_shift"], -3)
+                self.assertTrue(res_manual["accompaniment_pitch_shifted"])
+                self.assertEqual(seen_opts[-1]["pitch_shift"], -3)
 
 
 if __name__ == "__main__":

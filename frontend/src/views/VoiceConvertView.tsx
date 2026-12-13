@@ -27,6 +27,7 @@ import {
 import { apiPostForm, downloadAudioFile } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { CASTING_POOL } from '../lib/storage'
+import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import type { LocalVoice, SharedViewProps, VcHistoryItem } from '../types'
 
 const VC_POPOVER_W = 324
@@ -43,6 +44,7 @@ interface LocalTargetVoice {
   name: string
   code: string
   badge: string
+  gender?: 'male' | 'female' | 'neutral'
   group: 'mine' | 'preset'
   lang: string
   desc: string
@@ -77,6 +79,7 @@ export function VoiceConvertView({
         name: lv.name,
         code: (lv.name || 'MY').slice(0, 2).toUpperCase(),
         badge: lv.source === 'design' ? 'DESIGN' : lv.source === 'remix' ? 'REMIX' : 'CLONE',
+        gender: lv.gender,
         group: 'mine',
         lang: lv.lang || 'zh-CN',
         desc: lv.desc || lv.refText || (isZh ? '我的本地克隆音色' : 'My local voice'),
@@ -92,6 +95,7 @@ export function VoiceConvertView({
       name: isZh ? p.nameZh : p.nameEn,
       code: p.num,
       badge: `PRESET · ${p.num}`,
+      gender: p.gender,
       group: 'preset',
       lang: p.lang,
       desc: isZh ? p.descZh : p.descEn,
@@ -135,6 +139,7 @@ export function VoiceConvertView({
   // Conversion request state
   const [converting, setConverting] = useState(false)
   const [convElapsed, setConvElapsed] = useState(0)
+  const vcTask = useAddonTaskProgress(converting, 'vc')
   const convAbortRef = useRef<AbortController | null>(null)
   const convTimerRef = useRef<number | null>(null)
 
@@ -772,19 +777,45 @@ export function VoiceConvertView({
                   >
                     {myGroup.length > 0 && (
                       <optgroup label={isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}>
-                        {myGroup.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name} · {v.badge}
-                          </option>
-                        ))}
+                        {myGroup.map((v) => {
+                          const gTag =
+                            v.gender === 'male'
+                              ? isZh
+                                ? ' · 男'
+                                : ' · M'
+                              : v.gender === 'female'
+                                ? isZh
+                                  ? ' · 女'
+                                  : ' · F'
+                                : ''
+                          return (
+                            <option key={v.id} value={v.id}>
+                              {v.name}
+                              {gTag} · {v.badge}
+                            </option>
+                          )
+                        })}
                       </optgroup>
                     )}
                     <optgroup label={isZh ? '内置预设 (01–09)' : 'Built-in Presets'}>
-                      {presetGroup.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name} · {v.badge}
-                        </option>
-                      ))}
+                      {presetGroup.map((v) => {
+                        const gTag =
+                          v.gender === 'male'
+                            ? isZh
+                              ? ' · 男'
+                              : ' · M'
+                            : v.gender === 'female'
+                              ? isZh
+                                ? ' · 女'
+                                : ' · F'
+                              : ''
+                        return (
+                          <option key={v.id} value={v.id}>
+                            {v.name}
+                            {gTag} · {v.badge}
+                          </option>
+                        )
+                      })}
                     </optgroup>
                   </select>
                   <PillButton
@@ -1060,11 +1091,24 @@ export function VoiceConvertView({
               </div>
 
               {converting ? (
-                <div className="ml-auto flex items-center gap-3 h-11 pl-4 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                  <span className="font-mono-tabular text-[12px] font-medium text-amber-200">
-                    {isZh ? '换声中' : 'Converting'} · {convElapsed.toFixed(1)}s
-                  </span>
+                <div className="ml-auto flex items-center gap-2.5 h-11 pl-3.5 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35 max-w-full">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                  <div className="flex flex-col min-w-[120px] pr-1">
+                    <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-amber-200 leading-tight">
+                      <span className="truncate max-w-[165px]">
+                        {vcTask.stage || (isZh ? '换声中' : 'Converting')}
+                      </span>
+                      <span className="shrink-0">{convElapsed.toFixed(1)}s</span>
+                    </div>
+                    <div className="w-full h-1 mt-1 rounded-full bg-white/[0.08] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                        style={{
+                          width: `${Math.max(8, Math.min(100, vcTask.percent || 14))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
                   <PillButton
                     size="xs"
                     variant="danger"
@@ -1201,25 +1245,27 @@ export function VoiceConvertView({
                                 type="button"
                                 onClick={() => {
                                   playUiSound('switch', soundEnabled)
-                                  const sameCardPlaying =
+                                  const sameCardActive =
                                     player.track?.id === `${item.id}-converted` ||
                                     player.track?.id === `${item.id}-source`
                                   const syncSeek =
-                                    sameCardPlaying && player.currentTime > 0.05
+                                    sameCardActive && player.currentTime > 0.05
                                       ? player.currentTime
                                       : undefined
                                   setAbModeById((m) => ({ ...m, [item.id]: 'source' }))
-                                  onPlayTrack(
-                                    {
-                                      id: `${item.id}-source`,
-                                      url: item.sourceAudioUrl,
-                                      title: `${item.targetVoiceName} · ${isZh ? '原声 A' : 'Source A'}`,
-                                      subtitle: isZh ? '原声对比' : 'A/B Source',
-                                      duration: item.duration,
-                                      source: 'vc',
-                                    },
-                                    syncSeek,
-                                  )
+                                  if (sameCardActive) {
+                                    onPlayTrack(
+                                      {
+                                        id: `${item.id}-source`,
+                                        url: item.sourceAudioUrl,
+                                        title: `${item.targetVoiceName} · ${isZh ? '原声 A' : 'Source A'}`,
+                                        subtitle: isZh ? '原声对比' : 'A/B Source',
+                                        duration: item.duration,
+                                        source: 'vc',
+                                      },
+                                      syncSeek,
+                                    )
+                                  }
                                 }}
                                 className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
                                   abMode === 'source'
@@ -1233,25 +1279,27 @@ export function VoiceConvertView({
                                 type="button"
                                 onClick={() => {
                                   playUiSound('switch', soundEnabled)
-                                  const sameCardPlaying =
+                                  const sameCardActive =
                                     player.track?.id === `${item.id}-source` ||
                                     player.track?.id === `${item.id}-converted`
                                   const syncSeek =
-                                    sameCardPlaying && player.currentTime > 0.05
+                                    sameCardActive && player.currentTime > 0.05
                                       ? player.currentTime
                                       : undefined
                                   setAbModeById((m) => ({ ...m, [item.id]: 'converted' }))
-                                  onPlayTrack(
-                                    {
-                                      id: `${item.id}-converted`,
-                                      url: item.audioUrl,
-                                      title: `${item.targetVoiceName} · ${isZh ? '换声 B' : 'Swap B'}`,
-                                      subtitle: isZh ? '换声成品' : 'Swapped Output',
-                                      duration: item.duration,
-                                      source: 'vc',
-                                    },
-                                    syncSeek,
-                                  )
+                                  if (sameCardActive) {
+                                    onPlayTrack(
+                                      {
+                                        id: `${item.id}-converted`,
+                                        url: item.audioUrl,
+                                        title: `${item.targetVoiceName} · ${isZh ? '换声 B' : 'Swap B'}`,
+                                        subtitle: isZh ? '换声成品' : 'Swapped Output',
+                                        duration: item.duration,
+                                        source: 'vc',
+                                      },
+                                      syncSeek,
+                                    )
+                                  }
                                 }}
                                 className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
                                   abMode === 'converted'

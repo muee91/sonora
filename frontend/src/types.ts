@@ -181,6 +181,7 @@ export interface BackendHealth {
   vc_ready?: boolean
   voice_isolator_ready?: boolean
   qwen3_asr_ready?: boolean
+  auto_evict_idle_models?: boolean
   asr_model?: AsrModelId
   song_ready?: boolean
   cover_ready?: boolean
@@ -219,16 +220,34 @@ export interface FxConfig {
   lufs: '-14' | '-16' | '-23'
 }
 
+export interface AddonTaskStatus {
+  active: boolean
+  task_type: string
+  model_id: string
+  step: number
+  total_steps: number
+  percent: number
+  stage: string
+  elapsed_sec: number
+  error?: string
+}
+
 export interface BreezeSettings {
   guidanceScale: number | null
   seed: string
   guidanceAutoMigrated?: boolean
+  tightRhythm?: boolean
+  polyphoneFixEnabled?: boolean
+  polyphoneRules?: Record<string, string>
 }
 
 export interface BreezeTuning {
   mode: 'auto' | 'custom'
   cfg: number
   seed: number | null
+  tightRhythm?: boolean
+  polyphoneFixEnabled?: boolean
+  polyphoneRules?: Record<string, string>
 }
 
 export interface SfxSettings {
@@ -585,9 +604,9 @@ export interface SharedViewProps {
   confirmDialog: (opts: ConfirmOptions) => Promise<boolean>
   onOpenSettings: (focusKey?: boolean) => void
   onOpenReplicate: () => void
-  incomingSong?: { audioUrl: string; title: string } | null
+  incomingSong?: { audioUrl: string; title: string; duration?: number } | null
   onClearIncomingSong?: () => void
-  onSendSongToCover?: (audioUrl: string, title: string) => void
+  onSendSongToCover?: (audioUrl: string, title: string, duration?: number) => void
 }
 
 export interface VoicesViewProps extends SharedViewProps {

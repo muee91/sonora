@@ -515,6 +515,25 @@ export function getDefaultProjects(): Project[] {
   ]
 }
 
+export const DEFAULT_POLYPHONE_RULES: Record<string, string> = {
+  干声: '甘声',
+  重录: '崇录',
+  重配: '崇配',
+  重播: '崇播',
+  调音台: '条音台',
+}
+
+export function getEffectivePolyphoneMap(
+  breeze?: AppState['breeze'],
+): Record<string, string> | undefined {
+  if (breeze?.polyphoneFixEnabled === false) return undefined
+  const rules = breeze?.polyphoneRules
+  if (rules && typeof rules === 'object' && Object.keys(rules).length > 0) {
+    return rules
+  }
+  return DEFAULT_POLYPHONE_RULES
+}
+
 export function getDefaultState(): AppState {
   return {
     lang: 'zh',
@@ -558,6 +577,9 @@ export function getDefaultState(): AppState {
       guidanceScale: null,
       seed: '',
       guidanceAutoMigrated: true,
+      tightRhythm: false,
+      polyphoneFixEnabled: true,
+      polyphoneRules: { ...DEFAULT_POLYPHONE_RULES },
     },
     llm: {
       provider: 'gemini',
@@ -840,11 +862,20 @@ export function normalizeAppState(savedInput: unknown): AppState {
   }))
 
   const savedBreeze = (saved.breeze && typeof saved.breeze === 'object' ? saved.breeze : {}) as Record<string, unknown>
-  const mergedBreeze = { ...base.breeze, ...savedBreeze }
+  const mergedBreeze: AppState['breeze'] = { ...base.breeze, ...(savedBreeze as Partial<AppState['breeze']>) }
   if (!savedBreeze.guidanceAutoMigrated && Number(mergedBreeze.guidanceScale) === 1.0) {
     mergedBreeze.guidanceScale = null
   }
   mergedBreeze.guidanceAutoMigrated = true
+  if (mergedBreeze.tightRhythm === undefined) {
+    mergedBreeze.tightRhythm = false
+  }
+  if (mergedBreeze.polyphoneFixEnabled === undefined) {
+    mergedBreeze.polyphoneFixEnabled = true
+  }
+  if (!mergedBreeze.polyphoneRules || typeof mergedBreeze.polyphoneRules !== 'object') {
+    mergedBreeze.polyphoneRules = { ...DEFAULT_POLYPHONE_RULES }
+  }
 
   const localBreezeVoices = Array.isArray(saved.localBreezeVoices)
     ? saved.localBreezeVoices

@@ -400,6 +400,7 @@ class SfxEngineManager:
         self._lock = threading.RLock()
         self._proc: Optional[subprocess.Popen] = None
         self._port: int = self._resolve_port()
+        self._before_start_hook: Optional[Any] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
         self._install_state: Dict[str, Any] = {
             "state": "idle",
@@ -419,6 +420,10 @@ class SfxEngineManager:
 
     def set_addon_manager(self, addon_manager: Any) -> None:
         self.addon_manager = addon_manager
+
+    def set_before_start_hook(self, hook: Optional[Any]) -> None:
+        """Register a callback invoked before activating MLX SFX worker (for single-slot memory eviction)."""
+        self._before_start_hook = hook
 
     def gguf_model_path(self, model_key: str) -> Path:
         spec = SFX_MODEL_MAP.get(model_key) or SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]
@@ -619,6 +624,17 @@ class SfxEngineManager:
             pass
         return None
 
+    def is_running(self) -> bool:
+        if not is_apple_silicon():
+            return False
+        if self._proc is not None and self._proc.poll() is not None:
+            self._proc = None
+        try:
+            status, body = self._loopback_request("/health", timeout=0.5)
+            return status == 200 and bool(body.get("ok"))
+        except Exception:
+            return False
+
     def get_status(self, force: bool = False) -> dict:
         with self._lock:
             inst_copy = dict(self._install_state)
@@ -730,6 +746,9 @@ class SfxEngineManager:
         return res
 
     def ensure_running(self, warmup: bool = False) -> dict:
+        before_hook = self._before_start_hook
+        if before_hook is not None:
+            before_hook()
         with self._lock:
             active_mid = self.get_active_model_id()
             active_repo = self.get_active_repo_id()
