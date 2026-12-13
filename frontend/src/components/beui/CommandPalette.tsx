@@ -326,7 +326,7 @@ export function CommandPalette({
       } else if (e.key === 'ArrowUp') {
         e.preventDefault()
         setActiveIndex((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0))
-      } else if (e.key === 'Enter') {
+      } else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault()
         const target = filtered[activeIndex]
         if (target) {
@@ -359,9 +359,12 @@ export function CommandPalette({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-md flex items-start justify-center pt-[12vh] px-4"
+          className="fixed inset-0 z-[75] bg-black/65 backdrop-blur-md flex items-start justify-center pt-[12vh] px-4"
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label={isZh ? '快速跳转命令面板' : 'Command Palette'}
             initial={{ opacity: 0, y: -14, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.97 }}

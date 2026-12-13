@@ -40,6 +40,10 @@ export function ExportModal({
   const [srtPreview, setSrtPreview] = useState('')
 
   useEffect(() => {
+    setSrtPreview('')
+  }, [project.id, open])
+
+  useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !exporting) onClose()
@@ -149,6 +153,8 @@ export function ExportModal({
           className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
             initial={{ opacity: 0, scale: 0.95, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}

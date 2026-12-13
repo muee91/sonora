@@ -742,6 +742,7 @@ export function SfxView({
       cfgScale: take.cfgScale,
       negativePrompt: take.negativePrompt || '',
       seed: take.seed != null ? String(take.seed) : '',
+      loopCrossfade: Boolean(take.loopCrossfade),
     })
     onNotify(isZh ? '已回填参数与种子到左侧控制台' : 'Restored parameters and seed into composer')
   }

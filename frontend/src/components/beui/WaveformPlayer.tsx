@@ -156,7 +156,7 @@ export function WaveformPlayer({
     scrubRatio !== null ? scrubRatio * duration : isActive ? currentTime : duration
 
   return (
-    <div className={`flex items-center gap-3 ${className}`.trim()}>
+    <div className={`flex items-center gap-2.5 min-w-0 w-full ${className}`.trim()}>
       <motion.button
         type="button"
         whileTap={{ scale: 0.92 }}
@@ -187,7 +187,7 @@ export function WaveformPlayer({
 
       <div
         ref={trackRef}
-        className={`flex-1 flex items-center gap-[2.5px] ${heightCls} select-none cursor-ew-resize touch-none no-drag`}
+        className={`flex-1 min-w-0 overflow-hidden flex items-center gap-[1.5px] xl:gap-[2px] ${heightCls} select-none cursor-ew-resize touch-none no-drag`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={endScrub}

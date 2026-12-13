@@ -372,11 +372,20 @@ export interface VcHistoryItem {
   isSaved?: boolean
 }
 
+export interface LyricTimingLine {
+  index: number
+  start: number
+  end: number
+}
+
 export interface SongHistoryItem {
   id: string
+  title?: string
   audioUrl: string
   stylePrompt: string
   lyrics: string
+  lyricTimings?: LyricTimingLine[]
+  lyricTimingMode?: 'asr' | 'estimated'
   modelId: string
   language: string
   duration: number
@@ -535,6 +544,12 @@ export interface AudioTrack {
   duration: number
   source: 'quick' | 'vc' | 'longform' | 'voice' | 'sfx' | 'song' | 'cover' | 'adr'
   meta?: string
+  prompt?: string
+  lyrics?: string
+  language?: string
+  lyricTimings?: LyricTimingLine[]
+  lyricTimingMode?: 'asr' | 'estimated'
+  lyricsOpenNonce?: number
   startTime?: number
   stopAt?: number
   loop?: boolean

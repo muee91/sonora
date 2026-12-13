@@ -746,9 +746,28 @@ function normalizeSongItem(raw: Record<string, unknown>, idx: number): AppState[
   const seedNum = seedRaw === null || seedRaw === undefined || seedRaw === '' ? null : Number(seedRaw)
   return {
     id: String(raw.id || `song_${idx}`),
+    title: raw.title ? String(raw.title) : undefined,
     audioUrl: String(raw.audioUrl || raw.audio_url || raw.audio || ''),
     stylePrompt: String(raw.stylePrompt || raw.style_prompt || ''),
     lyrics: String(raw.lyrics || ''),
+    lyricTimings: Array.isArray(raw.lyricTimings)
+      ? raw.lyricTimings
+          .filter(
+            (t): t is { index: number; start: number; end: number } =>
+              Boolean(t) &&
+              typeof t === 'object' &&
+              Number.isFinite(Number((t as Record<string, unknown>).start)),
+          )
+          .map((t, i) => ({
+            index: Number.isFinite(Number(t.index)) ? Number(t.index) : i,
+            start: Number(t.start),
+            end: Number.isFinite(Number(t.end)) ? Number(t.end) : Number(t.start) + 2,
+          }))
+      : undefined,
+    lyricTimingMode:
+      raw.lyricTimingMode === 'asr' || raw.lyricTimingMode === 'estimated'
+        ? raw.lyricTimingMode
+        : undefined,
     modelId: String(raw.modelId || raw.model_id || 'ace_step'),
     language: String(raw.language || 'zh'),
     duration: Number(raw.duration ?? raw.dur ?? 60) || 60,

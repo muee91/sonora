@@ -290,28 +290,32 @@ def _auto_evict_enabled() -> bool:
 
 
 def _activate_heavy_audio_slot(target_slot: Literal["breeze", "addons", "sfx"]) -> None:
-    """Enforce single-slot memory eviction across heavy local audio engines when enabled."""
+    """Enforce single-slot memory eviction across idle heavy local audio engines without deadlocking or killing active jobs."""
     if not _auto_evict_enabled():
         return
-    with _SLOT_EVICT_LOCK:
+    if not _SLOT_EVICT_LOCK.acquire(timeout=2.0):
+        return
+    try:
         if target_slot != "breeze":
             try:
-                if breeze_manager.is_running():
+                if breeze_manager.is_running() and not breeze_manager.is_busy():
                     breeze_manager.unload()
             except Exception as exc:
                 logger.warning("Auto-evict breeze skipped: %s", exc)
         if target_slot != "addons":
             try:
-                if addon_manager.is_heavy_model_loaded():
+                if addon_manager.is_heavy_model_loaded() and not addon_manager.is_busy():
                     addon_manager.unload()
             except Exception as exc:
                 logger.warning("Auto-evict addons skipped: %s", exc)
         if target_slot != "sfx":
             try:
-                if sfx_manager.is_running():
+                if sfx_manager.is_running() and not sfx_manager.is_busy():
                     sfx_manager.unload()
             except Exception as exc:
                 logger.warning("Auto-evict sfx skipped: %s", exc)
+    finally:
+        _SLOT_EVICT_LOCK.release()
 
 
 breeze_manager.set_before_start_hook(lambda: _activate_heavy_audio_slot("breeze"))
@@ -1674,7 +1678,7 @@ app = FastAPI(title="Sonora Backend", version=APP_VERSION, lifespan=_app_lifespa
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
 
@@ -4725,6 +4729,7 @@ def api_music_song_upload_source(source_audio: UploadFile = File(...)):
 SONG_AI_COMPOSE_SCHEMA = {
     "type": "object",
     "properties": {
+        "title": {"type": "string"},
         "style_prompt": {"type": "string"},
         "lyrics": {"type": "string"},
         "bpm": {"type": "integer"},
@@ -4779,13 +4784,23 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
             detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」一键下载内置离线 Qwen3.5-4B（2.6 GB 免 Key），或接入本机 Ollama / DeepSeek / Gemini API Key。",
         )
 
-    lang_hint = (req.language or "zh").strip().lower()
+    lang_code = (req.language or "zh").strip().lower()
+    lang_map = {
+        "zh": "Mandarin Chinese (中文普通话)",
+        "yue": "Cantonese Chinese (粤语歌词，使用地道粤语用词)",
+        "en": "English",
+        "ja": "Japanese (日本語)",
+        "ko": "Korean (한국어 / 韩语歌词)",
+        "auto": "match the language of the song idea",
+    }
+    lang_hint = lang_map.get(lang_code, lang_code)
     is_hm = (req.model_id or "").strip().lower() == "heartmula"
     inst_mode = bool(req.instrumental and not is_hm)
 
     sys_prompt = (
         "You are an award-winning music producer and lyricist for local AI song generation (ACE-Step 1.5 / HeartMuLa). "
         "Return strict JSON matching the schema with: "
+        "0) `title`: a concise, evocative song title (2-8 Chinese characters or 2-4 English words, no quotes or brackets). "
         "1) `style_prompt`: concise comma-separated English musical style tags covering genre, mood, instruments, vocal texture & production (e.g. 'warm indie folk ballad, acoustic guitar, soft piano, intimate gentle female vocal, rainy night atmosphere'). "
         "2) `lyrics`: if instrumental=true, return exactly '[Instrumental]'; otherwise write vivid, singable structured lyrics with section tags `[verse]`, `[chorus]`, `[bridge]`, `[outro]` in the requested language. "
         "3) `bpm`: integer between 64 and 168. "
@@ -4806,6 +4821,7 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"AI 灵感编曲失败：{exc}") from exc
 
+    title_out = str(parsed.get("title") or "").strip().strip("《》「」\"' ")[:32]
     style_out = str(parsed.get("style_prompt") or "").strip() or idea
     lyrics_out = "[Instrumental]" if inst_mode else (str(parsed.get("lyrics") or "").strip() or f"[verse]\n{idea}")
     try:
@@ -4822,6 +4838,7 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
 
     return {
         "ok": True,
+        "title": title_out,
         "style_prompt": style_out,
         "lyrics": lyrics_out,
         "bpm": bpm_out,
@@ -4829,6 +4846,288 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         "timesignature": ts_out,
         "duration_sec": dur_out,
         "instrumental": inst_mode,
+    }
+
+
+def _tokenize_lyric_text(text: str) -> List[str]:
+    """Split text into normalized matching tokens: individual CJK chars + lowercased ASCII words."""
+    tokens: List[str] = []
+    for m in re.finditer(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]|[A-Za-z0-9]+", text or ""):
+        tok = m.group(0).lower()
+        if tok:
+            tokens.append(tok)
+    return tokens
+
+
+def _estimate_lyric_timings(lines: List[str], duration: float) -> List[Dict[str, Any]]:
+    """Character-weighted fallback timeline when ASR is unavailable or returns no words."""
+    n = len(lines)
+    if n == 0:
+        return []
+    dur = max(float(duration or 0.0), float(n) * 2.0)
+    intro = min(8.0, dur * 0.08)
+    outro = max(intro + 1.0, dur * 0.94)
+    span = max(1.0, outro - intro)
+    weights = [max(4, len(_tokenize_lyric_text(line)) or len(line.strip())) for line in lines]
+    total_w = float(sum(weights)) or float(n)
+    out: List[Dict[str, Any]] = []
+    acc = intro
+    for idx, w in enumerate(weights):
+        seg = span * (w / total_w)
+        start = round(acc, 2)
+        end = round(min(dur, acc + seg), 2)
+        out.append({"index": idx, "start": start, "end": max(start + 0.3, end)})
+        acc += seg
+    return out
+
+
+def _align_lyrics_to_asr_words(
+    lines: List[str],
+    words: List[Dict[str, Any]],
+    sample_rate: int,
+    duration: float,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Align clean lyric lines monotonically onto Qwen3-ASR/ForcedAligner word timestamps.
+
+    Uses true Needleman-Wunsch global monotonic DP (instead of greedy longest-block
+    SequenceMatcher) so repeated choruses match Chorus 1 -> Bridge -> Chorus 2 in
+    exact chronological order instead of jumping straight to the second chorus.
+    """
+    n = len(lines)
+    if n == 0:
+        return [], 0
+    sr = max(1, int(sample_rate or 16000))
+    dur = max(float(duration or 0.0), 1.0)
+
+    # Flatten ASR words into normalized tokens with (token, start_sec, end_sec)
+    asr_tokens: List[Tuple[str, float, float]] = []
+    for w in words or []:
+        raw_word = str(w.get("word") or w.get("text") or "").strip()
+        if not raw_word:
+            continue
+        if "start_sample" in w and "end_sample" in w:
+            s_sec = max(0.0, float(w["start_sample"]) / sr)
+            e_sec = max(s_sec, float(w["end_sample"]) / sr)
+        else:
+            s_sec = max(0.0, float(w.get("start") or 0.0))
+            e_sec = max(s_sec, float(w.get("end") or s_sec))
+        sub_toks = _tokenize_lyric_text(raw_word)
+        if not sub_toks:
+            continue
+        step = (e_sec - s_sec) / len(sub_toks)
+        for k, tok in enumerate(sub_toks):
+            asr_tokens.append((tok, s_sec + k * step, s_sec + (k + 1) * step))
+
+    if not asr_tokens:
+        return _estimate_lyric_timings(lines, dur), 0
+
+    # Flatten lyric lines while tracking (line_idx, token)
+    lyric_flat: List[str] = []
+    lyric_line_ids: List[int] = []
+    line_weights: List[int] = []
+    for idx, line in enumerate(lines):
+        toks = _tokenize_lyric_text(line)
+        line_weights.append(max(4, len(toks) or len(line.strip())))
+        for tok in toks:
+            lyric_flat.append(tok)
+            lyric_line_ids.append(idx)
+
+    if not lyric_flat:
+        return _estimate_lyric_timings(lines, dur), 0
+
+    asr_flat = [t[0] for t in asr_tokens]
+    la = len(lyric_flat)
+    lb = len(asr_flat)
+
+    # Global monotonic Needleman-Wunsch DP (0=diag, 1=up/skip-lyric, 2=left/skip-asr)
+    # Match = +3, mismatch = -1, gap = -1. Pure Python handles ~400x400 in ~15ms.
+    MATCH = 3
+    MISMATCH = -1
+    GAP = -1
+    stride = lb + 1
+    tb = bytearray((la + 1) * stride)
+    prev = [j * GAP for j in range(stride)]
+    for j in range(1, stride):
+        tb[j] = 2
+
+    for i in range(1, la + 1):
+        a_tok = lyric_flat[i - 1]
+        curr = [0] * stride
+        curr[0] = i * GAP
+        row_off = i * stride
+        tb[row_off] = 1
+        prev_j_minus_1 = prev[0]
+        for j in range(1, stride):
+            p_j = prev[j]
+            s_diag = prev_j_minus_1 + (MATCH if a_tok == asr_flat[j - 1] else MISMATCH)
+            s_up = p_j + GAP
+            s_left = curr[j - 1] + GAP
+            if s_diag >= s_up and s_diag >= s_left:
+                curr[j] = s_diag
+                tb[row_off + j] = 0
+            elif s_up >= s_left:
+                curr[j] = s_up
+                tb[row_off + j] = 1
+            else:
+                curr[j] = s_left
+                tb[row_off + j] = 2
+            prev_j_minus_1 = p_j
+        prev = curr
+
+    # Traceback exact matched token pairs
+    line_hits: List[List[Tuple[float, float]]] = [[] for _ in range(n)]
+    i, j = la, lb
+    while i > 0 and j > 0:
+        move = tb[i * stride + j]
+        if move == 0:
+            if lyric_flat[i - 1] == asr_flat[j - 1]:
+                li = lyric_line_ids[i - 1]
+                _, s_sec, e_sec = asr_tokens[j - 1]
+                line_hits[li].append((s_sec, e_sec))
+            i -= 1
+            j -= 1
+        elif move == 1:
+            i -= 1
+        else:
+            j -= 1
+
+    # Extract clean anchor (start, end) per matched line with stray-token outlier guard
+    anchors: List[Optional[Tuple[float, float]]] = [None] * n
+    matched_count = 0
+    for idx, hits in enumerate(line_hits):
+        # Require at least 2 matched tokens (or >=50% of short lines) to avoid 1-char false anchors
+        min_req = 1 if line_weights[idx] <= 3 else 2
+        if len(hits) < min_req:
+            continue
+        hits.sort(key=lambda x: x[0])
+        start_s = hits[0][0]
+        if len(hits) >= 2 and (hits[1][0] - hits[0][0]) > 2.5:
+            start_s = max(0.0, hits[1][0] - 0.35)
+        end_s = hits[-1][1]
+        if len(hits) >= 2 and (hits[-1][1] - hits[-2][1]) > 4.0:
+            end_s = hits[-2][1] + 0.4
+        anchors[idx] = (start_s, max(start_s + 0.4, end_s))
+        matched_count += 1
+
+    if matched_count == 0:
+        return _estimate_lyric_timings(lines, dur), 0
+
+    # Interpolate any unmatched lines smoothly between surrounding matched anchors
+    resolved: List[Tuple[float, float]] = [(0.0, 0.0)] * n
+    i = 0
+    while i < n:
+        if anchors[i] is not None:
+            resolved[i] = anchors[i]  # type: ignore[assignment]
+            i += 1
+            continue
+        j = i
+        while j < n and anchors[j] is None:
+            j += 1
+        if i == 0 and j < n and anchors[j] is not None:
+            # Leading lines that the AI singer skipped or sang softly during intro:
+            # place them cleanly right before the first matched line without claiming 0.0s if intro is long
+            first_anchor = anchors[j][0]
+            span = min(first_anchor, sum(line_weights[i:j]) * 0.25)
+            cursor = max(0.0, first_anchor - span)
+            total_w = float(sum(line_weights[i:j])) or float(j - i)
+            for k in range(i, j):
+                seg = span * (line_weights[k] / total_w)
+                resolved[k] = (cursor, cursor + seg)
+                cursor += seg
+            i = j
+            continue
+        prev_end = resolved[i - 1][1] if i > 0 else 0.0
+        next_start = (
+            anchors[j][0]
+            if (j < n and anchors[j] is not None)
+            else min(dur, prev_end + sum(line_weights[i:j]) * 0.35)
+        )
+        if next_start <= prev_end + 0.3 * (j - i):
+            next_start = min(dur, prev_end + 1.2 * (j - i))
+        gap_span = max(0.4 * (j - i), next_start - prev_end)
+        total_w = float(sum(line_weights[i:j])) or float(j - i)
+        cursor = prev_end
+        for k in range(i, j):
+            seg = gap_span * (line_weights[k] / total_w)
+            resolved[k] = (cursor, min(dur, cursor + seg))
+            cursor += seg
+        i = j
+
+    # Final strict monotonicity pass so active-line lookup is always glitch-free
+    timings: List[Dict[str, Any]] = []
+    prev_start = 0.0
+    for idx, (s_sec, e_sec) in enumerate(resolved):
+        s_clean = max(prev_start, min(dur, s_sec))
+        e_clean = max(s_clean + 0.35, min(dur, e_sec))
+        timings.append({"index": idx, "start": round(s_clean, 2), "end": round(e_clean, 2)})
+        prev_start = s_clean + 0.05
+    return timings, matched_count
+
+
+class MusicSongAlignLyricsReq(BaseModel):
+    audio_url: str = Field(..., min_length=1, max_length=512)
+    lyrics: str = Field(..., min_length=1, max_length=8000)
+    language: Optional[str] = Field(default="", max_length=32)
+    duration: Optional[float] = Field(default=None, ge=0.0, le=1200.0)
+
+
+@app.post("/api/music/song/align-lyrics")
+async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
+    """Align song lyric lines to audio timestamps via local Qwen3-ASR + ForcedAligner (or weighted fallback)."""
+    lines = [
+        ln.strip()
+        for ln in (req.lyrics or "").splitlines()
+        if ln.strip() and not re.match(r"^\[[^\]]+\]$", ln.strip())
+    ]
+    if not lines:
+        return {"ok": True, "mode": "estimated", "matched_lines": 0, "total_lines": 0, "timings": []}
+
+    try:
+        wav_path = resolve_local_audio(req.audio_url)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"无效音频路径: {exc}") from exc
+
+    dur = float(req.duration or 0.0)
+    if dur <= 0.0:
+        try:
+            dur = float(probe_duration(wav_path) or 0.0)
+        except Exception:
+            dur = 0.0
+
+    if addon_manager.is_any_asr_installed() and not addon_manager.is_busy():
+        try:
+            lang = (req.language or "").strip() or "zh-CN"
+            asr_res = await asyncio.to_thread(
+                addon_manager.run_qwen3_asr,
+                wav_path,
+                lang,
+                True,
+                "auto",
+                180,
+            )
+            words = asr_res.get("words") or asr_res.get("timestamps") or []
+            sr = int(asr_res.get("sample_rate") or 16000)
+            timings, matched = _align_lyrics_to_asr_words(lines, words, sr, dur)
+            if matched > 0:
+                return {
+                    "ok": True,
+                    "mode": "asr",
+                    "matched_lines": matched,
+                    "total_lines": len(lines),
+                    "timings": timings,
+                }
+        except Exception as exc:
+            print(f"[align-lyrics] ASR fallback to estimation: {exc}")
+
+    timings = _estimate_lyric_timings(lines, dur)
+    return {
+        "ok": True,
+        "mode": "estimated",
+        "matched_lines": 0,
+        "total_lines": len(lines),
+        "timings": timings,
     }
 
 
@@ -4846,15 +5145,26 @@ class MusicSongReq(BaseModel):
     negative_prompt: Optional[str] = Field(default=None, max_length=600)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
     retake_variance: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    num_inference_steps: Optional[int] = Field(default=None, ge=4, le=24)
+    sampler_mode: Optional[Literal["euler", "heun"]] = None
+    shift: Optional[float] = Field(default=None, ge=1.0, le=5.0)
+    enable_thinking: Optional[bool] = None
+    lm_temperature: Optional[float] = Field(default=None, ge=0.3, le=1.5)
+    lm_guidance_scale: Optional[float] = Field(default=None, ge=1.0, le=4.0)
+    lm_top_p: Optional[float] = Field(default=None, ge=0.1, le=1.0)
+    lm_repetition_penalty: Optional[float] = Field(default=None, ge=0.8, le=1.5)
     reference_voice_audio_url: Optional[str] = Field(default=None, max_length=512)
     source_song_url: Optional[str] = Field(default=None, max_length=512)
     audio_cover_strength: float = Field(default=0.85, ge=0.0, le=1.0)
+    cover_noise_strength: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     repainting_start: Optional[float] = Field(default=None, ge=0.0)
     repainting_end: Optional[float] = Field(default=None, ge=0.0)
     repaint_mode: Optional[Literal["balanced", "conservative", "aggressive"]] = None
     repaint_strength: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     infinite_mode: bool = False
     temperature: float = Field(default=1.0, ge=0.5, le=1.5)
+    guidance_scale: Optional[float] = Field(default=None, ge=1.0, le=4.0)
+    top_k: Optional[int] = Field(default=None, ge=10, le=100)
 
 
 @app.post("/api/music/song")
@@ -4931,6 +5241,15 @@ async def api_music_song(req: MusicSongReq):
                     repaint_strength=req.repaint_strength,
                     instrumental=req.instrumental,
                     retake_variance=req.retake_variance,
+                    num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 8,
+                    sampler_mode=req.sampler_mode,
+                    shift=req.shift,
+                    enable_thinking=req.enable_thinking,
+                    lm_temperature=req.lm_temperature,
+                    lm_guidance_scale=req.lm_guidance_scale,
+                    lm_top_p=req.lm_top_p,
+                    lm_repetition_penalty=req.lm_repetition_penalty,
+                    cover_noise_strength=req.cover_noise_strength,
                     timeout=600,
                 )
             else:
@@ -4942,6 +5261,9 @@ async def api_music_song(req: MusicSongReq):
                     seed=req.seed,
                     infinite_mode=req.infinite_mode,
                     temperature=req.temperature,
+                    guidance_scale=req.guidance_scale if req.guidance_scale is not None else 1.5,
+                    num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 10,
+                    top_k=req.top_k if req.top_k is not None else 50,
                     timeout=600,
                 )
             out_wav.write_bytes(wav_bytes)
@@ -5320,6 +5642,10 @@ def _apply_loop_crossfade_wav(wav_path: Path, fade_ms: int = 200) -> bool:
         os.replace(tmp, wav_path)
         return True
     except Exception:
+        try:
+            wav_path.with_suffix(".loop.wav").unlink(missing_ok=True)
+        except Exception:
+            pass
         return False
 
 

@@ -675,6 +675,10 @@ export function VocalCoverView({
     autoPitchShift,
     pitchShift,
     vocalGainDb,
+    vocalPolish,
+    trimEnabled,
+    trimStartSec,
+    trimEndSec,
     numSteps,
     guidanceScale,
     seedInput,
@@ -750,6 +754,7 @@ export function VocalCoverView({
             : 'SoulX-Singer SVC',
         duration: item.duration,
         source: 'cover',
+        lyrics: item.lyrics,
         meta:
           !isLyric && item.pitchShift !== 0
             ? `${item.pitchShift > 0 ? '+' : ''}${item.pitchShift} st`

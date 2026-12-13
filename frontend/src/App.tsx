@@ -27,6 +27,7 @@ import {
   ConfirmDialog,
   ExportModal,
   FloatingAudioDock,
+  ImmersiveMusicPlayer,
   NewProjectModal,
   PillButton,
   ReplicateModal,
@@ -35,7 +36,7 @@ import {
 } from './components/beui'
 import { BrandMark } from './components/BrandMark'
 import { apiGet, apiPost, apiPut } from './lib/api'
-import { normalizeAudioUrl } from './lib/audio'
+import { deriveSongTitle, normalizeAudioUrl } from './lib/audio'
 import {
   CASTING_POOL,
   ROLE_COLORS,
@@ -54,9 +55,11 @@ import type {
   BackendHealth,
   CloudVoice,
   ConfirmOptions,
+  LyricTimingLine,
   PlayerState,
   Project,
   QuickVoiceMode,
+  SongHistoryItem,
   SongSubMode,
   StarterRecipe,
   StudioSubMode,
@@ -203,6 +206,13 @@ export function App() {
     playbackRate: 1.0,
     error: null,
   })
+  const [playerViewOpen, setPlayerViewOpen] = useState(false)
+  const [playOrder, setPlayOrder] = useState<'list' | 'single' | 'shuffle'>('list')
+  const playOrderRef = useRef<'list' | 'single' | 'shuffle'>('list')
+  playOrderRef.current = playOrder
+  const songHistoryRef = useRef<SongHistoryItem[]>(state.songHistory)
+  songHistoryRef.current = state.songHistory
+  const lastLyricsNonceRef = useRef<number | undefined>(undefined)
 
   // Toast
   const [toast, setToast] = useState<{
@@ -231,11 +241,52 @@ export function App() {
     }
   }, [state])
 
+  const handleSaveTrackTimings = useCallback(
+    (trackId: string, timings: LyricTimingLine[], mode: 'asr' | 'estimated') => {
+      setPlayer((prev) => {
+        if (!prev.track || prev.track.id !== trackId) return prev
+        return {
+          ...prev,
+          track: {
+            ...prev.track,
+            lyricTimings: timings,
+            lyricTimingMode: mode,
+          },
+        }
+      })
+      setState((prev) => {
+        if (!prev.songHistory.some((item) => item.id === trackId)) return prev
+        return {
+          ...prev,
+          songHistory: prev.songHistory.map((item) =>
+            item.id === trackId
+              ? { ...item, lyricTimings: timings, lyricTimingMode: mode }
+              : item,
+          ),
+        }
+      })
+    },
+    [],
+  )
+
   // Dynamic bottom dock clearance (--view-pb: 20px idle, 92px when audio dock is open)
   useEffect(() => {
     document.body.classList.toggle('has-audio-dock', Boolean(player.track))
     return () => {
       document.body.classList.remove('has-audio-dock')
+    }
+  }, [player.track])
+
+  // Sync full-pane Immersive Music Player lifecycle with active track
+  useEffect(() => {
+    if (!player.track) {
+      setPlayerViewOpen(false)
+      return
+    }
+    const nonce = player.track.lyricsOpenNonce
+    if (nonce && nonce !== lastLyricsNonceRef.current) {
+      lastLyricsNonceRef.current = nonce
+      setPlayerViewOpen(true)
     }
   }, [player.track])
 
@@ -564,23 +615,53 @@ export function App() {
       seekAbortRef.current = seekCtrl
 
       const startAt = seekTime ?? track.startTime ?? 0
-      activeTrackRef.current = { ...track, url }
+      const resolvedTrack: AudioTrack =
+        track.source === 'song' && !track.onEnded
+          ? {
+              ...track,
+              url,
+              loop: playOrderRef.current === 'single',
+              onEnded: () => {
+                const list = songHistoryRef.current
+                if (!list.length) return
+                const order = playOrderRef.current
+                if (order === 'single') return
+                const curIdx = list.findIndex((s) => s.id === track.id)
+                let nextIdx = curIdx >= 0 ? (curIdx + 1) % list.length : 0
+                if (order === 'shuffle' && list.length > 1) {
+                  let pick = Math.floor(Math.random() * list.length)
+                  if (pick === curIdx) pick = (pick + 1) % list.length
+                  nextIdx = pick
+                }
+                const nextItem = list[nextIdx]
+                if (nextItem) {
+                  onPlayTrackRef.current?.(buildSongTrackRef.current!(nextItem))
+                }
+              },
+            }
+          : { ...track, url }
+
+      activeTrackRef.current = resolvedTrack
+
+      const currentSrcHref = audio.src ? new URL(audio.src, window.location.origin).href : ''
+      const targetHref = new URL(url, window.location.origin).href
+      const sameSrc = currentSrcHref === targetHref && audio.readyState >= 1
+
+      // Attach Web Audio graph synchronously inside the user gesture so AudioContext is never suspended
+      ensureAudioGraph(audio)
 
       setPlayer((prev) => ({
         ...prev,
-        track: { ...track, url },
+        track: resolvedTrack,
         isPlaying: true,
         currentTime: startAt,
-        duration: track.duration || prev.duration,
+        duration: resolvedTrack.duration || (sameSrc ? prev.duration : 0),
         error: null,
       }))
 
-      const currentSrcPath = audio.src ? new URL(audio.src, window.location.origin).pathname : ''
-      const targetPath = new URL(url, window.location.origin).pathname
-      const sameSrc = currentSrcPath === targetPath && audio.readyState >= 1
-
+      audio.defaultPlaybackRate = player.playbackRate
       audio.playbackRate = player.playbackRate
-      audio.loop = Boolean(track.loop)
+      audio.loop = Boolean(resolvedTrack.loop)
       if (!sameSrc) {
         audio.src = url
         audio.load()
@@ -589,6 +670,8 @@ export function App() {
       const startPlayback = () => {
         if (seekCtrl.signal.aborted) return
         ensureAudioGraph(audio)
+        audio.defaultPlaybackRate = player.playbackRate
+        audio.playbackRate = player.playbackRate
         if (startAt > 0 && Number.isFinite(audio.duration)) {
           audio.currentTime = Math.min(startAt, Math.max(0, audio.duration - 0.05))
         } else {
@@ -614,6 +697,67 @@ export function App() {
     [isZh, onNotify, player.playbackRate, ensureAudioGraph],
   )
 
+  const buildSongTrack = useCallback(
+    (item: SongHistoryItem): AudioTrack => {
+      const metaParts = [
+        item.modelId === 'heartmula' ? 'HeartMuLa 3B' : 'ACE-Step 1.5',
+        item.bpm ? `${item.bpm} BPM` : '',
+        item.keyscale || '',
+      ].filter(Boolean)
+      const meta = metaParts.join(' · ')
+      return {
+        id: item.id,
+        url: item.audioUrl,
+        title: deriveSongTitle(item.lyrics, item.stylePrompt, isZh, item.title),
+        subtitle: meta,
+        meta,
+        duration: item.duration,
+        source: 'song',
+        lyrics: item.lyrics,
+        language: item.language,
+        lyricTimings: item.lyricTimings,
+        lyricTimingMode: item.lyricTimingMode,
+      }
+    },
+    [isZh],
+  )
+
+  const onPlayTrackRef = useRef<((track: AudioTrack, seekTime?: number) => void) | null>(null)
+  onPlayTrackRef.current = onPlayTrack
+  const buildSongTrackRef = useRef<((item: SongHistoryItem) => AudioTrack) | null>(null)
+  buildSongTrackRef.current = buildSongTrack
+
+  useEffect(() => {
+    const audio = audioElRef.current
+    if (audio && activeTrackRef.current?.source === 'song') {
+      audio.loop = playOrder === 'single'
+    }
+  }, [playOrder])
+
+  const handleSelectSongFromPlayer = useCallback(
+    (item: SongHistoryItem) => {
+      onPlayTrack(buildSongTrack(item))
+    },
+    [onPlayTrack, buildSongTrack],
+  )
+
+  const handleStepSong = useCallback(
+    (delta: -1 | 1) => {
+      const list = state.songHistory
+      if (!list.length) return
+      const curId = activeTrackRef.current?.id
+      const curIdx = list.findIndex((s) => s.id === curId)
+      let nextIdx = curIdx >= 0 ? (curIdx + delta + list.length) % list.length : 0
+      if (playOrder === 'shuffle' && list.length > 1) {
+        let pick = Math.floor(Math.random() * list.length)
+        if (pick === curIdx) pick = (pick + 1) % list.length
+        nextIdx = pick
+      }
+      onPlayTrack(buildSongTrack(list[nextIdx]))
+    },
+    [state.songHistory, playOrder, onPlayTrack, buildSongTrack],
+  )
+
   const onTogglePlay = useCallback(() => {
     const audio = audioElRef.current
     if (!audio || !activeTrackRef.current) return
@@ -635,10 +779,21 @@ export function App() {
 
   const onSeek = useCallback((time: number) => {
     const audio = audioElRef.current
-    if (!audio || !activeTrackRef.current) return
-    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : activeTrackRef.current.duration
+    const active = activeTrackRef.current
+    if (!audio || !active) return
+    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : active.duration
     const clamped = Math.max(0, Math.min(dur || time, time))
-    audio.currentTime = clamped
+    // If user manually scrubs past a segment stopAt boundary, lift the segment cap so full-track scrubbing works
+    if (active.stopAt != null && (clamped >= active.stopAt - 0.02 || (active.startTime != null && clamped < active.startTime))) {
+      activeTrackRef.current = { ...active, stopAt: undefined, startTime: undefined }
+    }
+    if (audio.readyState >= 1) {
+      try {
+        audio.currentTime = clamped
+      } catch {
+        // ignore WebKit InvalidStateError during transient load
+      }
+    }
     setPlayer((p) => ({ ...p, currentTime: clamped }))
   }, [])
 
@@ -717,17 +872,20 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
         e.preventDefault()
         playUiSound('pop', soundEnabled)
         setPaletteOpen((v) => !v)
         return
       }
       if (e.code === 'Space') {
+        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
         const target = e.target as HTMLElement | null
         if (
           target &&
           (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName) ||
-            target.isContentEditable)
+            target.isContentEditable ||
+            target.getAttribute('role') === 'slider')
         ) {
           return
         }
@@ -873,6 +1031,7 @@ export function App() {
 
   const handleApplyRecipe = useCallback(
     (recipe: StarterRecipe) => {
+      setPlayerViewOpen(false)
       setState((prev) => ({ ...prev, activeTab: 'studio', studioMode: 'quick' }))
       setQuickMode(recipe.mode)
       setSelectedVoiceId(recipe.voiceId)
@@ -890,6 +1049,7 @@ export function App() {
 
   const handleUseInQuickStudio = useCallback(
     (voiceId: string) => {
+      setPlayerViewOpen(false)
       const isCloud = cloudVoices.some((c) => (c.voice_id || c.id) === voiceId)
       const isLocal =
         state.localBreezeVoices.some((v) => v.id === voiceId) ||
@@ -933,6 +1093,7 @@ export function App() {
         persona: voice.persona,
       }
       handleUpdateProject({ ...activeProject, cast: [...activeProject.cast, newRole] })
+      setPlayerViewOpen(false)
       setState((prev) => ({
         ...prev,
         activeTab: 'studio',
@@ -949,15 +1110,31 @@ export function App() {
   )
 
   const handleOpenSettings = useCallback((focusKey = false) => {
+    setPlayerViewOpen(false)
     setState((prev) => ({ ...prev, activeTab: 'settings' }))
     if (focusKey) setFocusKeyNonce((n) => n + 1)
   }, [])
 
   const handleResetDemoData = useCallback(() => {
     const fresh = getDefaultState()
-    setState({ ...fresh, lang: state.lang })
-    onNotify(isZh ? '已重置演示数据与默认设置' : 'Demo data reset', 'success')
-  }, [state.lang, isZh, onNotify])
+    setState((prev) => ({
+      ...fresh,
+      lang: prev.lang,
+      theme: prev.theme,
+      activeTab: prev.activeTab,
+      // Preserve user-owned voices & generated histories as promised by the confirmation dialog
+      localBreezeVoices: prev.localBreezeVoices,
+      quickHistory: prev.quickHistory,
+      vcHistory: prev.vcHistory,
+      sfxHistory: prev.sfxHistory,
+      songHistory: prev.songHistory,
+      coverHistory: prev.coverHistory,
+    }))
+    onNotify(
+      isZh ? '已恢复默认演示剧本与参数（已保留你的声优与历史作品）' : 'Demo scripts & defaults restored (your voices & history preserved)',
+      'success',
+    )
+  }, [isZh, onNotify])
 
   const handleClearIncomingSong = useCallback(() => {
     setIncomingSong(null)
@@ -965,6 +1142,7 @@ export function App() {
 
   const handleSendSongToCover = useCallback(
     (audioUrl: string, title: string, duration?: number) => {
+      setPlayerViewOpen(false)
       setIncomingSong({ audioUrl: normalizeAudioUrl(audioUrl), title, duration })
       setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'cover' }))
     },
@@ -1048,17 +1226,19 @@ export function App() {
     <div className="h-screen w-screen studio-ambient-bg text-[#f4f5f8] flex overflow-hidden p-2.5 gap-2.5">
       {/* ==================== FLOATING CONCENTRIC SIDEBAR ==================== */}
       <motion.aside
-        animate={{ width: state.sidebarCompact ? 74 : 232 }}
+        animate={{ width: state.sidebarCompact ? 72 : 232 }}
         transition={BEUI_SPRING_SNAPPY}
         aria-label="Studio Navigation"
         className="h-full shrink-0 rounded-3xl bg-[#0e1017]/92 backdrop-blur-xl border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_20px_50px_-20px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden"
       >
         <div
-          className="sidebar-brand h-16 px-4 flex items-center gap-3 shrink-0"
+          className={`sidebar-brand h-16 flex items-center shrink-0 ${
+            state.sidebarCompact ? 'justify-center px-0' : 'px-4 gap-3'
+          }`}
           data-drag-region
           data-tauri-drag-region
         >
-          <BrandMark variant="tile" className="w-9 h-9" />
+          <BrandMark variant="tile" className="w-9 h-9 shrink-0" />
           {!state.sidebarCompact && (
             <div className="min-w-0" data-tauri-drag-region>
               <div className="font-display text-[15.5px] font-bold tracking-tight text-[#f8f9fb] leading-tight">
@@ -1086,7 +1266,8 @@ export function App() {
                 type="button"
                 title={isZh ? item.labelZh : item.labelEn}
                 onClick={() => {
-                  if (!active) playUiSound('switch', soundEnabled)
+                  if (!active || playerViewOpen) playUiSound('switch', soundEnabled)
+                  setPlayerViewOpen(false)
                   setState((prev) => ({ ...prev, activeTab: item.id }))
                 }}
                 className={`relative w-full h-10 rounded-full flex items-center gap-3 px-3 transition-colors cursor-pointer select-none ${
@@ -1122,7 +1303,8 @@ export function App() {
             type="button"
             title={isZh ? '声优库' : 'Voices'}
             onClick={() => {
-              if (state.activeTab !== 'voices') playUiSound('switch', soundEnabled)
+              if (state.activeTab !== 'voices' || playerViewOpen) playUiSound('switch', soundEnabled)
+              setPlayerViewOpen(false)
               setState((prev) => ({ ...prev, activeTab: 'voices' }))
             }}
             className={`relative w-full h-10 rounded-full flex items-center justify-between px-3 transition-colors cursor-pointer select-none ${
@@ -1164,7 +1346,8 @@ export function App() {
             type="button"
             title={isZh ? '引擎与设置' : 'Engines & Settings'}
             onClick={() => {
-              if (state.activeTab !== 'settings') playUiSound('switch', soundEnabled)
+              if (state.activeTab !== 'settings' || playerViewOpen) playUiSound('switch', soundEnabled)
+              setPlayerViewOpen(false)
               setState((prev) => ({ ...prev, activeTab: 'settings' }))
             }}
             className={`relative w-full h-11 rounded-full flex items-center justify-between px-3 transition-colors cursor-pointer select-none ${
@@ -1189,8 +1372,16 @@ export function App() {
                     state.activeTab === 'settings' ? 'text-amber-400' : ''
                   }`}
                 />
-                {updateInfo?.has_update && (
+                {updateInfo?.has_update ? (
                   <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-[#0e1017]" />
+                ) : (
+                  state.sidebarCompact && (
+                    <span
+                      className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[#0e1017] ${
+                        engineReady ? 'bg-emerald-400' : 'bg-amber-400'
+                      }`}
+                    />
+                  )
                 )}
               </span>
               {!state.sidebarCompact && (
@@ -1235,7 +1426,24 @@ export function App() {
                 playUiSound('tap', soundEnabled)
                 setState((prev) => ({ ...prev, sidebarCompact: !prev.sidebarCompact }))
               }}
-              aria-label={isZh ? '收起/展开侧栏' : 'Toggle Sidebar'}
+              aria-label={
+                state.sidebarCompact
+                  ? isZh
+                    ? '展开侧边栏'
+                    : 'Expand Sidebar'
+                  : isZh
+                    ? '收起为仅图标栏'
+                    : 'Collapse to Icons'
+              }
+              title={
+                state.sidebarCompact
+                  ? isZh
+                    ? '展开侧边栏'
+                    : 'Expand Sidebar'
+                  : isZh
+                    ? '收起为仅图标栏'
+                    : 'Collapse to Icons'
+              }
               className="w-8 h-8 rounded-full flex items-center justify-center text-[#8c93a4] hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer shrink-0"
             >
               {state.sidebarCompact ? (
@@ -1252,7 +1460,10 @@ export function App() {
                   size="sm"
                   soundEnabled={soundEnabled}
                   value={state.studioMode}
-                  onChange={(mode) => setState((prev) => ({ ...prev, studioMode: mode }))}
+                  onChange={(mode) => {
+                    setPlayerViewOpen(false)
+                    setState((prev) => ({ ...prev, studioMode: mode }))
+                  }}
                   options={[
                     { value: 'quick', label: isZh ? '快速配音' : 'Quick Studio' },
                     { value: 'vc', label: isZh ? '原声换声' : 'Voice Swap' },
@@ -1310,7 +1521,10 @@ export function App() {
                   size="sm"
                   soundEnabled={soundEnabled}
                   value={state.songSubMode}
-                  onChange={(mode) => setState((prev) => ({ ...prev, songSubMode: mode }))}
+                  onChange={(mode) => {
+                    setPlayerViewOpen(false)
+                    setState((prev) => ({ ...prev, songSubMode: mode }))
+                  }}
                   options={[
                     { value: 'song', label: isZh ? '歌词写歌' : 'Song Studio' },
                     { value: 'cover', label: isZh ? 'AI 翻唱' : 'AI Cover' },
@@ -1495,7 +1709,7 @@ export function App() {
         {/* ACTIVE VIEW STAGE */}
         <main className="flex-1 min-h-0 relative overflow-hidden">
           <AnimatePresence mode="wait" initial={false}>
-            {state.activeTab === 'studio' && state.studioMode === 'quick' && (
+            {state.activeTab === 'studio' && state.studioMode === 'quick' ? (
               <motion.div
                 key="view-quick"
                 initial={{ opacity: 0, y: 8 }}
@@ -1517,9 +1731,7 @@ export function App() {
                   onApplyRecipe={handleApplyRecipe}
                 />
               </motion.div>
-            )}
-
-            {state.activeTab === 'studio' && state.studioMode === 'vc' && (
+            ) : state.activeTab === 'studio' && state.studioMode === 'vc' ? (
               <motion.div
                 key="view-vc"
                 initial={{ opacity: 0, y: 8 }}
@@ -1530,9 +1742,7 @@ export function App() {
               >
                 <VoiceConvertView {...sharedProps} />
               </motion.div>
-            )}
-
-            {state.activeTab === 'studio' && state.studioMode === 'longform' && (
+            ) : state.activeTab === 'studio' && state.studioMode === 'longform' ? (
               <motion.div
                 key="view-longform"
                 initial={{ opacity: 0, y: 8 }}
@@ -1555,9 +1765,7 @@ export function App() {
                   onGoVoices={() => setState((p) => ({ ...p, activeTab: 'voices' }))}
                 />
               </motion.div>
-            )}
-
-            {state.activeTab === 'voices' && (
+            ) : state.activeTab === 'voices' ? (
               <motion.div
                 key="view-voices"
                 initial={{ opacity: 0, y: 8 }}
@@ -1572,9 +1780,7 @@ export function App() {
                   onAddToLongform={handleAddToLongform}
                 />
               </motion.div>
-            )}
-
-            {state.activeTab === 'song' && state.songSubMode === 'song' && (
+            ) : state.activeTab === 'song' && state.songSubMode === 'song' ? (
               <motion.div
                 key="view-song"
                 initial={{ opacity: 0, y: 8 }}
@@ -1585,9 +1791,7 @@ export function App() {
               >
                 <SongStudioView {...sharedProps} />
               </motion.div>
-            )}
-
-            {state.activeTab === 'song' && state.songSubMode === 'cover' && (
+            ) : state.activeTab === 'song' && state.songSubMode === 'cover' ? (
               <motion.div
                 key="view-cover"
                 initial={{ opacity: 0, y: 8 }}
@@ -1598,9 +1802,7 @@ export function App() {
               >
                 <VocalCoverView {...sharedProps} />
               </motion.div>
-            )}
-
-            {state.activeTab === 'sfx' && (
+            ) : state.activeTab === 'sfx' ? (
               <motion.div
                 key="view-sfx"
                 initial={{ opacity: 0, y: 8 }}
@@ -1611,9 +1813,7 @@ export function App() {
               >
                 <SfxView {...sharedProps} />
               </motion.div>
-            )}
-
-            {state.activeTab === 'adr' && (
+            ) : state.activeTab === 'adr' ? (
               <motion.div
                 key="view-adr"
                 initial={{ opacity: 0, y: 8 }}
@@ -1628,9 +1828,7 @@ export function App() {
                   setAdrSession={setAdrSession}
                 />
               </motion.div>
-            )}
-
-            {state.activeTab === 'settings' && (
+            ) : state.activeTab === 'settings' ? (
               <motion.div
                 key="view-settings"
                 initial={{ opacity: 0, y: 8 }}
@@ -1645,6 +1843,32 @@ export function App() {
                   onResetDemoData={handleResetDemoData}
                 />
               </motion.div>
+            ) : null}
+          </AnimatePresence>
+
+          {/* FULL-PANE IMMERSIVE MUSIC PLAYER OVERLAY (keeps active workspace mounted so in-flight generations & drafts are NEVER lost!) */}
+          <AnimatePresence>
+            {playerViewOpen && player.track && (
+              <div className="absolute inset-0 z-30 bg-[#0c0e14]">
+                <ImmersiveMusicPlayer
+                  key="view-immersive-player"
+                  player={player}
+                  songs={state.songHistory}
+                  playOrder={playOrder}
+                  locale={state.lang}
+                  soundEnabled={soundEnabled}
+                  onSeek={onSeek}
+                  onTogglePlay={onTogglePlay}
+                  onCyclePlayOrder={() =>
+                    setPlayOrder((p) => (p === 'list' ? 'single' : p === 'single' ? 'shuffle' : 'list'))
+                  }
+                  onSelectSong={handleSelectSongFromPlayer}
+                  onPrevSong={() => handleStepSong(-1)}
+                  onNextSong={() => handleStepSong(1)}
+                  onSaveTrackTimings={handleSaveTrackTimings}
+                  onClose={() => setPlayerViewOpen(false)}
+                />
+              </div>
             )}
           </AnimatePresence>
         </main>
@@ -1656,6 +1880,8 @@ export function App() {
           soundEnabled={soundEnabled}
           volume={state.playbackVolume}
           muted={isMuted}
+          playerViewOpen={playerViewOpen}
+          onTogglePlayerView={() => setPlayerViewOpen((v) => !v)}
           onVolumeChange={handleVolumeChange}
           onToggleMute={handleToggleMute}
           onTogglePlay={onTogglePlay}
@@ -1675,14 +1901,15 @@ export function App() {
         localVoices={state.localBreezeVoices}
         cloudVoices={cloudVoices}
         recipes={STARTER_RECIPES}
-        onNavigate={(tab, mode, songMode) =>
+        onNavigate={(tab, mode, songMode) => {
+          setPlayerViewOpen(false)
           setState((prev) => ({
             ...prev,
             activeTab: tab,
             studioMode: mode ?? prev.studioMode,
             songSubMode: songMode ?? prev.songSubMode,
           }))
-        }
+        }}
         onSelectVoice={handleUseInQuickStudio}
         onApplyRecipe={handleApplyRecipe}
         onToggleLocale={() =>

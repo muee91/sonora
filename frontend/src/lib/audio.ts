@@ -141,3 +141,64 @@ export function formatTimecode(sec: number): string {
   const tenths = Math.floor((safe - Math.floor(safe)) * 10)
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${tenths}`
 }
+
+/** Auto-derive a concise, evocative song title from explicit title, chorus/verse lyrics, or style prompt. */
+export function deriveSongTitle(
+  lyrics: string,
+  stylePrompt: string,
+  isZh: boolean,
+  explicitTitle?: string,
+): string {
+  const explicit = (explicitTitle || '').trim()
+  if (explicit) return explicit
+  const cleanRaw = (lyrics || '').trim()
+  if (cleanRaw && cleanRaw !== '[Instrumental]') {
+    const lines = cleanRaw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+    let inChorus = false
+    let chorusLine = ''
+    let firstLine = ''
+    for (const line of lines) {
+      if (/^\[[^\]]+\]$/.test(line)) {
+        inChorus = /chorus/i.test(line)
+        continue
+      }
+      if (!firstLine) firstLine = line
+      if (inChorus && !chorusLine) {
+        chorusLine = line
+        break
+      }
+    }
+    const candidate = (chorusLine || firstLine)
+      .replace(/[，。！？、；：,.!?;:"'“”‘’《》()（）]/g, ' ')
+      .trim()
+    if (candidate) {
+      const hasCjk = /[\u4e00-\u9fff]/.test(candidate)
+      if (hasCjk) {
+        const chunk = candidate.split(/\s+/)[0] || candidate
+        return chunk.length > 9 ? chunk.slice(0, 8) : chunk
+      }
+      const words = candidate.split(/\s+/).filter(Boolean).slice(0, 4)
+      if (words.length > 0) {
+        return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+      }
+    }
+  }
+  const styleParts = (stylePrompt || '')
+    .split(/[，,、]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (styleParts.length > 0) {
+    const head = styleParts[0]
+    if (/[\u4e00-\u9fff]/.test(head)) {
+      return head.length > 10 ? head.slice(0, 10) : head
+    }
+    const words = head.split(/\s+/).filter(Boolean).slice(0, 3)
+    if (words.length > 0) {
+      return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+    }
+  }
+  return isZh ? '未命名乐曲' : 'Untitled Track'
+}

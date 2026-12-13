@@ -842,15 +842,22 @@ class BreezeTTSManager:
             self.invalidate_status_cache()
             return wav_bytes
 
+    def is_busy(self) -> bool:
+        return self._infer_lock.locked()
+
     def unload(self) -> None:
-        with self._infer_lock:
+        acquired = self._infer_lock.acquire(timeout=1.5)
+        try:
             with self._lock:
                 if self.is_running():
                     try:
-                        self._loopback_request("/v1/tasks/unload_all_models", payload={}, method="POST", timeout=5)
+                        self._loopback_request("/v1/tasks/unload_all_models", payload={}, method="POST", timeout=2 if not acquired else 5)
                     except Exception:
                         pass
-                self.shutdown()
+                self.shutdown(fast=not acquired)
+        finally:
+            if acquired:
+                self._infer_lock.release()
 
     def shutdown(self, fast: bool = False) -> None:
         wait_sec = 1.0 if fast else 5.0

@@ -3628,6 +3628,81 @@ class ServerUnitTests(unittest.TestCase):
                 self.assertTrue(res_manual["accompaniment_pitch_shifted"])
                 self.assertEqual(seen_opts[-1]["pitch_shift"], -3)
 
+    def test_song_align_lyrics_asr_and_fallback(self):
+        # 1) Pure monotonic alignment with stray-early-token outlier guard & gap interpolation
+        lines = [
+            "推开门 雨刚好落下",
+            "路灯把水面铺成碎星",
+            "雨啊 你轻轻地落",
+        ]
+        # '推' at 1.0s is a stray early token (>2.5s before '开' at 10.0s), should snap to ~9.65s
+        words = [
+            {"word": "推", "start_sample": 48000, "end_sample": 52000},
+            {"word": "开", "start_sample": 480000, "end_sample": 495000},
+            {"word": "门", "start_sample": 495000, "end_sample": 510000},
+            {"word": "雨", "start_sample": 520000, "end_sample": 540000},
+            {"word": "刚", "start_sample": 540000, "end_sample": 560000},
+            {"word": "好", "start_sample": 560000, "end_sample": 580000},
+            {"word": "落", "start_sample": 580000, "end_sample": 600000},
+            {"word": "下", "start_sample": 600000, "end_sample": 624000},
+            # Line 2 intentionally omitted from ASR to verify smooth interpolation
+            {"word": "雨", "start_sample": 1440000, "end_sample": 1464000},
+            {"word": "啊", "start_sample": 1464000, "end_sample": 1488000},
+            {"word": "你", "start_sample": 1500000, "end_sample": 1524000},
+            {"word": "轻", "start_sample": 1524000, "end_sample": 1548000},
+            {"word": "轻", "start_sample": 1548000, "end_sample": 1572000},
+            {"word": "落", "start_sample": 1584000, "end_sample": 1632000},
+        ]
+        timings, matched = server._align_lyrics_to_asr_words(lines, words, 48000, 60.0)
+        self.assertEqual(matched, 2)
+        self.assertEqual(len(timings), 3)
+        self.assertGreater(timings[0]["start"], 9.0)
+        self.assertLess(timings[0]["start"], 10.1)
+        self.assertGreater(timings[1]["start"], timings[0]["start"])
+        self.assertLess(timings[1]["start"], timings[2]["start"])
+        self.assertAlmostEqual(timings[2]["start"], 30.0, delta=0.2)
+
+        # 2) Repeated choruses must align chronologically (Chorus 1 -> Bridge -> Chorus 2),
+        #    never jumping from Verse 1 straight to Chorus 2!
+        rep_lines = [
+            "雨啊 你轻轻地落",
+            "也曾想过 要不要跑起来",
+            "雨啊 你轻轻地落",
+        ]
+        rep_words = [
+            # Chorus 1 at 26s (slightly noisier ASR: missing '地')
+            {"word": "雨", "start_sample": 26 * 48000, "end_sample": 26 * 48000 + 12000},
+            {"word": "啊", "start_sample": 26 * 48000 + 12000, "end_sample": 27 * 48000},
+            {"word": "你", "start_sample": 27 * 48000, "end_sample": 27 * 48000 + 12000},
+            {"word": "轻", "start_sample": 27 * 48000 + 12000, "end_sample": 28 * 48000},
+            {"word": "轻", "start_sample": 28 * 48000, "end_sample": 28 * 48000 + 12000},
+            {"word": "落", "start_sample": 28 * 48000 + 12000, "end_sample": 29 * 48000},
+            # Bridge at 63s
+            {"word": "也", "start_sample": 63 * 48000, "end_sample": 63 * 48000 + 12000},
+            {"word": "曾", "start_sample": 63 * 48000 + 12000, "end_sample": 64 * 48000},
+            {"word": "想", "start_sample": 64 * 48000, "end_sample": 64 * 48000 + 12000},
+            {"word": "过", "start_sample": 64 * 48000 + 12000, "end_sample": 65 * 48000},
+            # Chorus 2 at 76s (exact full match including '地')
+            {"word": "雨", "start_sample": 76 * 48000, "end_sample": 76 * 48000 + 12000},
+            {"word": "啊", "start_sample": 76 * 48000 + 12000, "end_sample": 77 * 48000},
+            {"word": "你", "start_sample": 77 * 48000, "end_sample": 77 * 48000 + 12000},
+            {"word": "轻", "start_sample": 77 * 48000 + 12000, "end_sample": 78 * 48000},
+            {"word": "轻", "start_sample": 78 * 48000, "end_sample": 78 * 48000 + 12000},
+            {"word": "地", "start_sample": 78 * 48000 + 12000, "end_sample": 79 * 48000},
+            {"word": "落", "start_sample": 79 * 48000, "end_sample": 80 * 48000},
+        ]
+        rep_timings, rep_matched = server._align_lyrics_to_asr_words(rep_lines, rep_words, 48000, 120.0)
+        self.assertEqual(rep_matched, 3)
+        self.assertAlmostEqual(rep_timings[0]["start"], 26.0, delta=0.2)
+        self.assertAlmostEqual(rep_timings[1]["start"], 63.0, delta=0.2)
+        self.assertAlmostEqual(rep_timings[2]["start"], 76.0, delta=0.2)
+
+        # 3) Fallback estimation when ASR is unavailable
+        est = server._estimate_lyric_timings(lines, 60.0)
+        self.assertEqual(len(est), 3)
+        self.assertLess(est[0]["start"], est[1]["start"])
+        self.assertLess(est[1]["start"], est[2]["start"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Pause, Play, Volume1, Volume2, VolumeX, X } from 'lucide-react'
+import { Disc3, Pause, Play, Volume1, Volume2, VolumeX, X } from 'lucide-react'
 import {
   decodeWaveformPeaks,
   formatTimecode,
@@ -23,6 +23,8 @@ export interface FloatingAudioDockProps {
   onSeek: (time: number) => void
   onCycleRate: () => void
   onDismiss: () => void
+  playerViewOpen?: boolean
+  onTogglePlayerView?: () => void
 }
 
 export function FloatingAudioDock({
@@ -37,6 +39,8 @@ export function FloatingAudioDock({
   onSeek,
   onCycleRate,
   onDismiss,
+  playerViewOpen = false,
+  onTogglePlayerView,
 }: FloatingAudioDockProps) {
   const track = player.track
   const isZh = locale === 'zh'
@@ -45,6 +49,13 @@ export function FloatingAudioDock({
   const [hoverRatio, setHoverRatio] = useState<number | null>(null)
   const scrubRef = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
+  const canOpenPlayer = Boolean(
+    onTogglePlayerView &&
+      track &&
+      ((track.lyrics && track.lyrics.trim() && track.lyrics.trim() !== '[Instrumental]') ||
+        track.source === 'song' ||
+        track.source === 'cover'),
+  )
 
   useEffect(() => {
     if (!track?.url) return
@@ -131,7 +142,7 @@ export function FloatingAudioDock({
           transition={BEUI_SPRING_SHEET}
           className="absolute bottom-4 inset-x-0 z-40 px-5 sm:px-7 pointer-events-none"
         >
-          <div className="max-w-[1360px] mx-auto w-full pointer-events-auto flex items-center gap-3.5 h-[62px] pl-2.5 pr-3.5 rounded-full bg-[#11141c]/94 backdrop-blur-2xl border border-white/[0.11] shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88),inset_0_1px_0_0_rgba(255,255,255,0.09)]">
+          <div className="max-w-[1360px] mx-auto w-full pointer-events-auto flex items-center gap-2 xl:gap-3 h-[62px] pl-2.5 pr-3 rounded-full bg-[#11141c]/94 backdrop-blur-2xl border border-white/[0.11] shadow-[0_24px_64px_-12px_rgba(0,0,0,0.88),inset_0_1px_0_0_rgba(255,255,255,0.09)] overflow-hidden">
             <motion.button
               type="button"
               whileTap={{ scale: 0.92 }}
@@ -150,7 +161,7 @@ export function FloatingAudioDock({
               )}
             </motion.button>
 
-            <div className="min-w-0 w-[160px] sm:w-[210px] shrink-0">
+            <div className="min-w-0 w-[100px] lg:w-[118px] xl:w-[192px] shrink-0">
               <div className="flex items-center gap-1.5">
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -196,7 +207,7 @@ export function FloatingAudioDock({
                   onSeek(Math.max(0, player.currentTime - step))
                 }
               }}
-              className="flex-1 min-w-[140px] hidden sm:flex items-center gap-[2px] h-9 px-1 select-none cursor-ew-resize touch-none no-drag"
+              className="flex-1 min-w-0 hidden sm:flex items-center gap-[1px] xl:gap-[2px] h-9 px-0.5 select-none cursor-ew-resize touch-none no-drag overflow-hidden"
             >
               {peaks.map((amp, i) => {
                 const pos = (i + 0.5) / peaks.length
@@ -205,7 +216,7 @@ export function FloatingAudioDock({
                 return (
                   <div
                     key={i}
-                    className="flex-1 h-full flex items-center justify-center pointer-events-none"
+                    className="flex-1 min-w-0 h-full flex items-center justify-center pointer-events-none"
                   >
                     <span
                       style={{ height: `${Math.max(16, Math.round(amp * 100))}%` }}
@@ -247,6 +258,27 @@ export function FloatingAudioDock({
             </motion.button>
 
             {/* Real Volume & Quiet-SFX Boost (0% – 300% via Web Audio GainNode + Limiter) */}
+            {canOpenPlayer && (
+              <button
+                type="button"
+                aria-pressed={playerViewOpen}
+                aria-label={isZh ? '切换沉浸式播放器' : 'Toggle immersive player'}
+                title={isZh ? '铺满右侧显示播放器（黑胶唱盘 + 原提示词 + 完整歌词）' : 'Fill workspace with Music Player'}
+                onClick={() => {
+                  playUiSound('switch', soundEnabled)
+                  onTogglePlayerView?.()
+                }}
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer shrink-0 no-drag ${
+                  playerViewOpen
+                    ? 'bg-amber-400/18 border-amber-400/45 text-amber-200'
+                    : 'bg-white/[0.04] border-white/[0.08] text-[#aeb4c3] hover:text-white hover:border-white/[0.16]'
+                }`}
+              >
+                <Disc3 className={`w-3.5 h-3.5 ${player.isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '6s' }} />
+                <span>{isZh ? '播放器' : 'Player'}</span>
+              </button>
+            )}
+
             <div
               className="flex items-center gap-1.5 pl-2 pr-2.5 h-8 rounded-full bg-white/[0.04] border border-white/[0.07] shrink-0 no-drag"
               title={
@@ -284,7 +316,7 @@ export function FloatingAudioDock({
                   playUiSound('tick', soundEnabled)
                   onVolumeChange(1.0)
                 }}
-                className="w-[88px] sm:w-[104px] beui-slider"
+                className="w-[62px] xl:w-[96px] beui-slider"
               />
               <span
                 className={`font-mono-tabular text-[11px] w-[36px] text-right select-none ${

@@ -427,7 +427,7 @@ export function AdrView({
         ? {
             ...prev,
             segments: prev.segments.map((s) =>
-              s.id === segId ? { ...s, text: s.orig_text } : s,
+              s.id === segId ? { ...s, text: s.orig_text, patched: false } : s,
             ),
           }
         : null,
@@ -435,7 +435,14 @@ export function AdrView({
   }
 
   const handlePatchSegment = async (seg: AdrSegment, targetIndex: number) => {
-    if (!adrSession || patchingMap[seg.id]) return
+    if (!adrSession) return
+    if (Object.values(patchingMap).some(Boolean)) {
+      onNotify(
+        isZh ? '上一句正在补录拼接中，请稍候完成后再补下一句' : 'Another segment is patching — please wait a moment',
+        'warning',
+      )
+      return
+    }
     const newText = seg.text.trim()
     if (!newText) {
       onNotify(isZh ? '补录文本不能为空' : 'Replacement text cannot be empty', 'warning')

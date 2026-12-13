@@ -75,7 +75,14 @@ export function ReplicateModal({
   }
 
   useEffect(() => {
-    if (!open) stopActiveMic(true)
+    if (!open) {
+      stopActiveMic(true)
+      setDisplayName('')
+      setSourceBlob(null)
+      setSourceLabel('')
+      setConsentBlob(null)
+      setConsentLabel('')
+    }
     return () => stopActiveMic(true)
   }, [open])
 
@@ -220,6 +227,8 @@ export function ReplicateModal({
           className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
             initial={{ opacity: 0, scale: 0.95, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}

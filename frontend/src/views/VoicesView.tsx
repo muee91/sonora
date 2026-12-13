@@ -216,7 +216,7 @@ export function VoicesView({
         code: preset.num,
         badge: `${preset.age}${isZh ? '岁' : 'yo'}`,
         category: 'builtin',
-        compatibility: isLocalPreset ? 'breeze' : 'both',
+        compatibility: 'breeze',
         kind: isLocalPreset ? 'local_preset' : 'recipe',
         lang: preset.lang,
         gender: preset.gender,

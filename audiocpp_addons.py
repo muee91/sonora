@@ -362,6 +362,8 @@ class AudioCppAddonManager:
         self._port = self._resolve_port()
         self._lock = threading.RLock()
         self._infer_lock = threading.Lock()
+        self._file_dl_locks_guard = threading.Lock()
+        self._file_dl_locks: Dict[str, threading.Lock] = {}
         self._proc: Optional[subprocess.Popen] = None
         self._loaded_model_id: str = ""
         self._loaded_stable_audio_path: str = ""
@@ -936,8 +938,14 @@ class AudioCppAddonManager:
             raise RuntimeError(f"audio.cpp addon HTTP {e.code}: {detail}") from e
         except (urllib.error.URLError, http.client.HTTPException, ConnectionError) as e:
             if isinstance(getattr(e, "reason", None), TimeoutError):
+                if path == "/v1/tasks/run":
+                    self.shutdown(fast=True)
                 raise TimeoutError(str(e)) from e
             raise RuntimeError(f"audio.cpp addon connection error: {e}") from e
+        except TimeoutError:
+            if path == "/v1/tasks/run":
+                self.shutdown(fast=True)
+            raise
 
     def _find_managed_pids(self) -> List[int]:
         candidates: List[int] = []
@@ -1276,6 +1284,35 @@ class AudioCppAddonManager:
         expected_bytes: int = 0,
     ) -> int:
         dest.parent.mkdir(parents=True, exist_ok=True)
+        dest_key = str(dest.resolve())
+        with self._file_dl_locks_guard:
+            file_lock = self._file_dl_locks.setdefault(dest_key, threading.Lock())
+        with file_lock:
+            if dest.is_file() and (expected_bytes <= 0 or dest.stat().st_size >= expected_bytes):
+                return dest.stat().st_size
+            return self._download_file_locked(
+                url=url,
+                dest=dest,
+                addon_id=addon_id,
+                label=label,
+                offset_bytes=offset_bytes,
+                grand_total_bytes=grand_total_bytes,
+                cancel_event=cancel_event,
+                expected_bytes=expected_bytes,
+            )
+
+    def _download_file_locked(
+        self,
+        url: str,
+        dest: Path,
+        *,
+        addon_id: str,
+        label: str,
+        offset_bytes: int,
+        grand_total_bytes: int,
+        cancel_event: Optional[threading.Event] = None,
+        expected_bytes: int = 0,
+    ) -> int:
         part = dest.with_suffix(dest.suffix + ".part")
         max_attempts = 3
 
@@ -1733,6 +1770,15 @@ class AudioCppAddonManager:
         repaint_strength: Optional[float] = None,
         instrumental: bool = False,
         retake_variance: Optional[float] = None,
+        num_inference_steps: int = 8,
+        sampler_mode: Optional[str] = None,
+        shift: Optional[float] = None,
+        enable_thinking: Optional[bool] = None,
+        lm_temperature: Optional[float] = None,
+        lm_guidance_scale: Optional[float] = None,
+        lm_top_p: Optional[float] = None,
+        lm_repetition_penalty: Optional[float] = None,
+        cover_noise_strength: Optional[float] = None,
         timeout: int = 600,
     ) -> Tuple[bytes, int]:
         eff_route = (route or "text2music").strip().lower()
@@ -1760,19 +1806,35 @@ class AudioCppAddonManager:
                 model_id = self._ensure_addon_loaded("ace_step")
                 lang_val = (language or "").strip()
                 raw_dur = float(duration_sec)
-                eff_dur: float = -1.0 if raw_dur <= 0 else float(max(10, min(360, int(round(raw_dur)))))
+                eff_dur: float = -1.0 if raw_dur <= 0 else round(max(10.0, min(360.0, raw_dur)), 2)
                 eff_prompt = style_prompt.strip()
                 eff_lyrics = lyrics.strip()
                 if instrumental:
                     eff_lyrics = "[Instrumental]"
                     if "instrumental" not in eff_prompt.lower() and "纯音乐" not in eff_prompt:
                         eff_prompt = f"{eff_prompt}, instrumental, no vocals".strip(", ")
+                # Official audio.cpp ace_step.json request contract:
+                # turbo checkpoints cap num_inference_steps at 8; default shift is 1.0
                 options: Dict[str, Any] = {
                     "route": eff_route,
                     "lyrics": eff_lyrics,
-                    "num_inference_steps": 8,
+                    "num_inference_steps": max(4, min(8, int(num_inference_steps or 8))),
                     "guidance_scale": 1.0,
                 }
+                if sampler_mode and sampler_mode.strip().lower() in ("euler", "heun"):
+                    options["sampler_mode"] = sampler_mode.strip().lower()
+                if shift is not None:
+                    options["shift"] = round(max(1.0, min(5.0, float(shift))), 2)
+                if enable_thinking is not None:
+                    options["enable_thinking"] = bool(enable_thinking)
+                if lm_temperature is not None:
+                    options["lm_temperature"] = round(max(0.3, min(1.5, float(lm_temperature))), 2)
+                if lm_guidance_scale is not None:
+                    options["lm_guidance_scale"] = round(max(1.0, min(4.0, float(lm_guidance_scale))), 2)
+                if lm_top_p is not None:
+                    options["lm_top_p"] = round(max(0.1, min(1.0, float(lm_top_p))), 2)
+                if lm_repetition_penalty is not None:
+                    options["lm_repetition_penalty"] = round(max(0.8, min(1.5, float(lm_repetition_penalty))), 2)
                 if eff_route in ("text2music", "complete"):
                     options["duration_sec"] = eff_dur
                 if lang_val and lang_val.lower() != "auto" and not instrumental:
@@ -1795,6 +1857,10 @@ class AudioCppAddonManager:
                     options["retake_variance"] = round(max(0.0, min(1.0, float(retake_variance))), 3)
                 if eff_route == "cover":
                     options["audio_cover_strength"] = max(0.0, min(1.0, float(cover_strength)))
+                    if cover_noise_strength is not None:
+                        options["cover_noise_strength"] = round(
+                            max(0.0, min(1.0, float(cover_noise_strength))), 3
+                        )
                 elif eff_route == "repaint":
                     options["repainting_start"] = round(float(repainting_start), 3)
                     options["repainting_end"] = round(float(repainting_end), 3)
@@ -1851,14 +1917,15 @@ class AudioCppAddonManager:
         temperature: float = 1.0,
         guidance_scale: float = 1.5,
         num_inference_steps: int = 10,
+        top_k: int = 50,
         timeout: int = 600,
     ) -> Tuple[bytes, int]:
         lyr = (lyrics or "").strip()
         tg = (tags or "").strip()
         if not lyr or not tg:
             raise ValueError("HeartMuLa requires both non-empty lyrics and style tags.")
-        dur_int = max(10, min(360, int(round(float(duration_sec)))))
-        eff_infinite = bool(infinite_mode or dur_int > 240)
+        dur_val = round(max(10.0, min(360.0, float(duration_sec))), 2)
+        eff_infinite = bool(infinite_mode or dur_val > 240.0)
         eff_temp = max(0.5, min(1.5, float(temperature)))
         with self._infer_lock:
             self._set_task_state(
@@ -1875,11 +1942,11 @@ class AudioCppAddonManager:
                 options: Dict[str, Any] = {
                     "lyrics": lyr,
                     "tags": tg,
-                    "duration_sec": dur_int,
+                    "duration_sec": dur_val,
                     "temperature": round(eff_temp, 2),
-                    "top_k": 50,
-                    "guidance_scale": float(guidance_scale),
-                    "num_inference_steps": int(num_inference_steps),
+                    "top_k": max(10, min(100, int(top_k or 50))),
+                    "guidance_scale": round(max(1.0, min(4.0, float(guidance_scale))), 2),
+                    "num_inference_steps": max(4, min(24, int(num_inference_steps or 10))),
                     "infinite_mode": eff_infinite,
                 }
                 if seed is not None:
@@ -2466,9 +2533,16 @@ class AudioCppAddonManager:
             raise RuntimeError(f"{label} returned malformed WAV output.")
         return wav
 
+    def is_busy(self) -> bool:
+        return self._infer_lock.locked()
+
     def unload(self, fast: bool = False) -> dict:
-        with self._infer_lock:
-            self.shutdown(fast=fast)
+        acquired = self._infer_lock.acquire(timeout=0.2 if fast else 1.5)
+        try:
+            self.shutdown(fast=fast or not acquired)
+        finally:
+            if acquired:
+                self._infer_lock.release()
         if fast:
             return {"running": False, "loaded_model_id": "", "memory_mb": 0}
         return self.get_status(force=True)

@@ -398,6 +398,7 @@ class SfxEngineManager:
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.addon_manager = addon_manager
         self._lock = threading.RLock()
+        self._infer_lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._port: int = self._resolve_port()
         self._before_start_hook: Optional[Any] = None
@@ -887,34 +888,47 @@ class SfxEngineManager:
                 "normalized": False,
             }
 
-        self.ensure_running(warmup=False)
-        payload: Dict[str, Any] = {
-            "prompt": prompt,
-            "duration": float(duration),
-            "steps": int(steps),
-            "cfg_scale": float(cfg_scale),
-            "out_path": str(out_path),
-            "track_type": (track_type or "sfx").strip().lower(),
-            "normalize": bool(normalize),
-        }
-        if negative_prompt and negative_prompt.strip():
-            payload["negative_prompt"] = negative_prompt.strip()
-        if seed is not None:
-            payload["seed"] = int(seed)
+        with self._infer_lock:
+            self.ensure_running(warmup=False)
+            payload: Dict[str, Any] = {
+                "prompt": prompt,
+                "duration": float(duration),
+                "steps": int(steps),
+                "cfg_scale": float(cfg_scale),
+                "out_path": str(out_path),
+                "track_type": (track_type or "sfx").strip().lower(),
+                "normalize": bool(normalize),
+            }
+            if negative_prompt and negative_prompt.strip():
+                payload["negative_prompt"] = negative_prompt.strip()
+            if seed is not None:
+                payload["seed"] = int(seed)
 
-        req_timeout = 360 if float(duration) > 30.0 else 240
-        try:
-            _, res = self._loopback_request("/generate", payload=payload, method="POST", timeout=req_timeout)
-        except TimeoutError as exc:
-            self.unload()
-            raise RuntimeError(f"音频生成超时（{req_timeout}s），已自动重置引擎进程，请重试。") from exc
-        if not res.get("ok"):
-            raise RuntimeError(res.get("detail") or "SFX generation failed")
-        self.invalidate_status_cache()
-        return res
+            req_timeout = 360 if float(duration) > 30.0 else 240
+            try:
+                _, res = self._loopback_request("/generate", payload=payload, method="POST", timeout=req_timeout)
+            except TimeoutError as exc:
+                self.unload(fast=True)
+                raise RuntimeError(f"音频生成超时（{req_timeout}s），已自动重置引擎进程，请重试。") from exc
+            if not res.get("ok"):
+                raise RuntimeError(res.get("detail") or "SFX generation failed")
+            self.invalidate_status_cache()
+            return res
+
+    def is_busy(self) -> bool:
+        return self._infer_lock.locked()
 
     def unload(self, fast: bool = False) -> dict:
-        """Unload weights and stop the worker process completely so macOS reclaims Metal memory."""
+        """Unload weights and stop the worker process completely so macOS/Win/Linux reclaims memory."""
+        if not is_apple_silicon() and self.addon_manager is not None:
+            try:
+                self.addon_manager.unload(fast=fast)
+            except Exception:
+                pass
+            self.invalidate_status_cache()
+            if fast:
+                return {"ok": True, "running": False, "model_loaded": False}
+            return self.get_status(force=True)
         http_timeout = 0.5 if fast else 5
         wait_sec = 1.0 if fast else 4.0
         with self._lock:
