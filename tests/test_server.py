@@ -2082,11 +2082,12 @@ class ServerUnitTests(unittest.TestCase):
 
             # 3. Concurrent downloads for 2 addons + per-addon cancel preserving .part
             gate = threading.Event()
-            started_ids = []
+            second_read_urls: set[str] = set()
             started_lock = threading.Lock()
 
             class SlowChunkResp:
-                def __init__(self, total_chunks: int = 8):
+                def __init__(self, url: str, total_chunks: int = 8):
+                    self._url = url
                     self._total_chunks = total_chunks
                     self._chunks_left = total_chunks
                     self.status = 200
@@ -2097,9 +2098,11 @@ class ServerUnitTests(unittest.TestCase):
                         return b""
                     is_first = self._chunks_left == self._total_chunks
                     self._chunks_left -= 1
-                    # Return chunk 1 immediately so .part is created on disk on Windows before blocking on gate
+                    # Return chunk 1 immediately so fh.write(chunk) runs before blocking in read #2
                     if not is_first:
-                        gate.wait(timeout=2.0)
+                        with started_lock:
+                            second_read_urls.add(self._url)
+                        gate.wait(timeout=5.0)
                     return b"Z" * (256 * 1024)
 
                 def __enter__(self):
@@ -2109,51 +2112,48 @@ class ServerUnitTests(unittest.TestCase):
                     return False
 
             def fake_urlopen_concurrent(req, timeout=60):
-                with started_lock:
-                    started_ids.append(req.full_url)
-                return SlowChunkResp(total_chunks=4)
+                return SlowChunkResp(req.full_url, total_chunks=4)
 
             ace_dest = mgr.addon_file_paths("ace_step")[0]
             ace_part = ace_dest.with_suffix(ace_dest.suffix + ".part")
-            cosy_dest = mgr.addon_file_paths("cosyvoice3_vc")[0]
-            cosy_part = cosy_dest.with_suffix(cosy_dest.suffix + ".part")
 
             client = TestClient(server.app)
             with (
                 patch.object(server, "addon_manager", mgr),
                 patch.object(audiocpp_addons.urllib.request, "urlopen", side_effect=fake_urlopen_concurrent),
             ):
-                r1 = client.post("/api/local/addons/install", json={"addon_id": "cosyvoice3_vc"})
-                r2 = client.post("/api/local/addons/install", json={"addon_id": "ace_step"})
-                self.assertEqual(r1.status_code, 200, r1.text)
-                self.assertEqual(r2.status_code, 200, r2.text)
+                try:
+                    r1 = client.post("/api/local/addons/install", json={"addon_id": "cosyvoice3_vc"})
+                    r2 = client.post("/api/local/addons/install", json={"addon_id": "ace_step"})
+                    self.assertEqual(r1.status_code, 200, r1.text)
+                    self.assertEqual(r2.status_code, 200, r2.text)
 
-                # Wait briefly until both threads enter running state and write chunk 1 to .part
-                deadline = time.monotonic() + 3.0
-                st_live = {}
-                while time.monotonic() < deadline:
-                    st_live = mgr.get_status(force=True)
-                    ace_started = ace_part.is_file() and ace_part.stat().st_size > 0
-                    cosy_started = (cosy_part.is_file() and cosy_part.stat().st_size > 0) or cosy_dest.is_file()
-                    if (
-                        "cosyvoice3_vc" in st_live.get("installs", {})
-                        and "ace_step" in st_live.get("installs", {})
-                        and st_live.get("active_downloads", 0) >= 2
-                        and ace_started
-                        and cosy_started
-                    ):
-                        break
-                    time.sleep(0.05)
-                self.assertIn("cosyvoice3_vc", st_live["installs"])
-                self.assertIn("ace_step", st_live["installs"])
-                self.assertGreaterEqual(st_live["active_downloads"], 2)
-                self.assertIn("total_speed_mbps", st_live)
+                    # Wait until both workers have written chunk 1 and paused on read #2 (avoiding NTFS un-flushed stat race)
+                    deadline = time.monotonic() + 3.0
+                    st_live = {}
+                    while time.monotonic() < deadline:
+                        st_live = mgr.get_status(force=True)
+                        with started_lock:
+                            both_paused_after_chunk1 = len(second_read_urls) >= 2
+                        if (
+                            "cosyvoice3_vc" in st_live.get("installs", {})
+                            and "ace_step" in st_live.get("installs", {})
+                            and st_live.get("active_downloads", 0) >= 2
+                            and both_paused_after_chunk1
+                        ):
+                            break
+                        time.sleep(0.02)
+                    self.assertIn("cosyvoice3_vc", st_live["installs"])
+                    self.assertIn("ace_step", st_live["installs"])
+                    self.assertGreaterEqual(st_live["active_downloads"], 2)
+                    self.assertIn("total_speed_mbps", st_live)
 
-                # Cancel ace_step mid-download while letting cosyvoice3_vc proceed; verify .part preserved
-                r_cancel = client.post("/api/local/addons/cancel", json={"addon_id": "ace_step"})
-                self.assertEqual(r_cancel.status_code, 200, r_cancel.text)
-                self.assertTrue(r_cancel.json()["ok"])
-                gate.set()
+                    # Cancel ace_step mid-download while letting cosyvoice3_vc proceed; verify .part preserved
+                    r_cancel = client.post("/api/local/addons/cancel", json={"addon_id": "ace_step"})
+                    self.assertEqual(r_cancel.status_code, 200, r_cancel.text)
+                    self.assertTrue(r_cancel.json()["ok"])
+                finally:
+                    gate.set()
 
                 # Wait for both workers to settle cleanly
                 for aid in ("cosyvoice3_vc", "ace_step"):
