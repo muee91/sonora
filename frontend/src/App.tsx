@@ -2438,13 +2438,6 @@ export function App() {
                     } ${isSongBusy ? 'animate-pulse' : ''}`}
                   >
                     {item.icon}
-                    {effectiveCompact && (isSongBusy || isSongDone) && (
-                      <span
-                        className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[#0e1017] ${
-                          isSongBusy ? 'bg-amber-400 animate-ping' : 'bg-amber-400'
-                        }`}
-                      />
-                    )}
                   </span>
                   {!effectiveCompact && (
                     <span className="text-[13.5px] font-medium truncate">
@@ -2452,14 +2445,6 @@ export function App() {
                     </span>
                   )}
                 </span>
-                {!effectiveCompact && (isSongBusy || isSongDone) && (
-                  <span
-                    aria-hidden
-                    className={`relative z-10 w-2 h-2 rounded-full shrink-0 ${
-                      isSongBusy ? 'bg-amber-400 animate-pulse' : 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]'
-                    }`}
-                  />
-                )}
               </motion.button>
             )
           })}
