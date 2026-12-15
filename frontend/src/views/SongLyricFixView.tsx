@@ -34,7 +34,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
-import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, fmt, txt } from '../lib/copy'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import {
@@ -1210,7 +1210,7 @@ export function SongLyricFixView({
                             genre: srcSong?.genre || dm?.genre,
                             comment: srcSong?.comment || dm?.comment,
                             coverUrl: srcSong?.coverUrl || dm?.coverUrl,
-                            fallbackStem: `sonora_fixed_${Date.now()}`,
+                            fallbackStem: safeFileStem(sourceTitle, isZh ? '改词精修' : 'Fixed Song'),
                           })
                             .then((res) =>
                               onNotify(

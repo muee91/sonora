@@ -26,7 +26,7 @@ import {
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
-import { apiPost, downloadAudioFile } from '../lib/api'
+import { apiPost, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
 import type { AudioTrack, SfxHistoryItem, SfxTrackType, SfxViewProps } from '../types'
@@ -774,9 +774,34 @@ export function SfxView({
     try {
       playUiSound('tap', soundEnabled)
       const prefix = take.trackType || 'sfx'
-      const fname = `sonora_${prefix}_${take.seed != null ? take.seed : take.id}.wav`
-      await downloadAudioFile(take.audioUrl, fname)
-      onNotify(isZh ? `已保存 ${fname}` : `Downloaded ${fname}`, 'success')
+      const snippet = safeFileStem((take.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 20), prefix)
+      const title = take.seed != null ? `${snippet}_${take.seed}` : `${snippet}_${take.id}`
+      const res = await exportSongWithMetadata({
+        audioUrl: take.audioUrl,
+        format: 'wav',
+        title,
+        fallbackStem: title,
+      })
+      onNotify(
+        res.savedPath
+          ? isZh
+            ? `已保存至 ${res.filename || `${title}.wav`}`
+            : `Saved ${res.filename || `${title}.wav`}`
+          : isZh
+            ? `已导出 ${res.filename || `${title}.wav`}`
+            : `Downloaded ${res.filename || `${title}.wav`}`,
+        'success',
+        res.savedPath
+          ? {
+              label: isZh ? '在访达中显示' : 'Show in Finder',
+              onClick: () => {
+                revealExportedPath(res.savedPath).catch((err) =>
+                  onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                )
+              },
+            }
+          : undefined,
+      )
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       onNotify(isZh ? `下载失败：${msg}` : `Download failed: ${msg}`, 'error')

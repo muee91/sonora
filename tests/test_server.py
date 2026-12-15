@@ -4801,3 +4801,51 @@ class BlindReviewFixTests(unittest.TestCase):
                 self.assertFalse(res_fb["revealed"])
                 m_open.assert_called_once_with(export_dir.resolve())
 
+    def test_normalize_sfx_wav_limits_hot_peaks(self):
+        import math
+        import struct
+        import wave
+
+        with tempfile.TemporaryDirectory() as td:
+            wav_path = pathlib.Path(td) / "hot_sfx.wav"
+            sr = 24000
+            frames = bytearray()
+            for i in range(sr):
+                # Sustained bed plus sharp near-0dBFS transients that must be soft-limited.
+                sample = 0.25 * math.sin(2.0 * math.pi * 440.0 * i / sr)
+                if i % 2400 in (0, 1, 2):
+                    sample = 0.998
+                pcm = max(-32767, min(32767, int(sample * 32767)))
+                frames.extend(struct.pack("<h", pcm))
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(bytes(frames))
+
+            applied_gain = server.normalize_sfx_wav(wav_path)
+            self.assertEqual(applied_gain, 0.0)
+            with wave.open(str(wav_path), "rb") as wf:
+                raw = wf.readframes(wf.getnframes())
+            samples = struct.unpack(f"<{len(raw) // 2}h", raw)
+            peak_db = 20.0 * math.log10(max(1, max(abs(s) for s in samples)) / 32767.0)
+            self.assertLessEqual(peak_db, -1.0)
+
+    def test_adr_export_subtitles_and_download_headers(self):
+        segs = [{"start": 0.0, "end": 1.2, "text": "雨夜对白测试"}]
+        srt = server.api_adr_export_subtitles(
+            server.AdrExportSubtitlesReq(segments=segs, format="srt", source_name="第03集_雨夜对白.mp4")
+        )
+        self.assertEqual(srt["filename"], "第03集_雨夜对白.srt")
+        ass = server.api_adr_export_subtitles(
+            server.AdrExportSubtitlesReq(segments=segs, format="ass", source_name="第03集_雨夜对白.wav")
+        )
+        self.assertEqual(ass["filename"], "第03集_雨夜对白.ass")
+
+        headers = server._build_download_headers("广播剧 - 配音母带", "mp3", "master_voice")
+        cd = headers["Content-Disposition"]
+        self.assertIn('filename="master_voice.mp3"', cd)
+        self.assertIn("filename*=UTF-8''", cd)
+        self.assertIn("%E5%B9%BF%E6%92%AD%E5%89%A7", cd)
+
+

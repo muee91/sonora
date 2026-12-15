@@ -1056,23 +1056,28 @@ def normalize_sfx_wav(
     if not math.isfinite(max_vol) or max_vol < -65.0:
         return None
 
+    limit_db = -1.2
+    needs_limit = max_vol > limit_db
     peak_headroom = target_peak_db - max_vol
+    if peak_headroom <= 0.5 and not needs_limit:
+        return 0.0
+
+    # When already hot/clipping (peak_headroom <= 0.5), do NOT boost; only soft-limit peaks.
     if peak_headroom <= 0.5:
-        return 0.0
-
-    # Also measure integrated LUFS to gently lift quiet sustained textures (rain, wind, room tone)
-    gain = peak_headroom
-    inp_i = measure_wav_lufs(wav_path, target_lufs=target_lufs)
-    if inp_i is not None:
-        lufs_gain = target_lufs - inp_i
-        # Allow up to +6 dB soft-limited push beyond peak headroom for sparse/quiet clips
-        gain = max(peak_headroom, min(lufs_gain, peak_headroom + 6.0))
-
-    gain = min(max_gain_db, max(0.0, gain))
-    if gain < 0.8:
-        return 0.0
+        gain = 0.0
+    else:
+        # Also measure integrated LUFS to gently lift quiet sustained textures (rain, wind, room tone)
+        gain = peak_headroom
+        inp_i = measure_wav_lufs(wav_path, target_lufs=target_lufs)
+        if inp_i is not None:
+            lufs_gain = target_lufs - inp_i
+            # Allow up to +6 dB soft-limited push beyond peak headroom for sparse/quiet clips
+            gain = max(peak_headroom, min(lufs_gain, peak_headroom + 6.0))
+        gain = min(max_gain_db, max(0.0, gain))
+        if gain < 0.8 and not needs_limit:
+            return 0.0
     tmp = wav_path.with_name(f".{wav_path.stem}.{uuid.uuid4().hex[:6]}.sfxnorm.wav")
-    af = f"volume={gain:.2f}dB,alimiter=limit=-1.2dB:attack=3:release=40:level=false"
+    af = f"volume={gain:.2f}dB,alimiter=limit={limit_db:.1f}dB:attack=3:release=40:level=false"
     try:
         res = subprocess.run(
             [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
@@ -1218,6 +1223,19 @@ def resolve_local_audio(audio_url: Optional[str]) -> Path:
 def strip_tags_and_punct(text: str) -> str:
     no_tags = re.sub(r"<[^>]+>", "", text or "")
     return re.sub(r"[\s，。！？、；：“”‘’（）()《》.,!?;:\"'—\-…|]+", "", no_tags).lower()
+
+
+def _build_download_headers(stem: str, ext: str, ascii_fallback_default: str = "sonora_export") -> dict[str, str]:
+    clean_ext = ext.lstrip(".")
+    ascii_fallback = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
+    if not re.search(r"[A-Za-z0-9]", ascii_fallback):
+        ascii_fallback = ascii_fallback_default
+    utf8_name = urllib.parse.quote(f"{stem}.{clean_ext}", safe="")
+    return {
+        "Content-Disposition": (
+            f'attachment; filename="{ascii_fallback}.{clean_ext}"; filename*=UTF-8\'\'{utf8_name}'
+        )
+    }
 
 
 def fmt_srt_ts(sec: float) -> str:
@@ -2344,6 +2362,7 @@ class ExportMasterReq(BaseModel):
     sample_rate: int = Field(48000, ge=8000, le=96000)
     language: str = "zh-CN"
     asr_engine: str = "auto"
+    project_name: str = ""
 
 
 class AdrSegment(BaseModel):
@@ -4368,11 +4387,15 @@ def api_export_master(req: ExportMasterReq):
             err_prefix="Master concat failed",
         )
 
+        raw_proj = _safe_export_stem(req.project_name, "") if (req.project_name or "").strip() else ""
+        master_label = f"{raw_proj} - 配音母带" if raw_proj else "master_voice"
+        pack_label = f"{raw_proj} - 交付包" if raw_proj else "voiceover_delivery_pack"
+
         if req.format == "wav_voice":
             return FileResponse(
                 master_wav,
                 media_type="audio/wav",
-                filename="master_voice.wav",
+                headers=_build_download_headers(master_label, "wav", "master_voice"),
                 background=BackgroundTask(shutil.rmtree, job_dir, True),
             )
 
@@ -4385,7 +4408,7 @@ def api_export_master(req: ExportMasterReq):
             return FileResponse(
                 master_mp3,
                 media_type="audio/mpeg",
-                filename="master_voice.mp3",
+                headers=_build_download_headers(master_label, "mp3", "master_voice"),
                 background=BackgroundTask(shutil.rmtree, job_dir, True),
             )
 
@@ -4444,7 +4467,7 @@ def api_export_master(req: ExportMasterReq):
         return FileResponse(
             zip_path,
             media_type="application/zip",
-            filename="voiceover_delivery_pack.zip",
+            headers=_build_download_headers(pack_label, "zip", "voiceover_delivery_pack"),
             background=BackgroundTask(shutil.rmtree, job_dir, True),
         )
     except Exception:
@@ -4526,11 +4549,14 @@ def _escape_ass_text(text: str) -> str:
 class AdrExportSubtitlesReq(BaseModel):
     segments: List[dict]
     format: Literal["srt", "ass"] = "srt"
+    source_name: str = ""
 
 
 @app.post("/api/adr/export-subtitles")
 def api_adr_export_subtitles(req: AdrExportSubtitlesReq):
     """Export ADR segments as standard .srt or word-level karaoke .ass (consuming Qwen3-ForcedAligner words[])."""
+    raw_src = Path((req.source_name or "").strip()).stem if (req.source_name or "").strip() else ""
+    sub_stem = _safe_export_stem(raw_src, f"sonora_adr_{int(time.time())}")
     if req.format == "srt":
         blocks: List[str] = []
         idx = 1
@@ -4550,7 +4576,7 @@ def api_adr_export_subtitles(req: AdrExportSubtitlesReq):
         return {
             "ok": True,
             "format": "srt",
-            "filename": f"sonora_adr_{int(time.time())}.srt",
+            "filename": f"{sub_stem}.srt",
             "content": "\n\n".join(blocks),
         }
 
@@ -4602,7 +4628,7 @@ def api_adr_export_subtitles(req: AdrExportSubtitlesReq):
     return {
         "ok": True,
         "format": "ass",
-        "filename": f"sonora_adr_{int(time.time())}.ass",
+        "filename": f"{sub_stem}.ass",
         "content": "\n".join(header + events),
     }
 
@@ -9661,11 +9687,7 @@ def api_music_song_export(req: SongExportReq):
                 "format": fmt,
             }
 
-        ascii_fallback = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "sonora_song"
-        utf8_name = urllib.parse.quote(f"{stem}.{fmt}", safe="")
-        headers = {
-            "Content-Disposition": f"attachment; filename=\"{ascii_fallback}.{fmt}\"; filename*=UTF-8''{utf8_name}"
-        }
+        headers = _build_download_headers(stem, fmt, "sonora_song")
         return FileResponse(
             out_path,
             media_type=media_type,

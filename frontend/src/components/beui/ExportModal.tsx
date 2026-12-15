@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Download, FileText, Loader2, Package, X } from 'lucide-react'
 import { Checkbox } from '@/components/motion/checkbox'
-import { apiPost, apiPostBlob, downloadBlob } from '../../lib/api'
+import { apiPost, apiPostBlob, downloadBlob, safeFileStem } from '../../lib/api'
 import type { FxConfig, Locale, Project } from '../../types'
 import { PillButton } from './PillButton'
 import { BEUI_SPRING_SNAPPY } from './springs'
@@ -84,6 +84,7 @@ export function ExportModal({
     }
     setExporting(true)
     try {
+      const projName = (isZh ? project.nameZh : project.nameEn).trim()
       const { blob, filename } = await apiPostBlob('/api/export/master', {
         items,
         fx,
@@ -92,13 +93,15 @@ export function ExportModal({
         sample_rate: sampleRate,
         language: project.lang || 'zh-CN',
         asr_engine: asrEngine || 'auto',
+        project_name: projName,
       })
+      const safeProj = safeFileStem(projName, project.id)
       const fallbackName =
         format === 'wav_voice'
-          ? 'master_voice.wav'
+          ? `${safeProj} - ${isZh ? '配音母带' : 'Master Voice'}.wav`
           : format === 'mp3_voice'
-            ? 'master_voice.mp3'
-            : 'voiceover_delivery_pack.zip'
+            ? `${safeProj} - ${isZh ? '配音母带' : 'Master Voice'}.mp3`
+            : `${safeProj} - ${isZh ? '交付包' : 'Delivery Pack'}.zip`
       await downloadBlob(blob, filename || fallbackName)
       playUiSound('success', soundEnabled)
       onNotify(isZh ? `已导出 ${filename || fallbackName}` : `Exported ${filename || fallbackName}`, 'success')
@@ -138,7 +141,8 @@ export function ExportModal({
   const handleDownloadSrt = async () => {
     if (!srtPreview.trim()) return
     const blob = new Blob([srtPreview], { type: 'text/plain;charset=utf-8' })
-    await downloadBlob(blob, `${project.id}_subtitles.srt`)
+    const projName = (isZh ? project.nameZh : project.nameEn).trim()
+    await downloadBlob(blob, `${safeFileStem(projName, project.id)}.srt`)
     playUiSound('success', soundEnabled)
     onNotify(isZh ? '已保存 SRT 字幕文件' : 'Saved SRT subtitle file', 'success')
   }

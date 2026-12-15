@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiGet, apiPost, apiPostBlob, parseErrorDetail } from '../api'
+import { ApiError, apiGet, apiPost, apiPostBlob, parseErrorDetail, safeFileStem } from '../api'
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
@@ -88,5 +88,14 @@ describe('API error handling', () => {
     const { blob, filename } = await apiPostBlob('/api/music/song/export', { format: 'mp3' })
     expect(filename).toBe('夜曲.mp3')
     expect(blob.size).toBe(3)
+  })
+})
+
+describe('safeFileStem', () => {
+  it('sanitizes reserved characters, trims dots/spaces, caps length, and falls back', () => {
+    expect(safeFileStem('  霓虹/海风:Demo?.  ', 'fallback')).toBe('霓虹_海风_Demo_')
+    expect(safeFileStem(' ... ', 'fallback')).toBe('fallback')
+    expect(safeFileStem('', 'fallback')).toBe('fallback')
+    expect(safeFileStem('a'.repeat(140), 'fallback')).toHaveLength(100)
   })
 })

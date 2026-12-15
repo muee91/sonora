@@ -27,7 +27,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
-import { apiPostForm, downloadBlob, exportSongWithMetadata, revealExportedPath } from '../../lib/api'
+import { apiPostForm, downloadBlob, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../../lib/api'
 import { deriveSongTitle, formatTimecode, normalizeAudioUrl, stripLyricPronunciationHints } from '../../lib/audio'
 import type { AbLoopRange, Locale, LyricTimingLine, NotifyAction, PlayerState, SongHistoryItem } from '../../types'
 import { PillButton } from './PillButton'
@@ -389,7 +389,7 @@ export function ImmersiveMusicPlayer({
     const blob = new Blob([lrcLines.join('\n') + '\n'], {
       type: 'text/plain;charset=utf-8',
     })
-    const safeTitle = (track.title || 'lyrics').replace(/[^\w\u4e00-\u9fff-]+/g, '_')
+    const safeTitle = safeFileStem(track.title, 'lyrics')
     await downloadBlob(blob, `${safeTitle}.lrc`)
     playUiSound('success', soundEnabled)
   }

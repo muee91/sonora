@@ -43,7 +43,7 @@ import {
 import { StatusIcon } from '@/components/motion/status-icon'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
-import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL } from '../lib/storage'
@@ -734,6 +734,7 @@ export function VocalCoverView({
         sourceAudioUrl: normalizeAudioUrl(res.source_audio_url || sourcePreviewUrl),
         targetVoiceId: activeTarget.id,
         targetVoiceName: activeTarget.name,
+        sourceTitle: sourceTitle.trim() || undefined,
         separated: Boolean(res.separated ?? preserveAccompaniment),
         autoPitchShift: effectiveMode === 'svc' ? autoPitchShift : false,
         pitchShift: effectivePitchShift,
@@ -915,9 +916,36 @@ export function VocalCoverView({
     try {
       playUiSound('tap', soundEnabled)
       const info = getStemInfo(item, stem)
-      const fname = `sonora_${item.id}_${info.suffix}.wav`
-      await downloadAudioFile(info.url, fname)
-      onNotify(isZh ? `已保存 ${fname}` : `Downloaded ${fname}`, 'success')
+      const base = item.sourceTitle ? `${item.targetVoiceName} - ${item.sourceTitle}` : item.targetVoiceName
+      const title = `${base} - ${info.label}`
+      const safeStem = safeFileStem(title, `sonora_${item.id}_${info.suffix}`)
+      const res = await exportSongWithMetadata({
+        audioUrl: info.url,
+        format: 'wav',
+        title,
+        artist: item.targetVoiceName,
+        fallbackStem: safeStem,
+      })
+      onNotify(
+        res.savedPath
+          ? isZh
+            ? `已保存至 ${res.filename || `${safeStem}.wav`}`
+            : `Saved ${res.filename || `${safeStem}.wav`}`
+          : isZh
+            ? `已导出 ${res.filename || `${safeStem}.wav`}`
+            : `Exported ${res.filename || `${safeStem}.wav`}`,
+        'success',
+        res.savedPath
+          ? {
+              label: isZh ? '在访达中显示' : 'Show in Finder',
+              onClick: () => {
+                revealExportedPath(res.savedPath).catch((err) =>
+                  onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                )
+              },
+            }
+          : undefined,
+      )
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       onNotify(isZh ? `下载失败：${msg}` : `Download failed: ${msg}`, 'error')

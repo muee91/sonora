@@ -60,7 +60,7 @@ import {
 } from '@/components/motion/dropdown-menu'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
-import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, fmt, txt } from '../lib/copy'
 import { normalizeAudioUrl } from '../lib/audio'
 import {
@@ -641,11 +641,17 @@ export function QuickStudioView({
 
   const handleExportTake = async (take: QuickTake, format: 'mp3' | 'wav' | 'flac') => {
     try {
+      const textSnippet = (take.text || '').replace(/\s+/g, ' ').trim().slice(0, 12)
+      const readableTitle = take.voiceName
+        ? textSnippet
+          ? `${take.voiceName} - ${textSnippet}`
+          : take.voiceName
+        : textSnippet || take.id
       const res = await exportSongWithMetadata({
         audioUrl: take.audioUrl,
         format,
-        title: take.voiceName ? `${take.voiceName}-${take.id}` : take.id,
-        fallbackStem: take.id,
+        title: readableTitle,
+        fallbackStem: safeFileStem(readableTitle, take.id),
         saveToExportDir: true,
       })
       if (res.savedPath) {

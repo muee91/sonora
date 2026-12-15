@@ -34,7 +34,7 @@ import {
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
-import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, txt } from '../lib/copy'
 import { formatTimecode, normalizeAudioUrl } from '../lib/audio'
 import { getEffectivePolyphoneMap } from '../lib/storage'
@@ -378,8 +378,12 @@ export function AdrView({
         segments: AdrSegment[]
       }>('/api/adr/import', fd)
 
+      const rawSrcName =
+        opts.filename || (opts.demoPath ? opts.demoPath.split('/').pop() || '' : '')
+      const cleanSrcName = rawSrcName.replace(/\.[^.]+$/, '').trim() || undefined
       const session: AdrSession = {
         sessionId: res.session_id,
+        sourceName: cleanSrcName,
         origAudioUrl: normalizeAudioUrl(res.audio_url),
         workingAudioUrl: normalizeAudioUrl(res.audio_url),
         patchedAudioUrl: null,
@@ -746,9 +750,43 @@ export function AdrView({
     if (!ensureSessionAudio()) return
     try {
       playUiSound('tap', soundEnabled)
-      const fname = `sonora_adr_${adrSession.sessionId}_${monitorMode}.wav`
-      await downloadAudioFile(activeMasterUrl, fname)
-      onNotify(isZh ? `已保存 ${fname}` : `Saved ${fname}`, 'success')
+      const baseName = adrSession.sourceName || adrSession.sessionId
+      const modeLabel =
+        monitorMode === 'patched'
+          ? isZh
+            ? '补录母带'
+            : 'Patched'
+          : isZh
+            ? '原音'
+            : 'Original'
+      const title = `${baseName} - ${modeLabel}`
+      const safeStem = safeFileStem(title, `sonora_adr_${adrSession.sessionId}_${monitorMode}`)
+      const res = await exportSongWithMetadata({
+        audioUrl: activeMasterUrl,
+        format: 'wav',
+        title,
+        fallbackStem: safeStem,
+      })
+      onNotify(
+        res.savedPath
+          ? isZh
+            ? `已保存至 ${res.filename || `${safeStem}.wav`}`
+            : `Saved ${res.filename || `${safeStem}.wav`}`
+          : isZh
+            ? `已导出 ${res.filename || `${safeStem}.wav`}`
+            : `Exported ${res.filename || `${safeStem}.wav`}`,
+        'success',
+        res.savedPath
+          ? {
+              label: isZh ? '在访达中显示' : 'Show in Finder',
+              onClick: () => {
+                revealExportedPath(res.savedPath).catch((err) =>
+                  onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                )
+              },
+            }
+          : undefined,
+      )
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       onNotify(isZh ? `导出失败：${msg}` : `Export failed: ${msg}`, 'error')
@@ -768,6 +806,7 @@ export function AdrView({
       }>('/api/adr/export-subtitles', {
         segments: adrSession.segments,
         format,
+        source_name: adrSession.sourceName || '',
       })
       const fname = res.filename || `sonora_adr_${adrSession.sessionId}.${format}`
       const blob = new Blob([res.content || ''], { type: 'text/plain;charset=utf-8' })

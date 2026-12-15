@@ -37,7 +37,7 @@ import {
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
-import { apiPostForm, downloadAudioFile } from '../lib/api'
+import { apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL } from '../lib/storage'
@@ -432,6 +432,7 @@ export function VoiceConvertView({
           sourceAudioUrl: resolvedSourceUrl,
           targetVoiceId: useTarget.id,
           targetVoiceName: useTarget.name,
+          sourceName: useName ? useName.replace(/\.[^.]+$/, '').trim() || undefined : undefined,
           duration: res.duration || useDur || 4,
           speed: res.speed ?? useSpeed,
           steps: res.num_inference_steps ?? useSteps,
@@ -1438,12 +1439,48 @@ export function VoiceConvertView({
                               size="xs"
                               variant="ghost"
                               soundEnabled={soundEnabled}
-                              onClick={() =>
-                                downloadAudioFile(item.audioUrl, `sonora_vc_${item.id}.wav`).catch(
-                                  (err) =>
+                              onClick={() => {
+                                const title = item.sourceName
+                                  ? `${item.sourceName} - ${item.targetVoiceName}`
+                                  : `${item.targetVoiceName} - ${isZh ? '换声' : 'Swapped'}`
+                                const safeStem = safeFileStem(title, `sonora_vc_${item.id}`)
+                                playUiSound('tap', soundEnabled)
+                                exportSongWithMetadata({
+                                  audioUrl: item.audioUrl,
+                                  format: 'wav',
+                                  title,
+                                  artist: item.targetVoiceName,
+                                  fallbackStem: safeStem,
+                                })
+                                  .then((res) =>
+                                    onNotify(
+                                      res.savedPath
+                                        ? isZh
+                                          ? `已保存至 ${res.filename || `${safeStem}.wav`}`
+                                          : `Saved ${res.filename || `${safeStem}.wav`}`
+                                        : isZh
+                                          ? `已导出 ${res.filename || `${safeStem}.wav`}`
+                                          : `Exported ${res.filename || `${safeStem}.wav`}`,
+                                      'success',
+                                      res.savedPath
+                                        ? {
+                                            label: isZh ? '在访达中显示' : 'Show in Finder',
+                                            onClick: () => {
+                                              revealExportedPath(res.savedPath).catch((err) =>
+                                                onNotify(
+                                                  err instanceof Error ? err.message : String(err),
+                                                  'error',
+                                                ),
+                                              )
+                                            },
+                                          }
+                                        : undefined,
+                                    ),
+                                  )
+                                  .catch((err) =>
                                     onNotify(err instanceof Error ? err.message : String(err), 'error'),
-                                )
-                              }
+                                  )
+                              }}
                             >
                               <Download className="w-3 h-3" />
                               <span>WAV</span>

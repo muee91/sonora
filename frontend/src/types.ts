@@ -500,6 +500,7 @@ export interface VcHistoryItem {
   steps?: number
   seed?: number
   preclean?: boolean
+  sourceName?: string
   elapsedSec?: number
   createdAt: string
   isSaved?: boolean
@@ -576,6 +577,7 @@ export interface CoverHistoryItem {
   sourceAudioUrl: string
   targetVoiceId: string
   targetVoiceName: string
+  sourceTitle?: string
   mode?: 'svc' | 'lyric_cover'
   lyrics?: string
   modelId?: string
@@ -615,6 +617,7 @@ export interface AdrSegment {
 
 export interface AdrSession {
   sessionId: string
+  sourceName?: string
   origAudioUrl: string
   workingAudioUrl: string
   patchedAudioUrl: string | null

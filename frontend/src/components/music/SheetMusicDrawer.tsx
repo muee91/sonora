@@ -11,7 +11,7 @@ import { CopyButton } from '@/components/motion/copy-button'
 import { Drawer } from '@/components/motion/drawer'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
-import { apiPost, downloadBlob } from '../../lib/api'
+import { apiPost, downloadBlob, safeFileStem } from '../../lib/api'
 import type { Locale } from '../../types'
 import { PillButton } from '../beui/PillButton'
 import { SlidingTabs } from '../beui/SlidingTabs'
@@ -47,8 +47,7 @@ function parseAbcHeaderSummary(abc: string): { key?: string; meter?: string; tem
 }
 
 function toSafeFilename(title: string): string {
-  const cleaned = title.replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 48)
-  return `${cleaned || 'sonora_score'}.abc`
+  return `${safeFileStem(title, 'sonora_score').slice(0, 64)}.abc`
 }
 
 export function SheetMusicDrawer({
