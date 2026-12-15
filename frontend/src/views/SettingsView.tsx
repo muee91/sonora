@@ -42,6 +42,7 @@ import {
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
   ConcentricCard,
+  CoverGalleryPicker,
   PillButton,
   SlidingTabs,
   playUiSound,
@@ -726,6 +727,7 @@ export function SettingsView({
   const defaultCoverInputRef = useRef<HTMLInputElement>(null)
   const [defaultCoverUploading, setDefaultCoverUploading] = useState(false)
   const [defaultCoverError, setDefaultCoverError] = useState('')
+  const [coverLibraryTick, setCoverLibraryTick] = useState(0)
   const defaultSongMeta = state.defaultSongMetadata ?? {
     artist: '',
     album: '',
@@ -799,6 +801,7 @@ export function SettingsView({
         fd,
       )
       updateDefaultSongMeta({ coverUrl: normalizeAudioUrl(res.cover_url) })
+      setCoverLibraryTick((n) => n + 1)
       playUiSound('success', soundEnabled)
     } catch (err) {
       setDefaultCoverError(err instanceof Error ? err.message : String(err))
@@ -4865,6 +4868,15 @@ export function SettingsView({
                     )}
                   </div>
                 </div>
+
+                <CoverGalleryPicker
+                  locale={locale}
+                  soundEnabled={soundEnabled}
+                  value={defaultSongMeta.coverUrl}
+                  refreshKey={coverLibraryTick}
+                  onNotify={onNotify}
+                  onChange={(nextUrl) => updateDefaultSongMeta({ coverUrl: nextUrl })}
+                />
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
                   <label className="block space-y-1.5 min-w-0">

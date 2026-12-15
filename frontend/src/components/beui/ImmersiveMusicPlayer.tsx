@@ -46,6 +46,7 @@ import { StemMixerEngine, type MixerStemState } from '../../lib/stem-mixer-engin
 import type { LocalVoice, Locale, LyricTimingLine, NotifyAction, PlayerState, SongHistoryItem } from '../../types'
 import type { ExternalTransportState } from './FloatingAudioDock'
 import { ImmersiveStemMixerPanel, type MixerChannelInfo } from './ImmersiveStemMixerPanel'
+import { CoverGalleryPicker } from './CoverGalleryPicker'
 import { LyricPosterModal } from './LyricPosterModal'
 import { PillButton } from './PillButton'
 import { SaveSingerVoiceModal } from './SaveSingerVoiceModal'
@@ -256,6 +257,7 @@ export function ImmersiveMusicPlayer({
   const [exportingFmt, setExportingFmt] = useState<'wav' | 'mp3' | 'flac' | null>(null)
   const [coverUploading, setCoverUploading] = useState(false)
   const [coverError, setCoverError] = useState('')
+  const [coverLibraryTick, setCoverLibraryTick] = useState(0)
   const coverInputRef = useRef<HTMLInputElement>(null)
   const [copiedFlash, setCopiedFlash] = useState(false)
   const [sweepAnchor, setSweepAnchor] = useState<{ key: string; offsetSec: number }>({
@@ -953,6 +955,7 @@ export function ImmersiveMusicPlayer({
         fd,
       )
       setMetaCoverUrl(normalizeAudioUrl(res.cover_url))
+      setCoverLibraryTick((n) => n + 1)
       playUiSound('success', soundEnabled)
     } catch (err) {
       setCoverError(err instanceof Error ? err.message : String(err))
@@ -1959,6 +1962,18 @@ export function ImmersiveMusicPlayer({
             {coverError && (
               <p className="text-[11.5px] text-rose-500 dark:text-rose-400">{coverError}</p>
             )}
+            <CoverGalleryPicker
+              compact
+              locale={locale}
+              soundEnabled={soundEnabled}
+              value={metaCoverUrl}
+              refreshKey={coverLibraryTick}
+              onNotify={(msg, tone) => onNotify?.(msg, tone)}
+              onChange={(nextUrl) => {
+                setMetaCoverUrl(nextUrl)
+                setCoverError('')
+              }}
+            />
           </div>
 
           <div className="space-y-3.5">

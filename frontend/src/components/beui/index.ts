@@ -14,6 +14,7 @@ export { ExportModal, type ExportModalProps } from './ExportModal'
 export { NewProjectModal, type NewProjectModalProps } from './NewProjectModal'
 export { SaveSingerVoiceModal, type SaveSingerVoiceModalProps } from './SaveSingerVoiceModal'
 export { LyricPosterModal, type LyricPosterModalProps } from './LyricPosterModal'
+export { CoverGalleryPicker, type CoverGalleryPickerProps } from './CoverGalleryPicker'
 export { playUiSound, type UiSoundKind } from './uiSound'
 export {
   BEUI_SPRING_SNAPPY,

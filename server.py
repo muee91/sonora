@@ -9145,6 +9145,18 @@ def serve_frontend_asset(file_path: str):
     return FileResponse(target, media_type=media_type)
 
 
+@app.get("/covers/{file_name}")
+def serve_preset_cover(file_name: str):
+    if not file_name or "/" in file_name or "\\" in file_name or ".." in file_name or file_name not in _PRESET_COVER_FILES:
+        raise HTTPException(status_code=404, detail="Preset cover not found.")
+    for root in (_get_web_dist_dir() / "covers", APP_BUNDLE_DIR / "frontend" / "public" / "covers"):
+        base = root.resolve()
+        target = (base / file_name).resolve()
+        if target.parent == base and target.is_file():
+            return FileResponse(target, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+    raise HTTPException(status_code=404, detail="Preset cover not found.")
+
+
 _SYSTEM_PROFILE_CACHE: Optional[Tuple[float, Dict[str, Any]]] = None
 _SAFE_CLEANUP_EXTS = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".webm", ".aac", ".zip", ".srt", ".ass"}
 
@@ -9752,9 +9764,30 @@ def api_storage_pick_folder(req: StorageFolderReq):
     return {"ok": True, "cancelled": picked is None, "path": picked or ""}
 
 
+MAX_SAVED_COVERS = 12
+_PRESET_COVER_FILES = frozenset(
+    {
+        "sonora_amber_wave.jpg",
+        "sonora_midnight_city.jpg",
+        "sonora_mist_folk.jpg",
+        "sonora_ink_mist.jpg",
+        "sonora_vinyl_studio.jpg",
+        "sonora_dawn_piano.jpg",
+    }
+)
+
+
+def _file_sha256_hex(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 @app.post("/api/music/song/upload-cover")
 async def api_music_song_upload_cover(cover: UploadFile = File(...)):
-    """Upload PNG/JPEG/WebP album artwork for a song (stored separately from audio covers)."""
+    """Upload PNG/JPEG/WebP album artwork for a song (deduped by SHA-256 so saved slots aren't wasted)."""
     allowed_exts = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
     orig_name = (cover.filename or "").strip()
     ext = Path(orig_name).suffix.lower()
@@ -9788,12 +9821,84 @@ async def api_music_song_upload_cover(cover: UploadFile = File(...)):
     is_webp = raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"
     if not (is_png or is_jpg or is_webp):
         raise HTTPException(status_code=400, detail="文件内容不是有效的 PNG / JPG / WebP 图片。")
-    out_ext = ".png" if is_png else ".webp" if is_webp else ".jpg"
-    fname = f"artwork_{int(time.time())}_{uuid.uuid4().hex[:8]}{out_ext}"
     ARTWORK_DIR.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(raw).hexdigest()
+    for existing in ARTWORK_DIR.iterdir():
+        if not existing.is_file() or existing.name.startswith("."):
+            continue
+        if existing.suffix.lower() not in allowed_exts:
+            continue
+        try:
+            if existing.stat().st_size == len(raw) and _file_sha256_hex(existing) == digest:
+                os.utime(existing, None)
+                return {
+                    "ok": True,
+                    "cover_url": f"/workspace_audio/artwork/{existing.name}",
+                    "deduplicated": True,
+                }
+        except OSError:
+            continue
+    out_ext = ".png" if is_png else ".webp" if is_webp else ".jpg"
+    fname = f"artwork_{int(time.time())}_{digest[:8]}{out_ext}"
     out_path = ARTWORK_DIR / fname
     out_path.write_bytes(raw)
-    return {"ok": True, "cover_url": f"/workspace_audio/artwork/{fname}"}
+    return {"ok": True, "cover_url": f"/workspace_audio/artwork/{fname}", "deduplicated": False}
+
+
+@app.get("/api/music/covers")
+def api_music_list_covers():
+    """Return newest unique user-uploaded covers (capped at MAX_SAVED_COVERS) for reuse."""
+    allowed = {".png", ".jpg", ".jpeg", ".webp"}
+    uploaded: List[Dict[str, Any]] = []
+    if ARTWORK_DIR.is_dir():
+        candidates = []
+        for entry in ARTWORK_DIR.iterdir():
+            if not entry.is_file() or entry.name.startswith(".") or entry.suffix.lower() not in allowed:
+                continue
+            try:
+                st = entry.stat()
+                candidates.append((st.st_mtime, st.st_size, entry))
+            except OSError:
+                continue
+        candidates.sort(key=lambda t: t[0], reverse=True)
+        seen_hashes = set()
+        for mtime, size_bytes, entry in candidates:
+            try:
+                digest = _file_sha256_hex(entry)
+            except OSError:
+                continue
+            if digest in seen_hashes:
+                continue
+            seen_hashes.add(digest)
+            uploaded.append(
+                {
+                    "filename": entry.name,
+                    "cover_url": f"/workspace_audio/artwork/{entry.name}",
+                    "size_bytes": size_bytes,
+                    "mtime": int(mtime),
+                }
+            )
+            if len(uploaded) >= MAX_SAVED_COVERS:
+                break
+    return {"ok": True, "max_saved": MAX_SAVED_COVERS, "uploaded": uploaded}
+
+
+@app.delete("/api/music/covers/{filename}")
+def api_music_delete_cover(filename: str):
+    """Remove a saved uploaded cover from ARTWORK_DIR with strict traversal guard."""
+    clean = (filename or "").strip()
+    if not clean or "/" in clean or "\\" in clean or ".." in clean or clean.startswith("."):
+        raise HTTPException(status_code=403, detail="非法的封面文件名。")
+    if Path(clean).suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(status_code=400, detail="不支持的封面文件类型。")
+    base = ARTWORK_DIR.resolve()
+    target = (base / clean).resolve()
+    if target.parent != base:
+        raise HTTPException(status_code=403, detail="非法的封面文件路径。")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="未找到该封面文件。")
+    target.unlink()
+    return {"ok": True}
 
 
 def _clean_song_meta_value(value: Optional[str], max_len: int = 300) -> str:
@@ -9881,9 +9986,20 @@ def _resolve_artwork_file(cover_url: Optional[str]) -> Optional[Path]:
     if raw.startswith("http://") or raw.startswith("https://"):
         parsed = urllib.parse.urlparse(raw)
         raw = parsed.path or ""
-    if not raw.startswith("/workspace_audio/artwork/") and not raw.startswith("workspace_audio/artwork/"):
+    norm = raw.lstrip("/")
+    if norm.startswith("covers/"):
+        rel = norm[len("covers/"):]
+        if not rel or "/" in rel or "\\" in rel or ".." in rel or rel not in _PRESET_COVER_FILES:
+            raise HTTPException(status_code=403, detail="非法的预设封面路径。")
+        for root in (WEB_DIST_DIR / "covers", APP_BUNDLE_DIR / "frontend" / "public" / "covers"):
+            base = root.resolve()
+            cand = (base / rel).resolve()
+            if cand.parent == base and cand.is_file():
+                return cand
+        raise HTTPException(status_code=404, detail="未找到预设封面图片文件。")
+    if not norm.startswith("workspace_audio/artwork/"):
         raise HTTPException(status_code=400, detail="封面路径无效，请重新上传封面图片。")
-    rel = raw.lstrip("/")[len("workspace_audio/artwork/"):]
+    rel = norm[len("workspace_audio/artwork/"):]
     if not rel or "/" in rel or "\\" in rel or ".." in rel:
         raise HTTPException(status_code=403, detail="非法的封面文件路径。")
     base = ARTWORK_DIR.resolve()

@@ -4968,5 +4968,47 @@ class BlindReviewFixTests(unittest.TestCase):
         self.assertGreaterEqual(res["start_sec"], 3.0)
         self.assertGreaterEqual(res["voice"]["dur"], 10.0)
 
+    def test_cover_library_dedupe_delete_and_preset_resolve(self):
+        import asyncio
+        import io
+        from fastapi import HTTPException, UploadFile
+
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n"
+            b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+            b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0"
+            b"\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        u1 = UploadFile(filename="a.png", file=io.BytesIO(png_bytes))
+        u2 = UploadFile(filename="b.png", file=io.BytesIO(png_bytes))
+        r1 = asyncio.run(server.api_music_song_upload_cover(u1))
+        r2 = asyncio.run(server.api_music_song_upload_cover(u2))
+        self.assertTrue(r1["ok"])
+        self.assertFalse(r1["deduplicated"])
+        self.assertTrue(r2["deduplicated"])
+        self.assertEqual(r1["cover_url"], r2["cover_url"])
+
+        listed = server.api_music_list_covers()
+        self.assertTrue(listed["ok"])
+        self.assertEqual(listed["max_saved"], server.MAX_SAVED_COVERS)
+        self.assertEqual(len(listed["uploaded"]), 1)
+        fname = listed["uploaded"][0]["filename"]
+
+        # Preset cover resolves safely and traversal attempts are rejected.
+        preset_path = server._resolve_artwork_file("/covers/sonora_amber_wave.jpg")
+        self.assertIsNotNone(preset_path)
+        self.assertTrue(preset_path.is_file())
+        with self.assertRaises(HTTPException) as ctx:
+            server._resolve_artwork_file("/covers/../server.py")
+        self.assertEqual(ctx.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as ctx2:
+            server.api_music_delete_cover("../studio_state.json")
+        self.assertEqual(ctx2.exception.status_code, 403)
+
+        deleted = server.api_music_delete_cover(fname)
+        self.assertTrue(deleted["ok"])
+        self.assertEqual(len(server.api_music_list_covers()["uploaded"]), 0)
+
+
 
 
