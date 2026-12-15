@@ -163,6 +163,17 @@ export function LongformView({
   const [batchPasteOpen, setBatchPasteOpen] = useState(false)
   const [batchPasteText, setBatchPasteText] = useState('')
   const [inspectorWidth, setInspectorWidth] = useState(320)
+  const [isDesktopXl, setIsDesktopXl] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1400px)').matches : true,
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mq = window.matchMedia('(min-width: 1400px)')
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopXl(e.matches)
+    setIsDesktopXl(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
   const [focusedSegId, setFocusedSegId] = useState<string | null>(() => project.segments[0]?.id ?? null)
   const [actingSegId, setActingSegId] = useState<string | null>(null)
 
@@ -773,10 +784,14 @@ export function LongformView({
   }
 
   return (
-    <div className="relative h-full flex overflow-hidden">
-      {/* Main Script Lectern */}
-      <div className="flex-1 min-w-0 h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
-        <div className="max-w-5xl mx-auto space-y-4">
+    <div className="relative h-full overflow-hidden">
+      {/* Main Script Lectern (pure GPU translateX keeps screenplay centered with ZERO reflow/ResizeObserver thrash!) */}
+      <div className="w-full h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
+        <motion.div
+          animate={{ x: inspectorOpen && isDesktopXl ? -(inspectorWidth / 2) : 0 }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          className="max-w-[820px] mx-auto space-y-4 will-change-transform"
+        >
           {/* Batch Render Live Progress Strip */}
           <AnimatePresence>
             {batchProgress.active && (
@@ -1570,39 +1585,21 @@ export function LongformView({
               <span>{isZh ? '添加下一句台词' : 'Add Script Segment'}</span>
             </PillButton>
           </div>
-        </div>
+        </motion.div>
       </div>
 
       {/* ==================== RIGHT SLIDE-OVER INSPECTOR ==================== */}
-      <AnimatePresence initial={false}>
-        {inspectorOpen && (
+      {(() => {
+        const inspectorEase: [number, number, number, number] = [0.22, 1, 0.36, 1]
+        const inspectorBody = (
           <>
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setInspectorOpen(false)}
-              className="xl:hidden fixed inset-0 z-30 bg-black/45 backdrop-blur-[2px]"
-            />
-            <motion.aside
-              initial={{ x: 340, opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: 340, opacity: 0 }}
-              transition={BEUI_SPRING_SHEET}
-              style={{ width: inspectorWidth }}
-              className={`fixed xl:static right-0 top-0 max-w-[88vw] shrink-0 border-l border-border-subtle bg-surface-card backdrop-blur-2xl shadow-2xl xl:shadow-none flex flex-col z-[35] xl:z-20 ${
-                player.track
-                  ? 'bottom-[98px] xl:bottom-0 xl:h-full rounded-bl-2xl border-b xl:rounded-none xl:border-b-0'
-                  : 'bottom-0 h-full'
-              }`}
-            >
             {/* Drag-to-resize left handle */}
             <div
               role="separator"
               aria-orientation="vertical"
               aria-label={isZh ? '拖动调整侧栏宽度' : 'Drag to resize inspector'}
               onPointerDown={handleResizeInspectorStart}
-              className="hidden xl:block absolute left-0 top-0 bottom-0 w-1.5 -ml-0.5 cursor-col-resize hover:bg-amber-400/40 active:bg-amber-400/60 transition-colors z-30 touch-none no-drag"
+              className={`${isDesktopXl ? 'block' : 'hidden'} absolute left-0 top-0 bottom-0 w-1.5 -ml-0.5 cursor-col-resize hover:bg-amber-400/40 active:bg-amber-400/60 transition-colors z-30 touch-none no-drag`}
             />
             <div className="flex items-center justify-between px-4 h-12 border-b border-border-subtle">
               <SlidingTabs<'cast' | 'polish'>
@@ -1958,10 +1955,54 @@ export function LongformView({
                 </>
               )}
             </div>
-          </motion.aside>
           </>
-        )}
-      </AnimatePresence>
+        )
+        return (
+          <AnimatePresence initial={false}>
+            {inspectorOpen && isDesktopXl && (
+              <motion.aside
+                key="longform-inspector-desktop"
+                initial={{ x: '100%', opacity: 0 }}
+                animate={{ x: 0, opacity: 1 }}
+                exit={{ x: '100%', opacity: 0 }}
+                transition={{ duration: 0.24, ease: inspectorEase }}
+                style={{ width: inspectorWidth }}
+                className="absolute right-0 top-0 bottom-0 h-full border-l border-border-subtle bg-surface-card flex flex-col z-20 will-change-transform"
+              >
+                {inspectorBody}
+              </motion.aside>
+            )}
+            {inspectorOpen && !isDesktopXl && (
+              <motion.div
+                key="longform-inspector-backdrop"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2, ease: inspectorEase }}
+                onClick={() => setInspectorOpen(false)}
+                className="fixed inset-0 z-30 bg-black/45 backdrop-blur-[2px]"
+              />
+            )}
+            {inspectorOpen && !isDesktopXl && (
+              <motion.aside
+                key="longform-inspector-drawer"
+                initial={{ x: '100%', opacity: 0 }}
+                animate={{ x: 0, opacity: 1 }}
+                exit={{ x: '100%', opacity: 0 }}
+                transition={{ duration: 0.24, ease: inspectorEase }}
+                style={{ width: inspectorWidth }}
+                className={`fixed right-0 top-0 max-w-[88vw] shrink-0 border-l border-border-subtle bg-surface-card backdrop-blur-2xl shadow-2xl flex flex-col z-[35] will-change-transform ${
+                  player.track
+                    ? 'bottom-[98px] rounded-bl-2xl border-b'
+                    : 'bottom-0 h-full'
+                }`}
+              >
+                {inspectorBody}
+              </motion.aside>
+            )}
+          </AnimatePresence>
+        )
+      })()}
     </div>
   )
 }
