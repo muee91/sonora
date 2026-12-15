@@ -47,8 +47,8 @@ https://github.com/user-attachments/assets/c361605e-a29a-4ca0-aca9-65fd08358d0b
 
 Sonora 桌面版采用 **Tauri 2（Windows WebView2 / macOS WKWebView）+ 打包后的独立 Python Sidecar (`sonora-backend`) + 内置 `ffmpeg`** 架构，安装包体积轻、冷启动快、关闭即彻底清理后台进程：
 
-* **Windows 10 / 11 (x64)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_1.3.2_x64-setup.exe`（NSIS 安装包）或 `Sonora_1.3.2_x64_en-US.msi` 双击安装，无需安装 Python 或 FFmpeg。
-* **macOS (Apple Silicon M1/M2/M3/M4)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_1.3.2_aarch64.dmg`，拖入「应用程序」即可运行。
+* **Windows 10 / 11 (x64)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.0.0_x64-setup.exe`（NSIS 安装包）或 `Sonora_2.0.0_x64_en-US.msi` 双击安装，无需安装 Python 或 FFmpeg。
+* **macOS (Apple Silicon M1/M2/M3/M4)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.0.0_aarch64.dmg`，拖入「应用程序」即可运行。
 
 桌面打包版的配置文件 `.env`、本地模型 `models/`、生成音频 `workspace_audio/` 与日志均自动存放在系统应用数据目录（不会污染安装目录）：
 * **Windows**：`%LOCALAPPDATA%\com.local.sonora\`

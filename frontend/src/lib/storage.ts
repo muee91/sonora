@@ -1,10 +1,15 @@
 import type {
   AppState,
   CastingPreset,
+  CustomCuePreset,
+  CustomStylePreset,
   EngineId,
   FxConfig,
   Project,
+  SegmentTake,
   StarterRecipe,
+  StylePresetItem,
+  VocalCueItem,
 } from '../types'
 
 export const STORAGE_KEY = 'sonora_studio_state_v1'
@@ -285,22 +290,105 @@ export const STARTER_RECIPES: StarterRecipe[] = [
   },
 ]
 
-export const ENGINE_CUES = {
+export const ENGINE_CUES: Record<'breeze' | 'cosyvoice3' | 'gemini', VocalCueItem[]> = {
   breeze: [
-    { labelZh: '轻笑', labelEn: 'Chuckle', tag: '[轻笑]' },
-    { labelZh: '叹气', labelEn: 'Sigh', tag: '[叹气]' },
-    { labelZh: '吸气', labelEn: 'Breath', tag: '[吸气]' },
-    { labelZh: '笑', labelEn: 'Laugh', tag: '[笑]' },
-    { labelZh: '咳嗽', labelEn: 'Cough', tag: '[咳嗽]' },
+    { labelZh: '轻笑', labelEn: 'Chuckle', tag: '[轻笑]', category: 'emotion' },
+    { labelZh: '笑声', labelEn: 'Laugh', tag: '[笑]', category: 'emotion' },
+    { labelZh: '叹气', labelEn: 'Sigh', tag: '[叹气]', category: 'breath' },
+    { labelZh: '吸气', labelEn: 'Gasp', tag: '[吸气]', category: 'breath' },
+    { labelZh: '咳嗽', labelEn: 'Cough', tag: '[咳嗽]', category: 'action' },
+    { labelZh: '清嗓子', labelEn: 'Clear Throat', tag: '[清嗓子]', category: 'action' },
+  ],
+  cosyvoice3: [
+    { labelZh: '笑声', labelEn: 'Laugh', tag: '[laughter]', category: 'emotion' },
+    { labelZh: '边笑边说', labelEn: 'Laughing Span', tag: '<laughing>笑着说</laughing>', category: 'emphasis' },
+    { labelZh: '重音强调', labelEn: 'Strong', tag: '<strong>强调词</strong>', category: 'emphasis' },
+    { labelZh: '呼吸', labelEn: 'Breath', tag: '<breath>', category: 'breath' },
+    { labelZh: '急促吸气', labelEn: 'Quick Breath', tag: '<quick_breath>', category: 'breath' },
+    { labelZh: '叹气', labelEn: 'Sigh', tag: '<sigh>', category: 'breath' },
+    { labelZh: '惊喘', labelEn: 'Gasp', tag: '<gasp>', category: 'breath' },
+    { labelZh: '咳嗽', labelEn: 'Cough', tag: '<cough>', category: 'action' },
+    { labelZh: '咂嘴', labelEn: 'Lipsmack', tag: '<lipsmack>', category: 'action' },
+    { labelZh: '啧声', labelEn: 'Clucking', tag: '<clucking>', category: 'action' },
+    { labelZh: '嘘声', labelEn: 'Hissing', tag: '<hissing>', category: 'action' },
+    { labelZh: '嗯哼', labelEn: 'Mn', tag: '<mn>', category: 'action' },
+    { labelZh: '气声杂音', labelEn: 'Vocalized Noise', tag: '<vocalized-noise>', category: 'action' },
   ],
   gemini: [
-    { labelZh: '短停顿', labelEn: 'Short Pause', tag: '<short pause>' },
-    { labelZh: '长停顿', labelEn: 'Long Pause', tag: '<long pause>' },
-    { labelZh: '呼吸', labelEn: 'Breath', tag: '<breath>' },
-    { labelZh: '轻叹', labelEn: 'Sigh', tag: '<sigh>' },
-    { labelZh: '轻笑', labelEn: 'Chuckle', tag: '<chuckle>' },
-    { labelZh: '低语', labelEn: 'Whispers', tag: '<whispers>' },
+    { labelZh: '轻笑', labelEn: 'Chuckle', tag: '<chuckle>', category: 'emotion' },
+    { labelZh: '大笑', labelEn: 'Laugh', tag: '<laugh>', category: 'emotion' },
+    { labelZh: '低语', labelEn: 'Whispers', tag: '<whispers>', category: 'emotion' },
+    { labelZh: '短停顿', labelEn: 'Short Pause', tag: '<short pause>', category: 'breath' },
+    { labelZh: '长停顿', labelEn: 'Long Pause', tag: '<long pause>', category: 'breath' },
+    { labelZh: '呼吸', labelEn: 'Breath', tag: '<breath>', category: 'breath' },
+    { labelZh: '轻叹', labelEn: 'Sigh', tag: '<sigh>', category: 'breath' },
+    { labelZh: '惊喘', labelEn: 'Gasp', tag: '<gasp>', category: 'breath' },
+    { labelZh: '咳嗽', labelEn: 'Cough', tag: '<cough>', category: 'action' },
+    { labelZh: '清嗓子', labelEn: 'Throat Clear', tag: '<throat-clearing>', category: 'action' },
   ],
+}
+
+export const STYLE_PRESETS: StylePresetItem[] = [
+  // Emotion
+  { id: 'emo_calm', labelZh: '平静克制', labelEn: 'Calm & Restrained', promptZh: '平静克制，自然纪实，语速稍缓', promptEn: 'Calm, restrained documentary cadence', category: 'emotion' },
+  { id: 'emo_suspense', labelZh: '悬念低语', labelEn: 'Hushed Suspense', promptZh: '压低声音，带有悬念感，略带气声', promptEn: 'Low hushed suspenseful tone, slight breathiness', category: 'emotion' },
+  { id: 'emo_warm', labelZh: '温暖治愈', labelEn: 'Warm & Gentle', promptZh: '温柔治愈，嘴角带笑，语调柔和舒缓', promptEn: 'Warm, gentle, comforting tone with a soft smile', category: 'emotion' },
+  { id: 'emo_excited', labelZh: '热情激动', labelEn: 'Energetic', promptZh: '热情洋溢，语速偏快，情绪饱满上扬', promptEn: 'Energetic, enthusiastic, upbeat delivery', category: 'emotion' },
+  { id: 'emo_lazy', labelZh: '慵懒吐槽', labelEn: 'Dry & Laid-back', promptZh: '慵懒随性，带一点调侃和吐槽口吻', promptEn: 'Laid-back, dry, slightly sarcastic conversational tone', category: 'emotion' },
+  { id: 'emo_weary', labelZh: '疲惫沙哑', labelEn: 'Weary & Raspy', promptZh: '疲惫低沉，略带沙哑与叹息感', promptEn: 'Weary, low, slightly raspy and exhausted delivery', category: 'emotion' },
+  { id: 'emo_grieved', labelZh: '委屈哽咽', labelEn: 'Choked Up', promptZh: '委屈哽咽，声音微颤，节奏停顿明显', promptEn: 'Choked up, trembling voice with emotional pauses', category: 'emotion' },
+  { id: 'emo_solemn', labelZh: '严肃庄重', labelEn: 'Solemn', promptZh: '沉稳庄重，吐字清晰有力，节奏稳健', promptEn: 'Solemn, authoritative, crisp articulation', category: 'emotion' },
+  // Scene
+  { id: 'scn_trailer', labelZh: '电影预告', labelEn: 'Movie Trailer', promptZh: '电影预告片张力，句尾放慢，重音有力', promptEn: 'Cinematic trailer gravity, slow endings, punchy emphasis', category: 'scene' },
+  { id: 'scn_radio', labelZh: '深夜电台', labelEn: 'Midnight Radio', promptZh: '深夜电台贴耳气声，温柔细腻，像在耳边聊天', promptEn: 'Intimate midnight radio airy warmth, close-mic feel', category: 'scene' },
+  { id: 'scn_vlog', labelZh: '短视频口播', labelEn: 'Creator Vlog', promptZh: '自然聊天口吻，干脆利落，不播音腔', promptEn: 'Natural conversational creator rhythm, crisp and unscripted', category: 'scene' },
+  { id: 'scn_audiobook', labelZh: '有声书旁白', labelEn: 'Audiobook', promptZh: '有声小说叙事感，画面感强，抑扬顿挫自然', promptEn: 'Engaging audiobook narration with natural storytelling cadence', category: 'scene' },
+  { id: 'scn_npc', labelZh: '游戏角色演绎', labelEn: 'Game Character', promptZh: '戏剧化角色台词，情绪起伏鲜明，带入感强', promptEn: 'Dramatic game character performance with vivid inflection', category: 'scene' },
+  { id: 'scn_sleep', labelZh: '温柔哄睡', labelEn: 'Sleep Story', promptZh: '极轻极慢，气声柔和，令人放松助眠', promptEn: 'Ultra-soft, slow, soothing bedtime whisper', category: 'scene' },
+  // Dialect (CosyVoice3)
+  { id: 'dia_sichuan', labelZh: '四川话', labelEn: 'Sichuanese', promptZh: '用四川话自然地说话，带一点川渝口音的俏皮感', promptEn: 'Speak naturally in Sichuanese dialect', category: 'dialect' },
+  { id: 'dia_cantonese', labelZh: '粤语', labelEn: 'Cantonese', promptZh: '用地道粤语口吻自然表达', promptEn: 'Speak naturally in Cantonese', category: 'dialect' },
+  { id: 'dia_dongbei', labelZh: '东北话', labelEn: 'Dongbei', promptZh: '用东北话热情爽朗地唠嗑', promptEn: 'Speak in cheerful Dongbei dialect', category: 'dialect' },
+  { id: 'dia_shanghai', labelZh: '上海话', labelEn: 'Shanghainese', promptZh: '用上海话吴侬软语自然讲述', promptEn: 'Speak gently in Shanghainese dialect', category: 'dialect' },
+  { id: 'dia_taiwan', labelZh: '台湾腔', labelEn: 'Taiwanese Mandarin', promptZh: '用温柔自然的台湾腔口吻说话', promptEn: 'Speak in soft Taiwanese Mandarin accent', category: 'dialect' },
+  { id: 'dia_shaanxi', labelZh: '陕西话', labelEn: 'Shaanxi', promptZh: '用关中陕西话厚道爽快地说话', promptEn: 'Speak in Shaanxi dialect', category: 'dialect' },
+  { id: 'dia_tianjin', labelZh: '天津话', labelEn: 'Tianjin', promptZh: '用天津话逗趣轻快地说话', promptEn: 'Speak in lively Tianjin dialect', category: 'dialect' },
+]
+
+export const MAX_SEGMENT_TAKES = 8
+
+export function appendSegmentTake(
+  existingTakes: SegmentTake[],
+  newTakeBase: Omit<SegmentTake, 'label'> & { label?: string },
+  isZh: boolean,
+  currentSelected = 0,
+): { takes: SegmentTake[]; selectedTake: number } {
+  const maxNum = existingTakes.reduce((acc, t) => {
+    const m = t.label.match(/(\d+)/)
+    return m ? Math.max(acc, Number(m[1])) : acc
+  }, 0)
+  const nextNum = Math.max(existingTakes.length, maxNum) + 1
+  const label = newTakeBase.label
+    ? newTakeBase.label
+    : isZh
+      ? `版本 ${nextNum} ★`
+      : `Take ${nextNum} ★`
+  const nextTakes: SegmentTake[] = [
+    ...existingTakes.map((t) => ({ ...t, label: t.label.replace(/\s*★$/, '') })),
+    { ...newTakeBase, label },
+  ]
+  let sel = nextTakes.length - 1
+  if (nextTakes.length > MAX_SEGMENT_TAKES) {
+    const keep = [...nextTakes]
+    while (keep.length > MAX_SEGMENT_TAKES) {
+      const dropIdx = keep.findIndex((_, idx) => idx !== currentSelected && idx !== keep.length - 1)
+      const rmIdx = dropIdx >= 0 ? dropIdx : 0
+      keep.splice(rmIdx, 1)
+      if (rmIdx < sel) sel -= 1
+    }
+    return { takes: keep, selectedTake: Math.max(0, Math.min(sel, keep.length - 1)) }
+  }
+  return { takes: nextTakes, selectedTake: sel }
 }
 
 export const QUICK_MOODS = [
@@ -383,6 +471,7 @@ export const MASTERING_PRESETS: Record<
 
 export function sanitizeVoiceModel(modelId?: string | null): EngineId {
   if (!modelId || modelId === 'breeze-tts-2') return 'breeze-tts-2'
+  if (modelId === 'cosyvoice3-tts') return 'cosyvoice3-tts'
   return 'gemini-3.8-flash-tts'
 }
 
@@ -590,6 +679,8 @@ export function getDefaultState(): AppState {
     projects: getDefaultProjects(),
     fx: { ...MASTERING_PRESETS.clean_video.fx },
     adrSession: null,
+    customStylePresets: [],
+    customCuePresets: [],
   }
 }
 
@@ -762,6 +853,9 @@ function normalizeSongItem(raw: Record<string, unknown>, idx: number): AppState[
             index: Number.isFinite(Number(t.index)) ? Number(t.index) : i,
             start: Number(t.start),
             end: Number.isFinite(Number(t.end)) ? Number(t.end) : Number(t.start) + 2,
+            ...(typeof (t as Record<string, unknown>).matched === 'boolean'
+              ? { matched: Boolean((t as Record<string, unknown>).matched) }
+              : {}),
           }))
       : undefined,
     lyricTimingMode:
@@ -962,10 +1056,14 @@ export function normalizeAppState(savedInput: unknown): AppState {
     mergedSfx.normalize = true
   }
 
-  const validStudioModes = new Set(['quick', 'vc', 'longform'])
-  const studioMode = validStudioModes.has(String(saved.studioMode))
+  const validStudioModes = new Set(['quick', 'vc', 'longform', 'adr'])
+  let studioMode = validStudioModes.has(String(saved.studioMode))
     ? (String(saved.studioMode) as AppState['studioMode'])
     : 'quick'
+  if (activeTab === 'adr') {
+    activeTab = 'studio'
+    studioMode = 'adr'
+  }
   const validMusicModes = new Set(['sfx', 'song', 'cover'])
   const musicSubMode = validMusicModes.has(String(saved.musicSubMode))
     ? (String(saved.musicSubMode) as AppState['musicSubMode'])
@@ -973,11 +1071,13 @@ export function normalizeAppState(savedInput: unknown): AppState {
   let songSubMode: AppState['songSubMode'] =
     saved.songSubMode === 'cover'
       ? 'cover'
-      : saved.songSubMode === 'song'
-        ? 'song'
-        : musicSubMode === 'cover'
-          ? 'cover'
-          : 'song'
+      : saved.songSubMode === 'lyric_fix'
+        ? 'lyric_fix'
+        : saved.songSubMode === 'song'
+          ? 'song'
+          : musicSubMode === 'cover'
+            ? 'cover'
+            : 'song'
   // Auto-migrate legacy saved state that was sitting on Music -> Song or Cover
   if (saved.activeTab === 'sfx' && !saved.songSubMode && (musicSubMode === 'song' || musicSubMode === 'cover')) {
     activeTab = 'song'
@@ -1035,6 +1135,16 @@ export function normalizeAppState(savedInput: unknown): AppState {
       return Number.isFinite(n) ? Math.max(0, Math.min(3, n)) : 1.0
     })(),
     projects,
+    customStylePresets: Array.isArray(saved.customStylePresets)
+      ? (saved.customStylePresets as CustomStylePreset[])
+          .filter((p) => p && typeof p.name === 'string' && typeof p.prompt === 'string')
+          .slice(0, 40)
+      : [],
+    customCuePresets: Array.isArray(saved.customCuePresets)
+      ? (saved.customCuePresets as CustomCuePreset[])
+          .filter((c) => c && typeof c.label === 'string' && typeof c.tag === 'string')
+          .slice(0, 40)
+      : [],
   }
 }
 

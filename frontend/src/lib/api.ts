@@ -136,8 +136,19 @@ export async function apiPostBlob(
   }
   const blob = await res.blob()
   const cd = res.headers.get('content-disposition') || ''
-  const match = cd.match(/filename="?([^";]+)"?/i)
-  return { blob, filename: match?.[1] ?? null }
+  const utf8Match = cd.match(/filename\*=UTF-8''([^;]+)/i)
+  const asciiMatch = cd.match(/filename="?([^";]+)"?/i)
+  let filename: string | null = null
+  if (utf8Match?.[1]) {
+    try {
+      filename = decodeURIComponent(utf8Match[1].trim())
+    } catch {
+      filename = utf8Match[1].trim()
+    }
+  } else if (asciiMatch?.[1]) {
+    filename = asciiMatch[1].trim()
+  }
+  return { blob, filename }
 }
 
 interface WebkitWindow extends Window {
@@ -202,4 +213,61 @@ export async function downloadAudioFile(url: string, filename: string): Promise<
   }
   const blob = await res.blob()
   await downloadBlob(blob, filename)
+}
+
+export async function exportSongWithMetadata(params: {
+  audioUrl: string
+  format: 'wav' | 'mp3' | 'flac'
+  title?: string
+  artist?: string
+  album?: string
+  year?: string
+  genre?: string
+  comment?: string
+  coverUrl?: string
+  fallbackStem?: string
+  saveToExportDir?: boolean
+}): Promise<{ savedPath?: string; filename?: string }> {
+  const res = await fetch('/api/music/song/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      audio_url: params.audioUrl,
+      format: params.format,
+      title: params.title?.trim() || '',
+      artist: params.artist?.trim() || '',
+      album: params.album?.trim() || '',
+      year: params.year?.trim() || '',
+      genre: params.genre?.trim() || '',
+      comment: params.comment?.trim() || '',
+      cover_url: params.coverUrl?.trim() || '',
+      save_to_export_dir: params.saveToExportDir,
+    }),
+  })
+  if (!res.ok) {
+    throw new ApiError(res.status, await parseErrorDetail(res))
+  }
+  const ct = res.headers.get('content-type') || ''
+  if (ct.includes('application/json')) {
+    const data = (await res.json()) as { saved_path?: string; filename?: string }
+    return { savedPath: data.saved_path, filename: data.filename }
+  }
+  const blob = await res.blob()
+  const cd = res.headers.get('content-disposition') || ''
+  const utf8Match = cd.match(/filename\*=UTF-8''([^;]+)/i)
+  const asciiMatch = cd.match(/filename="?([^";]+)"?/i)
+  let filename: string | null = null
+  if (utf8Match?.[1]) {
+    try {
+      filename = decodeURIComponent(utf8Match[1].trim())
+    } catch {
+      filename = utf8Match[1].trim()
+    }
+  } else if (asciiMatch?.[1]) {
+    filename = asciiMatch[1].trim()
+  }
+  const fallback = `${(params.fallbackStem || params.title || 'sonora_song').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'sonora_song'}.${params.format}`
+  const finalName = filename || fallback
+  await downloadBlob(blob, finalName)
+  return { filename: finalName }
 }

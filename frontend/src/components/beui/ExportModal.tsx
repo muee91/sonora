@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Download, FileText, Loader2, Package, X } from 'lucide-react'
+import { Checkbox } from '@/components/motion/checkbox'
 import { apiPost, apiPostBlob, downloadBlob } from '../../lib/api'
 import type { FxConfig, Locale, Project } from '../../types'
 import { PillButton } from './PillButton'
@@ -155,12 +156,13 @@ export function ExportModal({
           <motion.div
             role="dialog"
             aria-modal="true"
+            aria-labelledby="beui-export-title"
             initial={{ opacity: 0, scale: 0.95, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={BEUI_SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto rounded-3xl bg-[#11141c]/98 border border-white/[0.11] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.92)]"
+            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto subtle-scroll rounded-3xl bg-surface-card border border-border-strong p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.75)]"
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div className="flex items-center gap-2.5">
@@ -168,19 +170,20 @@ export function ExportModal({
                   <Package className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-display text-[16px] font-semibold text-[#f8f9fb]">
+                  <h3 id="beui-export-title" className="font-display text-[16px] font-semibold text-ink-primary">
                     {isZh ? '导出母带成品与字幕' : 'Export Master & Subtitles'}
                   </h3>
-                  <p className="text-[12px] text-[#848c9f]">
-                    {isZh ? project.nameZh : project.nameEn} · {sampleRate / 1000}kHz · {fx.lufs} LUFS
+                  <p className="text-[12px] text-ink-secondary font-mono-tabular">
+                    {isZh ? project.nameZh : project.nameEn} · {sampleRate / 1000}kHz{fx.levelOn ? ` · ${fx.lufs} LUFS` : ''}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                disabled={exporting}
+                disabled={exporting || srtLoading}
+                aria-label={isZh ? '关闭导出弹窗' : 'Close export dialog'}
                 onClick={onClose}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[#7c8497] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -194,25 +197,28 @@ export function ExportModal({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
+            <div role="radiogroup" aria-label={isZh ? '导出格式' : 'Export format'} className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
               {[
                 {
                   id: 'wav_voice' as const,
                   title: 'WAV 母带',
                   titleEn: 'Master WAV',
                   sub: `${sampleRate / 1000}kHz 无损`,
+                  subEn: `${sampleRate / 1000}kHz Lossless`,
                 },
                 {
                   id: 'mp3_voice' as const,
                   title: 'MP3 320k',
                   titleEn: 'Master MP3',
                   sub: '轻便分发',
+                  subEn: 'Lightweight',
                 },
                 {
                   id: 'zip_stems' as const,
                   title: 'ZIP 分轨包',
                   titleEn: 'ZIP Delivery',
                   sub: '母带 + 分句 + SRT',
+                  subEn: 'Master + Stems + SRT',
                 },
               ].map((opt) => {
                 const active = format === opt.id
@@ -220,39 +226,42 @@ export function ExportModal({
                   <button
                     key={opt.id}
                     type="button"
+                    role="radio"
+                    aria-checked={active}
+                    disabled={exporting}
                     onClick={() => {
                       playUiSound('switch', soundEnabled)
                       setFormat(opt.id)
                     }}
-                    className={`p-3.5 rounded-2xl border text-left transition-colors cursor-pointer ${
+                    className={`p-3.5 rounded-2xl border text-left transition-colors cursor-pointer disabled:opacity-50 ${
                       active
-                        ? 'bg-amber-500/12 border-amber-400/40 text-amber-100'
-                        : 'bg-[#0b0d12] border-white/[0.07] text-[#a5acc0] hover:border-white/[0.15]'
+                        ? 'bg-status-amber-bg border-status-amber-border text-ink-primary'
+                        : 'bg-surface-recessed border-border-subtle text-ink-secondary hover:border-border-strong'
                     }`}
                   >
                     <div className="text-[13px] font-semibold">
                       {isZh ? opt.title : opt.titleEn}
                     </div>
-                    <div className="text-[11px] text-[#7c8497] mt-0.5">{opt.sub}</div>
+                    <div className="text-[11px] font-mono-tabular text-ink-muted mt-0.5">
+                      {isZh ? opt.sub : opt.subEn}
+                    </div>
                   </button>
                 )
               })}
             </div>
 
             {format === 'zip_stems' && project.cast.length > 1 && (
-              <label className="flex items-center gap-2 text-[12.5px] text-[#c7cddb] mb-4 px-1 cursor-pointer">
-                <input
-                  type="checkbox"
+              <div className="mb-4 px-1">
+                <Checkbox
                   checked={includeStems}
-                  onChange={(e) => setIncludeStems(e.target.checked)}
-                  className="accent-amber-400"
+                  onCheckedChange={setIncludeStems}
+                  label={
+                    isZh
+                      ? '同时导出时间轴对齐的多角色独立分轨 (Role Stems)'
+                      : 'Include timeline-aligned per-role stems'
+                  }
                 />
-                <span>
-                  {isZh
-                    ? '同时导出时间轴对齐的多角色独立分轨 (Role Stems)'
-                    : 'Include timeline-aligned per-role stems'}
-                </span>
-              </label>
+              </div>
             )}
 
             {/* SRT Preview Section */}

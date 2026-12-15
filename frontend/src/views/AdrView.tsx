@@ -16,8 +16,16 @@ import {
   Sparkles,
   Square,
   Subtitles,
+  Trash2,
   Upload,
 } from 'lucide-react'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/motion/select'
 import {
   BEUI_SPRING_TACTILE,
   ConcentricCard,
@@ -116,6 +124,145 @@ export function AdrView({
     if (firstId) setSelectedCloudVoiceId(firstId)
   }, [isGemini, cloudVoices, selectedCloudVoiceId])
 
+  const [undoStack, setUndoStack] = useState<
+    Array<{
+      workingAudioUrl: string
+      patchedAudioUrl: string | null
+      duration: number
+      segments: AdrSegment[]
+      label: string
+    }>
+  >([])
+  const [wordMode, setWordMode] = useState<'seek' | 'cut'>('seek')
+  const [cutSelection, setCutSelection] = useState<{
+    segId: string
+    startIdx: number
+    endIdx: number
+  } | null>(null)
+  const [cuttingBusy, setCuttingBusy] = useState(false)
+  const pushUndoSnapshot = (label: string) => {
+    if (!adrSession) return
+    setUndoStack((prev) =>
+      [
+        ...prev,
+        {
+          workingAudioUrl: adrSession.workingAudioUrl,
+          patchedAudioUrl: adrSession.patchedAudioUrl,
+          duration: adrSession.duration,
+          segments: adrSession.segments,
+          label,
+        },
+      ].slice(-15),
+    )
+  }
+
+  const handleUndo = () => {
+    if (!adrSession || undoStack.length === 0) return
+    const last = undoStack[undoStack.length - 1]
+    setUndoStack((prev) => prev.slice(0, -1))
+    setCutSelection(null)
+    setAdrSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            workingAudioUrl: last.workingAudioUrl,
+            patchedAudioUrl: last.patchedAudioUrl,
+            duration: last.duration,
+            segments: last.segments,
+          }
+        : prev,
+    )
+    playUiSound('tap', soundEnabled)
+    onNotify(isZh ? `已撤销：${last.label}` : `Undid: ${last.label}`)
+  }
+
+  const handleCutRange = async (cutStart: number, cutEnd: number, label: string) => {
+    if (!adrSession || cuttingBusy) return
+    const baseAudioUrl = adrSession.patchedAudioUrl || adrSession.workingAudioUrl
+    setCuttingBusy(true)
+    playUiSound('tap', soundEnabled)
+    try {
+      const res = await apiPost<{
+        ok: boolean
+        stitched_url: string
+        duration: number
+        segments: AdrSegment[]
+      }>('/api/adr/cut', {
+        audio_url: baseAudioUrl,
+        segments: adrSession.segments,
+        cut_start: cutStart,
+        cut_end: cutEnd,
+      })
+      pushUndoSnapshot(label)
+      const nextUrl = normalizeAudioUrl(res.stitched_url)
+      setCutSelection(null)
+      setAdrSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              patchedAudioUrl: nextUrl,
+              duration: res.duration || prev.duration,
+              segments: Array.isArray(res.segments) ? res.segments : prev.segments,
+            }
+          : prev,
+      )
+      setMonitorMode('patched')
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh
+          ? `已删除 ${(cutEnd - cutStart).toFixed(2)}s 片段（可随时撤销）`
+          : `Cut ${(cutEnd - cutStart).toFixed(2)}s (undoable)`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setCuttingBusy(false)
+    }
+  }
+
+  const [isTrimmingSilences, setIsTrimmingSilences] = useState(false)
+
+  const handleTrimSilences = async () => {
+    if (!adrSession || isTrimmingSilences || cuttingBusy) return
+    const baseAudioUrl = adrSession.patchedAudioUrl || adrSession.workingAudioUrl
+    setIsTrimmingSilences(true)
+    playUiSound('tap', soundEnabled)
+    try {
+      const res = await apiPost<{
+        ok: boolean
+        audio_url: string
+        duration: number
+        trimmed_sec: number
+      }>('/api/adr/trim-silences', {
+        audio_url: baseAudioUrl,
+      })
+      pushUndoSnapshot(isZh ? '去长静音' : 'Trim Gaps')
+      const nextUrl = normalizeAudioUrl(res.audio_url)
+      setAdrSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              patchedAudioUrl: nextUrl,
+              duration: res.duration || prev.duration,
+            }
+          : prev,
+      )
+      setMonitorMode('patched')
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh
+          ? `已自动压缩 ${res.trimmed_sec.toFixed(2)}s 长静音（可随时撤销）`
+          : `Trimmed ${res.trimmed_sec.toFixed(2)}s of long silence (undoable)`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setIsTrimmingSilences(false)
+    }
+  }
+
   const segments = adrSession?.segments ?? []
 
   const patchedCount = useMemo(() => segments.filter((s) => s.patched).length, [segments])
@@ -205,6 +352,8 @@ export function AdrView({
       }
 
       setAdrSession(session)
+      setUndoStack([])
+      setCutSelection(null)
       setMonitorMode('patched')
       playUiSound('success', soundEnabled)
 
@@ -321,6 +470,7 @@ export function AdrView({
         asr_engine: state.asrEngine,
       })
 
+      pushUndoSnapshot(isZh ? '棚录降噪' : 'Denoise')
       setAdrSession((prev) =>
         prev
           ? {
@@ -485,6 +635,7 @@ export function AdrView({
 
       const nextUrl = normalizeAudioUrl(res.stitched_url)
 
+      pushUndoSnapshot(isZh ? `补录第 #${targetIndex + 1} 句` : `Patch #${targetIndex + 1}`)
       // Merge server timestamps & patched state while preserving concurrent user edits on OTHER segments
       let updatedTarget: AdrSegment | null = null
       setAdrSession((prev) => {
@@ -615,7 +766,7 @@ export function AdrView({
       <input
         ref={fileInputRef}
         type="file"
-        accept="audio/*"
+        accept="audio/*,video/*,.mp4,.mov,.webm,.mkv"
         className="hidden"
         onChange={(e) => {
           handleFileSelected(e.target.files?.[0])
@@ -623,7 +774,6 @@ export function AdrView({
         }}
       />
 
-      {/* Top Import / Master Waveform Banner */}
       <ConcentricCard
         level="outer"
         accent={dragOver ? 'amber' : 'none'}
@@ -669,6 +819,23 @@ export function AdrView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {adrSession && (
+              <PillButton
+                variant="secondary"
+                size="sm"
+                disabled={isImporting || isRecording || isTrimmingSilences || cuttingBusy}
+                soundEnabled={soundEnabled}
+                onClick={handleTrimSilences}
+              >
+                {isTrimmingSilences
+                  ? isZh
+                    ? '压缩中…'
+                    : 'Trimming…'
+                  : isZh
+                    ? '去长静音'
+                    : 'Trim Gaps'}
+              </PillButton>
+            )}
             <PillButton
               variant="secondary"
               size="sm"
@@ -722,6 +889,19 @@ export function AdrView({
 
             {adrSession && (
               <>
+                {undoStack.length > 0 && (
+                  <PillButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={cuttingBusy}
+                    soundEnabled={soundEnabled}
+                    onClick={handleUndo}
+                    className="px-2.5 text-[11.5px] whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
+                    <span>{isZh ? `撤销 (${undoStack.length})` : `Undo (${undoStack.length})`}</span>
+                  </PillButton>
+                )}
                 <PillButton
                   variant="secondary"
                   size="sm"
@@ -753,7 +933,7 @@ export function AdrView({
                   {exportingSub === 'ass' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Subtitles className="w-3.5 h-3.5 text-emerald-300" />
+                    <Subtitles className="w-3.5 h-3.5 text-amber-400" />
                   )}
                   <span>{isZh ? '导出 ASS' : 'ASS'}</span>
                 </PillButton>
@@ -874,7 +1054,7 @@ export function AdrView({
 
             {/* Proportional Clickable Sentence Region Strip */}
             {adrSession.duration > 0 && segments.length > 0 && (
-              <div className="flex items-center gap-1 pt-1">
+              <div className="flex items-center gap-1 pt-1 overflow-x-auto subtle-scroll">
                 {segments.map((seg, idx) => {
                   const widthPct = Math.max(4, ((seg.end - seg.start) / adrSession.duration) * 100)
                   const isDirty = !seg.patched && seg.text.trim() !== seg.orig_text.trim()
@@ -893,7 +1073,7 @@ export function AdrView({
                         playUiSound('tick', soundEnabled)
                         handleMasterSeek(seg.start)
                       }}
-                      className={`h-6 px-2 rounded-full border text-[10.5px] font-mono-tabular flex items-center justify-between gap-1.5 overflow-hidden transition-colors cursor-pointer ${toneCls}`}
+                      className={`h-6 px-2.5 rounded-full border text-[10.5px] font-mono-tabular flex items-center justify-between gap-1.5 overflow-hidden transition-colors cursor-pointer ${toneCls}`}
                       title={`${formatTimecode(seg.start)} – ${formatTimecode(seg.end)}`}
                     >
                       <span className="shrink-0">#{String(idx + 1).padStart(2, '0')}</span>
@@ -948,24 +1128,38 @@ export function AdrView({
                 <span className="text-[11.5px] text-[#8d95a7] shrink-0">
                   {isZh ? 'Gemini 补录声优' : 'Gemini Voice'}
                 </span>
-                <select
+                <Select
+                 
+                  disabled={cloudVoices.length === 0}
                   value={selectedCloudVoiceId}
-                  onChange={(e) => setSelectedCloudVoiceId(e.target.value)}
-                  className="h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[12px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                  onValueChange={setSelectedCloudVoiceId}
+                  className="w-[200px]"
                 >
-                  {cloudVoices.length === 0 ? (
-                    <option value="">{isZh ? '请先在设置配置 Gemini Key' : 'No cloud voices loaded'}</option>
-                  ) : (
-                    cloudVoices.map((cv) => {
+                  <SelectTrigger
+                    aria-label={isZh ? 'Gemini 补录声优' : 'Gemini Voice'}
+                    className="h-8 px-3 bg-[#0b0d12] border-white/[0.1] text-[12px] text-[#f4f5f8]"
+                  >
+                    <SelectValue
+                      placeholder={
+                        cloudVoices.length === 0
+                          ? isZh
+                            ? '请先在设置配置 Gemini Key'
+                            : 'No cloud voices loaded'
+                          : undefined
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {cloudVoices.map((cv) => {
                       const id = cv.id || cv.voice_id || ''
                       return (
-                        <option key={id} value={id}>
+                        <SelectItem key={id} value={id}>
                           {cv.display_name || cv.name || id}
-                        </option>
+                        </SelectItem>
                       )
-                    })
-                  )}
-                </select>
+                    })}
+                  </SelectContent>
+                </Select>
               </div>
             )}
 
@@ -982,10 +1176,10 @@ export function AdrView({
                     ? '留空自动贴合原录音；每次重录自动随机换 Seed'
                     : 'Leave blank to match original delivery; auto-randomizes Seed'
                 }
-                className="flex-1 h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-[#565f73] focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-[#565f73] focus:outline-none focus:border-amber-400/45"
               />
             </div>
-            <span className="text-[11px] px-2.5 h-7 inline-flex items-center rounded-full bg-white/[0.03] border border-white/[0.06] text-[#7c8497] shrink-0">
+            <span className="text-[11px] text-ink-muted shrink-0">
               {isZh ? '静音谷底过零切音 · 连点换 Seed 抽卡' : 'Silence-valley cut · Random Seed takes'}
             </span>
           </div>
@@ -1030,10 +1224,10 @@ export function AdrView({
                     {/* Top Bar: Timecode + Status Badge + Inline Actions */}
                     <div className="flex flex-wrap items-center justify-between gap-2.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono-tabular text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.06] text-[#c7cddb]">
+                        <span className="font-mono-tabular text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-white/[0.06] text-[#c7cddb]">
                           #{String(idx + 1).padStart(2, '0')}
                         </span>
-                        <span className="font-mono-tabular text-[12px] text-[#d5d9e3] px-2.5 py-0.5 rounded-full bg-[#0b0d12] border border-white/[0.07]">
+                        <span className="font-mono-tabular text-[12px] text-[#d5d9e3]">
                           {formatTimecode(seg.start)} – {formatTimecode(seg.end)}
                         </span>
                         <span className="font-mono-tabular text-[11px] text-[#757e92]">
@@ -1084,6 +1278,24 @@ export function AdrView({
                         )}
 
                         <PillButton
+                          variant="ghost"
+                          size="xs"
+                          disabled={cuttingBusy || isPatching}
+                          soundEnabled={soundEnabled}
+                          onClick={() =>
+                            handleCutRange(
+                              seg.start,
+                              seg.end,
+                              isZh ? `删第 #${idx + 1} 句` : `Cut line #${idx + 1}`,
+                            )
+                          }
+                          title={isZh ? '从录音中删除整句并无缝拼接（可撤销）' : 'Cut this sentence from audio (undoable)'}
+                        >
+                          <Trash2 className="w-3 h-3 text-rose-300" />
+                          <span>{isZh ? '删本句' : 'Cut'}</span>
+                        </PillButton>
+
+                        <PillButton
                           variant={isModified ? 'primary' : 'secondary'}
                           size="xs"
                           disabled={isPatching}
@@ -1115,15 +1327,85 @@ export function AdrView({
                     {/* Word-Level Karaoke Timeline (strictly gated on Qwen3-ForcedAligner seg.words[]) */}
                     {seg.words && seg.words.length > 0 && (
                       <div className="space-y-1.5 pt-0.5">
-                        <div className="flex items-center justify-between text-[10.5px] text-[#757e92] px-0.5">
-                          <span>
-                            {isZh
-                              ? '字级对齐时间轴（点击任意字词跳转定位）'
-                              : 'Word-level alignment (click any word to seek)'}
-                          </span>
-                          <span className="font-mono-tabular">
-                            {seg.words.length} {isZh ? '词' : 'words'}
-                          </span>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[#757e92] px-0.5">
+                          <div className="flex items-center gap-2">
+                            <span>
+                              {wordMode === 'cut'
+                                ? isZh
+                                  ? '删词模式：点选起止词删掉口误/语气词'
+                                  : 'Cut mode: click start & end words to remove'
+                                : isZh
+                                  ? '字级对齐时间轴（点击任意字词跳转定位）'
+                                  : 'Word-level alignment (click any word to seek)'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                playUiSound('switch', soundEnabled)
+                                setCutSelection(null)
+                                setWordMode((m) => (m === 'seek' ? 'cut' : 'seek'))
+                              }}
+                              className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-medium transition-colors cursor-pointer ${
+                                wordMode === 'cut'
+                                  ? 'bg-status-rose-bg border-status-rose-border text-status-rose-ink'
+                                  : 'bg-surface-inner border-border-subtle text-ink-muted hover:text-ink-primary'
+                              }`}
+                            >
+                              {wordMode === 'cut'
+                                ? isZh
+                                  ? '退出删词'
+                                  : 'Exit Cut'
+                                : isZh
+                                  ? '删词模式'
+                                  : 'Cut Words'}
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {wordMode === 'cut' &&
+                              cutSelection &&
+                              cutSelection.segId === seg.id &&
+                              (() => {
+                                const lo = Math.min(cutSelection.startIdx, cutSelection.endIdx)
+                                const hi = Math.max(cutSelection.startIdx, cutSelection.endIdx)
+                                const cStart = seg.words![lo]?.start ?? seg.start
+                                const cEnd = seg.words![hi]?.end ?? seg.end
+                                return (
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={cuttingBusy}
+                                      onClick={() =>
+                                        handleCutRange(
+                                          cStart,
+                                          cEnd,
+                                          isZh ? '删选定词段' : 'Cut word span',
+                                        )
+                                      }
+                                      className="px-2.5 py-0.5 rounded-lg bg-status-rose-bg border border-status-rose-border text-status-rose-ink text-[10.5px] font-medium cursor-pointer disabled:opacity-50"
+                                    >
+                                      {cuttingBusy
+                                        ? isZh
+                                          ? '剪辑中…'
+                                          : 'Cutting…'
+                                        : isZh
+                                          ? `删掉选段 (${(cEnd - cStart).toFixed(2)}s)`
+                                          : `Delete (${(cEnd - cStart).toFixed(2)}s)`}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setCutSelection(null)}
+                                      className="px-2 py-0.5 rounded-lg bg-surface-inner border border-border-subtle text-ink-muted text-[10.5px] cursor-pointer"
+                                    >
+                                      {isZh ? '取消' : 'Cancel'}
+                                    </button>
+                                  </div>
+                                )
+                              })()}
+                            <span className="font-mono-tabular">
+                              {seg.words.length} {isZh ? '词' : 'words'}
+                            </span>
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1 p-2 rounded-xl bg-[#0b0d12]/70 border border-white/[0.06]">
                           {seg.words.map((w, wIdx) => {
@@ -1132,16 +1414,38 @@ export function AdrView({
                               player.isPlaying &&
                               activePlayTime >= w.start &&
                               activePlayTime <= w.end
+                            const isWordSelected =
+                              wordMode === 'cut' &&
+                              cutSelection?.segId === seg.id &&
+                              wIdx >= Math.min(cutSelection.startIdx, cutSelection.endIdx) &&
+                              wIdx <= Math.max(cutSelection.startIdx, cutSelection.endIdx)
                             return (
                               <button
                                 key={`${seg.id}-w-${wIdx}`}
                                 type="button"
-                                onClick={() => handleSeekWord(w.start)}
+                                onClick={() => {
+                                  if (wordMode === 'cut') {
+                                    playUiSound('tick', soundEnabled)
+                                    setCutSelection((prev) => {
+                                      if (!prev || prev.segId !== seg.id) {
+                                        return { segId: seg.id, startIdx: wIdx, endIdx: wIdx }
+                                      }
+                                      if (prev.startIdx === prev.endIdx && prev.startIdx !== wIdx) {
+                                        return { ...prev, endIdx: wIdx }
+                                      }
+                                      return { segId: seg.id, startIdx: wIdx, endIdx: wIdx }
+                                    })
+                                  } else {
+                                    handleSeekWord(w.start)
+                                  }
+                                }}
                                 title={`${formatTimecode(w.start)} – ${formatTimecode(w.end)}`}
                                 className={`px-1.5 py-0.5 rounded-md border text-[12.5px] leading-snug transition-colors cursor-pointer ${
-                                  isWordActive
-                                    ? 'bg-amber-400/25 border-amber-400/65 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.22)]'
-                                    : 'bg-white/[0.03] border-white/[0.07] text-[#c7cddb] hover:bg-amber-500/12 hover:border-amber-400/35 hover:text-amber-200'
+                                  isWordSelected
+                                    ? 'bg-status-rose-bg border-status-rose-border text-status-rose-ink'
+                                    : isWordActive
+                                      ? 'bg-amber-400/25 border-amber-400/65 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.22)]'
+                                      : 'bg-white/[0.03] border-white/[0.07] text-[#c7cddb] hover:bg-amber-500/12 hover:border-amber-400/35 hover:text-amber-200'
                                 }`}
                               >
                                 {w.text}

@@ -14,12 +14,15 @@ import {
   Square,
   Trash2,
 } from 'lucide-react'
+import { InlineSlider } from '@/components/motion/range-slider-inline'
+import { StatusIcon } from '@/components/motion/status-icon'
+import { Switch } from '@/components/motion/switch'
+import { TextShimmer } from '@/components/motion/text-shimmer'
 import {
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
   ConcentricCard,
   PillButton,
-  SlidingTabs,
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
@@ -343,9 +346,8 @@ function trackTypeBadgeLabel(t?: SfxTrackType): string {
 }
 
 function trackTypeBadgeCls(t?: SfxTrackType): string {
-  if (t === 'music') return 'bg-sky-500/12 border-sky-400/25 text-sky-300'
-  if (t === 'instrument') return 'bg-purple-500/12 border-purple-400/25 text-purple-300'
-  return 'bg-amber-500/12 border-amber-400/25 text-amber-300'
+  if (t === 'sfx') return 'bg-amber-500/12 border-amber-400/25 text-amber-300'
+  return 'bg-white/[0.05] border-white/[0.1] text-ink-secondary'
 }
 
 function formatDurationMinutes(sec: number): string {
@@ -376,9 +378,6 @@ export function SfxView({
   const trackType: SfxTrackType = sfxCfg.trackType || 'sfx'
   const sfxTakes = state.sfxHistory
 
-  const sfxCount = sfxTakes.filter((item) => (item.trackType || 'sfx') === 'sfx').length
-  const musicCount = sfxTakes.filter((item) => item.trackType === 'music').length
-  const instCount = sfxTakes.filter((item) => item.trackType === 'instrument').length
   const filteredTakes = sfxTakes.filter((item) => (item.trackType || 'sfx') === trackType)
 
   const [prompt, setPrompt] = useState('')
@@ -455,15 +454,12 @@ export function SfxView({
 
   const sfxStatus = backend.sfx
   const models = sfxStatus?.models ?? []
+  const installedSfxModels = models.filter((m) => m.installed)
   const activeModelId = sfxStatus?.active_model_id || 'medium'
   const activeModelInfo = models.find((m) => m.id === activeModelId)
   const maxDuration = Math.max(1, Math.round(activeModelInfo?.max_duration || sfxStatus?.max_duration || 120))
   const durationChips = [5, 15, 30, 60, 120, 240, 380].filter((d) => d <= maxDuration)
   const clampedDuration = Math.min(maxDuration, Math.max(1, Number(sfxCfg.duration) || 8))
-  const formattedDurationDisplay =
-    Math.abs(clampedDuration - Math.round(clampedDuration)) > 0.01
-      ? `${clampedDuration.toFixed(2)}s`
-      : `${Math.round(clampedDuration)}s`
   const canLoopCrossfade = trackType === 'instrument' || trackType === 'sfx'
   const showBpmCalculator = trackType === 'instrument' || trackType === 'music'
 
@@ -567,6 +563,10 @@ export function SfxView({
     }
   }
 
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(
+    null,
+  )
+  const [variantCount, setVariantCount] = useState<1 | 2 | 4>(1)
   const handleCancel = () => {
     abortRef.current?.abort()
     abortRef.current = null
@@ -575,6 +575,7 @@ export function SfxView({
       timerRef.current = null
     }
     setIsGenerating(false)
+    setBatchProgress(null)
     setElapsedSec(0)
     playUiSound('tap', soundEnabled)
     onNotify(isZh ? '已取消生成' : 'Cancelled generation')
@@ -632,14 +633,23 @@ export function SfxView({
     abortRef.current = ctrl
 
     const parsedSeed = Number.parseInt(sfxCfg.seed.trim(), 10)
-    const seedVal =
+    const baseSeedVal =
       override && override.seed !== undefined
         ? override.seed
         : Number.isFinite(parsedSeed) && parsedSeed >= 0
           ? parsedSeed
           : null
+    const totalRuns = override ? 1 : variantCount
+    setBatchProgress(totalRuns > 1 ? { current: 1, total: totalRuns } : null)
 
     try {
+      for (let i = 0; i < totalRuns; i += 1) {
+        if (ctrl.signal.aborted) break
+        if (totalRuns > 1) {
+          setBatchProgress({ current: i + 1, total: totalRuns })
+        }
+        const seedVal =
+          i === 0 ? baseSeedVal : Math.floor(10000 + Math.random() * 9999999)
       const res = await apiPost<{
         ok: boolean
         id: string
@@ -703,18 +713,29 @@ export function SfxView({
         setLoopingById((prev) => ({ ...prev, [newTake.id]: true }))
       }
 
-      playUiSound('success', soundEnabled)
-      onPlayTrack(buildSfxTrack(newTake, Boolean(newTake.loopCrossfade)))
+      if (i === 0) {
+        playUiSound('success', soundEnabled)
+        onPlayTrack(buildSfxTrack(newTake, Boolean(newTake.loopCrossfade)))
+      }
 
-      if (res.translation_note) {
-        onNotify(res.translation_note, 'default')
-      } else {
-        onNotify(
-          isZh
-            ? `${trackTypeBadgeLabel(newTake.trackType)} 生成完成 (${newTake.duration.toFixed(1)}s)`
-            : `${trackTypeBadgeLabel(newTake.trackType)} generated (${newTake.duration.toFixed(1)}s)`,
-          'success',
-        )
+      if (i === totalRuns - 1) {
+        if (totalRuns > 1) {
+          playUiSound('success', soundEnabled)
+          onNotify(
+            isZh ? `已批量生成 ${totalRuns} 个变体` : `Generated ${totalRuns} variants`,
+            'success',
+          )
+        } else if (res.translation_note) {
+          onNotify(res.translation_note, 'default')
+        } else {
+          onNotify(
+            isZh
+              ? `${trackTypeBadgeLabel(newTake.trackType)} 生成完成 (${newTake.duration.toFixed(1)}s)`
+              : `${trackTypeBadgeLabel(newTake.trackType)} generated (${newTake.duration.toFixed(1)}s)`,
+            'success',
+          )
+        }
+      }
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -729,6 +750,7 @@ export function SfxView({
       }
       abortRef.current = null
       setIsGenerating(false)
+      setBatchProgress(null)
     }
   }
 
@@ -866,7 +888,7 @@ export function SfxView({
                     playUiSound('tick', soundEnabled)
                     updateSfx({ steps: qp.steps, cfgScale: qp.cfgScale })
                   }}
-                  className={`h-7 px-2 rounded-full text-[11px] font-medium border transition-colors cursor-pointer truncate ${
+                  className={`h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer truncate ${
                     active
                       ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
                       : 'bg-[#141722] border-white/[0.07] text-[#9aa1b2] hover:text-[#e5e8f0]'
@@ -879,37 +901,26 @@ export function SfxView({
           </div>
 
           <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 space-y-2.5">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="text-[#8d95a7]">{isZh ? '采样步数 (Steps)' : 'Steps'}</span>
-                <span className="font-mono-tabular text-[#d5d9e3]">{sfxCfg.steps}</span>
-              </div>
-              <input
-                type="range"
-                min={4}
-                max={32}
-                step={1}
-                value={sfxCfg.steps}
-                onChange={(e) => updateSfx({ steps: Number(e.target.value) })}
-                className="w-full beui-slider"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="text-[#8d95a7]">{isZh ? '引导强度 (CFG)' : 'CFG Scale'}</span>
-                <span className="font-mono-tabular text-[#d5d9e3]">{sfxCfg.cfgScale.toFixed(1)}</span>
-              </div>
-              <input
-                type="range"
-                min={1}
-                max={7}
-                step={0.5}
-                value={sfxCfg.cfgScale}
-                onChange={(e) => updateSfx({ cfgScale: Number(e.target.value) })}
-                className="w-full beui-slider"
-              />
-            </div>
+            <InlineSlider
+              label={isZh ? '采样步数 (Steps)' : 'Steps'}
+              min={4}
+              max={32}
+              step={1}
+              value={sfxCfg.steps}
+              onValueChange={(v) => updateSfx({ steps: v })}
+              format={(v) => String(Math.round(v))}
+              showTicks={false}
+            />
+            <InlineSlider
+              label={isZh ? '引导强度 (CFG)' : 'CFG Scale'}
+              min={1}
+              max={7}
+              step={0.5}
+              value={sfxCfg.cfgScale}
+              onValueChange={(v) => updateSfx({ cfgScale: v })}
+              format={(v) => v.toFixed(1)}
+              showTicks={false}
+            />
           </div>
 
           <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 space-y-2">
@@ -943,7 +954,7 @@ export function SfxView({
               value={sfxCfg.negativePrompt}
               onChange={(e) => updateSfx({ negativePrompt: e.target.value })}
               placeholder={isZh ? '例如：speech, low quality, distortion' : 'e.g. speech, clipping'}
-              className="w-full h-8 px-3 rounded-full bg-[#131620] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-[#5c6477] focus:outline-none focus:border-amber-400/45"
+              className="w-full h-8 px-3.5 rounded-full bg-[#131620] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-[#5c6477] focus:outline-none focus:border-amber-400/45"
             />
           </div>
 
@@ -956,7 +967,7 @@ export function SfxView({
                 value={sfxCfg.seed}
                 onChange={(e) => updateSfx({ seed: e.target.value.replace(/[^\d]/g, '') })}
                 placeholder={isZh ? '留空自动随机' : 'Random'}
-                className="flex-1 h-8 px-3 rounded-full bg-[#131620] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5c6477] focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[#131620] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5c6477] focus:outline-none focus:border-amber-400/45"
               />
               <button
                 type="button"
@@ -973,31 +984,35 @@ export function SfxView({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5 px-1">
-            <label className="inline-flex items-center gap-2 text-[12px] text-[#c7cddb] cursor-pointer select-none">
-              <input
-                type="checkbox"
+            <div className="inline-flex items-center gap-2">
+              <Switch
+                size="sm"
                 checked={sfxCfg.normalize ?? true}
-                onChange={(e) => {
+                ariaLabel={isZh ? '自动电平整理' : 'Auto Normalize'}
+                onCheckedChange={(v) => {
                   playUiSound('switch', soundEnabled)
-                  updateSfx({ normalize: e.target.checked })
+                  updateSfx({ normalize: v })
                 }}
-                className="accent-amber-400 w-3.5 h-3.5 rounded cursor-pointer"
               />
-              <span>{isZh ? '自动电平整理' : 'Auto Normalize'}</span>
-            </label>
+              <span className="text-[12px] text-[#c7cddb]">
+                {isZh ? '自动电平整理' : 'Auto Normalize'}
+              </span>
+            </div>
 
-            <label className="inline-flex items-center gap-2 text-[12px] text-[#9aa1b2] cursor-pointer select-none">
-              <input
-                type="checkbox"
+            <div className="inline-flex items-center gap-2">
+              <Switch
+                size="sm"
                 checked={Boolean(sfxCfg.autoTranslate)}
-                onChange={(e) => {
+                ariaLabel={isZh ? 'LLM 英文润色' : 'LLM English Polish'}
+                onCheckedChange={(v) => {
                   playUiSound('switch', soundEnabled)
-                  updateSfx({ autoTranslate: e.target.checked })
+                  updateSfx({ autoTranslate: v })
                 }}
-                className="accent-amber-400 w-3.5 h-3.5 rounded cursor-pointer"
               />
-              <span>{isZh ? 'LLM 英文润色' : 'LLM English Polish'}</span>
-            </label>
+              <span className="text-[12px] text-[#9aa1b2]">
+                {isZh ? 'LLM 英文润色' : 'LLM English Polish'}
+              </span>
+            </div>
           </div>
         </motion.div>
       )}
@@ -1055,46 +1070,54 @@ export function SfxView({
             <ConcentricCard
               level="outer"
               padding="md"
-              className="lg:flex-1 lg:min-h-0 flex flex-col gap-3 lg:overflow-y-auto scrollbar-hidden"
+              className="lg:flex-1 lg:min-h-0 flex flex-col gap-3 lg:overflow-y-auto subtle-scroll pr-0.5"
             >
-              {/* 3-Way TrackType Switcher: 音效 SFX | 配乐 BGM | 乐器 Loop */}
-              <div className="shrink-0">
-                <SlidingTabs<SfxTrackType>
-                  layoutId="sfx-track-type"
-                  size="sm"
-                  value={trackType}
-                  onChange={(next) => {
-                    const idealDur =
-                      next === 'music' && sfxCfg.duration < 15
-                        ? 30
-                        : next === 'instrument' && sfxCfg.duration < 10
-                          ? 15
-                          : next === 'sfx' && sfxCfg.duration > 20
-                            ? 8
-                            : sfxCfg.duration
-                    updateSfx({ trackType: next, duration: idealDur })
-                  }}
-                  soundEnabled={soundEnabled}
-                  className="!grid grid-cols-3 w-full"
-                  options={[
-                    {
-                      value: 'sfx',
-                      label: isZh ? '音效 SFX' : 'SFX',
-                      badge: sfxCount > 0 ? sfxCount : undefined,
-                    },
-                    {
-                      value: 'music',
-                      label: isZh ? '配乐 BGM' : 'BGM',
-                      badge: musicCount > 0 ? musicCount : undefined,
-                    },
-                    {
-                      value: 'instrument',
-                      label: isZh ? '乐器 Loop' : 'Loop',
-                      badge: instCount > 0 ? instCount : undefined,
-                    },
-                  ]}
-                />
-              </div>
+              {/* Quick-switch pills ONLY when >=2 Stable Audio models are installed */}
+              {installedSfxModels.length >= 2 && (
+                <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap pb-2.5 border-b border-white/[0.06]">
+                  <span className="text-[11px] text-ink-muted">
+                    {isZh ? '已下载模型' : 'Installed'}
+                  </span>
+                  <div className="inline-flex items-center gap-1 rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]">
+                    {installedSfxModels.map((m) => {
+                      const active = m.id === activeModelId
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          disabled={switchingFallback}
+                          onClick={async () => {
+                            if (active || switchingFallback) return
+                            setSwitchingFallback(true)
+                            playUiSound('switch', soundEnabled)
+                            try {
+                              await apiPost('/api/local/sfx/select', { model_id: m.id })
+                              await refreshHealth()
+                              onNotify(
+                                isZh ? `已切换至 ${m.label_zh}` : `Switched to ${m.label_en}`,
+                                'success',
+                              )
+                            } catch (err) {
+                              onNotify(err instanceof Error ? err.message : String(err), 'error')
+                            } finally {
+                              setSwitchingFallback(false)
+                            }
+                          }}
+                          className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                            active
+                              ? 'bg-amber-500/18 text-amber-200 border border-amber-400/40'
+                              : 'text-[#848c9f] hover:text-white border border-transparent'
+                          }`}
+                        >
+                          {isZh
+                            ? m.label_zh.replace(/^Stable Audio 3\s*·?\s*/i, '')
+                            : m.label_en.replace(/^Stable Audio 3\s*·?\s*/i, '')}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Quiet 1-line compatibility hint when Small specialist model doesn't match selected TrackType */}
               {modeMismatch && (
@@ -1125,8 +1148,8 @@ export function SfxView({
                 <label className="text-[12px] font-medium text-[#a1a7b5] shrink-0">
                   {trackType === 'music'
                     ? isZh
-                      ? '配乐氛围与编制描述'
-                      : 'Music Prompt'
+                      ? '氛围垫乐描述（视频/口播衬底 · 可短片段/循环）'
+                      : 'Scoring Prompt (video/voiceover bed · short or loopable)'
                     : trackType === 'instrument'
                       ? isZh
                         ? '独奏乐器与节奏描述'
@@ -1152,58 +1175,46 @@ export function SfxView({
 
               {/* Duration Slider (1 – up to 380s on Medium) + Quick Chips + BPM×Bars Calculator (Rule #8) */}
               <ConcentricCard level="recessed" padding="sm" className="space-y-2 shrink-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-[#a1a7b5]">
-                    {isZh ? '目标时长' : 'Duration'}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {canLoopCrossfade && (
-                      <label
+                {(canLoopCrossfade || clampedDuration >= 120) && (
+                  <div className="flex items-center justify-between gap-2">
+                    {canLoopCrossfade ? (
+                      <button
+                        type="button"
+                        aria-pressed={Boolean(sfxCfg.loopCrossfade)}
                         title={isZh ? '200ms 尾首等功率交叉淡化，循环无爆音' : '200ms equal-power loop crossfade'}
-                        className={`inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full text-[11px] border transition-colors cursor-pointer select-none ${
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          updateSfx({ loopCrossfade: !sfxCfg.loopCrossfade })
+                        }}
+                        className={`inline-flex items-center gap-1.5 h-6.5 px-3 rounded-full text-[11px] font-medium border transition-colors cursor-pointer select-none ${
                           sfxCfg.loopCrossfade
-                            ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                            ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
                             : 'bg-white/[0.03] border-white/[0.07] text-[#8d95a7] hover:text-[#d5d9e3]'
                         }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={Boolean(sfxCfg.loopCrossfade)}
-                          onChange={(e) => {
-                            playUiSound('switch', soundEnabled)
-                            updateSfx({ loopCrossfade: e.target.checked })
-                          }}
-                          className="accent-emerald-400 w-3 h-3 rounded cursor-pointer"
-                        />
-                        <Repeat className="w-3 h-3" />
+                        <Repeat className="w-3 h-3 shrink-0" />
                         <span>{isZh ? '无缝循环' : 'Seamless Loop'}</span>
-                      </label>
+                      </button>
+                    ) : <span />}
+                    {clampedDuration >= 120 && (
+                      <span className="font-mono-tabular text-[11px] text-amber-300/80">
+                        {formatDurationMinutes(clampedDuration)}
+                      </span>
                     )}
-                    <span
-                      title={clampedDuration >= 120 ? formatDurationMinutes(clampedDuration) : undefined}
-                      className="font-mono-tabular text-[12px] font-semibold text-amber-300 px-2.5 py-0.5 rounded-full bg-amber-500/12 border border-amber-400/25"
-                    >
-                      {formattedDurationDisplay}
-                      {clampedDuration >= 120 && (
-                        <span className="ml-1.5 text-[10.5px] font-normal text-amber-200/75">
-                          ({formatDurationMinutes(clampedDuration)})
-                        </span>
-                      )}
-                    </span>
                   </div>
-                </div>
-                <input
-                  type="range"
+                )}
+                <InlineSlider
+                  label={isZh ? '目标时长' : 'Duration'}
                   min={1}
                   max={maxDuration}
                   step={0.5}
                   value={clampedDuration}
-                  onChange={(e) => {
+                  onValueChange={(v) => {
                     setCalcBars(null)
-                    updateSfx({ duration: Number(e.target.value) })
+                    updateSfx({ duration: v })
                   }}
-                  className="w-full beui-slider"
-                  aria-label="Duration seconds"
+                  format={(v) => `${v % 1 === 0 ? v.toFixed(0) : v.toFixed(1)}s`}
+                  showTicks={false}
                 />
                 <div className="flex items-center justify-between gap-1">
                   {durationChips.map((sec) => (
@@ -1229,7 +1240,7 @@ export function SfxView({
 
                 {/* Rule #8 Gated BPM × Bars Exact Duration Calculator (instrument / music ONLY) */}
                 {showBpmCalculator && (
-                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06]">
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="text-[11px] text-[#8d95a7]">BPM</span>
                       <input
@@ -1244,7 +1255,7 @@ export function SfxView({
                           setCalcBpm(nextBpm)
                           if (calcBars != null) applyBpmBars(nextBpm, calcBars)
                         }}
-                        className="w-14 h-6 px-2 rounded-full bg-[#141720] border border-white/[0.09] font-mono-tabular text-[11px] text-[#f4f5f8] text-center focus:outline-none focus:border-amber-400/45"
+                        className="w-14 h-6 px-2.5 rounded-full bg-[#141720] border border-white/[0.09] font-mono-tabular text-[11px] text-[#f4f5f8] text-center focus:outline-none focus:border-amber-400/45"
                       />
                     </div>
                     <div className="flex items-center gap-1 flex-1 justify-end">
@@ -1258,7 +1269,7 @@ export function SfxView({
                               playUiSound('tick', soundEnabled)
                               applyBpmBars(calcBpm, bars)
                             }}
-                            className={`h-6 px-2 rounded-full font-mono-tabular text-[10.5px] whitespace-nowrap border transition-colors cursor-pointer ${
+                            className={`h-6 px-2.5 rounded-full font-mono-tabular text-[10.5px] whitespace-nowrap border transition-colors cursor-pointer ${
                               active
                                 ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
                                 : 'bg-white/[0.03] border-white/[0.07] text-[#8d95a7] hover:text-white'
@@ -1290,7 +1301,7 @@ export function SfxView({
                         setPrompt(isZh ? preset.promptZh : preset.promptEn)
                         updateSfx({ duration: preset.duration })
                       }}
-                      className="h-7 px-2 rounded-full text-[11.5px] font-medium bg-[#161922] hover:bg-[#202534] border border-white/[0.08] hover:border-amber-400/35 text-[#c7cddb] hover:text-amber-200 transition-colors cursor-pointer truncate text-center"
+                      className="h-7 px-3 rounded-full text-[11.5px] font-medium bg-[#161922] hover:bg-[#202534] border border-white/[0.08] hover:border-amber-400/35 text-[#c7cddb] hover:text-amber-200 transition-colors cursor-pointer truncate text-center"
                     >
                       {isZh ? preset.labelZh : preset.labelEn}
                     </motion.button>
@@ -1342,6 +1353,30 @@ export function SfxView({
                 )}
 
                 <div className="flex items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label={isZh ? '生成变体数量' : 'Variant count'}
+                    className="inline-flex items-center h-11 p-1 rounded-full bg-surface-recessed border border-border-subtle shrink-0"
+                  >
+                    {([1, 2, 4] as const).map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        disabled={isGenerating}
+                        onClick={() => {
+                          playUiSound('tick', soundEnabled)
+                          setVariantCount(cnt)
+                        }}
+                        className={`h-full px-2.5 rounded-full font-mono-tabular text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                          variantCount === cnt
+                            ? 'bg-status-amber-bg border border-status-amber-border text-status-amber-ink'
+                            : 'text-ink-muted hover:text-ink-primary'
+                        }`}
+                      >
+                        {cnt}×
+                      </button>
+                    ))}
+                  </div>
                   <PillButton
                     variant="primary"
                     size="lg"
@@ -1350,13 +1385,23 @@ export function SfxView({
                     onClick={() => handleGenerate()}
                     className="flex-1"
                   >
-                    <Sparkles className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} />
+                    {isGenerating ? (
+                      <StatusIcon status="syncing" size={16} decorative className="text-[#0b0d12] shrink-0" />
+                    ) : (
+                      <Sparkles className="w-4 h-4" />
+                    )}
                     <span>
-                      {isGenerating
-                        ? isZh
-                          ? `生成中 ${elapsedSec.toFixed(1)}s…`
-                          : `Generating ${elapsedSec.toFixed(1)}s…`
-                        : trackType === 'music'
+                      {isGenerating ? (
+                        <TextShimmer className="text-[#0b0d12]">
+                          {batchProgress
+                            ? isZh
+                              ? `变体 ${batchProgress.current}/${batchProgress.total} · ${elapsedSec.toFixed(1)}s…`
+                              : `Variant ${batchProgress.current}/${batchProgress.total} · ${elapsedSec.toFixed(1)}s…`
+                            : isZh
+                              ? `生成中 ${elapsedSec.toFixed(1)}s…`
+                              : `Generating ${elapsedSec.toFixed(1)}s…`}
+                        </TextShimmer>
+                      ) : trackType === 'music'
                           ? isZh
                             ? '生成配乐'
                             : 'Generate Music'
@@ -1388,6 +1433,7 @@ export function SfxView({
                   )}
                 </div>
               </div>
+
             </ConcentricCard>
           </div>
 
@@ -1399,37 +1445,38 @@ export function SfxView({
               className="lg:flex-1 lg:min-h-0 flex flex-col overflow-hidden"
             >
               {/* Fixed Non-Scrolling Header */}
-              <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-3.5 border-b border-white/[0.06]">
-                <h3 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {trackType === 'music'
-                    ? isZh
-                      ? '配乐试听'
-                      : 'BGM Takes'
-                    : trackType === 'instrument'
+              <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-white/[0.06]">
+                <div className="flex items-center gap-2.5">
+                  <h3 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                    {trackType === 'music'
                       ? isZh
-                        ? '乐器 Loop 试听'
-                        : 'Instrument Loops'
-                      : isZh
-                        ? '音效试听'
-                        : 'SFX Takes'}
-                </h3>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono-tabular text-[11px] px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.08] text-[#aeb5c5]">
-                    {filteredTakes.length} {isZh ? '条' : 'takes'}
+                        ? '配乐试听'
+                        : 'BGM Takes'
+                      : trackType === 'instrument'
+                        ? isZh
+                          ? '乐器 Loop 试听'
+                          : 'Instrument Loops'
+                        : isZh
+                          ? '音效试听'
+                          : 'SFX Takes'}
+                  </h3>
+                  <span className="font-mono-tabular text-[11.5px] text-ink-muted">
+                    {filteredTakes.length}
                   </span>
-                  {filteredTakes.length > 0 && (
-                    <PillButton
-                      variant="ghost"
-                      size="xs"
-                      soundEnabled={soundEnabled}
-                      onClick={handleClearAllTakes}
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>{isZh ? '清空' : 'Clear'}</span>
-                    </PillButton>
-                  )}
                 </div>
+                {filteredTakes.length > 0 && (
+                  <PillButton
+                    variant="ghost"
+                    size="xs"
+                    soundEnabled={soundEnabled}
+                    onClick={handleClearAllTakes}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{isZh ? '清空' : 'Clear'}</span>
+                  </PillButton>
+                )}
               </div>
+
 
               {/* Inner Scrollable Card Body */}
               <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-5 subtle-scroll">
@@ -1489,7 +1536,7 @@ export function SfxView({
                               </div>
 
                               {/* Real Audio Interactive Stereo Waveform */}
-                              <div className="rounded-xl bg-[#0b0d12]/90 border border-white/[0.06] px-3.5 py-2.5">
+                              <div className="rounded-xl bg-surface-recessed border border-border-subtle px-3.5 py-2.5">
                                 <WaveformPlayer
                                   audioUrl={normalizeAudioUrl(take.audioUrl)}
                                   duration={take.duration}
@@ -1503,34 +1550,33 @@ export function SfxView({
                                 />
                               </div>
 
-                              {/* Per-Take Metadata + Balanced Action Bar (Trash flush-right) */}
+                              {/* Per-Take Metadata (bare text, clearly distinct from action buttons) */}
                               <div className="space-y-2 pt-0.5">
-                                <div className="flex flex-wrap items-center gap-1.5 font-mono-tabular text-[10.5px]">
-                                  <span
-                                    title={take.duration >= 120 ? formatDurationMinutes(take.duration) : undefined}
-                                    className="px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#9aa1b2]"
-                                  >
-                                    {take.duration.toFixed(1)}s
-                                  </span>
-                                  {take.seed != null && (
-                                    <span className="px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#9aa1b2]">
-                                      Seed {take.seed}
-                                    </span>
-                                  )}
-                                  <span className="px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#8d95a7]">
-                                    {take.steps} steps · CFG {take.cfgScale.toFixed(1)}
-                                  </span>
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-tabular text-[11px] text-ink-muted">
+                                  {take.seed != null && <span>Seed {take.seed}</span>}
+                                  {take.seed != null && <span className="text-white/15">·</span>}
+                                  <span>{take.steps} steps</span>
+                                  <span className="text-white/15">·</span>
+                                  <span>CFG {take.cfgScale.toFixed(1)}</span>
                                   {take.loopCrossfade && (
-                                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-400/25 text-emerald-300">
-                                      Loop
-                                    </span>
+                                    <>
+                                      <span className="text-white/15">·</span>
+                                      <span className="text-amber-400/90">Loop</span>
+                                    </>
+                                  )}
+                                  {take.duration >= 120 && (
+                                    <>
+                                      <span className="text-white/15">·</span>
+                                      <span>{formatDurationMinutes(take.duration)}</span>
+                                    </>
                                   )}
                                 </div>
 
                                 <div className="flex items-center justify-between gap-1.5 flex-wrap pt-2 border-t border-white/[0.06]">
                                   <div className="flex items-center gap-1 flex-wrap">
                                     <PillButton
-                                      variant={loopingById[take.id] ? 'emerald' : 'secondary'}
+                                      variant="secondary"
+                                      active={Boolean(loopingById[take.id])}
                                       size="xs"
                                       soundEnabled={soundEnabled}
                                       className="px-2 text-[11px] whitespace-nowrap"
@@ -1627,7 +1673,8 @@ export function SfxView({
                             : 'Foley Starters · 1-Click'}
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="@container">
+                  <div className="grid grid-cols-1 @[520px]:grid-cols-3 gap-3">
                     {starterCards.map((scene) => (
                       <motion.button
                         key={scene.id}
@@ -1672,6 +1719,7 @@ export function SfxView({
                         </p>
                       </motion.button>
                     ))}
+                  </div>
                   </div>
                 </div>
               </div>

@@ -81,7 +81,7 @@ class ServerUnitTests(unittest.TestCase):
         self.assertIn("qwen3_asr_ready", res)
         self.assertIn("gemini_transcribe_ready", res)
         self.assertIn("asr_default", res)
-        self.assertEqual(res["tts_models"], ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "breeze-tts-2"])
+        self.assertEqual(res["tts_models"], ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "breeze-tts-2", "cosyvoice3-tts"])
 
     def test_resolve_local_audio_security(self):
         with self.assertRaises(HTTPException) as ctx1:
@@ -1564,7 +1564,7 @@ class ServerUnitTests(unittest.TestCase):
         import breeze_engine
 
         # 1. breeze_engine v0.9.8 version constants & version comparator
-        self.assertEqual(breeze_engine.AUDIOCPP_VERSION, "v0.9.8")
+        self.assertEqual(breeze_engine.AUDIOCPP_VERSION, "v0.9.8-mr3-acemusic")
         self.assertIn("v0.9.8", breeze_engine.AUDIOCPP_MAC_ARM64_URL)
         self.assertIn("windows-x64-vulkan-portable.zip", breeze_engine.AUDIOCPP_WIN_VULKAN_URL)
         self.assertIn("windows-x64-cpu-portable.zip", breeze_engine.AUDIOCPP_WIN_CPU_URL)
@@ -1639,6 +1639,8 @@ class ServerUnitTests(unittest.TestCase):
                         "heartmula",
                         "soulx_singer_svc",
                         "yingmusic_singer_plus",
+                        "ace_step_q8",
+                        "bs_roformer_6stem",
                     ],
                 )
                 self.assertTrue(
@@ -2498,15 +2500,27 @@ class ServerUnitTests(unittest.TestCase):
                 patch.object(mgr, "_ensure_server_running"),
                 patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
             ):
-                # 2. ACE-Step route="complete" + instrumental=True + retake_variance
+                # 2. ACE-Step route="complete" is rejected (422); text2music + instrumental + retake_variance passes;
+                #    repaint auto-locks reference_audio + use_cot_caption=False to preserve singer timbre
+                r_comp_rej = client.post(
+                    "/api/music/song",
+                    json={
+                        "lyrics": "[verse]\n测试",
+                        "style_prompt": "folk",
+                        "model_id": "ace_step",
+                        "route": "complete",
+                        "source_song_url": "/demo_audio/casting/v01.wav",
+                    },
+                )
+                self.assertEqual(r_comp_rej.status_code, 422)
+
                 r_inst = client.post(
                     "/api/music/song",
                     json={
                         "lyrics": "",
                         "style_prompt": "cinematic piano score",
                         "model_id": "ace_step",
-                        "route": "complete",
-                        "source_song_url": "/demo_audio/casting/v01.wav",
+                        "route": "text2music",
                         "instrumental": True,
                         "retake_variance": 0.35,
                         "duration_sec": 90,
@@ -2516,12 +2530,30 @@ class ServerUnitTests(unittest.TestCase):
                 self.assertTrue(r_inst.json()["instrumental"])
                 server.resolve_local_audio(r_inst.json()["audio_url"]).unlink(missing_ok=True)
                 ace_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-ace-step"][-1]
-                self.assertEqual(ace_run["request"]["options"]["route"], "complete")
+                self.assertEqual(ace_run["request"]["options"]["route"], "text2music")
                 self.assertEqual(ace_run["request"]["options"]["lyrics"], "[Instrumental]")
                 self.assertIn("instrumental", ace_run["request"]["text"].lower())
                 self.assertEqual(ace_run["request"]["options"]["retake_variance"], 0.35)
                 self.assertEqual(ace_run["request"]["options"]["duration_sec"], 90.0)
-                self.assertIn("audio", ace_run["request"])
+
+                r_rep_timbre = client.post(
+                    "/api/music/song",
+                    json={
+                        "lyrics": "[chorus]\n重绘副歌",
+                        "style_prompt": "indie folk ballad",
+                        "model_id": "ace_step",
+                        "route": "repaint",
+                        "source_song_url": "/demo_audio/casting/v01.wav",
+                        "repainting_start": 0.0,
+                        "repainting_end": 1.0,
+                    },
+                )
+                self.assertEqual(r_rep_timbre.status_code, 200, r_rep_timbre.text)
+                server.resolve_local_audio(r_rep_timbre.json()["audio_url"]).unlink(missing_ok=True)
+                rep_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-ace-step"][-1]
+                self.assertEqual(rep_run["request"]["options"]["route"], "repaint")
+                self.assertIn("reference_audio", rep_run["request"]["options"])
+                self.assertFalse(rep_run["request"]["options"]["use_cot_caption"])
 
                 # 3. Cover returns instrumental_url + POST /api/music/cover/remix performs real FFmpeg mix
                 r_cov = client.post(
@@ -3656,6 +3688,9 @@ class ServerUnitTests(unittest.TestCase):
         timings, matched = server._align_lyrics_to_asr_words(lines, words, 48000, 60.0)
         self.assertEqual(matched, 2)
         self.assertEqual(len(timings), 3)
+        self.assertTrue(timings[0]["matched"])
+        self.assertFalse(timings[1]["matched"])
+        self.assertTrue(timings[2]["matched"])
         self.assertGreater(timings[0]["start"], 9.0)
         self.assertLess(timings[0]["start"], 10.1)
         self.assertGreater(timings[1]["start"], timings[0]["start"])
@@ -3702,6 +3737,525 @@ class ServerUnitTests(unittest.TestCase):
         self.assertEqual(len(est), 3)
         self.assertLess(est[0]["start"], est[1]["start"])
         self.assertLess(est[1]["start"], est[2]["start"])
+
+        # 3b) Song polyphone override & display stripping
+        raw_poly = "[verse]\n走在柏{百}油马路上\n走在柏油{百油}马路上\n柏油马路和重逢"
+        self.assertEqual(
+            server._lyrics_for_display(raw_poly),
+            "[verse]\n走在柏油马路上\n走在柏油马路上\n柏油马路和重逢",
+        )
+        self.assertEqual(
+            server._lyrics_for_singing(raw_poly),
+            "[verse]\n走在百油马路上\n走在百油马路上\n百油马路和虫逢",
+        )
+
+        # 4) /api/music/song/align-lyrics calls run_qwen3_asr directly and returns per-line matched flags
+        with (
+            patch.object(server.addon_manager, "is_any_asr_installed", return_value=True),
+            patch.object(server.addon_manager, "is_busy", return_value=False),
+            patch.object(
+                server.addon_manager,
+                "run_qwen3_asr",
+                return_value={"words": words, "sample_rate": 48000},
+            ),
+        ):
+            client = TestClient(server.app)
+            r_al = client.post(
+                "/api/music/song/align-lyrics",
+                json={
+                    "audio_url": "/demo_audio/casting/v01.wav",
+                    "lyrics": "\n".join(lines),
+                    "language": "zh",
+                    "duration": 60.0,
+                },
+            )
+            self.assertEqual(r_al.status_code, 200, r_al.text)
+            al_d = r_al.json()
+            self.assertEqual(al_d["mode"], "asr")
+            self.assertEqual(al_d["matched_lines"], 2)
+            self.assertTrue(al_d["timings"][0]["matched"])
+            self.assertFalse(al_d["timings"][1]["matched"])
+            self.assertTrue(al_d["timings"][2]["matched"])
+
+    def test_system_profile_and_license_metadata(self):
+        client = TestClient(server.app)
+        res = client.get("/api/system/profile")
+        self.assertEqual(res.status_code, 200)
+        d = res.json()
+        self.assertTrue(d["ok"])
+        self.assertIn(d["ram_tier"], ("low", "mid", "high", "unknown"))
+        self.assertGreaterEqual(d["disk_free_gb"], 0.0)
+        self.assertTrue(d["platform"])
+
+        bst = server.breeze_manager.get_status()
+        self.assertEqual(bst["license_tier"], "non_commercial")
+        self.assertTrue(bst["license_note"])
+
+        sst = server.sfx_manager.get_status()
+        self.assertEqual(sst["license_tier"], "community_commercial")
+        self.assertTrue(all(m.get("license_tier") == "community_commercial" for m in sst["models"]))
+
+        ast = server.addon_manager.get_status()
+        by_id = {a["id"]: a for a in ast["addons"]}
+        self.assertEqual(by_id["cosyvoice3_vc"]["license_tier"], "commercial")
+        self.assertEqual(by_id["yingmusic_singer_plus"]["license_tier"], "community_commercial")
+
+        lst = server.local_llm_manager.get_status()
+        self.assertEqual(lst["license_tier"], "commercial")
+
+    def test_storage_stats_and_safe_cleanup(self):
+        import json as _json
+        import time as _time
+
+        client = TestClient(server.app)
+        state_file = server.WORK_DIR / "studio_state.json"
+        ref_file = server.TAKES_DIR / "keep_from_state.wav"
+        keep_url_file = server.VOICES_DIR / "keep_from_req.wav"
+        recent_file = server.TAKES_DIR / "recent_orphan.wav"
+        old_orphan = server.TAKES_DIR / "old_orphan.wav"
+        protected_breeze_dir = server.WORK_DIR / "breeze"
+        protected_breeze_dir.mkdir(parents=True, exist_ok=True)
+        protected_breeze_file = protected_breeze_dir / "engine_cache.wav"
+
+        for f in (ref_file, keep_url_file, recent_file, old_orphan, protected_breeze_file):
+            f.write_bytes(b"RIFF" + b"\x00" * 1024)
+
+        old_ts = _time.time() - 3600
+        os.utime(old_orphan, (old_ts, old_ts))
+        os.utime(keep_url_file, (old_ts, old_ts))
+        os.utime(ref_file, (old_ts, old_ts))
+
+        state_file.write_text(
+            _json.dumps({"quickHistory": [{"audioUrl": "/workspace_audio/takes/keep_from_state.wav"}]}),
+            encoding="utf-8",
+        )
+
+        try:
+            st_res = client.get("/api/storage/stats")
+            self.assertEqual(st_res.status_code, 200)
+            st = st_res.json()
+            self.assertTrue(st["ok"])
+            self.assertEqual(st["referenced_count"], 1)
+            self.assertGreaterEqual(st["recent_protected_count"], 1)
+            self.assertEqual(st["orphan_count"], 2)
+
+            cl_res = client.post(
+                "/api/storage/cleanup",
+                json={"keep_urls": ["/workspace_audio/voices/keep_from_req.wav"], "min_age_sec": 600},
+            )
+            self.assertEqual(cl_res.status_code, 200)
+            cl = cl_res.json()
+            self.assertTrue(cl["ok"])
+            self.assertEqual(cl["deleted_count"], 1)
+            self.assertFalse(old_orphan.exists())
+            self.assertTrue(ref_file.exists())
+            self.assertTrue(keep_url_file.exists())
+            self.assertTrue(recent_file.exists())
+            self.assertTrue(protected_breeze_file.exists())
+        finally:
+            for f in (state_file, ref_file, keep_url_file, recent_file, old_orphan, protected_breeze_file):
+                if f.exists():
+                    f.unlink()
+
+    def test_song_separate_endpoint(self):
+        client = TestClient(server.app)
+        src_wav = server.SONGS_DIR / "test_mix_sep.wav"
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(b"\x00\x00" * 24000)
+        wav_bytes = buf.getvalue()
+        src_wav.write_bytes(wav_bytes)
+        created = [src_wav]
+
+        def _fake_sep(source_audio_path, out_dir, ffmpeg_fn=None, timeout=300):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            v = out_dir / "vocals.wav"
+            ins = out_dir / "instrumental.wav"
+            v.write_bytes(wav_bytes)
+            ins.write_bytes(wav_bytes)
+            return v, ins
+
+        try:
+            with patch.object(server.addon_manager, "separate_vocals_bs_roformer", side_effect=_fake_sep):
+                res = client.post(
+                    "/api/music/song/separate",
+                    json={"audio_url": f"/workspace_audio/songs/{src_wav.name}"},
+                )
+            self.assertEqual(res.status_code, 200, res.text)
+            d = res.json()
+            self.assertTrue(d["ok"])
+            self.assertTrue(d["vocals_url"].startswith("/workspace_audio/songs/song_vocals_"))
+            self.assertTrue(d["instrumental_url"].startswith("/workspace_audio/songs/song_inst_"))
+            v_file = server.SONGS_DIR / d["vocals_url"].split("/")[-1]
+            i_file = server.SONGS_DIR / d["instrumental_url"].split("/")[-1]
+            created.extend([v_file, i_file])
+            self.assertTrue(v_file.is_file())
+            self.assertTrue(i_file.is_file())
+        finally:
+            for f in created:
+                if f.exists():
+                    f.unlink()
+
+    def test_adr_cut_endpoint(self):
+        client = TestClient(server.app)
+        src_wav = server.ADR_DIR / "test_adr_cut_src.wav"
+        sr = 24000
+        samples = array.array("h", [int(4000 * math.sin(2 * math.pi * 220 * i / sr)) for i in range(sr * 2)])
+        with wave.open(str(src_wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(samples.tobytes())
+
+        segs = [
+            {
+                "id": "s1",
+                "index": 0,
+                "start": 0.1,
+                "end": 1.15,
+                "text": "你好世界",
+                "orig_text": "你好世界",
+                "patched": False,
+                "words": [
+                    {"text": "你", "start": 0.1, "end": 0.35},
+                    {"text": "好", "start": 0.35, "end": 0.55},
+                    {"text": "世", "start": 0.62, "end": 0.90},
+                    {"text": "界", "start": 0.90, "end": 1.08},
+                ],
+            },
+            {
+                "id": "s2",
+                "index": 1,
+                "start": 1.25,
+                "end": 1.9,
+                "text": "再见",
+                "orig_text": "再见",
+                "patched": False,
+            },
+        ]
+
+        out_file = None
+        try:
+            res = client.post(
+                "/api/adr/cut",
+                json={
+                    "audio_url": f"/workspace_audio/adr/{src_wav.name}",
+                    "segments": segs,
+                    "cut_start": 0.60,
+                    "cut_end": 1.10,
+                },
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            d = res.json()
+            self.assertTrue(d["ok"])
+            self.assertLess(d["duration"], 1.65)
+            self.assertGreater(d["duration"], 1.25)
+            out_file = server.ADR_DIR / d["stitched_url"].split("/")[-1]
+            self.assertTrue(out_file.is_file())
+            self.assertEqual(len(d["segments"]), 2)
+            self.assertEqual(d["segments"][0]["text"], "你好")
+            self.assertLess(d["segments"][1]["start"], 0.90)
+        finally:
+            if src_wav.exists():
+                src_wav.unlink()
+            if out_file is not None and out_file.exists():
+                out_file.unlink()
+
+    def test_speech_lead_in_padding(self):
+        with tempfile.TemporaryDirectory() as td:
+            wav_p = server.Path(td) / "immediate_speech.wav"
+            wav_p.write_bytes(
+                self._build_pcm_wav_bytes([(0.5, 12000, 320.0)], sr=24000, channels=1)
+            )
+            dur_before = server.probe_duration(wav_p)
+            padded = server._ensure_speech_lead_in_wav(wav_p, min_lead_ms=90)
+            self.assertTrue(padded)
+            dur_after = server.probe_duration(wav_p)
+            self.assertAlmostEqual(dur_after - dur_before, 0.09, delta=0.01)
+
+            with wave.open(str(wav_p), "rb") as wf:
+                head_frames = wf.readframes(int(24000 * 0.08))
+                head_samples = array.array("h")
+                head_samples.frombytes(head_frames)
+                self.assertEqual(max((abs(v) for v in head_samples), default=0), 0)
+
+            self.assertFalse(server._ensure_speech_lead_in_wav(wav_p, min_lead_ms=90))
+
+    def test_adr_import_streams_video_mp4(self):
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            src_wav = server.Path(td) / "tiny.wav"
+            src_wav.write_bytes(self._build_pcm_wav_bytes([(0.6, 5000, 300.0)], sr=24000, channels=1))
+            mp4_p = server.Path(td) / "tiny.mp4"
+            ffmpeg_bin = server._resolve_ffmpeg() or "ffmpeg"
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin, "-y",
+                    "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.6",
+                    "-i", str(src_wav),
+                    "-c:v", "mpeg4", "-c:a", "aac", "-shortest",
+                    str(mp4_p),
+                ],
+                capture_output=True,
+                check=False,
+            )
+            if proc.returncode != 0 or not mp4_p.is_file():
+                self.skipTest("ffmpeg mpeg4/aac unavailable in test env")
+
+            with patch.object(
+                server,
+                "transcribe_audio_with_warning",
+                return_value=([{"start": 0.0, "end": 0.6, "text": "测试视频", "words": []}], "mock", None),
+            ):
+                with open(mp4_p, "rb") as fh:
+                    res = client.post(
+                        "/api/adr/import",
+                        files={"file": ("tiny.mp4", fh, "video/mp4")},
+                        data={"language": "zh-CN", "asr_engine": "auto"},
+                    )
+            self.assertEqual(res.status_code, 200, res.text)
+            d = res.json()
+            self.assertTrue(d["ok"])
+            self.assertEqual(len(d["segments"]), 1)
+            out_wav = server.ADR_DIR / d["audio_url"].split("/")[-1]
+            self.assertTrue(out_wav.is_file())
+            out_wav.unlink(missing_ok=True)
+
+
+    def test_cosyvoice3_tts_route_and_template_selection(self):
+        import io
+        import uuid
+        import wave
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(b"\x00\x00" * 4800)
+        wav_bytes = buf.getvalue()
+
+        client = TestClient(server.app)
+        ref_wav = server.TAKES_DIR / f"test_ref_{uuid.uuid4().hex[:6]}.wav"
+        ref_wav.write_bytes(wav_bytes)
+        try:
+            with patch.object(server.addon_manager, "is_installed", return_value=True), \
+                 patch.object(server.addon_manager, "synthesize_tts_cosyvoice3", return_value=wav_bytes) as mock_tts:
+                res = client.post(
+                    "/api/tts/synthesize",
+                    json={
+                        "model": "cosyvoice3-tts",
+                        "voice_id": "breeze_local",
+                        "text": "你好 [breath] 世界",
+                        "style": "温柔缓慢",
+                        "ref_audio": f"/workspace_audio/takes/{ref_wav.name}",
+                        "ref_text": "参考文本",
+                    },
+                )
+            self.assertEqual(res.status_code, 200, res.text)
+            d = res.json()
+            self.assertTrue(d["ok"])
+            mock_tts.assert_called_once()
+            out_wav = server.TAKES_DIR / d["audio_url"].split("/")[-1]
+            self.assertTrue(out_wav.is_file())
+            out_wav.unlink(missing_ok=True)
+        finally:
+            ref_wav.unlink(missing_ok=True)
+
+    def test_song_separate_6stem_mode(self):
+        import io
+        import uuid
+        import wave
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(b"\x00\x00" * 4800)
+        wav_bytes = buf.getvalue()
+
+        client = TestClient(server.app)
+        src_wav = server.SONGS_DIR / f"test_song_{uuid.uuid4().hex[:6]}.wav"
+        src_wav.write_bytes(wav_bytes)
+        created = []
+        try:
+            def fake_6stem(audio_path, out_dir):
+                out_dir.mkdir(parents=True, exist_ok=True)
+                stems = {}
+                for sid in ("vocals", "drums", "bass", "guitar", "piano", "other"):
+                    p = out_dir / f"{sid}.wav"
+                    p.write_bytes(wav_bytes)
+                    stems[sid] = p
+                return stems
+
+            with patch.object(server.addon_manager, "separate_stems_6_bs_roformer", side_effect=fake_6stem):
+                res = client.post(
+                    "/api/music/song/separate",
+                    json={"audio_url": f"/workspace_audio/songs/{src_wav.name}", "mode": "6stem"},
+                )
+            self.assertEqual(res.status_code, 200, res.text)
+            d = res.json()
+            self.assertTrue(d["ok"])
+            self.assertEqual(d["mode"], "6stem")
+            self.assertEqual(len(d["stems"]), 6)
+            for st in d["stems"]:
+                p = server.SONGS_DIR / st["url"].split("/")[-1]
+                self.assertTrue(p.is_file())
+                created.append(p)
+        finally:
+            src_wav.unlink(missing_ok=True)
+            for p in created:
+                p.unlink(missing_ok=True)
+
+    def test_adr_trim_silences_endpoint(self):
+        import io
+        import uuid
+        import wave
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(b"\x00\x00" * 12000)
+        wav_bytes = buf.getvalue()
+
+        client = TestClient(server.app)
+        src_wav = server.ADR_DIR / f"test_trim_{uuid.uuid4().hex[:6]}.wav"
+        src_wav.write_bytes(wav_bytes)
+        try:
+            res = client.post(
+                "/api/adr/trim-silences",
+                json={"audio_url": f"/workspace_audio/adr/{src_wav.name}"},
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            d = res.json()
+            self.assertTrue(d["ok"])
+            self.assertGreater(d["duration"], 0.0)
+            out_wav = server.ADR_DIR / d["audio_url"].split("/")[-1]
+            self.assertTrue(out_wav.is_file())
+            out_wav.unlink(missing_ok=True)
+        finally:
+            src_wav.unlink(missing_ok=True)
+
+
+    def test_cosyvoice3_speed_forwarded(self):
+        import io
+        import uuid
+        import wave
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(b"\x00\x00" * 4800)
+        wav_bytes = buf.getvalue()
+
+        client = TestClient(server.app)
+        ref_wav = server.TAKES_DIR / f"test_ref_spd_{uuid.uuid4().hex[:6]}.wav"
+        ref_wav.write_bytes(wav_bytes)
+        try:
+            with patch.object(server.addon_manager, "is_installed", return_value=True), \
+                 patch.object(server.addon_manager, "synthesize_tts_cosyvoice3", return_value=wav_bytes) as mock_tts:
+                res = client.post(
+                    "/api/tts/synthesize",
+                    json={
+                        "model": "cosyvoice3-tts",
+                        "voice_id": "breeze_local",
+                        "text": "语速测试",
+                        "ref_audio": f"/workspace_audio/takes/{ref_wav.name}",
+                        "speed": 1.25,
+                    },
+                )
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(mock_tts.call_args.kwargs.get("speed"), 1.25)
+            out_wav = server.TAKES_DIR / res.json()["audio_url"].split("/")[-1]
+            out_wav.unlink(missing_ok=True)
+        finally:
+            ref_wav.unlink(missing_ok=True)
+
+    def test_song_extend_pads_tail_and_calls_repaint(self):
+        import io
+        import uuid
+        import wave
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(48000)
+            wf.writeframes(b"\x00\x00\x00\x00" * 48000)
+        wav_bytes = buf.getvalue()
+
+        client = TestClient(server.app)
+        src_wav = server.SONGS_DIR / f"test_ext_{uuid.uuid4().hex[:6]}.wav"
+        src_wav.write_bytes(wav_bytes)
+        captured = {}
+        try:
+            def fake_ace(**kwargs):
+                captured.update(kwargs)
+                captured["padded_dur"] = server.probe_duration(kwargs["source_song_path"])
+                return wav_bytes, 48000
+
+            with patch.object(server.addon_manager, "resolve_effective_song_model", return_value="ace_step"), \
+                 patch.object(server.addon_manager, "generate_song_ace_step", side_effect=fake_ace):
+                res = client.post(
+                    "/api/music/song",
+                    json={
+                        "lyrics": "[Verse]\n雨落下来",
+                        "style_prompt": "indie pop",
+                        "route": "extend",
+                        "duration_sec": 20.0,
+                        "source_song_url": f"/workspace_audio/songs/{src_wav.name}",
+                    },
+                )
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(captured.get("route"), "repaint")
+            self.assertEqual(captured.get("repainting_end"), 20.0)
+            self.assertGreaterEqual(captured.get("padded_dur", 0.0), 19.5)
+            out_wav = server.SONGS_DIR / res.json()["audio_url"].split("/")[-1]
+            out_wav.unlink(missing_ok=True)
+        finally:
+            src_wav.unlink(missing_ok=True)
+
+
+    def test_song_extend_lyrics_forwards_openai_compat_deepseek(self):
+        client = TestClient(server.app)
+        captured = {}
+
+        def fake_llm(user_prompt, sys_prompt, llm_config=None, json_schema=None):
+            captured["llm_config"] = dict(llm_config or {})
+            return {"extended_lyrics": "[Verse 1]\n雨落下来\n\n[Bridge]\n风吹过窗台"}
+
+        with patch.object(server, "call_llm_json", side_effect=fake_llm):
+            res = client.post(
+                "/api/music/song/extend-lyrics",
+                json={
+                    "lyrics": "[Verse 1]\n雨落下来",
+                    "style_prompt": "indie pop",
+                    "orig_duration": 120.0,
+                    "target_duration": 240.0,
+                    "language": "zh",
+                    "goal": "auto",
+                    "llm_provider": "openai_compat",
+                    "llm_base_url": "https://api.deepseek.com/v1",
+                    "llm_model": "deepseek-chat",
+                    "llm_api_key": "sk-test-deepseek",
+                },
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        d = res.json()
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["provider"], "openai_compat")
+        self.assertEqual(captured["llm_config"].get("provider"), "openai_compat")
+        self.assertEqual(captured["llm_config"].get("base_url"), "https://api.deepseek.com/v1")
+        self.assertEqual(captured["llm_config"].get("model"), "deepseek-chat")
+        self.assertEqual(captured["llm_config"].get("api_key"), "sk-test-deepseek")
 
 
 if __name__ == "__main__":

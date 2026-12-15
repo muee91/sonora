@@ -1,23 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-  ArrowLeft,
-  Check,
   Copy,
+  Download,
+  FileMusic,
+  ImagePlus,
   ListMusic,
   Loader2,
-  Music2,
+  MoreHorizontal,
+  PenLine,
   RefreshCw,
   Repeat,
   Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
+  Trash2,
 } from 'lucide-react'
-import { apiPost } from '../../lib/api'
-import { deriveSongTitle, formatTimecode } from '../../lib/audio'
-import type { Locale, LyricTimingLine, PlayerState, SongHistoryItem } from '../../types'
-import { ConcentricCard } from './ConcentricCard'
+import { Drawer } from '@/components/motion/drawer'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu'
+import { apiPostForm, downloadBlob, exportSongWithMetadata } from '../../lib/api'
+import { deriveSongTitle, formatTimecode, normalizeAudioUrl, stripLyricPronunciationHints } from '../../lib/audio'
+import type { AbLoopRange, Locale, LyricTimingLine, PlayerState, SongHistoryItem } from '../../types'
+import { PillButton } from './PillButton'
 import { BEUI_SPRING_SNAPPY } from './springs'
 import { playUiSound } from './uiSound'
 
@@ -33,11 +45,35 @@ export interface ImmersiveMusicPlayerProps {
   onSelectSong: (item: SongHistoryItem) => void
   onPrevSong: () => void
   onNextSong: () => void
-  onSaveTrackTimings?: (
-    trackId: string,
-    timings: LyricTimingLine[],
-    mode: 'asr' | 'estimated',
+  isAligning?: boolean
+  abLoop?: AbLoopRange
+  onToggleAbLoop?: () => void
+  onCycleRate?: () => void
+  onRequestAlign?: (
+    opts: {
+      id: string
+      url: string
+      lyrics: string
+      language?: string
+      duration?: number
+    },
+    force?: boolean,
+  ) => Promise<void>
+  onFixLyrics?: (lineIndex?: number) => void
+  onUpdateSongMeta?: (
+    songId: string,
+    patch: {
+      title?: string
+      artist?: string
+      album?: string
+      year?: string
+      genre?: string
+      comment?: string
+      coverUrl?: string
+    },
   ) => void
+  onOpenScore?: () => void
+  onNotify?: (msg: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
   onClose: () => void
 }
 
@@ -90,13 +126,30 @@ export function ImmersiveMusicPlayer({
   onSelectSong,
   onPrevSong,
   onNextSong,
-  onSaveTrackTimings,
+  isAligning = false,
+  onRequestAlign,
+  onFixLyrics,
+  onUpdateSongMeta,
+  onOpenScore,
+  onNotify,
   onClose,
 }: ImmersiveMusicPlayerProps) {
   const track = player.track
   const isZh = locale === 'zh'
-  const [copiedLyrics, setCopiedLyrics] = useState(false)
-  const [aligning, setAligning] = useState(false)
+  const [playlistOpen, setPlaylistOpen] = useState(false)
+  const [metaOpen, setMetaOpen] = useState(false)
+  const [metaTitle, setMetaTitle] = useState('')
+  const [metaArtist, setMetaArtist] = useState('')
+  const [metaAlbum, setMetaAlbum] = useState('')
+  const [metaYear, setMetaYear] = useState('')
+  const [metaGenre, setMetaGenre] = useState('')
+  const [metaComment, setMetaComment] = useState('')
+  const [metaCoverUrl, setMetaCoverUrl] = useState<string | undefined>(undefined)
+  const [exportingFmt, setExportingFmt] = useState<'wav' | 'mp3' | 'flac' | null>(null)
+  const [coverUploading, setCoverUploading] = useState(false)
+  const [coverError, setCoverError] = useState('')
+  const coverInputRef = useRef<HTMLInputElement>(null)
+  const [copiedFlash, setCopiedFlash] = useState(false)
   const [localTimings, setLocalTimings] = useState<LyricTimingLine[] | null>(
     track?.lyricTimings ?? null,
   )
@@ -108,13 +161,11 @@ export function ImmersiveMusicPlayer({
   const lineRefs = useRef<Record<number, HTMLButtonElement | null>>({})
   const manualScrollUntilRef = useRef<number>(0)
   const lastScrolledLineRef = useRef<number>(-1)
-  const activeTrackIdRef = useRef<string | undefined>(track?.id)
-  activeTrackIdRef.current = track?.id
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+        if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
         onClose()
       }
     }
@@ -123,7 +174,7 @@ export function ImmersiveMusicPlayer({
   }, [onClose])
 
   const rawLyrics = useMemo(() => {
-    const raw = (track?.lyrics || '').trim()
+    const raw = stripLyricPronunciationHints(track?.lyrics || '').trim()
     return raw && raw !== '[Instrumental]' ? raw : ''
   }, [track?.lyrics])
   const hasLyrics = Boolean(rawLyrics)
@@ -165,52 +216,22 @@ export function ImmersiveMusicPlayer({
 
   const requestAlignment = useCallback(
     async (force: boolean) => {
-      if (!track || !hasLyrics || !track.url) return
-      if (!force && track.lyricTimings && track.lyricTimings.length === singableLines.length) {
-        setLocalTimings(track.lyricTimings)
-        setTimingMode(track.lyricTimingMode || 'asr')
-        return
-      }
-      const reqTrackId = track.id
-      setAligning(true)
-      try {
-        const res = await apiPost<{
-          ok: boolean
-          mode: 'asr' | 'estimated'
-          timings: LyricTimingLine[]
-        }>('/api/music/song/align-lyrics', {
-          audio_url: track.url,
+      if (!track || !hasLyrics || !track.url || !onRequestAlign) return
+      await onRequestAlign(
+        {
+          id: track.id,
+          url: track.url,
           lyrics: rawLyrics,
           language: track.language || '',
           duration: effectiveDuration || track.duration || 0,
-        })
-        if (activeTrackIdRef.current !== reqTrackId) return
-        if (res.ok && Array.isArray(res.timings) && res.timings.length > 0) {
-          setLocalTimings(res.timings)
-          setTimingMode(res.mode)
-          onSaveTrackTimings?.(reqTrackId, res.timings, res.mode)
-        }
-      } catch {
-        // Keep graceful estimated timeline if alignment fails
-      } finally {
-        if (activeTrackIdRef.current === reqTrackId) {
-          setAligning(false)
-        }
-      }
+        },
+        force,
+      )
     },
-    [
-      track,
-      hasLyrics,
-      rawLyrics,
-      singableLines.length,
-      effectiveDuration,
-      onSaveTrackTimings,
-    ],
+    [track, hasLyrics, rawLyrics, effectiveDuration, onRequestAlign],
   )
 
-  // Sync state when switching tracks and auto-trigger AI lyric alignment once per song
   useEffect(() => {
-    lastScrolledLineRef.current = -1
     if (!track || !hasLyrics) {
       setLocalTimings(null)
       setTimingMode(null)
@@ -219,39 +240,33 @@ export function ImmersiveMusicPlayer({
     if (track.lyricTimings && track.lyricTimings.length === singableLines.length) {
       setLocalTimings(track.lyricTimings)
       setTimingMode(track.lyricTimingMode || 'asr')
+    } else {
+      setLocalTimings(null)
+      setTimingMode(null)
+    }
+  }, [track?.id, track?.lyricTimings, track?.lyricTimingMode, hasLyrics, singableLines.length])
+
+  useEffect(() => {
+    lastScrolledLineRef.current = -1
+    if (!track || !hasLyrics || !track.url || !onRequestAlign) return
+    if (
+      track.lyricTimingMode === 'asr' &&
+      track.lyricTimings &&
+      track.lyricTimings.length === singableLines.length &&
+      track.lyricTimings.some((t) => typeof t.matched === 'boolean')
+    ) {
       return
     }
-    setLocalTimings(null)
-    setTimingMode(null)
-    let cancelled = false
-    setAligning(true)
-    apiPost<{
-      ok: boolean
-      mode: 'asr' | 'estimated'
-      timings: LyricTimingLine[]
-    }>('/api/music/song/align-lyrics', {
-      audio_url: track.url,
-      lyrics: rawLyrics,
-      language: track.language || '',
-      duration: effectiveDuration || track.duration || 0,
-    })
-      .then((res) => {
-        if (cancelled) return
-        if (res.ok && Array.isArray(res.timings) && res.timings.length > 0) {
-          setLocalTimings(res.timings)
-          setTimingMode(res.mode)
-          onSaveTrackTimings?.(track.id, res.timings, res.mode)
-        }
-      })
-      .catch(() => {
-        // Fallback estimation stays active seamlessly
-      })
-      .finally(() => {
-        if (!cancelled) setAligning(false)
-      })
-    return () => {
-      cancelled = true
-    }
+    void onRequestAlign(
+      {
+        id: track.id,
+        url: track.url,
+        lyrics: rawLyrics,
+        language: track.language || '',
+        duration: effectiveDuration || track.duration || 0,
+      },
+      false,
+    )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track?.id, rawLyrics])
 
@@ -263,28 +278,65 @@ export function ImmersiveMusicPlayer({
     return buildLocalEstimatedTimings(singableLines, effectiveDuration)
   }, [hasLyrics, localTimings, singableLines, effectiveDuration])
 
-  // Compute active line index with 0.15s natural lead-in so highlight lands right on vocal onset
+  const hasPartialMatchedFilter = useMemo(() => {
+    if (timingMode !== 'asr' || !localTimings || localTimings.length !== singableLines.length) {
+      return false
+    }
+    const hasTrue = localTimings.some((t) => t.matched === true)
+    const hasFalse = localTimings.some((t) => t.matched === false)
+    return hasTrue && hasFalse
+  }, [timingMode, localTimings, singableLines.length])
+
+  const visibleParsedLyrics = useMemo(() => {
+    if (!hasPartialMatchedFilter || !localTimings) return parsedLyrics
+    const keptLines = parsedLyrics.filter(
+      (entry) => entry.kind === 'tag' || localTimings[entry.lineIdx ?? -1]?.matched !== false,
+    )
+    return keptLines.filter((entry, idx) => {
+      if (entry.kind !== 'tag') return true
+      for (let j = idx + 1; j < keptLines.length; j += 1) {
+        if (keptLines[j].kind === 'line') return true
+        if (keptLines[j].kind === 'tag') return false
+      }
+      return false
+    })
+  }, [parsedLyrics, hasPartialMatchedFilter, localTimings])
+
+  const visibleCopyLyrics = useMemo(() => {
+    if (!hasPartialMatchedFilter) return rawLyrics
+    return visibleParsedLyrics
+      .map((entry) => (entry.kind === 'tag' ? `[${entry.text}]` : entry.text))
+      .join('\n')
+  }, [hasPartialMatchedFilter, visibleParsedLyrics, rawLyrics])
+
   const activeLineIdx = useMemo(() => {
     if (!effectiveTimings.length) return -1
+    if (isAligning && timingMode !== 'asr') return -1
     const t = player.currentTime + 0.15
-    if (t < effectiveTimings[0].start) return -1
-    let active = 0
-    for (let i = 0; i < effectiveTimings.length; i += 1) {
-      if (t >= effectiveTimings[i].start) {
-        active = i
+    const sungIndices = effectiveTimings
+      .map((tm, idx) => ({ tm, idx }))
+      .filter(({ tm }) => !hasPartialMatchedFilter || tm.matched !== false)
+    if (!sungIndices.length || t < sungIndices[0].tm.start) return -1
+    let active = sungIndices[0].idx
+    for (const { tm, idx } of sungIndices) {
+      if (t >= tm.start) {
+        active = idx
       } else {
         break
       }
     }
     return active
-  }, [effectiveTimings, player.currentTime])
+  }, [effectiveTimings, player.currentTime, isAligning, timingMode, hasPartialMatchedFilter])
 
   const isInIntro = useMemo(() => {
     if (!effectiveTimings.length) return false
-    return player.currentTime + 0.15 < effectiveTimings[0].start
-  }, [effectiveTimings, player.currentTime])
+    const firstSung = effectiveTimings.find(
+      (tm) => !hasPartialMatchedFilter || tm.matched !== false,
+    )
+    if (!firstSung) return false
+    return player.currentTime + 0.15 < firstSung.start
+  }, [effectiveTimings, player.currentTime, hasPartialMatchedFilter])
 
-  // Smoothly center the active lyric line (unless the user manually scrolled within the last 4s)
   useEffect(() => {
     if (activeLineIdx < 0 || activeLineIdx === lastScrolledLineRef.current) return
     lastScrolledLineRef.current = activeLineIdx
@@ -316,275 +368,454 @@ export function ImmersiveMusicPlayer({
           ? '列表循环'
           : 'Repeat All'
 
+  const handleExportLrc = async () => {
+    const timings =
+      effectiveTimings.length > 0
+        ? effectiveTimings
+        : buildLocalEstimatedTimings(singableLines, player.duration || track.duration || 120)
+    const lrcLines = singableLines.map((line, i) => {
+      const sec = Math.max(0, timings[i]?.start ?? i * 3)
+      const mm = String(Math.floor(sec / 60)).padStart(2, '0')
+      const ss = (sec % 60).toFixed(2).padStart(5, '0')
+      return `[${mm}:${ss}]${line}`
+    })
+    const blob = new Blob([lrcLines.join('\n') + '\n'], {
+      type: 'text/plain;charset=utf-8',
+    })
+    const safeTitle = (track.title || 'lyrics').replace(/[^\w\u4e00-\u9fff-]+/g, '_')
+    await downloadBlob(blob, `${safeTitle}.lrc`)
+    playUiSound('success', soundEnabled)
+  }
+
+  const matchedSong = useMemo(
+    () =>
+      songs.find(
+        (s) => s.id === track?.id || (track?.url && normalizeAudioUrl(s.audioUrl) === normalizeAudioUrl(track.url)),
+      ) ?? null,
+    [songs, track?.id, track?.url],
+  )
+
+  const openMetaEditor = () => {
+    if (!track) return
+    setMetaTitle(matchedSong?.title ?? track.title ?? '')
+    setMetaArtist(matchedSong?.artist ?? track.artist ?? '')
+    setMetaAlbum(matchedSong?.album ?? track.album ?? '')
+    setMetaYear(matchedSong?.year ?? track.year ?? '')
+    setMetaGenre(matchedSong?.genre ?? track.genre ?? '')
+    setMetaComment(matchedSong?.comment ?? track.comment ?? '')
+    setMetaCoverUrl(matchedSong?.coverUrl ?? track.coverUrl ?? undefined)
+    setCoverError('')
+    setMetaOpen(true)
+  }
+
+  const handleExportFormat = async (format: 'wav' | 'mp3' | 'flac') => {
+    if (!track || exportingFmt) return
+    setExportingFmt(format)
+    playUiSound('tap', soundEnabled)
+    try {
+      const res = await exportSongWithMetadata({
+        audioUrl: matchedSong?.audioUrl || track.url,
+        format,
+        title: matchedSong?.title ?? track.title,
+        artist: matchedSong?.artist ?? track.artist,
+        album: matchedSong?.album ?? track.album,
+        year: matchedSong?.year ?? track.year,
+        genre: matchedSong?.genre ?? track.genre,
+        comment: matchedSong?.comment ?? track.comment,
+        coverUrl: matchedSong?.coverUrl ?? track.coverUrl,
+        fallbackStem: matchedSong?.id || track.id,
+      })
+      playUiSound('success', soundEnabled)
+      onNotify?.(
+        res.savedPath
+          ? isZh
+            ? `已保存至 ${res.filename || res.savedPath}`
+            : `Saved ${res.filename || res.savedPath}`
+          : isZh
+            ? `已导出 ${format.toUpperCase()}`
+            : `Exported ${format.toUpperCase()}`,
+        'success',
+      )
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setExportingFmt(null)
+    }
+  }
+
+  const handleUploadCover = async (file: File) => {
+    setCoverError('')
+    if (!/\.(png|jpe?g|webp)$/i.test(file.name) && !/^image\/(png|jpeg|webp)$/i.test(file.type)) {
+      setCoverError(isZh ? '仅支持 PNG / JPG / WebP 图片' : 'PNG / JPG / WebP only')
+      return
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setCoverError(isZh ? '封面图片不能超过 8 MB' : 'Cover must be under 8 MB')
+      return
+    }
+    setCoverUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('cover', file)
+      const res = await apiPostForm<{ ok: boolean; cover_url: string }>(
+        '/api/music/song/upload-cover',
+        fd,
+      )
+      setMetaCoverUrl(normalizeAudioUrl(res.cover_url))
+      playUiSound('success', soundEnabled)
+    } catch (err) {
+      setCoverError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCoverUploading(false)
+    }
+  }
+
+  const handleSaveMeta = () => {
+    if (!track || !onUpdateSongMeta) return
+    const targetId = matchedSong?.id || track.id
+    onUpdateSongMeta(targetId, {
+      title: metaTitle.trim(),
+      artist: metaArtist.trim(),
+      album: metaAlbum.trim(),
+      year: metaYear.trim(),
+      genre: metaGenre.trim(),
+      comment: metaComment.trim(),
+      coverUrl: metaCoverUrl,
+    })
+    playUiSound('success', soundEnabled)
+    setMetaOpen(false)
+  }
+
+  const handleCopyLyrics = async () => {
+    try {
+      await navigator.clipboard.writeText(visibleCopyLyrics)
+      setCopiedFlash(true)
+      playUiSound('success', soundEnabled)
+      window.setTimeout(() => setCopiedFlash(false), 1600)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
   return (
     <motion.div
       key={`immersive-player-${track.id}`}
       role="region"
       aria-label={isZh ? '沉浸式音乐播放器' : 'Immersive Music Player'}
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 6 }}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
       transition={BEUI_SPRING_SNAPPY}
-      className="h-full w-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock"
+      className="relative h-full w-full overflow-hidden bg-surface-canvas flex flex-col"
     >
-      <div className="max-w-[1360px] mx-auto lg:h-full lg:min-h-0 flex flex-col gap-4">
-        {/* Flush Full-Width 2-Column Hi-Fi Player Stage */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch lg:flex-1 lg:min-h-0">
-          {/* LEFT COLUMN (5 cols): Controls + Vinyl Turntable + Live Playlist */}
-          <ConcentricCard
-            level="outer"
-            padding="md"
-            className="lg:col-span-5 lg:h-full lg:min-h-0 flex flex-col gap-3.5 overflow-hidden"
+      {/* Ultra-soft Ambient Breathing Glow — serene atmosphere in Dark & Light */}
+      <motion.div
+        aria-hidden
+        animate={
+          player.isPlaying
+            ? { scale: [1, 1.07, 1], opacity: [0.5, 0.8, 0.5] }
+            : { scale: 0.96, opacity: 0.25 }
+        }
+        transition={
+          player.isPlaying
+            ? { duration: 7.5, repeat: Infinity, ease: 'easeInOut' }
+            : { duration: 0.8, ease: 'easeOut' }
+        }
+        className={`pointer-events-none absolute -left-24 top-1/2 -translate-y-1/2 w-[560px] h-[560px] rounded-full blur-[120px] ${
+          hasLyrics ? '' : 'left-1/2 -translate-x-1/2'
+        }`}
+        style={{
+          background:
+            'radial-gradient(circle, rgba(245,158,11,0.22) 0%, rgba(251,191,36,0.08) 45%, transparent 72%)',
+        }}
+      />
+
+      {/* Whisper-quiet floating controls (Back lives cleanly in #studio-topbar!) */}
+      <div className="pointer-events-none absolute top-4 right-6 sm:right-9 z-20 flex items-center gap-1">
+        <div className="pointer-events-auto flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              playUiSound('switch', soundEnabled)
+              setPlaylistOpen(true)
+            }}
+            aria-label={isZh ? '播放列表' : 'Playlist'}
+            title={isZh ? `播放列表 (${songs.length})` : `Playlist (${songs.length})`}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12.5px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
           >
-            {/* Top Bar: Back + Prev/Next/Order Controls */}
-            <div className="flex items-center justify-between gap-2 shrink-0">
+            <ListMusic className="w-4 h-4" />
+            <span className="font-mono-tabular text-[11.5px] opacity-75">{songs.length}</span>
+          </button>
+
+          {(hasLyrics || onUpdateSongMeta || onOpenScore) && (
+            <DropdownMenu sound={soundEnabled}>
+              <DropdownMenuTrigger>
+                <button
+                  type="button"
+                  aria-label={isZh ? '更多操作' : 'More actions'}
+                  title={isZh ? '更多操作' : 'More actions'}
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                >
+                  <MoreHorizontal className="w-4 h-4" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className="w-48 bg-popover border border-border-strong shadow-2xl"
+              >
+                {onOpenScore && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      playUiSound('switch', soundEnabled)
+                      onOpenScore()
+                    }}
+                  >
+                    <FileMusic className="w-3.5 h-3.5 mr-2" />
+                    <span>{isZh ? '乐谱 / 扒谱' : 'Sheet Music'}</span>
+                  </DropdownMenuItem>
+                )}
+                {onUpdateSongMeta && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      playUiSound('switch', soundEnabled)
+                      openMetaEditor()
+                    }}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 mr-2" />
+                    <span>{isZh ? '编辑歌曲信息' : 'Edit Song Info'}</span>
+                  </DropdownMenuItem>
+                )}
+                {hasLyrics && onUpdateSongMeta && <DropdownMenuSeparator />}
+                {hasLyrics && onRequestAlign && (
+                  <DropdownMenuItem
+                    disabled={isAligning}
+                    onSelect={() => {
+                      playUiSound('tap', soundEnabled)
+                      void requestAlignment(true)
+                    }}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 mr-2 ${isAligning ? 'animate-spin' : ''}`} />
+                    <span>{isZh ? '重新同步时间轴' : 'Re-sync lyrics'}</span>
+                  </DropdownMenuItem>
+                )}
+                {hasLyrics && onFixLyrics && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      playUiSound('switch', soundEnabled)
+                      onFixLyrics(activeLineIdx >= 0 ? activeLineIdx : undefined)
+                    }}
+                  >
+                    <PenLine className="w-3.5 h-3.5 mr-2" />
+                    <span>{isZh ? '改词纠音' : 'Fix Lyrics'}</span>
+                  </DropdownMenuItem>
+                )}
+                {hasLyrics && <DropdownMenuSeparator />}
+                {hasLyrics && (
+                  <DropdownMenuItem onSelect={() => void handleCopyLyrics()}>
+                    <Copy className="w-3.5 h-3.5 mr-2" />
+                    <span>
+                      {copiedFlash
+                        ? isZh
+                          ? '已复制歌词'
+                          : 'Copied'
+                        : isZh
+                          ? '复制歌词'
+                          : 'Copy Lyrics'}
+                    </span>
+                  </DropdownMenuItem>
+                )}
+                {hasLyrics && (
+                  <DropdownMenuItem onSelect={() => void handleExportLrc()}>
+                    <Download className="w-3.5 h-3.5 mr-2" />
+                    <span>{isZh ? '导出 .lrc 歌词' : 'Export .lrc'}</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  disabled={Boolean(exportingFmt)}
+                  onSelect={() => void handleExportFormat('wav')}
+                >
+                  <Download className="w-3.5 h-3.5 mr-2" />
+                  <span>{isZh ? '导出 WAV（文字标签）' : 'Export WAV (tags)'}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={Boolean(exportingFmt)}
+                  onSelect={() => void handleExportFormat('mp3')}
+                >
+                  <Download className="w-3.5 h-3.5 mr-2" />
+                  <span>{isZh ? '导出 MP3 320k（含封面）' : 'Export MP3 320k (cover)'}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={Boolean(exportingFmt)}
+                  onSelect={() => void handleExportFormat('flac')}
+                >
+                  <Download className="w-3.5 h-3.5 mr-2" />
+                  <span>{isZh ? '导出 FLAC（无损 · 含封面）' : 'Export FLAC (cover)'}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
+      </div>
+
+      {/* Pure Open Sanctuary Stage (zero outer card borders!) */}
+      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-6 sm:px-10 pb-28 lg:pb-dock">
+        <div
+          className={`max-w-[1280px] mx-auto h-full min-h-0 ${
+            hasLyrics
+              ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center'
+              : 'flex flex-col items-center justify-center'
+          }`}
+        >
+          {/* FOCAL ARTWORK: Custom Album Cover Sleeve OR Classic Obsidian Vinyl LP */}
+          <div
+            className={`${
+              hasLyrics ? 'lg:col-span-5' : ''
+            } flex flex-col items-center justify-center text-center py-6 lg:py-0`}
+          >
+            {(matchedSong?.coverUrl || track.coverUrl) ? (
+              <div
+                className={`relative shrink-0 transition-transform duration-700 ${
+                  hasLyrics ? 'w-56 h-56 sm:w-64 sm:h-64 xl:w-72 xl:h-72' : 'w-64 h-64 sm:w-72 sm:h-72 xl:w-80 xl:h-80'
+                } ${player.isPlaying ? 'scale-100' : 'scale-[0.97]'}`}
+              >
+                <div
+                  aria-hidden
+                  className="absolute inset-4 rounded-3xl bg-black/45 blur-2xl translate-y-6 opacity-55 dark:opacity-80"
+                />
+                <img
+                  src={normalizeAudioUrl(matchedSong?.coverUrl || track.coverUrl)}
+                  alt={track.title}
+                  className="relative w-full h-full rounded-2xl object-cover shadow-[0_28px_72px_-16px_rgba(0,0,0,0.62),inset_0_0_0_1px_rgba(255,255,255,0.12)] border border-white/[0.08]"
+                />
+              </div>
+            ) : (
+            <div
+              className={`relative flex items-center justify-center shrink-0 transition-transform duration-700 ${
+                hasLyrics ? 'w-56 h-56 sm:w-64 sm:h-64 xl:w-72 xl:h-72' : 'w-64 h-64 sm:w-72 sm:h-72 xl:w-80 xl:h-80'
+              } ${player.isPlaying ? 'scale-100' : 'scale-[0.97]'}`}
+            >
+              {/* Soft ground shadow */}
+              <div
+                aria-hidden
+                className="absolute inset-4 rounded-full bg-black/55 blur-2xl translate-y-6 opacity-65 dark:opacity-85"
+              />
+              {/* Record disc — preserves exact angle when paused (animationPlayState) */}
+              <div
+                className="relative w-full h-full rounded-full animate-spin flex items-center justify-center shadow-[0_28px_72px_-16px_rgba(0,0,0,0.68),inset_0_0_0_1px_rgba(255,255,255,0.1)]"
+                style={{
+                  animationDuration: '24s',
+                  animationPlayState: player.isPlaying ? 'running' : 'paused',
+                  background:
+                    'radial-gradient(circle at center, #141720 0%, #101218 28%, #07080b 44%, #151820 56%, #08090d 69%, #13161e 82%, #07080b 94%, #171b24 100%)',
+                }}
+              >
+                {/* Optical specular sheen */}
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-0 rounded-full opacity-35"
+                  style={{
+                    background:
+                      'conic-gradient(from 35deg, transparent 0deg, rgba(255,255,255,0.12) 28deg, transparent 62deg, transparent 180deg, rgba(255,255,255,0.09) 212deg, transparent 248deg, transparent 360deg)',
+                  }}
+                />
+                {/* Fine vinyl micro-grooves */}
+                <div className="pointer-events-none absolute inset-[9%] rounded-full border border-white/[0.045]" />
+                <div className="pointer-events-none absolute inset-[16%] rounded-full border border-white/[0.04]" />
+                <div className="pointer-events-none absolute inset-[23%] rounded-full border border-white/[0.04]" />
+                <div className="pointer-events-none absolute inset-[30%] rounded-full border border-white/[0.05]" />
+
+                {/* Warm brushed-gold center label */}
+                <div
+                  className="relative w-[33%] h-[33%] rounded-full flex items-center justify-center border border-amber-200/45 shadow-[0_8px_28px_-6px_rgba(245,158,11,0.55),inset_0_1px_1px_rgba(255,255,255,0.55)]"
+                  style={{
+                    background:
+                      'radial-gradient(circle at 35% 30%, #fde68a 0%, #f5c34b 48%, #d99116 100%)',
+                  }}
+                >
+                  <div className="absolute inset-2 rounded-full border border-amber-950/15" />
+                  <div className="w-[22%] h-[22%] rounded-full bg-[#090b10] shadow-[inset_0_1px_3px_rgba(0,0,0,0.9)] ring-1 ring-white/20" />
+                </div>
+              </div>
+            </div>
+            )}
+
+            {/* Song Title & Minimal Meta */}
+            <div className="mt-8 w-full max-w-[380px] space-y-1.5 px-2">
+              <h1 className="font-display text-[22px] sm:text-[25px] xl:text-[28px] font-semibold tracking-[-0.02em] text-ink-primary leading-snug line-clamp-2">
+                {matchedSong ? deriveSongTitle(matchedSong.lyrics, matchedSong.stylePrompt, isZh, matchedSong.title) : track.title}
+              </h1>
+              {(() => {
+                const artist = matchedSong?.artist ?? track.artist
+                const album = matchedSong?.album ?? track.album
+                const credit = [artist?.trim(), album?.trim()].filter(Boolean).join(' · ')
+                if (credit) {
+                  return <p className="text-[13px] text-ink-secondary truncate">{credit}</p>
+                }
+                if (track.meta) {
+                  return (
+                    <p className="font-mono-tabular text-[12px] text-ink-muted truncate">
+                      {track.meta}
+                    </p>
+                  )
+                }
+                if (!hasLyrics) {
+                  return (
+                    <p className="text-[12.5px] text-ink-muted">
+                      {isZh ? '纯器乐 · 沉浸聆听' : 'Instrumental · Pure Listening'}
+                    </p>
+                  )
+                }
+                return null
+              })()}
+            </div>
+
+            {/* Minimalist Ghost Track Switchers (play/pause & scrubber live cleanly in bottom dock) */}
+            <div className="mt-5 inline-flex items-center gap-2">
               <button
                 type="button"
+                title={playOrderLabel}
+                aria-label={playOrderLabel}
+                onClick={() => {
+                  playUiSound('switch', soundEnabled)
+                  onCyclePlayOrder()
+                }}
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
+              >
+                <PlayOrderIcon className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={songs.length <= 1}
+                title={isZh ? '上一首' : 'Previous'}
+                aria-label={isZh ? '上一首' : 'Previous'}
                 onClick={() => {
                   playUiSound('tap', soundEnabled)
-                  onClose()
+                  onPrevSong()
                 }}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] font-medium text-[#cfd5e2] hover:text-white transition-colors cursor-pointer"
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>{isZh ? '返回工作区' : 'Back to Studio'}</span>
+                <SkipBack className="w-4 h-4" />
               </button>
-
-              <div className="inline-flex items-center gap-1 rounded-full bg-[#0b0d12]/90 border border-white/[0.08] p-0.5">
-                <button
-                  type="button"
-                  disabled={songs.length <= 1}
-                  title={isZh ? '上一首' : 'Previous'}
-                  aria-label={isZh ? '上一首' : 'Previous'}
-                  onClick={() => {
-                    playUiSound('tap', soundEnabled)
-                    onPrevSong()
-                  }}
-                  className="w-7 h-7 rounded-full flex items-center justify-center text-[#cfd5e2] hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-                >
-                  <SkipBack className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={songs.length <= 1}
-                  title={isZh ? '下一首' : 'Next'}
-                  aria-label={isZh ? '下一首' : 'Next'}
-                  onClick={() => {
-                    playUiSound('tap', soundEnabled)
-                    onNextSong()
-                  }}
-                  className="w-7 h-7 rounded-full flex items-center justify-center text-[#cfd5e2] hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-                >
-                  <SkipForward className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  title={playOrderLabel}
-                  aria-label={playOrderLabel}
-                  onClick={() => {
-                    playUiSound('switch', soundEnabled)
-                    onCyclePlayOrder()
-                  }}
-                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-medium text-amber-300 hover:bg-amber-400/15 transition-colors cursor-pointer"
-                >
-                  <PlayOrderIcon className="w-3.5 h-3.5" />
-                  <span className="hidden xl:inline">{playOrderLabel}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={songs.length <= 1}
+                title={isZh ? '下一首' : 'Next'}
+                aria-label={isZh ? '下一首' : 'Next'}
+                onClick={() => {
+                  playUiSound('tap', soundEnabled)
+                  onNextSong()
+                }}
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+              >
+                <SkipForward className="w-4 h-4" />
+              </button>
             </div>
+          </div>
 
-            {/* Compact Vinyl Disc & Now Playing Title */}
-            <div className="shrink-0 flex flex-col items-center text-center gap-3 py-1">
-              <div className="relative w-32 h-32 xl:w-40 xl:h-40 flex items-center justify-center shrink-0">
-                <div
-                  className={`absolute inset-0 rounded-full transition-opacity duration-500 blur-2xl ${
-                    player.isPlaying ? 'opacity-45 bg-amber-400/45' : 'opacity-15 bg-amber-400/20'
-                  }`}
-                />
-                <div
-                  className={`relative w-full h-full rounded-full border border-white/[0.12] shadow-[0_20px_50px_-14px_rgba(0,0,0,0.88)] flex items-center justify-center ${
-                    player.isPlaying ? 'animate-spin' : ''
-                  }`}
-                  style={{
-                    animationDuration: '16s',
-                    background:
-                      'radial-gradient(circle at center, #1a1f2c 0%, #11141c 34%, #0b0d12 52%, #171b26 68%, #0b0d12 84%, #151924 100%)',
-                  }}
-                >
-                  <div className="absolute inset-3 rounded-full border border-white/[0.05]" />
-                  <div className="absolute inset-6 rounded-full border border-white/[0.05]" />
-                  <div className="absolute inset-9 rounded-full border border-white/[0.05]" />
-                  <div
-                    className="w-12 h-12 xl:w-14 xl:h-14 rounded-full flex items-center justify-center shadow-[0_6px_20px_-4px_rgba(243,193,75,0.6)] border border-amber-200/40"
-                    style={{
-                      background: 'linear-gradient(135deg, #f8d46c 0%, #f3c14b 55%, #d9971a 100%)',
-                    }}
-                  >
-                    <div
-                      className="w-3.5 h-3.5 rounded-full border border-white/25"
-                      style={{ backgroundColor: '#141720' }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="w-full space-y-0.5 px-2">
-                <h2 className="font-display text-[18px] xl:text-[20px] font-semibold text-[#f4f5f8] leading-snug truncate">
-                  {track.title}
-                </h2>
-                {track.meta && (
-                  <p className="font-mono-tabular text-[11px] text-[#8d95a7] truncate">
-                    {track.meta}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {/* Live Generated-Songs Playlist */}
-            <div className="flex-1 min-h-[140px] rounded-2xl bg-[#0b0d12]/80 border border-white/[0.07] flex flex-col overflow-hidden">
-              <div className="shrink-0 flex items-center justify-between px-3.5 py-2.5 border-b border-white/[0.06]">
-                <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#cfd5e2]">
-                  <ListMusic className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{isZh ? '播放列表' : 'Playlist'}</span>
-                </span>
-                <span className="font-mono-tabular text-[11px] text-[#7c8497]">
-                  {songs.length} {isZh ? '首' : 'tracks'}
-                </span>
-              </div>
-
-              {songs.length > 0 ? (
-                <div className="flex-1 min-h-0 overflow-y-auto subtle-scroll p-1.5 space-y-1">
-                  {songs.map((item, idx) => {
-                    const isActive = item.id === track.id
-                    const title = deriveSongTitle(item.lyrics, item.stylePrompt, isZh, item.title)
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          playUiSound('switch', soundEnabled)
-                          onSelectSong(item)
-                        }}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left border transition-colors cursor-pointer ${
-                          isActive
-                            ? 'bg-amber-400/12 border-amber-400/30 text-amber-200'
-                            : 'border-transparent text-[#cfd5e2] hover:bg-white/[0.04]'
-                        }`}
-                      >
-                        <span className="w-5 shrink-0 flex items-center justify-center font-mono-tabular text-[11px] text-[#7c8497]">
-                          {isActive && player.isPlaying ? (
-                            <span className="inline-flex items-end gap-[2px] h-3">
-                              <span className="w-[2px] h-2 bg-amber-400 rounded-full animate-pulse" />
-                              <span
-                                className="w-[2px] h-3 bg-amber-400 rounded-full animate-pulse"
-                                style={{ animationDelay: '0.15s' }}
-                              />
-                              <span
-                                className="w-[2px] h-1.5 bg-amber-400 rounded-full animate-pulse"
-                                style={{ animationDelay: '0.3s' }}
-                              />
-                            </span>
-                          ) : (
-                            String(idx + 1).padStart(2, '0')
-                          )}
-                        </span>
-                        <span className="flex-1 min-w-0">
-                          <span
-                            className={`block text-[12.5px] font-medium truncate ${
-                              isActive ? 'text-amber-200' : 'text-[#e7eaf2]'
-                            }`}
-                          >
-                            {title}
-                          </span>
-                        </span>
-                        <span className="shrink-0 font-mono-tabular text-[10.5px] text-[#7c8497]">
-                          {formatTimecode(item.duration)}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              ) : (
-                <div className="flex-1 flex items-center justify-center p-4 text-[12px] text-[#7c8497]">
-                  {isZh ? '暂无已生成歌曲' : 'No songs in playlist yet'}
-                </div>
-              )}
-            </div>
-          </ConcentricCard>
-
-          {/* RIGHT COLUMN (7 cols): Full-Height Synchronized Lyrics Stage */}
-          <ConcentricCard
-            level="outer"
-            padding="none"
-            className="lg:col-span-7 lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
-          >
-            <div className="shrink-0 flex items-center justify-between gap-2 px-6 py-4 border-b border-white/[0.06]">
-              <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                <h3 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '歌词' : 'Lyrics'}
-                </h3>
-                {hasLyrics && aligning && (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-amber-400/12 border border-amber-400/25 text-amber-300">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>{isZh ? 'AI 正在同步歌词…' : 'Syncing lyrics…'}</span>
-                  </span>
-                )}
-                {hasLyrics && !aligning && timingMode === 'asr' && (
-                  <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-400/25 text-emerald-300">
-                    <span>{isZh ? 'AI 精准同步' : 'AI Synced'}</span>
-                  </span>
-                )}
-                {hasLyrics && !aligning && timingMode !== 'asr' && (
-                  <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-[#8d95a7]">
-                    <span>{isZh ? '节奏同步' : 'Beat Sync'}</span>
-                  </span>
-                )}
-              </div>
-              {hasLyrics && (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={aligning}
-                    title={isZh ? '重新用本地 Qwen3-ASR 对齐逐句时间轴' : 'Re-align lyrics with Qwen3-ASR'}
-                    onClick={() => {
-                      playUiSound('tap', soundEnabled)
-                      requestAlignment(true)
-                    }}
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] text-[#9ea5b6] hover:text-amber-200 transition-colors cursor-pointer disabled:opacity-45"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${aligning ? 'animate-spin' : ''}`} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(rawLyrics)
-                        setCopiedLyrics(true)
-                        playUiSound('success', soundEnabled)
-                        window.setTimeout(() => setCopiedLyrics(false), 1600)
-                      } catch {
-                        // ignore
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[12px] text-[#cfd5e2] hover:text-amber-200 transition-colors cursor-pointer"
-                  >
-                    {copiedLyrics ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        <span className="text-emerald-300">{isZh ? '已复制歌词' : 'Copied'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5 text-amber-300" />
-                        <span>{isZh ? '复制歌词' : 'Copy Lyrics'}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {hasLyrics ? (
+          {/* RIGHT SANCTUARY: Luminous Borderless Synchronized Lyrics */}
+          {hasLyrics && (
+            <div className="lg:col-span-7 lg:h-full lg:min-h-0 flex flex-col">
               <div
                 ref={scrollContainerRef}
                 onWheel={() => {
@@ -593,110 +824,396 @@ export function ImmersiveMusicPlayer({
                 onTouchStart={() => {
                   manualScrollUntilRef.current = Date.now() + 4000
                 }}
-                className="relative flex-1 min-h-0 overflow-y-auto subtle-scroll px-5 sm:px-9 py-10 text-center space-y-2.5"
+                className="relative flex-1 min-h-0 lg:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-10 lg:py-[24vh] px-1 sm:px-4 space-y-5 lg:[mask-image:linear-gradient(to_bottom,transparent_0%,black_18%,black_80%,transparent_100%)]"
               >
                 {isInIntro && (
-                  <div className="pb-3 flex items-center justify-center">
-                    <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/10 border border-amber-400/20 text-[11.5px] font-medium text-amber-300">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full bg-amber-400 ${
-                          player.isPlaying ? 'animate-pulse' : ''
-                        }`}
-                      />
-                      <span>{isZh ? '前奏中 · 点击任意歌词可跳转' : 'Intro · Click any line to jump'}</span>
-                    </span>
+                  <div className="flex items-center gap-2 text-[12px] text-ink-muted pb-1">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full bg-amber-400 ${
+                        player.isPlaying ? 'animate-pulse' : ''
+                      }`}
+                    />
+                    <span>{isZh ? '前奏' : 'Intro'}</span>
                   </div>
                 )}
 
-                {parsedLyrics.map((entry, idx) => {
+                {visibleParsedLyrics.map((entry, idx) => {
                   if (entry.kind === 'tag') {
                     return (
-                      <div key={idx} className="pt-4 pb-1 first:pt-0">
-                        <span className="inline-block font-mono-tabular text-[10.5px] tracking-[0.16em] px-3 py-0.5 rounded-full bg-amber-400/10 border border-amber-400/25 text-amber-300/90">
-                          {entry.text}
-                        </span>
+                      <div
+                        key={`tag-${idx}`}
+                        className="pt-5 pb-0.5 first:pt-0 text-[10.5px] font-medium tracking-[0.26em] uppercase text-ink-muted/55 select-none"
+                      >
+                        {entry.text}
                       </div>
                     )
                   }
                   const li = entry.lineIdx ?? 0
                   const timing = effectiveTimings[li]
                   const isActive = li === activeLineIdx
-                  const isPast = activeLineIdx >= 0 && li < activeLineIdx
+                  const dist = activeLineIdx >= 0 ? Math.abs(li - activeLineIdx) : 1
+                  const opacityCls = isActive
+                    ? 'opacity-100'
+                    : activeLineIdx < 0
+                      ? 'opacity-65 hover:opacity-100'
+                      : dist === 1
+                        ? 'opacity-45 hover:opacity-95'
+                        : dist === 2
+                          ? 'opacity-28 hover:opacity-90'
+                          : 'opacity-16 blur-[0.6px] hover:opacity-90 hover:blur-0'
+                  const sizeCls = isActive
+                    ? 'text-[24px] sm:text-[27px] xl:text-[30px] font-semibold text-ink-primary'
+                    : 'text-[19px] sm:text-[21px] xl:text-[22px] font-medium text-ink-primary'
+
                   return (
-                    <button
-                      key={idx}
-                      ref={(el) => {
-                        lineRefs.current[li] = el
-                      }}
-                      type="button"
-                      title={
-                        timing
-                          ? isZh
-                            ? `点击跳转到 ${formatTimecode(timing.start)}`
-                            : `Jump to ${formatTimecode(timing.start)}`
-                          : undefined
-                      }
-                      onClick={() => {
-                        if (!timing) return
-                        manualScrollUntilRef.current = 0
-                        playUiSound('tick', soundEnabled)
-                        onSeek(timing.start)
-                        if (!player.isPlaying) {
-                          onTogglePlay?.()
+                    <div key={`line-${idx}`} className="group flex items-center justify-between gap-4">
+                      <button
+                        ref={(el) => {
+                          lineRefs.current[li] = el
+                        }}
+                        type="button"
+                        aria-current={isActive ? 'true' : undefined}
+                        title={
+                          timing
+                            ? isZh
+                              ? `跳转到 ${formatTimecode(timing.start)}`
+                              : `Jump to ${formatTimecode(timing.start)}`
+                            : undefined
                         }
-                      }}
-                      className={`group relative w-full max-w-[600px] mx-auto block rounded-2xl px-12 sm:px-14 py-2 transition-all duration-300 cursor-pointer ${
-                        isActive
-                          ? 'bg-amber-400/[0.1] border border-amber-400/25 scale-[1.02] shadow-[0_8px_28px_-12px_rgba(245,158,11,0.35)]'
-                          : 'border border-transparent hover:bg-white/[0.04]'
-                      }`}
-                    >
-                      <span
-                        className={`block leading-relaxed tracking-wide transition-all duration-300 ${
-                          isActive
-                            ? 'text-[19px] sm:text-[21px] font-semibold text-amber-300'
-                            : isPast
-                              ? 'text-[15.5px] sm:text-[16.5px] font-normal text-[#9ea5b6] opacity-55 group-hover:opacity-95'
-                              : 'text-[15.5px] sm:text-[16.5px] font-normal text-[#cfd5e2] opacity-70 group-hover:opacity-100'
+                        onClick={() => {
+                          if (!timing) return
+                          manualScrollUntilRef.current = 0
+                          playUiSound('tick', soundEnabled)
+                          onSeek(timing.start)
+                          if (!player.isPlaying) {
+                            onTogglePlay?.()
+                          }
+                        }}
+                        className={`flex-1 min-w-0 text-left leading-[1.48] tracking-[-0.015em] origin-left transition-[opacity,transform,filter,color] duration-500 ease-out cursor-pointer ${sizeCls} ${opacityCls} ${
+                          isActive ? 'scale-[1.015]' : 'scale-100'
                         }`}
                       >
                         {entry.text}
-                      </span>
-                      {timing && (
-                        <span
-                          className={`absolute right-3 top-1/2 -translate-y-1/2 font-mono-tabular text-[10.5px] transition-opacity ${
-                            isActive
-                              ? 'text-amber-300/80 opacity-100'
-                              : 'text-[#7c8497] opacity-0 group-hover:opacity-90'
-                          }`}
-                        >
-                          {formatTimecode(timing.start)}
-                        </span>
-                      )}
-                    </button>
+                      </button>
+
+                      {/* Non-overlapping hover actions in their own dedicated flex slot */}
+                      <div className="shrink-0 flex items-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
+                        {onFixLyrics && (
+                          <button
+                            type="button"
+                            title={isZh ? '修改这一句' : 'Fix this line'}
+                            aria-label={isZh ? '修改这一句' : 'Fix this line'}
+                            onClick={() => {
+                              playUiSound('switch', soundEnabled)
+                              onFixLyrics(li)
+                            }}
+                            className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
+                          >
+                            <PenLine className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {timing && (
+                          <span className="font-mono-tabular text-[11px] text-ink-muted w-12 text-right select-none">
+                            {formatTimecode(timing.start)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   )
                 })}
-                {/* Bottom breathing space so the last lines can scroll comfortably to center */}
-                <div className="h-24" aria-hidden />
+
+                <div className="h-[18vh]" aria-hidden />
               </div>
-            ) : (
-              <div className="flex-1 flex flex-col items-center justify-center text-center p-10 space-y-3">
-                <div className="w-14 h-14 rounded-2xl bg-amber-400/10 border border-amber-400/25 flex items-center justify-center text-amber-300">
-                  <Music2 className="w-7 h-7" />
-                </div>
-                <div className="text-[15px] font-medium text-[#e7eaf2]">
-                  {isZh ? '纯器乐作品' : 'Instrumental Track'}
-                </div>
-                <p className="text-[12.5px] text-[#7c8497] max-w-[300px] leading-relaxed">
-                  {isZh
-                    ? '当前曲目为纯器乐作品，可在左侧播放列表切换其他歌曲，或通过底部播放条调节进度与音量。'
-                    : 'Instrumental track. Switch songs from the playlist on the left or control playback from the dock below.'}
-                </p>
-              </div>
-            )}
-          </ConcentricCard>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* On-Demand Playlist Drawer (keeps listening canvas pure and spacious!) */}
+      <Drawer
+        open={playlistOpen}
+        onOpenChange={setPlaylistOpen}
+        side="right"
+        ariaLabel={isZh ? '播放列表' : 'Playlist'}
+        className="w-[340px] max-w-[90vw] bg-popover/95 backdrop-blur-2xl border-l border-border-subtle flex flex-col p-0"
+      >
+        <div className="shrink-0 flex items-center justify-between px-5 pt-5 pb-3.5 border-b border-border-subtle">
+          <div className="flex items-baseline gap-2">
+            <h2 className="font-display text-[15px] font-semibold text-ink-primary">
+              {isZh ? '播放列表' : 'Playlist'}
+            </h2>
+            <span className="font-mono-tabular text-[11.5px] text-ink-muted">
+              {songs.length}
+            </span>
+          </div>
+        </div>
+
+        {songs.length > 0 ? (
+          <div className="flex-1 min-h-0 overflow-y-auto subtle-scroll p-2.5 space-y-0.5">
+            {songs.map((item, idx) => {
+              const isActive = item.id === track.id
+              const title = deriveSongTitle(item.lyrics, item.stylePrompt, isZh, item.title)
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    playUiSound('switch', soundEnabled)
+                    onSelectSong(item)
+                    setPlaylistOpen(false)
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-status-amber-bg text-ink-primary'
+                      : 'text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
+                  }`}
+                >
+                  {item.coverUrl ? (
+                    <img
+                      src={normalizeAudioUrl(item.coverUrl)}
+                      alt={title}
+                      className="w-8 h-8 rounded-lg object-cover shrink-0 border border-border-subtle"
+                    />
+                  ) : (
+                    <span className="w-5 shrink-0 flex items-center justify-center font-mono-tabular text-[11px] text-ink-muted">
+                      {isActive && player.isPlaying ? (
+                        <span className="inline-flex items-end gap-[2px] h-3">
+                          <span className="w-[2px] h-2 bg-amber-400 rounded-full animate-pulse" />
+                          <span
+                            className="w-[2px] h-3 bg-amber-400 rounded-full animate-pulse"
+                            style={{ animationDelay: '0.15s' }}
+                          />
+                          <span
+                            className="w-[2px] h-1.5 bg-amber-400 rounded-full animate-pulse"
+                            style={{ animationDelay: '0.3s' }}
+                          />
+                        </span>
+                      ) : (
+                        String(idx + 1).padStart(2, '0')
+                      )}
+                    </span>
+                  )}
+                  <span className="flex-1 min-w-0">
+                    <span className={`block text-[13px] font-medium truncate ${isActive ? 'text-status-amber-ink' : ''}`}>
+                      {title}
+                    </span>
+                    {(item.artist || item.album) && (
+                      <span className="block text-[11px] text-ink-muted truncate">
+                        {[item.artist, item.album].filter(Boolean).join(' · ')}
+                      </span>
+                    )}
+                  </span>
+                  <span className="shrink-0 font-mono-tabular text-[11px] text-ink-muted">
+                    {formatTimecode(item.duration)}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="flex-1 flex items-center justify-center p-6 text-[12.5px] text-ink-muted">
+            {isZh ? '暂无已生成歌曲' : 'No songs yet'}
+          </div>
+        )}
+      </Drawer>
+
+      {/* Song Metadata & Cover Artwork Drawer (keeps player canvas pure!) */}
+      <Drawer
+        open={metaOpen}
+        onOpenChange={setMetaOpen}
+        side="right"
+        ariaLabel={isZh ? '编辑歌曲信息' : 'Edit Song Info'}
+        className="w-[360px] max-w-[92vw] bg-popover/95 backdrop-blur-2xl border-l border-border-subtle flex flex-col p-0"
+      >
+        <div className="shrink-0 flex items-center justify-between px-5 pt-5 pb-3.5 border-b border-border-subtle">
+          <h2 className="font-display text-[15px] font-semibold text-ink-primary">
+            {isZh ? '编辑歌曲信息' : 'Edit Song Info'}
+          </h2>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto subtle-scroll p-5 space-y-5">
+          {/* Cover Artwork Uploader */}
+          <div className="space-y-2">
+            <div className="text-[12px] font-medium text-ink-secondary">
+              {isZh ? '专辑封面' : 'Cover Artwork'}
+            </div>
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                disabled={coverUploading}
+                onClick={() => coverInputRef.current?.click()}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  const f = e.dataTransfer.files?.[0]
+                  if (f) void handleUploadCover(f)
+                }}
+                className="group relative w-28 h-28 rounded-2xl overflow-hidden bg-surface-inner border border-border-default hover:border-amber-400/55 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {metaCoverUrl ? (
+                  <img
+                    src={normalizeAudioUrl(metaCoverUrl)}
+                    alt="Cover preview"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <ImagePlus className="w-6 h-6 text-ink-muted group-hover:text-amber-400 transition-colors" />
+                )}
+                {coverUploading && (
+                  <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                    <Loader2 className="w-5 h-5 text-white animate-spin" />
+                  </div>
+                )}
+              </button>
+              <input
+                ref={coverInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  if (f) void handleUploadCover(f)
+                  e.target.value = ''
+                }}
+              />
+              <div className="space-y-2 min-w-0">
+                <PillButton
+                  size="xs"
+                  variant="secondary"
+                  disabled={coverUploading}
+                  soundEnabled={soundEnabled}
+                  onClick={() => coverInputRef.current?.click()}
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>{metaCoverUrl ? (isZh ? '更换封面' : 'Replace') : isZh ? '导入封面' : 'Upload Cover'}</span>
+                </PillButton>
+                {metaCoverUrl && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setMetaCoverUrl(undefined)}
+                      className="inline-flex items-center gap-1 text-[11.5px] text-ink-muted hover:text-rose-400 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{isZh ? '移除封面（恢复黑胶）' : 'Remove cover'}</span>
+                    </button>
+                  </div>
+                )}
+                <p className="text-[11px] text-ink-muted leading-snug">
+                  {isZh ? 'PNG / JPG / WebP，≤ 8 MB' : 'PNG / JPG / WebP, max 8 MB'}
+                </p>
+              </div>
+            </div>
+            {coverError && (
+              <p className="text-[11.5px] text-rose-500 dark:text-rose-400">{coverError}</p>
+            )}
+          </div>
+
+          <div className="space-y-3.5">
+            <label className="block space-y-1.5">
+              <span className="text-[12px] font-medium text-ink-secondary">
+                {isZh ? '歌名' : 'Title'}
+              </span>
+              <input
+                type="text"
+                value={metaTitle}
+                onChange={(e) => setMetaTitle(e.target.value)}
+                placeholder={isZh ? '输入歌名…' : 'Song title…'}
+                className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default text-[13px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+              />
+            </label>
+
+            <label className="block space-y-1.5">
+              <span className="text-[12px] font-medium text-ink-secondary">
+                {isZh ? '演唱者 / 艺术家' : 'Artist'}
+              </span>
+              <input
+                type="text"
+                value={metaArtist}
+                onChange={(e) => setMetaArtist(e.target.value)}
+                placeholder={isZh ? '例如：Sonora Studio / 你的名字' : 'Artist or credit…'}
+                className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default text-[13px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+              />
+            </label>
+
+            <label className="block space-y-1.5">
+              <span className="text-[12px] font-medium text-ink-secondary">
+                {isZh ? '专辑' : 'Album'}
+              </span>
+              <input
+                type="text"
+                value={metaAlbum}
+                onChange={(e) => setMetaAlbum(e.target.value)}
+                placeholder={isZh ? '选填专辑名称…' : 'Album name…'}
+                className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default text-[13px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1.5 min-w-0">
+                <span className="text-[12px] font-medium text-ink-secondary">
+                  {isZh ? '年份' : 'Year'}
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={16}
+                  value={metaYear}
+                  onChange={(e) => setMetaYear(e.target.value)}
+                  placeholder={String(new Date().getFullYear())}
+                  className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default font-mono-tabular text-[13px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+                />
+              </label>
+
+              <label className="block space-y-1.5 min-w-0">
+                <span className="text-[12px] font-medium text-ink-secondary">
+                  {isZh ? '流派' : 'Genre'}
+                </span>
+                <input
+                  type="text"
+                  value={metaGenre}
+                  onChange={(e) => setMetaGenre(e.target.value)}
+                  placeholder={isZh ? '如 City Pop' : 'e.g. City Pop'}
+                  className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default text-[13px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1.5">
+              <span className="text-[12px] font-medium text-ink-secondary">
+                {isZh ? '备注' : 'Comment'}
+              </span>
+              <input
+                type="text"
+                value={metaComment}
+                onChange={(e) => setMetaComment(e.target.value)}
+                placeholder={isZh ? '选填备注…' : 'Optional comment…'}
+                className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default text-[13px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+              />
+            </label>
+          </div>
+        </div>
+
+        <div className="shrink-0 flex items-center justify-end gap-2 px-5 py-4 border-t border-border-subtle">
+          <PillButton
+            size="sm"
+            variant="ghost"
+            soundEnabled={soundEnabled}
+            onClick={() => setMetaOpen(false)}
+          >
+            {isZh ? '取消' : 'Cancel'}
+          </PillButton>
+          <PillButton
+            size="sm"
+            variant="primary"
+            disabled={coverUploading}
+            soundEnabled={soundEnabled}
+            onClick={handleSaveMeta}
+          >
+            {isZh ? '保存' : 'Save'}
+          </PillButton>
+        </div>
+      </Drawer>
     </motion.div>
   )
 }

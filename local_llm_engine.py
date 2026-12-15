@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from download_mirrors import resolve_download_urls
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
@@ -264,22 +265,24 @@ def extract_llama_zip(zip_path: Path, bin_dir: Path) -> Path:
     return bin_dir / "llama-server.exe"
 
 
-def find_llama_binary(base_dir: Path) -> Optional[Path]:
+def find_llama_binary(base_dir: Path, models_dir: Optional[Path] = None) -> Optional[Path]:
     """Locate managed `llama-server` binary (or explicit `SONORA_LLAMA_SERVER_BIN` override)."""
+    models_root = Path(models_dir) if models_dir is not None else (base_dir / "models")
     env_bin = os.environ.get("SONORA_LLAMA_SERVER_BIN", "").strip()
     if env_bin:
         p = Path(env_bin)
         if p.is_file():
             return p
     exe_name = "llama-server.exe" if IS_WINDOWS else "llama-server"
-    managed = base_dir / "models" / "llm" / "bin" / exe_name
+    managed = models_root / "llm" / "bin" / exe_name
     if managed.is_file():
         return managed
     return None
 
 
-def read_llama_binary_version(base_dir: Path) -> str:
-    ver_file = base_dir / "models" / "llm" / "bin" / ".llama_version"
+def read_llama_binary_version(base_dir: Path, models_dir: Optional[Path] = None) -> str:
+    models_root = Path(models_dir) if models_dir is not None else (base_dir / "models")
+    ver_file = models_root / "llm" / "bin" / ".llama_version"
     try:
         if ver_file.is_file():
             v = ver_file.read_text(encoding="utf-8").strip()
@@ -287,14 +290,15 @@ def read_llama_binary_version(base_dir: Path) -> str:
                 return v
     except OSError:
         pass
-    return LLAMA_CPP_VERSION if find_llama_binary(base_dir) is not None else ""
+    return LLAMA_CPP_VERSION if find_llama_binary(base_dir, models_dir=models_root) is not None else ""
 
 
 class LocalLlmManager:
     """Lazy-started offline `llama-server` manager running `Qwen3.5-4B-Q4_K_M.gguf` on `:17872`."""
 
-    def __init__(self, base_dir: Path, work_dir: Optional[Path] = None) -> None:
+    def __init__(self, base_dir: Path, work_dir: Optional[Path] = None, models_dir: Optional[Path] = None) -> None:
         self.base_dir = Path(base_dir)
+        self.models_root = Path(models_dir).resolve() if models_dir is not None else (self.base_dir / "models")
         self.work_dir = Path(work_dir) if work_dir is not None else (self.base_dir / "workspace_audio" / "llm")
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self._port = self._resolve_port()
@@ -331,7 +335,7 @@ class LocalLlmManager:
         return f"http://127.0.0.1:{self._port}"
 
     def models_dir(self) -> Path:
-        return self.base_dir / "models" / "llm"
+        return self.models_root / "llm"
 
     def bin_dir(self) -> Path:
         return self.models_dir() / "bin"
@@ -346,7 +350,7 @@ class LocalLlmManager:
         return self.work_dir / "llama_server.log"
 
     def is_binary_ready(self) -> bool:
-        return find_llama_binary(self.base_dir) is not None
+        return find_llama_binary(self.base_dir, models_dir=self.models_root) is not None
 
     def is_model_installed(self) -> bool:
         mp = self.model_path()
@@ -552,7 +556,7 @@ class LocalLlmManager:
             return cached
 
         bin_ready = self.is_binary_ready()
-        bin_ver = read_llama_binary_version(self.base_dir) if bin_ready else ""
+        bin_ver = read_llama_binary_version(self.base_dir, models_dir=self.models_root) if bin_ready else ""
         model_inst = self.is_model_installed()
         ready = bool(bin_ready and model_inst)
         running = self.is_running()
@@ -570,6 +574,10 @@ class LocalLlmManager:
             "model_label_en": LOCAL_LLM_LABEL_EN,
             "port": self._port,
             "install": inst_copy,
+            "license_tier": "commercial",
+            "license_label_zh": "Apache-2.0 可商用",
+            "license_label_en": "Apache-2.0",
+            "license_note": "Qwen3.5-4B: Apache-2.0 License · llama.cpp: MIT",
         }
         self._status_cache = (now, dict(res))
         return res
@@ -693,7 +701,8 @@ class LocalLlmManager:
             headers = {"User-Agent": "Sonora/2.0"}
             if existing > 0:
                 headers["Range"] = f"bytes={existing}-"
-            req = urllib.request.Request(url, headers=headers)
+            candidates = resolve_download_urls(url) or [url]
+            req = urllib.request.Request(candidates[attempt % len(candidates)], headers=headers)
 
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
@@ -957,7 +966,7 @@ class LocalLlmManager:
         with self._lock:
             if self.is_running():
                 return
-            binary = find_llama_binary(self.base_dir)
+            binary = find_llama_binary(self.base_dir, models_dir=self.models_root)
             if binary is None:
                 raise RuntimeError(
                     "尚未安装内置 llama-server 引擎。请前往「引擎与设置 → 本地模型管理」一键下载 Qwen3.5-4B。"
@@ -1113,6 +1122,9 @@ class LocalLlmManager:
             content = msg.get("content") if isinstance(msg, dict) else None
             self.invalidate_status_cache()
             return parse_llm_json_text(str(content or ""))
+
+    def is_busy(self) -> bool:
+        return self._infer_lock.locked()
 
     def unload(self) -> dict:
         with self._infer_lock:

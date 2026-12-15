@@ -1,6 +1,15 @@
 export type UiSoundKind = 'tap' | 'switch' | 'pop' | 'success' | 'spark' | 'tick'
 
 let sharedCtx: AudioContext | null = null
+let lastSoundAt = 0
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && sharedCtx && sharedCtx.state === 'running') {
+      sharedCtx.suspend().catch(() => {})
+    }
+  })
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null
@@ -13,9 +22,6 @@ function getAudioContext(): AudioContext | null {
       return null
     }
   }
-  if (sharedCtx.state === 'suspended') {
-    sharedCtx.resume().catch(() => {})
-  }
   return sharedCtx
 }
 
@@ -25,11 +31,22 @@ function getAudioContext(): AudioContext | null {
  */
 export function playUiSound(kind: UiSoundKind, enabled = true): void {
   if (!enabled) return
+  const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  if (nowMs - lastSoundAt < 24) return
+  lastSoundAt = nowMs
+
   const ctx = getAudioContext()
   if (!ctx) return
 
-  const now = ctx.currentTime
+  if (ctx.state === 'suspended') {
+    ctx.resume().then(() => scheduleUiSound(ctx, kind)).catch(() => {})
+    return
+  }
+  scheduleUiSound(ctx, kind)
+}
 
+function scheduleUiSound(ctx: AudioContext, kind: UiSoundKind): void {
+  const now = ctx.currentTime
   try {
     if (kind === 'tap' || kind === 'tick') {
       const osc = ctx.createOscillator()
@@ -45,6 +62,10 @@ export function playUiSound(kind: UiSoundKind, enabled = true): void {
 
       osc.connect(gain)
       gain.connect(ctx.destination)
+      osc.onended = () => {
+        osc.disconnect()
+        gain.disconnect()
+      }
       osc.start(now)
       osc.stop(now + 0.036)
       return

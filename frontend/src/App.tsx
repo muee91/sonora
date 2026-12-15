@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AlertTriangle,
+  ArrowLeft,
   AudioLines,
   Download,
   Monitor,
@@ -11,6 +12,7 @@ import {
   PanelLeftOpen,
   PenLine,
   Plus,
+  Search,
   Settings2,
   SlidersHorizontal,
   Sparkles,
@@ -18,9 +20,17 @@ import {
   Trash2,
   Users,
   Wand2,
+  X,
   Zap,
 } from 'lucide-react'
+import { SoundProvider } from '@/lib/sound'
 import {
+  MorphPopover,
+  MorphPopoverContent,
+  MorphPopoverTrigger,
+} from '@/components/motion/popover-morph'
+import {
+  BEUI_SPRING_SHEET,
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
   CommandPalette,
@@ -35,12 +45,15 @@ import {
   playUiSound,
 } from './components/beui'
 import { BrandMark } from './components/BrandMark'
+import { LaunchTransition } from './components/LaunchTransition'
+import { OnboardingModal } from './components/OnboardingModal'
 import { apiGet, apiPost, apiPut } from './lib/api'
 import { deriveSongTitle, normalizeAudioUrl } from './lib/audio'
 import {
   CASTING_POOL,
   ROLE_COLORS,
   STARTER_RECIPES,
+  appendSegmentTake,
   getDefaultState,
   getEffectivePolyphoneMap,
   loadState,
@@ -49,16 +62,21 @@ import {
   saveState,
 } from './lib/storage'
 import type {
+  AbLoopRange,
   AdrSession,
   AppState,
   AudioTrack,
+  EngineId,
   BackendHealth,
   CloudVoice,
   ConfirmOptions,
+  IncomingSongFixPayload,
   LyricTimingLine,
   PlayerState,
   Project,
   QuickVoiceMode,
+  SettingsTab,
+  SfxTrackType,
   SongHistoryItem,
   SongSubMode,
   StarterRecipe,
@@ -67,17 +85,19 @@ import type {
   UpdateInfo,
   WorkspaceTab,
 } from './types'
+import { SheetMusicDrawer } from './components/music/SheetMusicDrawer'
 import { QuickStudioView } from './views/QuickStudioView'
 import { VoiceConvertView } from './views/VoiceConvertView'
 import { LongformView } from './views/LongformView'
 import { VoicesView } from './views/VoicesView'
 import { SfxView } from './views/SfxView'
 import { SongStudioView } from './views/SongStudioView'
+import { SongLyricFixView } from './views/SongLyricFixView'
 import { VocalCoverView } from './views/VocalCoverView'
 import { AdrView } from './views/AdrView'
 import { SettingsView } from './views/SettingsView'
 
-const PLAYBACK_RATES = [0.85, 1.0, 1.25, 1.5]
+const PLAYBACK_RATES = [0.5, 0.75, 0.85, 1.0, 1.25, 1.5]
 
 const INITIAL_BACKEND: BackendHealth = {
   ok: true,
@@ -99,6 +119,19 @@ export function App() {
     audioUrl: string
     title: string
     duration?: number
+  } | null>(null)
+  const [incomingSongFix, setIncomingSongFix] = useState<IncomingSongFixPayload | null>(null)
+  const [incomingScore, setIncomingScore] = useState<{
+    abc: string
+    title: string
+    instrumental?: boolean
+    nonce: number
+  } | null>(null)
+  const [scoreDrawerTarget, setScoreDrawerTarget] = useState<{
+    songId?: string
+    title: string
+    audioUrl?: string
+    initialAbc?: string
   } | null>(null)
 
   const adrSession = state.adrSession ?? null
@@ -129,6 +162,7 @@ export function App() {
   const [newProjOpen, setNewProjOpen] = useState(false)
   const [replicateOpen, setReplicateOpen] = useState(false)
   const [focusKeyNonce, setFocusKeyNonce] = useState(0)
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('engines')
 
   // Longform batch render progress
   const [batchProgress, setBatchProgress] = useState({ active: false, current: 0, total: 0 })
@@ -151,9 +185,36 @@ export function App() {
     limiter: DynamicsCompressorNode
   } | null>(null)
   const audioGraphFailedRef = useRef(false)
+  const hasUserGestureRef = useRef(false)
+  const bufferAudioRef = useRef<{
+    ctx: AudioContext
+    gain: GainNode
+    limiter: DynamicsCompressorNode
+  } | null>(null)
+  const decodedCacheRef = useRef<Map<string, AudioBuffer>>(new Map())
+  const webPlayRef = useRef<{
+    active: boolean
+    url: string
+    buffer: AudioBuffer | null
+    source: AudioBufferSourceNode | null
+    startedAtCtx: number
+    offsetAtStart: number
+    pausedAt: number
+    rafId: number | null
+  }>({
+    active: false,
+    url: '',
+    buffer: null,
+    source: null,
+    startedAtCtx: 0,
+    offsetAtStart: 0,
+    pausedAt: 0,
+    rafId: null,
+  })
   const [isMuted, setIsMuted] = useState(false)
   const lastNonZeroVolumeRef = useRef<number>(state.playbackVolume > 0 ? state.playbackVolume : 1.0)
   const effectiveGainRef = useRef<number>(state.playbackVolume)
+  const lastAudioActiveAtRef = useRef<number>(0)
 
   const ensureAudioGraph = useCallback((audio: HTMLAudioElement) => {
     if (audioGraphRef.current) {
@@ -163,6 +224,10 @@ export function App() {
       return audioGraphRef.current
     }
     if (audioGraphFailedRef.current) return null
+    if (!hasUserGestureRef.current) return null
+    // Only attach MediaElementAudioSourceNode when >100% boost is actually needed,
+    // avoiding macOS WebKit MTAudioProcessingTap's leading-frame drop at normal volume.
+    if (effectiveGainRef.current <= 1.001) return null
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
@@ -198,6 +263,59 @@ export function App() {
     }
   }, [])
 
+  const ensureBufferAudioCtx = useCallback(() => {
+    if (bufferAudioRef.current) {
+      if (bufferAudioRef.current.ctx.state === 'suspended') {
+        bufferAudioRef.current.ctx.resume().catch(() => {})
+      }
+      return bufferAudioRef.current
+    }
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) return null
+    try {
+      const ctx = new AudioCtx()
+      const gain = ctx.createGain()
+      const limiter = ctx.createDynamicsCompressor()
+      limiter.threshold.value = -2
+      limiter.knee.value = 6
+      limiter.ratio.value = 12
+      limiter.attack.value = 0.003
+      limiter.release.value = 0.1
+
+      gain.gain.value = effectiveGainRef.current
+      gain.connect(limiter)
+      limiter.connect(ctx.destination)
+      bufferAudioRef.current = { ctx, gain, limiter }
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {})
+      }
+      return bufferAudioRef.current
+    } catch {
+      return null
+    }
+  }, [])
+
+  const stopWebAudioPlayback = useCallback(() => {
+    const wp = webPlayRef.current
+    if (wp.rafId != null) {
+      cancelAnimationFrame(wp.rafId)
+      wp.rafId = null
+    }
+    if (wp.source) {
+      try {
+        wp.source.onended = null
+        wp.source.stop()
+        wp.source.disconnect()
+      } catch {
+        // ignore
+      }
+      wp.source = null
+    }
+    wp.active = false
+  }, [])
+
   const [player, setPlayer] = useState<PlayerState>({
     track: null,
     isPlaying: false,
@@ -207,6 +325,9 @@ export function App() {
     error: null,
   })
   const [playerViewOpen, setPlayerViewOpen] = useState(false)
+  const [abLoop, setAbLoop] = useState<AbLoopRange>({ a: null, b: null })
+  const abLoopRef = useRef<AbLoopRange>({ a: null, b: null })
+  abLoopRef.current = abLoop
   const [playOrder, setPlayOrder] = useState<'list' | 'single' | 'shuffle'>('list')
   const playOrderRef = useRef<'list' | 'single' | 'shuffle'>('list')
   playOrderRef.current = playOrder
@@ -224,6 +345,8 @@ export function App() {
   const isZh = state.lang === 'zh'
   const soundEnabled = state.uiSound
   const stateHydratedRef = useRef(false)
+  const [stateHydrated, setStateHydrated] = useState(false)
+  const [onboardingForceOpen, setOnboardingForceOpen] = useState(false)
   const stateSaveTimerRef = useRef<number | null>(null)
 
   // Persist state locally AND sync to server.py PUT /api/state (strictly after initial GET /api/state hydration)
@@ -269,6 +392,58 @@ export function App() {
     [],
   )
 
+  const alignInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
+  const [aligningTrackIds, setAligningTrackIds] = useState<string[]>([])
+
+  const requestSongAlignment = useCallback(
+    (
+      opts: {
+        id: string
+        url: string
+        lyrics: string
+        language?: string
+        duration?: number
+      },
+      force = false,
+    ): Promise<void> => {
+      const cleanLyrics = (opts.lyrics || '').trim()
+      if (!opts.id || !opts.url || !cleanLyrics || cleanLyrics === '[Instrumental]') {
+        return Promise.resolve()
+      }
+      const existing = alignInFlightRef.current.get(opts.id)
+      if (existing && !force) return existing
+
+      setAligningTrackIds((prev) => (prev.includes(opts.id) ? prev : [...prev, opts.id]))
+      const task = apiPost<{
+        ok: boolean
+        mode: 'asr' | 'estimated'
+        timings: LyricTimingLine[]
+      }>('/api/music/song/align-lyrics', {
+        audio_url: opts.url,
+        lyrics: cleanLyrics,
+        language: opts.language || '',
+        duration: opts.duration || 0,
+      })
+        .then((res) => {
+          // Only permanently cache verified ASR-aligned timings; never lock in estimated fallback
+          if (res.ok && res.mode === 'asr' && Array.isArray(res.timings) && res.timings.length > 0) {
+            handleSaveTrackTimings(opts.id, res.timings, 'asr')
+          }
+        })
+        .catch(() => {
+          // Graceful fallback stays active
+        })
+        .finally(() => {
+          alignInFlightRef.current.delete(opts.id)
+          setAligningTrackIds((prev) => prev.filter((tid) => tid !== opts.id))
+        })
+
+      alignInFlightRef.current.set(opts.id, task)
+      return task
+    },
+    [handleSaveTrackTimings],
+  )
+
   // Dynamic bottom dock clearance (--view-pb: 20px idle, 92px when audio dock is open)
   useEffect(() => {
     document.body.classList.toggle('has-audio-dock', Boolean(player.track))
@@ -305,6 +480,16 @@ export function App() {
       root.style.colorScheme = resolved
       root.classList.toggle('dark', resolved === 'dark')
       root.classList.toggle('light', resolved === 'light')
+      try {
+        const wk = (
+          window as unknown as {
+            webkit?: { messageHandlers?: { windowAction?: { postMessage: (msg: unknown) => void } } }
+          }
+        ).webkit?.messageHandlers?.windowAction
+        wk?.postMessage({ action: 'setTheme', theme: resolved })
+      } catch {
+        // browser mode
+      }
     }
     applyTheme()
     if (state.theme === 'system' && mq) {
@@ -320,6 +505,14 @@ export function App() {
     if (!isMuted && state.playbackVolume > 0.001) {
       lastNonZeroVolumeRef.current = state.playbackVolume
     }
+    const bufGraph = bufferAudioRef.current
+    if (bufGraph) {
+      try {
+        bufGraph.gain.gain.setTargetAtTime(eff, bufGraph.ctx.currentTime, 0.015)
+      } catch {
+        bufGraph.gain.gain.value = eff
+      }
+    }
     const graph = audioGraphRef.current
     if (graph) {
       try {
@@ -332,16 +525,22 @@ export function App() {
     }
   }, [state.playbackVolume, isMuted])
 
-  const handleVolumeChange = useCallback((nextVolume: number) => {
-    const clamped = Math.max(0, Math.min(3, Number(nextVolume.toFixed(2))))
-    if (clamped > 0.001) {
-      lastNonZeroVolumeRef.current = clamped
-      setIsMuted(false)
-    } else {
-      setIsMuted(true)
-    }
-    setState((prev) => ({ ...prev, playbackVolume: clamped }))
-  }, [])
+  const handleVolumeChange = useCallback(
+    (nextVolume: number) => {
+      const clamped = Math.max(0, Math.min(3, Number(nextVolume.toFixed(2))))
+      if (clamped > 0.001) {
+        lastNonZeroVolumeRef.current = clamped
+        setIsMuted(false)
+      } else {
+        setIsMuted(true)
+      }
+      if (clamped > 1.001 && audioElRef.current && !audioGraphRef.current) {
+        ensureAudioGraph(audioElRef.current)
+      }
+      setState((prev) => ({ ...prev, playbackVolume: clamped }))
+    },
+    [ensureAudioGraph],
+  )
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prevMuted) => {
@@ -406,9 +605,13 @@ export function App() {
           }
         }
         stateHydratedRef.current = true
+        setStateHydrated(true)
       })
       .catch(() => {
-        if (!cancelled) stateHydratedRef.current = true
+        if (!cancelled) {
+          stateHydratedRef.current = true
+          setStateHydrated(true)
+        }
       })
     return () => {
       cancelled = true
@@ -537,7 +740,19 @@ export function App() {
     audioElRef.current = audio
 
     const onTimeUpdate = () => {
+      lastAudioActiveAtRef.current = Date.now()
       const track = activeTrackRef.current
+      const loop = abLoopRef.current
+      if (
+        loop.a != null &&
+        loop.b != null &&
+        loop.b > loop.a + 0.2 &&
+        audio.currentTime >= loop.b
+      ) {
+        audio.currentTime = loop.a
+        setPlayer((p) => ({ ...p, currentTime: loop.a ?? audio.currentTime }))
+        return
+      }
       if (track?.stopAt != null && audio.currentTime >= track.stopAt) {
         audio.pause()
         setPlayer((p) => ({
@@ -576,6 +791,18 @@ export function App() {
       onNotifyRef.current(msg, 'error')
     }
 
+    const onUserGesture = () => {
+      hasUserGestureRef.current = true
+      if (audioGraphRef.current?.ctx.state === 'suspended') {
+        audioGraphRef.current.ctx.resume().catch(() => {})
+      }
+      if (bufferAudioRef.current?.ctx.state === 'suspended') {
+        bufferAudioRef.current.ctx.resume().catch(() => {})
+      }
+    }
+    window.addEventListener('pointerdown', onUserGesture, { capture: true })
+    window.addEventListener('keydown', onUserGesture, { capture: true })
+
     audio.addEventListener('timeupdate', onTimeUpdate)
     audio.addEventListener('loadedmetadata', onLoadedMeta)
     audio.addEventListener('ended', onEnded)
@@ -585,12 +812,19 @@ export function App() {
 
     return () => {
       seekAbortRef.current?.abort()
+      stopWebAudioPlayback()
       audio.pause()
       audio.src = ''
       if (audioGraphRef.current) {
         audioGraphRef.current.ctx.close().catch(() => {})
         audioGraphRef.current = null
       }
+      if (bufferAudioRef.current) {
+        bufferAudioRef.current.ctx.close().catch(() => {})
+        bufferAudioRef.current = null
+      }
+      window.removeEventListener('pointerdown', onUserGesture, { capture: true })
+      window.removeEventListener('keydown', onUserGesture, { capture: true })
       audio.removeEventListener('timeupdate', onTimeUpdate)
       audio.removeEventListener('loadedmetadata', onLoadedMeta)
       audio.removeEventListener('ended', onEnded)
@@ -599,6 +833,125 @@ export function App() {
       audio.removeEventListener('error', onError)
     }
   }, [])
+
+  const startWebAudioNode = useCallback(
+    async (
+      buffer: AudioBuffer,
+      startAt: number,
+      signal?: AbortSignal,
+    ): Promise<void> => {
+      const g = ensureBufferAudioCtx()
+      if (!g) throw new Error('Web Audio unavailable')
+      stopWebAudioPlayback()
+
+      const nowMs = Date.now()
+      const wasIdle = g.ctx.state !== 'running' || nowMs - lastAudioActiveAtRef.current > 1500
+      if (g.ctx.state !== 'running') {
+        await Promise.race([
+          g.ctx.resume().catch(() => {}),
+          new Promise<void>((r) => setTimeout(r, 250)),
+        ])
+      }
+      if ((g.ctx.state as string) !== 'running') {
+        throw new Error('AudioContext suspended')
+      }
+      if (signal?.aborted) return
+
+      try {
+        g.gain.gain.cancelScheduledValues(g.ctx.currentTime)
+        g.gain.gain.setValueAtTime(effectiveGainRef.current, g.ctx.currentTime)
+      } catch {
+        g.gain.gain.value = effectiveGainRef.current
+      }
+
+      const safeOffset = Math.max(0, Math.min(startAt, Math.max(0, buffer.duration - 0.02)))
+      let startDelay = 0.015
+      if (wasIdle && safeOffset < 0.08) {
+        // Play a 90ms sub-audible (-78dB) non-zero dither burst to wake CoreAudio & Bluetooth DACs
+        startDelay = 0.09
+        try {
+          const wakeLen = Math.max(1, Math.ceil(g.ctx.sampleRate * 0.095))
+          const wakeBuf = g.ctx.createBuffer(1, wakeLen, g.ctx.sampleRate)
+          const ch = wakeBuf.getChannelData(0)
+          for (let i = 0; i < wakeLen; i += 1) {
+            ch[i] = (i & 1 ? 1 : -1) * 1.2e-4
+          }
+          const wakeSrc = g.ctx.createBufferSource()
+          wakeSrc.buffer = wakeBuf
+          wakeSrc.connect(g.ctx.destination)
+          wakeSrc.start(g.ctx.currentTime)
+        } catch {
+          // ignore
+        }
+      }
+
+      const src = g.ctx.createBufferSource()
+      src.buffer = buffer
+      src.connect(g.gain)
+      const scheduledAt = g.ctx.currentTime + startDelay
+      const wp = webPlayRef.current
+      wp.active = true
+      wp.buffer = buffer
+      wp.source = src
+      wp.startedAtCtx = scheduledAt
+      wp.offsetAtStart = safeOffset
+      wp.pausedAt = safeOffset
+
+      src.onended = () => {
+        if (webPlayRef.current.source !== src) return
+        if (webPlayRef.current.rafId != null) {
+          cancelAnimationFrame(webPlayRef.current.rafId)
+          webPlayRef.current.rafId = null
+        }
+        webPlayRef.current.source = null
+        webPlayRef.current.active = false
+        webPlayRef.current.pausedAt = 0
+        lastAudioActiveAtRef.current = Date.now()
+        const tr = activeTrackRef.current
+        if (tr?.loop) {
+          void startWebAudioNode(buffer, tr.startTime ?? 0)
+          return
+        }
+        setPlayer((p) => ({ ...p, isPlaying: false, currentTime: 0 }))
+        if (tr?.onEnded) tr.onEnded()
+      }
+
+      src.start(scheduledAt, safeOffset)
+      lastAudioActiveAtRef.current = Date.now()
+      setPlayer((p) => ({
+        ...p,
+        isPlaying: true,
+        currentTime: safeOffset,
+        duration: buffer.duration > 0 ? buffer.duration : p.duration,
+        error: null,
+      }))
+
+      const tick = () => {
+        const curWp = webPlayRef.current
+        if (!curWp.active || curWp.source !== src) return
+        const elapsed = Math.max(0, g.ctx.currentTime - curWp.startedAtCtx)
+        const pos = Math.min(buffer.duration, curWp.offsetAtStart + elapsed)
+        lastAudioActiveAtRef.current = Date.now()
+
+        const loop = abLoopRef.current
+        if (loop.a != null && loop.b != null && loop.b > loop.a + 0.2 && pos >= loop.b) {
+          void startWebAudioNode(buffer, loop.a)
+          return
+        }
+        const tr = activeTrackRef.current
+        if (tr?.stopAt != null && pos >= tr.stopAt) {
+          stopWebAudioPlayback()
+          curWp.pausedAt = tr.stopAt
+          setPlayer((p) => ({ ...p, isPlaying: false, currentTime: tr.stopAt ?? pos }))
+          return
+        }
+        setPlayer((p) => ({ ...p, currentTime: pos }))
+        curWp.rafId = requestAnimationFrame(tick)
+      }
+      wp.rafId = requestAnimationFrame(tick)
+    },
+    [ensureBufferAudioCtx, stopWebAudioPlayback],
+  )
 
   const onPlayTrack = useCallback(
     (track: AudioTrack, seekTime?: number) => {
@@ -613,6 +966,8 @@ export function App() {
       seekAbortRef.current?.abort()
       const seekCtrl = new AbortController()
       seekAbortRef.current = seekCtrl
+      stopWebAudioPlayback()
+      audio.pause()
 
       const startAt = seekTime ?? track.startTime ?? 0
       const resolvedTrack: AudioTrack =
@@ -645,71 +1000,154 @@ export function App() {
 
       const currentSrcHref = audio.src ? new URL(audio.src, window.location.origin).href : ''
       const targetHref = new URL(url, window.location.origin).href
+      if (currentSrcHref !== targetHref) {
+        setAbLoop({ a: null, b: null })
+      }
       const sameSrc = currentSrcHref === targetHref && audio.readyState >= 1
 
-      // Attach Web Audio graph synchronously inside the user gesture so AudioContext is never suspended
-      ensureAudioGraph(audio)
-
-      setPlayer((prev) => ({
-        ...prev,
-        track: resolvedTrack,
-        isPlaying: true,
-        currentTime: startAt,
-        duration: resolvedTrack.duration || (sameSrc ? prev.duration : 0),
-        error: null,
-      }))
-
-      audio.defaultPlaybackRate = player.playbackRate
-      audio.playbackRate = player.playbackRate
-      audio.loop = Boolean(resolvedTrack.loop)
-      if (!sameSrc) {
-        audio.src = url
-        audio.load()
-      }
-
-      const startPlayback = () => {
-        if (seekCtrl.signal.aborted) return
+      const startHtmlAudio = () => {
         ensureAudioGraph(audio)
+        setPlayer((prev) => ({
+          ...prev,
+          track: resolvedTrack,
+          isPlaying: true,
+          currentTime: startAt,
+          duration: resolvedTrack.duration || (sameSrc ? prev.duration : 0),
+          error: null,
+        }))
+
         audio.defaultPlaybackRate = player.playbackRate
         audio.playbackRate = player.playbackRate
-        if (startAt > 0 && Number.isFinite(audio.duration)) {
-          audio.currentTime = Math.min(startAt, Math.max(0, audio.duration - 0.05))
-        } else {
-          audio.currentTime = startAt
+        audio.loop = Boolean(resolvedTrack.loop)
+        if (!sameSrc) {
+          audio.src = url
+          audio.load()
         }
-        audio.play().catch((err) => {
-          if (err?.name === 'AbortError') return
-          const msg = err instanceof Error ? err.message : String(err)
-          setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
-          onNotify(msg, 'error')
-        })
+
+        const startPlayback = () => {
+          if (seekCtrl.signal.aborted) return
+          ensureAudioGraph(audio)
+          audio.defaultPlaybackRate = player.playbackRate
+          audio.playbackRate = player.playbackRate
+          if (startAt > 0 && Number.isFinite(audio.duration)) {
+            audio.currentTime = Math.min(startAt, Math.max(0, audio.duration - 0.05))
+          } else if (sameSrc) {
+            audio.currentTime = startAt
+          }
+          audio.play().catch((err) => {
+            if (err?.name === 'AbortError') return
+            const msg = err instanceof Error ? err.message : String(err)
+            setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
+            onNotify(msg, 'error')
+          })
+        }
+
+        if (startAt > 0.01 && audio.readyState < 1) {
+          audio.addEventListener('loadedmetadata', startPlayback, {
+            once: true,
+            signal: seekCtrl.signal,
+          })
+        } else {
+          startPlayback()
+        }
       }
 
-      if (audio.readyState >= 1) {
-        startPlayback()
-      } else {
-        audio.addEventListener('loadedmetadata', startPlayback, {
-          once: true,
-          signal: seekCtrl.signal,
-        })
+      // Speech & short-audio fast-path via Web Audio AudioBufferSourceNode:
+      // bypasses macOS WebKit MTAudioProcessingTap completely so sample 0 never drops.
+      if (resolvedTrack.source !== 'song' && player.playbackRate === 1.0 && hasUserGestureRef.current) {
+        const bufCtx = ensureBufferAudioCtx()
+        if (bufCtx) {
+          webPlayRef.current.url = url
+          webPlayRef.current.buffer = null
+          setPlayer((prev) => ({
+            ...prev,
+            track: resolvedTrack,
+            isPlaying: true,
+            currentTime: startAt,
+            duration: resolvedTrack.duration || prev.duration,
+            error: null,
+          }))
+
+          const cached = decodedCacheRef.current.get(url)
+          if (cached) {
+            startWebAudioNode(cached, startAt, seekCtrl.signal).catch(() => {
+              if (!seekCtrl.signal.aborted) startHtmlAudio()
+            })
+            return
+          }
+
+          fetch(url, { signal: seekCtrl.signal })
+            .then((r) => {
+              if (!r.ok) throw new Error(`HTTP ${r.status}`)
+              return r.arrayBuffer()
+            })
+            .then((ab) => bufCtx.ctx.decodeAudioData(ab))
+            .then((decoded) => {
+              if (seekCtrl.signal.aborted) return
+              const cache = decodedCacheRef.current
+              cache.set(url, decoded)
+              if (cache.size > 12) {
+                const oldest = cache.keys().next().value
+                if (oldest) cache.delete(oldest)
+              }
+              return startWebAudioNode(decoded, startAt, seekCtrl.signal)
+            })
+            .catch((err) => {
+              if (seekCtrl.signal.aborted || err?.name === 'AbortError') return
+              startHtmlAudio()
+            })
+          return
+        }
       }
+
+      webPlayRef.current.url = ''
+      webPlayRef.current.buffer = null
+      startHtmlAudio()
     },
-    [isZh, onNotify, player.playbackRate, ensureAudioGraph],
+    [
+      isZh,
+      onNotify,
+      player.playbackRate,
+      ensureAudioGraph,
+      ensureBufferAudioCtx,
+      stopWebAudioPlayback,
+      startWebAudioNode,
+    ],
   )
 
   const buildSongTrack = useCallback(
     (item: SongHistoryItem): AudioTrack => {
       const metaParts = [
-        item.modelId === 'heartmula' ? 'HeartMuLa 3B' : 'ACE-Step 1.5',
+        item.modelId === 'imported'
+          ? isZh
+            ? '已导入'
+            : 'Imported'
+          : item.modelId === 'heartmula'
+            ? 'HeartMuLa 3B'
+            : item.modelId === 'ace_music' || item.modelId === 'ace_music_q4'
+              ? 'ACE Music V1 Flash'
+              : item.modelId === 'yue2'
+                ? 'YuE2 3B'
+                : item.modelId === 'mulacover'
+                  ? 'MuLaCover'
+                  : 'ACE-Step 1.5',
         item.bpm ? `${item.bpm} BPM` : '',
         item.keyscale || '',
       ].filter(Boolean)
       const meta = metaParts.join(' · ')
+      const credit = [item.artist?.trim(), item.album?.trim()].filter(Boolean).join(' · ')
       return {
         id: item.id,
         url: item.audioUrl,
         title: deriveSongTitle(item.lyrics, item.stylePrompt, isZh, item.title),
-        subtitle: meta,
+        subtitle: credit || meta,
+        artist: item.artist,
+        album: item.album,
+        year: item.year,
+        genre: item.genre,
+        comment: item.comment,
+        coverUrl: item.coverUrl,
+        abcScore: item.abcScore,
         meta,
         duration: item.duration,
         source: 'song',
@@ -741,6 +1179,71 @@ export function App() {
     [onPlayTrack, buildSongTrack],
   )
 
+  const handleUpdateSongMeta = useCallback(
+    (
+      songId: string,
+      patch: {
+        title?: string
+        artist?: string
+        album?: string
+        year?: string
+        genre?: string
+        comment?: string
+        coverUrl?: string
+      },
+    ) => {
+      const cleanTitle = patch.title?.trim() ?? undefined
+      const cleanArtist = patch.artist?.trim() ?? undefined
+      const cleanAlbum = patch.album?.trim() ?? undefined
+      const cleanYear = patch.year?.trim() ?? undefined
+      const cleanGenre = patch.genre?.trim() ?? undefined
+      const cleanComment = patch.comment?.trim() ?? undefined
+      const cleanCover = patch.coverUrl || undefined
+      setState((prev) => ({
+        ...prev,
+        songHistory: prev.songHistory.map((item) => {
+          if (item.id !== songId) return item
+          return {
+            ...item,
+            title: cleanTitle !== undefined ? cleanTitle : item.title,
+            artist: cleanArtist !== undefined ? cleanArtist : item.artist,
+            album: cleanAlbum !== undefined ? cleanAlbum : item.album,
+            year: cleanYear !== undefined ? cleanYear : item.year,
+            genre: cleanGenre !== undefined ? cleanGenre : item.genre,
+            comment: cleanComment !== undefined ? cleanComment : item.comment,
+            coverUrl: 'coverUrl' in patch ? cleanCover : item.coverUrl,
+          }
+        }),
+      }))
+      setPlayer((prev) => {
+        if (!prev.track || prev.track.id !== songId) return prev
+        const nextArtist = cleanArtist !== undefined ? cleanArtist : prev.track.artist
+        const nextAlbum = cleanAlbum !== undefined ? cleanAlbum : prev.track.album
+        const nextYear = cleanYear !== undefined ? cleanYear : prev.track.year
+        const nextGenre = cleanGenre !== undefined ? cleanGenre : prev.track.genre
+        const nextComment = cleanComment !== undefined ? cleanComment : prev.track.comment
+        const nextTitle = cleanTitle ? cleanTitle : prev.track.title
+        const nextCover = 'coverUrl' in patch ? cleanCover : prev.track.coverUrl
+        const nextCredit = [nextArtist, nextAlbum].filter(Boolean).join(' · ')
+        return {
+          ...prev,
+          track: {
+            ...prev.track,
+            title: nextTitle,
+            artist: nextArtist,
+            album: nextAlbum,
+            year: nextYear,
+            genre: nextGenre,
+            comment: nextComment,
+            coverUrl: nextCover,
+            subtitle: nextCredit || prev.track.meta || prev.track.prompt?.slice(0, 56) || '',
+          },
+        }
+      })
+    },
+    [setState],
+  )
+
   const handleStepSong = useCallback(
     (delta: -1 | 1) => {
       const list = state.songHistory
@@ -760,10 +1263,33 @@ export function App() {
 
   const onTogglePlay = useCallback(() => {
     const audio = audioElRef.current
-    if (!audio || !activeTrackRef.current) return
+    const track = activeTrackRef.current
+    if (!audio || !track) return
+    const wp = webPlayRef.current
+    if (wp.buffer && wp.url === normalizeAudioUrl(track.url) && player.playbackRate === 1.0) {
+      if (wp.active && bufferAudioRef.current) {
+        const elapsed = Math.max(0, bufferAudioRef.current.ctx.currentTime - wp.startedAtCtx)
+        const pos = Math.min(wp.buffer.duration, wp.offsetAtStart + elapsed)
+        stopWebAudioPlayback()
+        wp.pausedAt = pos
+        setPlayer((p) => ({ ...p, isPlaying: false, currentTime: pos }))
+      } else {
+        let resumeAt = wp.pausedAt
+        if (track.stopAt != null && resumeAt >= track.stopAt - 0.05) {
+          resumeAt = track.startTime ?? 0
+        } else if (resumeAt >= wp.buffer.duration - 0.05) {
+          resumeAt = track.startTime ?? 0
+        }
+        startWebAudioNode(wp.buffer, resumeAt).catch(() => {
+          wp.buffer = null
+          wp.url = ''
+          onPlayTrackRef.current?.(track, resumeAt)
+        })
+      }
+      return
+    }
     if (audio.paused) {
       ensureAudioGraph(audio)
-      const track = activeTrackRef.current
       if (track.stopAt != null && audio.currentTime >= track.stopAt - 0.05) {
         audio.currentTime = track.startTime ?? 0
       }
@@ -775,48 +1301,115 @@ export function App() {
     } else {
       audio.pause()
     }
-  }, [onNotify, ensureAudioGraph])
+  }, [onNotify, ensureAudioGraph, player.playbackRate, stopWebAudioPlayback, startWebAudioNode])
 
-  const onSeek = useCallback((time: number) => {
-    const audio = audioElRef.current
-    const active = activeTrackRef.current
-    if (!audio || !active) return
-    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : active.duration
-    const clamped = Math.max(0, Math.min(dur || time, time))
-    // If user manually scrubs past a segment stopAt boundary, lift the segment cap so full-track scrubbing works
-    if (active.stopAt != null && (clamped >= active.stopAt - 0.02 || (active.startTime != null && clamped < active.startTime))) {
-      activeTrackRef.current = { ...active, stopAt: undefined, startTime: undefined }
-    }
-    if (audio.readyState >= 1) {
-      try {
-        audio.currentTime = clamped
-      } catch {
-        // ignore WebKit InvalidStateError during transient load
+  const onSeek = useCallback(
+    (time: number) => {
+      const audio = audioElRef.current
+      const active = activeTrackRef.current
+      if (!audio || !active) return
+      const wp = webPlayRef.current
+      const isWeb = Boolean(wp.buffer && wp.url === normalizeAudioUrl(active.url))
+      const dur =
+        isWeb && wp.buffer
+          ? wp.buffer.duration
+          : Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : active.duration
+      const clamped = Math.max(0, Math.min(dur || time, time))
+      // If user manually scrubs past a segment stopAt boundary, lift the segment cap so full-track scrubbing works
+      if (active.stopAt != null && (clamped >= active.stopAt - 0.02 || (active.startTime != null && clamped < active.startTime))) {
+        activeTrackRef.current = { ...active, stopAt: undefined, startTime: undefined }
       }
-    }
-    setPlayer((p) => ({ ...p, currentTime: clamped }))
-  }, [])
+      if (isWeb && wp.buffer) {
+        wp.pausedAt = clamped
+        if (wp.active) {
+          startWebAudioNode(wp.buffer, clamped).catch(() => {})
+        } else {
+          setPlayer((p) => ({ ...p, currentTime: clamped }))
+        }
+        return
+      }
+      if (audio.readyState >= 1) {
+        try {
+          audio.currentTime = clamped
+        } catch {
+          // ignore WebKit InvalidStateError during transient load
+        }
+      }
+      setPlayer((p) => ({ ...p, currentTime: clamped }))
+    },
+    [startWebAudioNode],
+  )
 
   const onStopPlayback = useCallback(() => {
     const audio = audioElRef.current
     seekAbortRef.current?.abort()
+    stopWebAudioPlayback()
+    webPlayRef.current.url = ''
+    webPlayRef.current.buffer = null
     if (audio) {
       audio.pause()
       audio.loop = false
       audio.currentTime = 0
     }
     activeTrackRef.current = null
+    setAbLoop({ a: null, b: null })
     setPlayer((prev) => ({ ...prev, track: null, isPlaying: false, currentTime: 0, error: null }))
-  }, [])
+  }, [stopWebAudioPlayback])
 
   const onCycleRate = useCallback(() => {
-    setPlayer((prev) => {
-      const idx = PLAYBACK_RATES.indexOf(prev.playbackRate)
-      const nextRate = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length]
-      if (audioElRef.current) audioElRef.current.playbackRate = nextRate
-      return { ...prev, playbackRate: nextRate }
+    const idx = PLAYBACK_RATES.indexOf(player.playbackRate)
+    const nextRate = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length]
+    const wp = webPlayRef.current
+    const active = activeTrackRef.current
+    if (wp.active && wp.buffer && active && nextRate !== 1.0 && bufferAudioRef.current && audioElRef.current) {
+      const elapsed = Math.max(0, bufferAudioRef.current.ctx.currentTime - wp.startedAtCtx)
+      const pos = Math.min(wp.buffer.duration, wp.offsetAtStart + elapsed)
+      stopWebAudioPlayback()
+      wp.url = ''
+      wp.buffer = null
+      const audio = audioElRef.current
+      const url = normalizeAudioUrl(active.url)
+      audio.src = url
+      audio.defaultPlaybackRate = nextRate
+      audio.playbackRate = nextRate
+      audio.currentTime = pos
+      audio.play().catch(() => {})
+    } else if (audioElRef.current) {
+      audioElRef.current.defaultPlaybackRate = nextRate
+      audioElRef.current.playbackRate = nextRate
+    }
+    setPlayer((prev) => ({ ...prev, playbackRate: nextRate }))
+  }, [player.playbackRate, stopWebAudioPlayback])
+
+  const onToggleAbLoop = useCallback(() => {
+    const audio = audioElRef.current
+    if (!audio || !activeTrackRef.current) return
+    const t = Number(audio.currentTime.toFixed(2))
+    setAbLoop((prev) => {
+      if (prev.a == null) {
+        onNotify(isZh ? `已设 A 点 ${t.toFixed(1)}s，再点一次设 B 点` : `A point set at ${t.toFixed(1)}s`)
+        return { a: t, b: null }
+      }
+      if (prev.b == null) {
+        if (Math.abs(t - prev.a) < 0.25) {
+          onNotify(isZh ? 'A-B 区间需大于 0.25 秒' : 'A-B span must be >= 0.25s', 'warning')
+          return prev
+        }
+        const a = Math.min(prev.a, t)
+        const b = Math.max(prev.a, t)
+        audio.currentTime = a
+        onNotify(
+          isZh ? `A-B 循环已开启 (${a.toFixed(1)}s – ${b.toFixed(1)}s)` : `A-B loop active (${a.toFixed(1)}s – ${b.toFixed(1)}s)`,
+          'success',
+        )
+        return { a, b }
+      }
+      onNotify(isZh ? '已关闭 A-B 循环' : 'A-B loop cleared')
+      return { a: null, b: null }
     })
-  }, [])
+  }, [isZh, onNotify])
 
   // Real Backend APIs: /api/health, /api/voices/cloud, /api/app/check-update
   const refreshCloudVoices = useCallback(
@@ -868,36 +1461,68 @@ export function App() {
     return () => window.clearTimeout(updateTimer)
   }, []) // run once on boot
 
-  // Global Keyboard Shortcuts: ⌘K Command Palette, Space play/pause outside inputs
+  // Global Keyboard Shortcuts: ⌘K Command Palette, ⌘1-6 Tabs, Space play/pause, ←/→ seek, L A-B loop
   useEffect(() => {
+    const TAB_KEYS: Record<string, WorkspaceTab> = {
+      '1': 'studio',
+      '2': 'song',
+      '3': 'sfx',
+      '4': 'adr',
+      '5': 'voices',
+      '6': 'settings',
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+        if (!paletteOpen && document.querySelector('[role="dialog"], [role="alertdialog"]')) return
         e.preventDefault()
         playUiSound('pop', soundEnabled)
         setPaletteOpen((v) => !v)
         return
       }
-      if (e.code === 'Space') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && TAB_KEYS[e.key]) {
         if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
-        const target = e.target as HTMLElement | null
-        if (
-          target &&
-          (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName) ||
-            target.isContentEditable ||
-            target.getAttribute('role') === 'slider')
-        ) {
-          return
-        }
+        e.preventDefault()
+        playUiSound('switch', soundEnabled)
+        setPlayerViewOpen(false)
+        setState((prev) => ({ ...prev, activeTab: TAB_KEYS[e.key] }))
+        return
+      }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName) ||
+          target.isContentEditable ||
+          target.getAttribute('role') === 'slider')
+      ) {
+        return
+      }
+      if (e.code === 'Space') {
         if (activeTrackRef.current) {
           e.preventDefault()
           onTogglePlay()
+        }
+        return
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && activeTrackRef.current) {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault()
+          const delta = (e.shiftKey ? 1 : 5) * (e.key === 'ArrowLeft' ? -1 : 1)
+          const audio = audioElRef.current
+          if (audio) {
+            const dur = Number.isFinite(audio.duration) ? audio.duration : activeTrackRef.current.duration || 0
+            const nextT = Math.max(0, dur > 0 ? Math.min(dur, audio.currentTime + delta) : audio.currentTime + delta)
+            onSeek(nextT)
+          }
+        } else if (e.code === 'KeyL' && !e.shiftKey) {
+          e.preventDefault()
+          onToggleAbLoop()
         }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [soundEnabled, onTogglePlay])
+  }, [soundEnabled, onTogglePlay, onSeek, onToggleAbLoop])
 
   const activeProject = useMemo(
     () => state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0],
@@ -943,7 +1568,7 @@ export function App() {
       return
     }
     const snapshotModel = state.model
-    const isBreezeSnap = snapshotModel === 'breeze-tts-2'
+    const isBreezeSnap = snapshotModel === 'breeze-tts-2' || snapshotModel === 'cosyvoice3-tts'
     const parsedSeed =
       state.breeze.seed.trim() === '' ? null : Number(state.breeze.seed.trim())
     const ctrl = new AbortController()
@@ -987,11 +1612,9 @@ export function App() {
           ...workingProj,
           segments: workingProj.segments.map((s) => {
             if (s.id !== seg.id) return s
-            const nextNum = s.takes.length + 1
-            const nextTakes = [
-              ...s.takes.map((t) => ({ ...t, label: t.label.replace(/\s*★$/, '') })),
+            const { takes: nextTakes, selectedTake } = appendSegmentTake(
+              s.takes,
               {
-                label: isZh ? `版本 ${nextNum} ★` : `Take ${nextNum} ★`,
                 dur: res.duration || 3,
                 audio: res.audio_url,
                 seed: isBreezeSnap && Number.isFinite(parsedSeed) ? parsedSeed : null,
@@ -999,8 +1622,10 @@ export function App() {
                 synthStyle: s.style.trim(),
                 synthRoleId: s.roleId,
               },
-            ]
-            return { ...s, takes: nextTakes, selectedTake: nextTakes.length - 1 }
+              isZh,
+              s.selectedTake,
+            )
+            return { ...s, takes: nextTakes, selectedTake }
           }),
         }
         handleUpdateProject(workingProj)
@@ -1058,7 +1683,7 @@ export function App() {
         ...prev,
         activeTab: 'studio',
         studioMode: 'quick',
-        model: isCloud ? 'gemini-3.8-flash-tts' : isLocal ? 'breeze-tts-2' : prev.model,
+        model: isCloud ? 'gemini-3.8-flash-tts' : isLocal ? (prev.model === 'cosyvoice3-tts' ? 'cosyvoice3-tts' : 'breeze-tts-2') : prev.model,
       }))
       setSelectedVoiceId(voiceId)
       setQuickMode('preset')
@@ -1112,7 +1737,10 @@ export function App() {
   const handleOpenSettings = useCallback((focusKey = false) => {
     setPlayerViewOpen(false)
     setState((prev) => ({ ...prev, activeTab: 'settings' }))
-    if (focusKey) setFocusKeyNonce((n) => n + 1)
+    if (focusKey) {
+      setSettingsTab('engines')
+      setFocusKeyNonce((n) => n + 1)
+    }
   }, [])
 
   const handleResetDemoData = useCallback(() => {
@@ -1149,6 +1777,51 @@ export function App() {
     [],
   )
 
+  const handleClearIncomingSongFix = useCallback(() => {
+    setIncomingSongFix(null)
+  }, [])
+
+  const handleSendSongToLyricFix = useCallback((payload: IncomingSongFixPayload) => {
+    setPlayerViewOpen(false)
+    setIncomingSongFix({ ...payload, audioUrl: normalizeAudioUrl(payload.audioUrl) })
+    setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'lyric_fix' }))
+  }, [])
+
+  const handleSaveSongAbc = useCallback(
+    (songId: string, abc: string) => {
+      const clean = abc.trim()
+      setState((prev) => ({
+        ...prev,
+        songHistory: prev.songHistory.map((item) =>
+          item.id === songId ? { ...item, abcScore: clean || undefined } : item,
+        ),
+      }))
+      setPlayer((prev) =>
+        prev.track && prev.track.id === songId
+          ? { ...prev, track: { ...prev.track, abcScore: clean || undefined } }
+          : prev,
+      )
+      setScoreDrawerTarget((prev) =>
+        prev && prev.songId === songId ? { ...prev, initialAbc: clean } : prev,
+      )
+    },
+    [setState],
+  )
+
+  const handleClearIncomingScore = useCallback(() => {
+    setIncomingScore(null)
+  }, [])
+
+  const handleSendScoreToYue2 = useCallback(
+    (abc: string, title: string, instrumental = false) => {
+      setScoreDrawerTarget(null)
+      setPlayerViewOpen(false)
+      setIncomingScore({ abc, title, instrumental, nonce: Date.now() })
+      setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
+    },
+    [setState],
+  )
+
   const sharedProps = {
     locale: state.lang,
     state,
@@ -1172,23 +1845,99 @@ export function App() {
     incomingSong,
     onClearIncomingSong: handleClearIncomingSong,
     onSendSongToCover: handleSendSongToCover,
+    incomingSongFix,
+    onClearIncomingSongFix: handleClearIncomingSongFix,
+    onSendSongToLyricFix: handleSendSongToLyricFix,
+    incomingScore,
+    onClearIncomingScore: handleClearIncomingScore,
+    onSendScoreToYue2: handleSendScoreToYue2,
+    onSaveSongAbc: handleSaveSongAbc,
   }
 
-  const engineShortLabel = state.model === 'breeze-tts-2' ? 'Breeze' : 'Gemini'
+  const engineShortLabel =
+    state.model === 'breeze-tts-2'
+      ? 'Breeze'
+      : state.model === 'cosyvoice3-tts'
+        ? 'CosyVoice3'
+        : 'Gemini'
   const engineReady =
-    state.model === 'breeze-tts-2' ? backend.breeze_ready : backend.has_gemini_key
-  const totalVoicesCount = useMemo(() => {
+    state.model === 'breeze-tts-2'
+      ? backend.breeze_ready
+      : state.model === 'cosyvoice3-tts'
+        ? Boolean(backend.cosyvoice3_tts_ready ?? backend.vc_ready)
+        : backend.has_gemini_key
+
+  const handleSwitchVoiceEngine = useCallback(
+    (next: EngineId) => {
+      if (next === state.model) return
+      playUiSound('switch', soundEnabled)
+      setState((prev) => ({ ...prev, model: next }))
+      if (next === 'gemini-3.8-flash-tts' && !backend.has_gemini_key) {
+        onNotify(
+          isZh ? '已切换为 Gemini 3.8 Flash，请先在设置中填入 API Key' : 'Switched to Gemini 3.8 Flash — add API Key in Settings',
+          'warning',
+        )
+      } else if (next === 'cosyvoice3-tts') {
+        const cosyReady = Boolean(backend.cosyvoice3_tts_ready ?? backend.vc_ready)
+        onNotify(
+          cosyReady
+            ? isZh
+              ? '已切换为 CosyVoice3（本地可商用 · Apache-2.0）'
+              : 'Switched to CosyVoice3 (Apache-2.0 Commercial)'
+            : isZh
+              ? '已切换为 CosyVoice3，请先在「引擎与模型」安装 CosyVoice3'
+              : 'Switched to CosyVoice3 — install CosyVoice3 in Settings',
+          cosyReady ? 'success' : 'warning',
+        )
+      } else {
+        onNotify(
+          next === 'breeze-tts-2'
+            ? isZh
+              ? '已切换为 Breeze-TTS-2（本地离线）'
+              : 'Switched to Breeze-TTS-2 (Local)'
+            : isZh
+              ? '已切换为 Gemini 3.8 Flash（云端）'
+              : 'Switched to Gemini 3.8 Flash (Cloud)',
+          'success',
+        )
+      }
+    },
+    [state.model, soundEnabled, backend.has_gemini_key, backend.cosyvoice3_tts_ready, backend.vc_ready, isZh, onNotify],
+  )
+  const voiceCounts = useMemo(() => {
     const onlyCurr = state.voicesCompatOnly
-    const isBreeze = state.model === 'breeze-tts-2'
+    const isBreeze = state.model === 'breeze-tts-2' || state.model === 'cosyvoice3-tts'
     const localCnt = onlyCurr && !isBreeze ? 0 : state.localBreezeVoices.length
-    const cloudCnt = onlyCurr && isBreeze ? 0 : cloudVoices.length
+    const cloudCustomCnt =
+      onlyCurr && isBreeze
+        ? 0
+        : cloudVoices.filter((cv) => cv.type === 'prompted' || cv.type === 'replicated').length
+    const cloudBuiltinCnt =
+      onlyCurr && isBreeze
+        ? 0
+        : cloudVoices.filter((cv) => !(cv.type === 'prompted' || cv.type === 'replicated')).length
     const poolCnt = CASTING_POOL.filter((p) => {
       if (!onlyCurr) return true
       const isLocalPreset = Boolean(p.hasRealAudio && p.isLocalPreset)
       return isBreeze ? true : !isLocalPreset
     }).length
-    return localCnt + cloudCnt + poolCnt
-  }, [state.voicesCompatOnly, state.model, state.localBreezeVoices.length, cloudVoices.length])
+    const mine = localCnt + cloudCustomCnt
+    const builtin = cloudBuiltinCnt + poolCnt
+    return { mine, builtin, total: mine + builtin }
+  }, [state.voicesCompatOnly, state.model, state.localBreezeVoices.length, cloudVoices])
+  const totalVoicesCount = voiceCounts.total
+
+  const sfxCounts = useMemo(() => {
+    let sfx = 0
+    let music = 0
+    let instrument = 0
+    for (const item of state.sfxHistory) {
+      if (item.trackType === 'music') music += 1
+      else if (item.trackType === 'instrument') instrument += 1
+      else sfx += 1
+    }
+    return { sfx, music, instrument }
+  }, [state.sfxHistory])
 
   const navPrimary: {
     id: WorkspaceTab
@@ -1210,22 +1959,18 @@ export function App() {
     },
     {
       id: 'sfx',
-      labelZh: '音效工坊',
-      labelEn: 'SFX Studio',
+      labelZh: '音效与配乐',
+      labelEn: 'SFX & BGM',
       icon: <Sparkles className="w-[17px] h-[17px]" />,
-    },
-    {
-      id: 'adr',
-      labelZh: '录音改词',
-      labelEn: 'ADR Patch',
-      icon: <PenLine className="w-[17px] h-[17px]" />,
     },
   ]
 
   return (
+    <SoundProvider enabled={soundEnabled}>
     <div className="h-screen w-screen studio-ambient-bg text-[#f4f5f8] flex overflow-hidden p-2.5 gap-2.5">
       {/* ==================== FLOATING CONCENTRIC SIDEBAR ==================== */}
       <motion.aside
+        initial={false}
         animate={{ width: state.sidebarCompact ? 72 : 232 }}
         transition={BEUI_SPRING_SNAPPY}
         aria-label="Studio Navigation"
@@ -1245,7 +1990,7 @@ export function App() {
                 Sonora
               </div>
               <div className="text-[11px] text-[#7c8497] truncate mt-0.5">
-                {isZh ? '声澜 · 本地 + 云端' : 'Local + Cloud Audio'}
+                {isZh ? '声澜音频工作台' : 'Audio Workstation'}
               </div>
             </div>
           )}
@@ -1327,7 +2072,7 @@ export function App() {
               )}
             </span>
             {!state.sidebarCompact && (
-              <span className="relative z-10 font-mono-tabular text-[11px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#9ea5b6]">
+              <span className="relative z-10 font-mono-tabular text-[11px] text-[#8c93a4]">
                 {totalVoicesCount}
               </span>
             )}
@@ -1342,15 +2087,8 @@ export function App() {
 
         {/* Bottom Dock: Single Source of Truth Engine & Settings Entry */}
         <div className="p-2.5 border-t border-white/[0.06]">
-          <button
-            type="button"
-            title={isZh ? '引擎与设置' : 'Engines & Settings'}
-            onClick={() => {
-              if (state.activeTab !== 'settings' || playerViewOpen) playUiSound('switch', soundEnabled)
-              setPlayerViewOpen(false)
-              setState((prev) => ({ ...prev, activeTab: 'settings' }))
-            }}
-            className={`relative w-full h-11 rounded-full flex items-center justify-between px-3 transition-colors cursor-pointer select-none ${
+          <div
+            className={`relative w-full h-11 rounded-full flex items-center justify-between px-3 transition-colors select-none ${
               state.sidebarCompact ? 'justify-center px-0' : ''
             } ${
               state.activeTab === 'settings'
@@ -1362,10 +2100,21 @@ export function App() {
               <motion.span
                 layoutId="sidebar-nav-pill"
                 transition={BEUI_SPRING_SNAPPY}
-                className="absolute inset-0 rounded-full bg-white/[0.08] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.07)]"
+                className="pointer-events-none absolute inset-0 rounded-full bg-white/[0.08] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.07)]"
               />
             )}
-            <span className="relative z-10 flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              title={isZh ? '引擎与设置' : 'Engines & Settings'}
+              onClick={() => {
+                if (state.activeTab !== 'settings' || playerViewOpen) playUiSound('switch', soundEnabled)
+                setPlayerViewOpen(false)
+                setState((prev) => ({ ...prev, activeTab: 'settings' }))
+              }}
+              className={`relative z-10 flex-1 min-w-0 h-full flex items-center gap-2.5 cursor-pointer ${
+                state.sidebarCompact ? 'justify-center' : ''
+              }`}
+            >
               <span className="relative">
                 <Settings2
                   className={`w-[17px] h-[17px] shrink-0 ${
@@ -1389,19 +2138,87 @@ export function App() {
                   {isZh ? '引擎与设置' : 'Settings'}
                 </span>
               )}
-            </span>
+            </button>
 
             {!state.sidebarCompact && (
-              <span className="relative z-10 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#090b10] border border-white/[0.08] font-mono-tabular text-[10.5px] text-[#cfd5e2]">
-                <span>{engineShortLabel}</span>
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    engineReady ? 'bg-emerald-400' : 'bg-amber-400'
-                  }`}
-                />
-              </span>
+              <MorphPopover>
+                <MorphPopoverTrigger>
+                  <button
+                    type="button"
+                    title={isZh ? '切换全局语音引擎' : 'Switch Global Voice Engine'}
+                    className="relative z-10 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#090b10] border border-white/[0.08] font-mono-tabular text-[10.5px] text-[#cfd5e2] hover:border-amber-400/45 transition-colors cursor-pointer shrink-0"
+                  >
+                    <span>{engineShortLabel}</span>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        engineReady ? 'bg-amber-400' : 'bg-white/30'
+                      }`}
+                    />
+                  </button>
+                </MorphPopoverTrigger>
+                <MorphPopoverContent
+                  side="top"
+                  align="end"
+                  className="w-64 p-2 rounded-2xl bg-surface-card border border-border-strong shadow-2xl z-50"
+                >
+                  <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    {isZh ? '全局语音引擎' : 'Global Voice Engine'}
+                  </div>
+                  <div className="space-y-1 mt-1">
+                    {(
+                      [
+                        {
+                          id: 'breeze-tts-2' as const,
+                          label: 'Breeze-TTS-2',
+                          sub: isZh ? '本地离线 · 非商用' : 'Local · Non-Commercial',
+                          ready: backend.breeze_ready,
+                        },
+                        {
+                          id: 'cosyvoice3-tts' as const,
+                          label: 'CosyVoice3',
+                          sub: isZh ? '本地可商用 · Apache-2.0' : 'Local · Apache-2.0',
+                          ready: Boolean(backend.cosyvoice3_tts_ready ?? backend.vc_ready),
+                        },
+                        {
+                          id: 'gemini-3.8-flash-tts' as const,
+                          label: 'Gemini 3.8 Flash',
+                          sub: isZh ? '云端引擎 · 需 Key' : 'Cloud · API Key',
+                          ready: backend.has_gemini_key,
+                        },
+                      ] as const
+                    )
+                      .slice()
+                      .sort((a, b) => Number(b.ready) - Number(a.ready))
+                      .map((eng) => {
+                      const active = state.model === eng.id
+                      return (
+                        <button
+                          key={eng.id}
+                          type="button"
+                          onClick={() => handleSwitchVoiceEngine(eng.id)}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-status-amber-bg border border-status-amber-border text-ink-primary'
+                              : 'hover:bg-surface-hover border border-transparent text-ink-secondary'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-medium truncate">{eng.label}</div>
+                            <div className="text-[11px] text-ink-muted truncate">{eng.sub}</div>
+                          </div>
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              eng.ready ? 'bg-emerald-400' : 'bg-amber-400'
+                            }`}
+                          />
+                        </button>
+                      )
+                    })}
+                  </div>
+                </MorphPopoverContent>
+              </MorphPopover>
             )}
-          </button>
+          </div>
         </div>
       </motion.aside>
 
@@ -1412,7 +2229,11 @@ export function App() {
           id="studio-topbar"
           data-drag-region
           data-tauri-drag-region
-          className="h-[60px] px-4 sm:px-5 border-b border-white/[0.06] flex items-center justify-between gap-3 shrink-0 bg-[#0e1017]/65 backdrop-blur-xl"
+          className={`h-[60px] px-4 sm:px-5 flex items-center justify-between gap-3 shrink-0 transition-colors ${
+            playerViewOpen && player.track
+              ? 'border-b border-transparent bg-surface-canvas'
+              : 'border-b border-white/[0.06] bg-[#0e1017]/65 backdrop-blur-xl'
+          }`}
         >
           <div
             className="topbar-left flex items-center gap-2.5 min-w-0 flex-1 overflow-hidden"
@@ -1453,6 +2274,20 @@ export function App() {
               )}
             </motion.button>
 
+            {playerViewOpen && player.track ? (
+              <button
+                type="button"
+                onClick={() => {
+                  playUiSound('tap', soundEnabled)
+                  setPlayerViewOpen(false)
+                }}
+                className="no-drag inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-[13px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>{isZh ? '返回' : 'Back'}</span>
+              </button>
+            ) : (
+            <>
             {state.activeTab === 'studio' && (
               <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
                 <SlidingTabs<StudioSubMode>
@@ -1466,51 +2301,11 @@ export function App() {
                   }}
                   options={[
                     { value: 'quick', label: isZh ? '快速配音' : 'Quick Studio' },
-                    { value: 'vc', label: isZh ? '原声换声' : 'Voice Swap' },
                     { value: 'longform', label: isZh ? '长篇剧本' : 'Longform Script' },
+                    { value: 'vc', label: isZh ? '原声换声' : 'Voice Swap' },
+                    { value: 'adr', label: isZh ? '录音改词' : 'ADR Patch' },
                   ]}
                 />
-
-                {state.studioMode === 'longform' && (
-                  <div className="hidden md:flex items-center gap-1.5 min-w-0 flex-1">
-                    <select
-                      aria-label="Active Project"
-                      value={activeProject.id}
-                      onChange={(e) => {
-                        playUiSound('tick', soundEnabled)
-                        setState((prev) => ({ ...prev, activeProjectId: e.target.value }))
-                      }}
-                      className="h-8 px-2.5 rounded-full bg-[#141720] border border-white/[0.08] text-[12px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45 cursor-pointer min-w-0 w-full max-w-[104px] xl:max-w-[190px] truncate"
-                    >
-                      {state.projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {isZh ? p.nameZh : p.nameEn}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      title={isZh ? '新建剧本' : 'New Script'}
-                      onClick={() => {
-                        playUiSound('pop', soundEnabled)
-                        setNewProjOpen(true)
-                      }}
-                      className="w-8 h-8 rounded-full bg-[#141720] hover:bg-[#1c202c] border border-white/[0.08] flex items-center justify-center text-[#9ea5b6] hover:text-amber-300 cursor-pointer transition-colors shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                    {state.projects.length > 1 && (
-                      <button
-                        type="button"
-                        title={isZh ? '删除当前剧本' : 'Delete Project'}
-                        onClick={handleDeleteCurrentProject}
-                        className="w-8 h-8 rounded-full bg-[#141720] hover:bg-rose-500/15 border border-white/[0.08] hover:border-rose-400/30 flex items-center justify-center text-[#8c93a4] hover:text-rose-300 cursor-pointer transition-colors shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
             )}
 
@@ -1528,106 +2323,125 @@ export function App() {
                   options={[
                     { value: 'song', label: isZh ? '歌词写歌' : 'Song Studio' },
                     { value: 'cover', label: isZh ? 'AI 翻唱' : 'AI Cover' },
+                    { value: 'lyric_fix', label: isZh ? '改词纠音' : 'Fix Lyrics' },
                   ]}
                 />
               </div>
             )}
 
             {state.activeTab === 'sfx' && (
-              <div className="topbar-context flex items-center gap-2.5" data-tauri-drag-region>
-                <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '音效工坊' : 'SFX Studio'}
-                </h1>
-              </div>
-            )}
-
-            {state.activeTab === 'adr' && (
-              <div className="topbar-context flex items-center gap-2.5" data-tauri-drag-region>
-                <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '录音改词' : 'ADR Vocal Patch'}
-                </h1>
-                {adrSession && (
-                  <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#9ea5b6] border border-white/[0.07]">
-                    {adrSession.segments.length} {isZh ? '句' : 'segs'}
-                  </span>
-                )}
+              <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
+                <SlidingTabs<SfxTrackType>
+                  layoutId="topbar-sfx-type"
+                  size="sm"
+                  soundEnabled={soundEnabled}
+                  value={state.sfx.trackType || 'sfx'}
+                  onChange={(next) => {
+                    setPlayerViewOpen(false)
+                    setState((prev) => {
+                      const currDur = prev.sfx.duration
+                      const idealDur =
+                        next === 'music' && currDur < 15
+                          ? 30
+                          : next === 'instrument' && currDur < 10
+                            ? 15
+                            : next === 'sfx' && currDur > 20
+                              ? 8
+                              : currDur
+                      return { ...prev, sfx: { ...prev.sfx, trackType: next, duration: idealDur } }
+                    })
+                  }}
+                  options={[
+                    {
+                      value: 'sfx',
+                      label: isZh ? '音效 SFX' : 'SFX',
+                      badge: sfxCounts.sfx > 0 ? sfxCounts.sfx : undefined,
+                    },
+                    {
+                      value: 'music',
+                      label: isZh ? '氛围垫乐' : 'Scoring',
+                      badge: sfxCounts.music > 0 ? sfxCounts.music : undefined,
+                    },
+                    {
+                      value: 'instrument',
+                      label: isZh ? '乐器 Loop' : 'Loop',
+                      badge: sfxCounts.instrument > 0 ? sfxCounts.instrument : undefined,
+                    },
+                  ]}
+                />
               </div>
             )}
 
             {state.activeTab === 'voices' && (
-              <div className="topbar-context flex items-center gap-2.5" data-tauri-drag-region>
-                <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '声优库' : 'Voice Library'}
-                </h1>
+              <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
+                <SlidingTabs<'mine' | 'builtin'>
+                  layoutId="topbar-voices-tab"
+                  size="sm"
+                  soundEnabled={soundEnabled}
+                  value={state.voicesTab}
+                  onChange={(next) => {
+                    setPlayerViewOpen(false)
+                    setState((prev) => ({ ...prev, voicesTab: next }))
+                  }}
+                  options={[
+                    {
+                      value: 'mine',
+                      label: isZh ? '我的声优' : 'My Voices',
+                      badge: voiceCounts.mine,
+                    },
+                    {
+                      value: 'builtin',
+                      label: isZh ? '内置与官方' : 'Built-in & Official',
+                      badge: voiceCounts.builtin,
+                    },
+                  ]}
+                />
               </div>
             )}
 
             {state.activeTab === 'settings' && (
-              <div className="topbar-context" data-tauri-drag-region>
-                <h1 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '引擎与设置' : 'Engines & Settings'}
-                </h1>
+              <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
+                <SlidingTabs<SettingsTab>
+                  layoutId="topbar-settings-tab"
+                  size="sm"
+                  soundEnabled={soundEnabled}
+                  value={settingsTab}
+                  onChange={(next) => {
+                    setPlayerViewOpen(false)
+                    setSettingsTab(next)
+                  }}
+                  options={[
+                    { value: 'engines', label: isZh ? '引擎与模型' : 'Engines & Models' },
+                    { value: 'prefs', label: isZh ? '偏好' : 'Preferences' },
+                    {
+                      value: 'about',
+                      label: isZh ? '关于' : 'About',
+                      badge: updateInfo?.has_update ? 'NEW' : undefined,
+                    },
+                  ]}
+                />
               </div>
+            )}
+            </>
             )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0 ml-auto">
-            {state.activeTab === 'studio' && state.studioMode === 'longform' && (
-              <div className="hidden sm:flex items-center gap-1.5">
-                <PillButton
-                  size="sm"
-                  variant="secondary"
-                  active={directorOpen}
-                  soundEnabled={soundEnabled}
-                  aria-label={isZh ? 'AI 导演' : 'Director'}
-                  title={isZh ? 'AI 导演' : 'Director'}
-                  onClick={() => setDirectorOpen((v) => !v)}
-                  className="px-2.5 xl:px-3"
-                >
-                  <Wand2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="hidden xl:inline">{isZh ? 'AI 导演' : 'Director'}</span>
-                </PillButton>
-                <PillButton
-                  size="sm"
-                  variant="secondary"
-                  disabled={batchProgress.active}
-                  soundEnabled={soundEnabled}
-                  aria-label={isZh ? '全部生成' : 'Render All'}
-                  title={isZh ? '全部生成' : 'Render All'}
-                  onClick={handleBatchRenderLongform}
-                  className="px-2.5 xl:px-3"
-                >
-                  <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="hidden xl:inline">{isZh ? '全部生成' : 'Render All'}</span>
-                </PillButton>
-                <PillButton
-                  size="sm"
-                  variant="primary"
-                  soundEnabled={soundEnabled}
-                  aria-label={isZh ? '导出' : 'Export'}
-                  title={isZh ? '导出' : 'Export'}
-                  onClick={() => setExportOpen(true)}
-                >
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                  <span>{isZh ? '导出' : 'Export'}</span>
-                </PillButton>
-                <PillButton
-                  size="sm"
-                  variant="secondary"
-                  active={state.inspectorOpen}
-                  soundEnabled={soundEnabled}
-                  aria-label={isZh ? '声优与润色' : 'Inspector'}
-                  title={isZh ? '声优与润色' : 'Inspector'}
-                  onClick={() =>
-                    setState((prev) => ({ ...prev, inspectorOpen: !prev.inspectorOpen }))
-                  }
-                  className="px-2.5 xl:px-3"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden xl:inline">{isZh ? '声优与润色' : 'Inspector'}</span>
-                </PillButton>
-              </div>
-            )}
+
+            {/* Command Palette ⌘K Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                playUiSound('pop', soundEnabled)
+                setPaletteOpen(true)
+              }}
+              aria-label={isZh ? '打开命令面板 (⌘K)' : 'Open Command Palette (⌘K)'}
+              title={isZh ? '命令面板 (⌘K)' : 'Command Palette (⌘K)'}
+              className="no-drag hidden sm:inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#0b0d12]/90 border border-white/[0.08] text-[11.5px] text-[#9ea5b6] hover:text-[#f4f5f8] hover:border-white/[0.16] transition-colors cursor-pointer shrink-0"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <kbd className="font-mono-tabular text-[10.5px] text-[#7c8497]">⌘K</kbd>
+            </button>
 
             {/* Single-Source-of-Truth Top-Right Theme Capsule (Dark | Light | System) */}
             <div
@@ -1708,16 +2522,8 @@ export function App() {
 
         {/* ACTIVE VIEW STAGE */}
         <main className="flex-1 min-h-0 relative overflow-hidden">
-          <AnimatePresence mode="wait" initial={false}>
-            {state.activeTab === 'studio' && state.studioMode === 'quick' ? (
-              <motion.div
-                key="view-quick"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full"
-              >
+          {state.activeTab === 'studio' && state.studioMode === 'quick' ? (
+              <div key="view-quick" className="h-full">
                 <QuickStudioView
                   {...sharedProps}
                   selectedVoiceId={selectedVoiceId}
@@ -1730,27 +2536,13 @@ export function App() {
                   setStylePrompt={setStylePrompt}
                   onApplyRecipe={handleApplyRecipe}
                 />
-              </motion.div>
+              </div>
             ) : state.activeTab === 'studio' && state.studioMode === 'vc' ? (
-              <motion.div
-                key="view-vc"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full"
-              >
+              <div key="view-vc" className="h-full">
                 <VoiceConvertView {...sharedProps} />
-              </motion.div>
+              </div>
             ) : state.activeTab === 'studio' && state.studioMode === 'longform' ? (
-              <motion.div
-                key="view-longform"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full"
-              >
+              <div key="view-longform" className="h-full">
                 <LongformView
                   {...sharedProps}
                   project={activeProject}
@@ -1763,93 +2555,72 @@ export function App() {
                   onCancelBatch={() => batchAbortRef.current?.abort()}
                   onOpenExport={() => setExportOpen(true)}
                   onGoVoices={() => setState((p) => ({ ...p, activeTab: 'voices' }))}
+                  onSelectProject={(id) => setState((p) => ({ ...p, activeProjectId: id }))}
+                  onNewProject={() => setNewProjOpen(true)}
+                  onDeleteProject={handleDeleteCurrentProject}
+                  onBatchRender={handleBatchRenderLongform}
                 />
-              </motion.div>
+              </div>
             ) : state.activeTab === 'voices' ? (
-              <motion.div
-                key="view-voices"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full"
-              >
+              <div key="view-voices" className="h-full">
                 <VoicesView
                   {...sharedProps}
                   onUseInQuickStudio={handleUseInQuickStudio}
                   onAddToLongform={handleAddToLongform}
                 />
-              </motion.div>
+              </div>
             ) : state.activeTab === 'song' && state.songSubMode === 'song' ? (
-              <motion.div
-                key="view-song"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full"
-              >
-                <SongStudioView {...sharedProps} />
-              </motion.div>
+              <div key="view-song" className="h-full">
+                <SongStudioView
+                  {...sharedProps}
+                  onAlignSongLyrics={requestSongAlignment}
+                  onOpenScore={(target) => setScoreDrawerTarget(target)}
+                />
+              </div>
             ) : state.activeTab === 'song' && state.songSubMode === 'cover' ? (
-              <motion.div
-                key="view-cover"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full"
-              >
+              <div key="view-cover" className="h-full">
                 <VocalCoverView {...sharedProps} />
-              </motion.div>
+              </div>
+            ) : state.activeTab === 'song' && state.songSubMode === 'lyric_fix' ? (
+              <div key="view-lyric-fix" className="h-full">
+                <SongLyricFixView {...sharedProps} />
+              </div>
             ) : state.activeTab === 'sfx' ? (
-              <motion.div
-                key="view-sfx"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full"
-              >
+              <div key="view-sfx" className="h-full">
                 <SfxView {...sharedProps} />
-              </motion.div>
-            ) : state.activeTab === 'adr' ? (
-              <motion.div
-                key="view-adr"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full"
-              >
+              </div>
+            ) : state.activeTab === 'studio' && state.studioMode === 'adr' ? (
+              <div key="view-adr" className="h-full">
                 <AdrView
                   {...sharedProps}
                   adrSession={adrSession}
                   setAdrSession={setAdrSession}
                 />
-              </motion.div>
+              </div>
             ) : state.activeTab === 'settings' ? (
-              <motion.div
-                key="view-settings"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="h-full"
-              >
+              <div key="view-settings" className="h-full">
                 <SettingsView
                   {...sharedProps}
                   focusKeyNonce={focusKeyNonce}
                   onResetDemoData={handleResetDemoData}
+                  onOpenOnboarding={() => setOnboardingForceOpen(true)}
+                  activeSubTab={settingsTab}
+                  onChangeSubTab={setSettingsTab}
                 />
-              </motion.div>
+              </div>
             ) : null}
-          </AnimatePresence>
 
           {/* FULL-PANE IMMERSIVE MUSIC PLAYER OVERLAY (keeps active workspace mounted so in-flight generations & drafts are NEVER lost!) */}
           <AnimatePresence>
             {playerViewOpen && player.track && (
-              <div className="absolute inset-0 z-30 bg-[#0c0e14]">
+              <motion.div
+                key="immersive-player-overlay"
+                initial={{ opacity: 0, y: 12, scale: 0.99 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 10, scale: 0.99 }}
+                transition={BEUI_SPRING_SHEET}
+                className="absolute inset-0 z-30 bg-surface-canvas"
+              >
                 <ImmersiveMusicPlayer
                   key="view-immersive-player"
                   player={player}
@@ -1857,20 +2628,86 @@ export function App() {
                   playOrder={playOrder}
                   locale={state.lang}
                   soundEnabled={soundEnabled}
+                  isAligning={Boolean(player.track && aligningTrackIds.includes(player.track.id))}
+                  onRequestAlign={requestSongAlignment}
                   onSeek={onSeek}
                   onTogglePlay={onTogglePlay}
                   onCyclePlayOrder={() =>
                     setPlayOrder((p) => (p === 'list' ? 'single' : p === 'single' ? 'shuffle' : 'list'))
                   }
                   onSelectSong={handleSelectSongFromPlayer}
+                  onUpdateSongMeta={handleUpdateSongMeta}
+                  onNotify={onNotify}
+                  onOpenScore={() => {
+                    const t = player.track
+                    if (!t) return
+                    const matched = state.songHistory.find(
+                      (s) =>
+                        s.id === t.id ||
+                        normalizeAudioUrl(s.audioUrl) === normalizeAudioUrl(t.url),
+                    )
+                    setScoreDrawerTarget({
+                      songId: matched?.id || t.id,
+                      title: t.title,
+                      audioUrl: t.url,
+                      initialAbc: matched?.abcScore || t.abcScore || '',
+                    })
+                  }}
                   onPrevSong={() => handleStepSong(-1)}
                   onNextSong={() => handleStepSong(1)}
-                  onSaveTrackTimings={handleSaveTrackTimings}
+                  abLoop={abLoop}
+                  onToggleAbLoop={onToggleAbLoop}
+                  onCycleRate={onCycleRate}
+                  onFixLyrics={(lineIdx) => {
+                    const t = player.track
+                    if (!t) return
+                    const matched = state.songHistory.find(
+                      (s) => normalizeAudioUrl(s.audioUrl) === normalizeAudioUrl(t.url),
+                    )
+                    handleSendSongToLyricFix({
+                      id: matched?.id,
+                      audioUrl: t.url,
+                      title: t.title,
+                      lyrics: matched?.lyrics || t.lyrics || '',
+                      stylePrompt: matched?.stylePrompt,
+                      language: matched?.language,
+                      duration: matched?.duration || t.duration,
+                      bpm: matched?.bpm ?? undefined,
+                      keyscale: matched?.keyscale,
+                      timesignature: matched?.timesignature,
+                      lyricTimings: matched?.lyricTimings || t.lyricTimings,
+                      lyricTimingMode: matched?.lyricTimingMode || t.lyricTimingMode,
+                      initialLineIndex: lineIdx,
+                    })
+                  }}
                   onClose={() => setPlayerViewOpen(false)}
                 />
-              </div>
+              </motion.div>
             )}
           </AnimatePresence>
+
+          <SheetMusicDrawer
+            open={Boolean(scoreDrawerTarget)}
+            onOpenChange={(open) => {
+              if (!open) setScoreDrawerTarget(null)
+            }}
+            locale={state.lang}
+            soundEnabled={soundEnabled}
+            title={scoreDrawerTarget?.title || ''}
+            audioUrl={scoreDrawerTarget?.audioUrl}
+            initialAbc={scoreDrawerTarget?.initialAbc || ''}
+            sheetsage2Ready={Boolean(
+              backend.sheetsage2_ready ||
+                backend.addons?.addons?.find((a) => a.id === 'sheetsage2')?.ready,
+            )}
+            onSaveAbc={(abc) => {
+              if (scoreDrawerTarget?.songId) {
+                handleSaveSongAbc(scoreDrawerTarget.songId, abc)
+              }
+            }}
+            onOpenSettings={() => handleOpenSettings(false)}
+            onNotify={onNotify}
+          />
         </main>
 
         {/* FULL-WIDTH ALIGNED FLOATING CAPSULE AUDIO DOCK (PIXEL-FLUSH WITH WORKSPACE CARDS) */}
@@ -1887,6 +2724,8 @@ export function App() {
           onTogglePlay={onTogglePlay}
           onSeek={onSeek}
           onCycleRate={onCycleRate}
+          abLoop={abLoop}
+          onToggleAbLoop={onToggleAbLoop}
           onDismiss={onStopPlayback}
         />
       </div>
@@ -1964,6 +2803,9 @@ export function App() {
         locale={state.lang}
         defaultGapSec={state.defaultGapSec}
         soundEnabled={soundEnabled}
+        model={state.model}
+        cloudVoices={cloudVoices}
+        onNotify={onNotify}
         onCreate={(proj) => {
           setState((prev) => ({
             ...prev,
@@ -1983,10 +2825,11 @@ export function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.96 }}
             transition={BEUI_SPRING_SNAPPY}
-            className="fixed top-[76px] right-7 z-50 pointer-events-none max-w-[440px]"
+            className="fixed top-[76px] right-7 z-50 pointer-events-auto max-w-[460px]"
           >
             <div
-              className={`min-h-9 py-2 px-4 rounded-full backdrop-blur-2xl border flex items-center gap-2 text-[12.5px] font-medium shadow-[0_14px_36px_-10px_rgba(0,0,0,0.8)] ${
+              role="status"
+              className={`min-h-9 py-2 pl-4 pr-2.5 rounded-2xl backdrop-blur-2xl border flex items-center gap-2.5 text-[12.5px] font-medium shadow-[0_14px_36px_-10px_rgba(0,0,0,0.8)] ${
                 toast.tone === 'success'
                   ? 'bg-[#121a17]/95 border-emerald-400/35 text-emerald-200'
                   : toast.tone === 'warning'
@@ -2007,12 +2850,39 @@ export function App() {
                         : 'bg-sky-400'
                 }`}
               />
-              <span className="truncate">{toast.message}</span>
+              <span className="break-words leading-snug">{toast.message}</span>
+              <button
+                type="button"
+                aria-label={isZh ? '关闭提示' : 'Dismiss notification'}
+                onClick={() => setToast(null)}
+                className="w-6 h-6 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
+      <LaunchTransition
+        locale={state.lang}
+        ready={stateHydrated && backend.checked}
+      />
+
+      <OnboardingModal
+        open={stateHydrated && (!state.onboardingCompleted || onboardingForceOpen)}
+        locale={state.lang}
+        soundEnabled={soundEnabled}
+        setState={setState}
+        backend={backend}
+        onNotify={onNotify}
+        onOpenEnginesSettings={() => {
+          setSettingsTab('engines')
+          setState((prev) => ({ ...prev, activeTab: 'settings' }))
+        }}
+        onFinish={() => setOnboardingForceOpen(false)}
+      />
     </div>
+    </SoundProvider>
   )
 }
 

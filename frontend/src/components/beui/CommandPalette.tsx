@@ -109,7 +109,7 @@ export function CommandPalette({
           icon: <Mic2 className="w-4 h-4 text-amber-400" />,
           run: () => onSelectVoice(p.id),
         })),
-      ...cloudVoices.slice(0, 12).map((cv) => {
+      ...cloudVoices.map((cv) => {
         const vid = cv.voice_id || cv.id
         const label = cv.display_name || cv.name || vid
         return {
@@ -156,8 +156,8 @@ export function CommandPalette({
         id: 'nav-song',
         group: navGroup,
         label: isZh ? '歌曲工坊 · 歌词写歌' : 'Song Studio · Compose',
-        hint: isZh ? 'ACE-Step 1.5 / HeartMuLa · 灵感写歌与完整立体声歌曲' : 'ACE-Step 1.5 / HeartMuLa · Full vocal song',
-        keywords: 'song lyrics music compose ace-step heartmula 歌曲 工坊 写歌 歌词 作曲 音乐',
+        hint: isZh ? 'ACE Music / ACE-Step 1.5 · 灵感写歌与改编' : 'ACE Music / ACE-Step 1.5 · Songs & remix',
+        keywords: 'song lyrics music compose ace-step ace-music 歌曲 工坊 写歌 歌词 作曲 音乐',
         icon: <Music2 className="w-4 h-4 text-amber-400" />,
         run: () => onNavigate('song', undefined, 'song'),
       },
@@ -171,9 +171,18 @@ export function CommandPalette({
         run: () => onNavigate('song', undefined, 'cover'),
       },
       {
+        id: 'nav-lyric-fix',
+        group: navGroup,
+        label: isZh ? '歌曲工坊 · 改词纠音' : 'Song Studio · Fix Lyrics',
+        hint: isZh ? '逐句改词 · 快速重唱或锁定原伴奏修人声' : 'Line-level lyric fix · Fast repaint or locked backing',
+        keywords: 'fix lyrics song repaint 改词 纠音 改错字 歌曲 伴奏',
+        icon: <PenLine className="w-4 h-4 text-amber-400" />,
+        run: () => onNavigate('song', undefined, 'lyric_fix'),
+      },
+      {
         id: 'nav-sfx',
         group: navGroup,
-        label: isZh ? '音效工坊' : 'SFX Studio',
+        label: isZh ? '音效与配乐' : 'SFX & BGM',
         hint: isZh ? 'Stable Audio 3 · 拟音 / 配乐 / 无缝乐器 Loop' : 'Stable Audio 3 · SFX / BGM / Seamless Loop',
         keywords: 'sfx foley music bgm loop sound effects 音效 配乐 工坊',
         icon: <Sparkles className="w-4 h-4 text-emerald-400" />,
@@ -182,11 +191,11 @@ export function CommandPalette({
       {
         id: 'nav-adr',
         group: navGroup,
-        label: isZh ? '录音改词 (ADR)' : 'ADR Patching',
+        label: isZh ? '配音台 · 录音改词 (ADR)' : 'Studio · ADR Patching',
         hint: isZh ? '自动逐句对齐 · 无缝局部补录' : 'Auto sentence alignment · Seamless punch-in',
         keywords: 'adr patch qwen3 asr 录音 改词 补录',
         icon: <PenLine className="w-4 h-4 text-sky-400" />,
-        run: () => onNavigate('adr'),
+        run: () => onNavigate('studio', 'adr'),
       },
       {
         id: 'nav-voices',
@@ -302,11 +311,22 @@ export function CommandPalette({
     )
   }, [items, query])
 
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const keyboardNavRef = useRef(false)
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '')
+  const modKey = isMac ? '⌘' : 'Ctrl+'
+
   useEffect(() => {
     if (open) {
+      previousFocusRef.current = document.activeElement as HTMLElement | null
       setQuery('')
       setActiveIndex(0)
-      setTimeout(() => inputRef.current?.focus(), 10)
+      const t = window.setTimeout(() => inputRef.current?.focus(), 10)
+      return () => window.clearTimeout(t)
+    } else if (previousFocusRef.current) {
+      previousFocusRef.current.focus?.()
+      previousFocusRef.current = null
     }
   }, [open])
 
@@ -316,17 +336,27 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) return
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' })
+  }, [open, activeIndex])
+
+  useEffect(() => {
+    if (!open) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        onClose()
+      } else if (e.key === 'Escape') {
         e.preventDefault()
         onClose()
       } else if (e.key === 'ArrowDown') {
         e.preventDefault()
+        keyboardNavRef.current = true
         setActiveIndex((i) => (filtered.length ? (i + 1) % filtered.length : 0))
       } else if (e.key === 'ArrowUp') {
         e.preventDefault()
+        keyboardNavRef.current = true
         setActiveIndex((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0))
-      } else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+      } else if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault()
         const target = filtered[activeIndex]
         if (target) {
@@ -372,11 +402,16 @@ export function CommandPalette({
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-[580px] rounded-3xl bg-[#11141c]/98 border border-white/[0.11] shadow-[0_36px_90px_-16px_rgba(0,0,0,0.92),inset_0_1px_0_0_rgba(255,255,255,0.08)] overflow-hidden"
           >
-            <div className="flex items-center gap-3 px-5 h-14 border-b border-white/[0.07]">
+            <div className="flex items-center gap-3 px-5 h-14 border-b border-border-subtle">
               <Search className="w-4 h-4 text-amber-400 shrink-0" />
               <input
                 ref={inputRef}
                 type="text"
+                role="combobox"
+                aria-expanded={open}
+                aria-controls="beui-command-listbox"
+                aria-activedescendant={filtered[activeIndex] ? `cmd-opt-${filtered[activeIndex].id}` : undefined}
+                aria-label={isZh ? '命令面板搜索' : 'Command palette search'}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
@@ -384,22 +419,29 @@ export function CommandPalette({
                     ? '搜索页面、声优、灵感配方或偏好设置…'
                     : 'Jump to tabs, voices, recipes, or preferences…'
                 }
-                className="flex-1 bg-transparent text-[14px] text-[#f4f5f8] placeholder:text-[#687082] focus:outline-none"
+                className="flex-1 bg-transparent text-[14px] text-ink-primary placeholder:text-ink-muted focus:outline-none"
               />
-              <kbd className="font-mono-tabular text-[11px] px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] text-[#8d95a7]">
+              <kbd className="font-mono-tabular text-[11px] px-2 py-0.5 rounded-full bg-surface-hover border border-border-subtle text-ink-secondary">
                 ESC
               </kbd>
             </div>
 
-            <div className="max-h-[54vh] overflow-y-auto p-2.5">
+            <div
+              id="beui-command-listbox"
+              role="listbox"
+              onMouseMove={() => {
+                keyboardNavRef.current = false
+              }}
+              className="max-h-[54vh] overflow-y-auto subtle-scroll p-2.5"
+            >
               {groups.length === 0 ? (
-                <div className="py-10 text-center text-[13px] text-[#757e92]">
+                <div className="py-10 text-center text-[13px] text-ink-muted">
                   {isZh ? '未找到匹配命令' : 'No matching commands'}
                 </div>
               ) : (
                 groups.map(([groupName, entries]) => (
                   <div key={groupName} className="mb-2.5 last:mb-0">
-                    <div className="px-3 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#687082]">
+                    <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                       {groupName}
                     </div>
                     <div className="space-y-0.5">
@@ -408,26 +450,34 @@ export function CommandPalette({
                         return (
                           <button
                             key={item.id}
+                            id={`cmd-opt-${item.id}`}
+                            ref={(el) => {
+                              itemRefs.current[flatIndex] = el
+                            }}
                             type="button"
-                            onMouseEnter={() => setActiveIndex(flatIndex)}
+                            role="option"
+                            aria-selected={active}
+                            onMouseEnter={() => {
+                              if (!keyboardNavRef.current) setActiveIndex(flatIndex)
+                            }}
                             onClick={() => {
                               playUiSound('switch', soundEnabled)
                               item.run()
                               onClose()
                             }}
-                            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl text-left transition-colors cursor-pointer ${
+                            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 ${
                               active
-                                ? 'bg-white/[0.08] text-[#f8f9fb]'
-                                : 'text-[#bcc2d0] hover:bg-white/[0.04]'
+                                ? 'bg-surface-hover text-ink-primary'
+                                : 'text-ink-secondary hover:bg-surface-hover/60'
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              <span className="w-8 h-8 rounded-full bg-[#0b0d12] border border-white/[0.07] flex items-center justify-center shrink-0">
+                              <span className="w-8 h-8 rounded-full bg-surface-recessed border border-border-subtle flex items-center justify-center shrink-0">
                                 {item.icon}
                               </span>
                               <div className="min-w-0">
                                 <div className="text-[13px] font-medium truncate">{item.label}</div>
-                                <div className="text-[11.5px] text-[#767f92] truncate">{item.hint}</div>
+                                <div className="text-[11.5px] text-ink-muted truncate">{item.hint}</div>
                               </div>
                             </div>
                             {active && <CornerDownLeft className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
@@ -440,8 +490,12 @@ export function CommandPalette({
               )}
             </div>
 
-            <div className="flex items-center justify-between px-5 py-2.5 border-t border-white/[0.06] bg-[#0b0d12]/70 text-[11px] text-[#6d7588]">
-              <span>Sonora · beUI Command Palette</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 border-t border-border-subtle bg-surface-recessed/70 text-[11px] text-ink-muted">
+              <span>
+                {isZh
+                  ? `${modKey}1-6 切工作区 · Space 播放 · ←/→ 快退进 · L 设 A-B 循环`
+                  : `${modKey}1-6 Tabs · Space Play · ←/→ Seek · L A-B Loop`}
+              </span>
               <div className="flex items-center gap-3 font-mono-tabular">
                 <span>↑↓ {isZh ? '选择' : 'Navigate'}</span>
                 <span>↵ {isZh ? '执行' : 'Run'}</span>

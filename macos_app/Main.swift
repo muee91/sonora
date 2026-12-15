@@ -1,10 +1,224 @@
 import Cocoa
+import QuartzCore
 import WebKit
+
+private final class SonoraSplashView: NSView {
+    private let isLight: Bool
+    private let emblemHost = NSView()
+    private let titleLabel = NSTextField(labelWithString: "SONORA")
+    private let subtitleLabel = NSTextField(labelWithString: "声澜音频工作台")
+    private var didStartAnimation = false
+
+    init(frame: NSRect, isLight: Bool) {
+        self.isLight = isLight
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = (
+            isLight
+                ? NSColor(red: 242.0 / 255.0, green: 243.0 / 255.0, blue: 246.0 / 255.0, alpha: 1.0)
+                : NSColor(red: 8.0 / 255.0, green: 9.0 / 255.0, blue: 13.0 / 255.0, alpha: 1.0)
+        ).cgColor
+        setupSubviews()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupSubviews() {
+        let glow = CAGradientLayer()
+        glow.type = .radial
+        glow.colors = [
+            NSColor(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0, alpha: isLight ? 0.11 : 0.13).cgColor,
+            NSColor(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0, alpha: 0.0).cgColor,
+        ]
+        glow.startPoint = CGPoint(x: 0.5, y: 0.5)
+        glow.endPoint = CGPoint(x: 1.0, y: 1.0)
+        glow.frame = CGRect(x: bounds.midX - 210, y: bounds.midY - 130, width: 420, height: 280)
+        glow.name = "sonoraGlow"
+        layer?.addSublayer(glow)
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        emblemHost.wantsLayer = true
+        emblemHost.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            emblemHost.widthAnchor.constraint(equalToConstant: 64),
+            emblemHost.heightAnchor.constraint(equalToConstant: 64),
+        ])
+
+        let attrTitle = NSAttributedString(
+            string: "SONORA",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 16, weight: .semibold),
+                .foregroundColor: isLight
+                    ? NSColor(red: 17.0 / 255.0, green: 24.0 / 255.0, blue: 39.0 / 255.0, alpha: 1.0)
+                    : NSColor(red: 244.0 / 255.0, green: 245.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0),
+                .kern: 2.8,
+            ]
+        )
+        titleLabel.attributedStringValue = attrTitle
+        titleLabel.alignment = .center
+        titleLabel.alphaValue = 0.0
+
+        subtitleLabel.stringValue = "声澜音频工作台"
+        subtitleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        subtitleLabel.textColor = isLight
+            ? NSColor(red: 71.0 / 255.0, green: 85.0 / 255.0, blue: 105.0 / 255.0, alpha: 1.0)
+            : NSColor(red: 156.0 / 255.0, green: 163.0 / 255.0, blue: 178.0 / 255.0, alpha: 0.9)
+        subtitleLabel.alignment = .center
+        subtitleLabel.alphaValue = 0.0
+
+        stack.addArrangedSubview(emblemHost)
+        stack.setCustomSpacing(16, after: emblemHost)
+        stack.addArrangedSubview(titleLabel)
+        stack.setCustomSpacing(4, after: titleLabel)
+        stack.addArrangedSubview(subtitleLabel)
+
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    override func layout() {
+        super.layout()
+        if let glow = layer?.sublayers?.first(where: { $0.name == "sonoraGlow" }) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            glow.frame = CGRect(x: bounds.midX - 210, y: bounds.midY - 125, width: 420, height: 280)
+            CATransaction.commit()
+        }
+    }
+
+    private func makePath(from p0: CGPoint, c1: CGPoint, c2: CGPoint, p1: CGPoint) -> CGPath {
+        // Flip SVG 64x64 Y-down coords into AppKit Y-up coords
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: p0.x, y: 64 - p0.y))
+        path.addCurve(
+            to: CGPoint(x: p1.x, y: 64 - p1.y),
+            control1: CGPoint(x: c1.x, y: 64 - c1.y),
+            control2: CGPoint(x: c2.x, y: 64 - c2.y)
+        )
+        return path
+    }
+
+    private func addAnimatedRibbon(
+        path: CGPath,
+        lineWidth: CGFloat,
+        colors: [CGColor],
+        delay: CFTimeInterval,
+        duration: CFTimeInterval
+    ) {
+        guard let hostLayer = emblemHost.layer else { return }
+        let mask = CAShapeLayer()
+        mask.path = path
+        mask.fillColor = nil
+        mask.strokeColor = NSColor.white.cgColor
+        mask.lineWidth = lineWidth
+        mask.lineCap = .round
+        mask.strokeStart = 0
+        mask.strokeEnd = 0
+
+        let grad = CAGradientLayer()
+        grad.frame = CGRect(x: 0, y: 0, width: 64, height: 64)
+        grad.colors = colors
+        grad.startPoint = CGPoint(x: 0.18, y: 0.25)
+        grad.endPoint = CGPoint(x: 0.85, y: 0.78)
+        grad.mask = mask
+        hostLayer.addSublayer(grad)
+
+        let anim = CABasicAnimation(keyPath: "strokeEnd")
+        anim.fromValue = 0
+        anim.toValue = 1
+        anim.duration = duration
+        anim.beginTime = CACurrentMediaTime() + delay
+        anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+        anim.fillMode = .forwards
+        anim.isRemovedOnCompletion = false
+        mask.add(anim, forKey: "draw")
+    }
+
+    func startLaunchAnimation() {
+        guard !didStartAnimation, let hostLayer = emblemHost.layer else { return }
+        didStartAnimation = true
+
+        let amber = NSColor(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0).cgColor
+        let orange = NSColor(red: 249.0 / 255.0, green: 115.0 / 255.0, blue: 22.0 / 255.0, alpha: 1.0).cgColor
+        let coral = NSColor(red: 251.0 / 255.0, green: 113.0 / 255.0, blue: 68.0 / 255.0, alpha: 1.0).cgColor
+        let ink = (
+            isLight
+                ? NSColor(red: 17.0 / 255.0, green: 24.0 / 255.0, blue: 39.0 / 255.0, alpha: 0.92)
+                : NSColor(red: 248.0 / 255.0, green: 250.0 / 255.0, blue: 252.0 / 255.0, alpha: 0.95)
+        ).cgColor
+
+        addAnimatedRibbon(
+            path: makePath(from: CGPoint(x: 14.0, y: 33.5), c1: CGPoint(x: 25.5, y: 33.5), c2: CGPoint(x: 27.5, y: 18.2), p1: CGPoint(x: 42.5, y: 18.2)),
+            lineWidth: 4.4,
+            colors: [amber, orange],
+            delay: 0.02,
+            duration: 0.46
+        )
+        addAnimatedRibbon(
+            path: makePath(from: CGPoint(x: 14.0, y: 39.5), c1: CGPoint(x: 28.0, y: 39.5), c2: CGPoint(x: 30.8, y: 24.2), p1: CGPoint(x: 49.5, y: 24.2)),
+            lineWidth: 4.4,
+            colors: [amber, orange, coral],
+            delay: 0.09,
+            duration: 0.48
+        )
+        addAnimatedRibbon(
+            path: makePath(from: CGPoint(x: 21.0, y: 45.5), c1: CGPoint(x: 34.0, y: 45.5), c2: CGPoint(x: 36.5, y: 30.2), p1: CGPoint(x: 49.5, y: 30.2)),
+            lineWidth: 4.4,
+            colors: [orange, coral],
+            delay: 0.16,
+            duration: 0.48
+        )
+        addAnimatedRibbon(
+            path: makePath(from: CGPoint(x: 20.8, y: 39.2), c1: CGPoint(x: 25.6, y: 38.2), c2: CGPoint(x: 28.6, y: 33.2), p1: CGPoint(x: 31.8, y: 29.0)),
+            lineWidth: 2.2,
+            colors: [ink, ink],
+            delay: 0.18,
+            duration: 0.36
+        )
+
+        let dot = CAShapeLayer()
+        dot.path = CGPath(ellipseIn: CGRect(x: 34.8 - 1.6, y: (64 - 26.4) - 1.6, width: 3.2, height: 3.2), transform: nil)
+        dot.fillColor = ink
+        dot.opacity = 0
+        hostLayer.addSublayer(dot)
+
+        let dotAnim = CABasicAnimation(keyPath: "opacity")
+        dotAnim.fromValue = 0
+        dotAnim.toValue = 1
+        dotAnim.duration = 0.24
+        dotAnim.beginTime = CACurrentMediaTime() + 0.30
+        dotAnim.fillMode = .forwards
+        dotAnim.isRemovedOnCompletion = false
+        dot.add(dotAnim, forKey: "fadeIn")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.42
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+                self?.titleLabel.animator().alphaValue = 1.0
+                self?.subtitleLabel.animator().alphaValue = 1.0
+            }
+        }
+    }
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
-    private var loadingLabel: NSTextField!
+    private var splashView: SonoraSplashView?
+    private var splashShownAt: TimeInterval = 0
+    private var hasRevealedWebView = false
+    private var revealScheduled = false
     private var serverProcess: Process?
     private var startedServerByApp = false
     private var lastMouseDownEvent: NSEvent?
@@ -105,11 +319,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         webView?.reloadFromOrigin()
     }
 
+    private func prefersLightTheme() -> Bool {
+        let stateURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Sonora/studio_state.json")
+        if let data = try? Data(contentsOf: stateURL),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let theme = obj["theme"] as? String {
+            if theme == "light" { return true }
+            if theme == "dark" { return false }
+        }
+        let best = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
+        return best == .aqua
+    }
+
     private func setupWindow() {
+        let isLight = prefersLightTheme()
         let frame = NSRect(x: 0, y: 0, width: 1380, height: 880)
         window = NSWindow(
             contentRect: frame,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -118,8 +346,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         window.title = "Sonora"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(red: 11.0 / 255.0, green: 13.0 / 255.0, blue: 17.0 / 255.0, alpha: 1.0)
+        window.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
+        window.backgroundColor = isLight
+            ? NSColor(red: 242.0 / 255.0, green: 243.0 / 255.0, blue: 246.0 / 255.0, alpha: 1.0)
+            : NSColor(red: 8.0 / 255.0, green: 9.0 / 255.0, blue: 13.0 / 255.0, alpha: 1.0)
         window.isMovableByWindowBackground = true
 
         let config = WKWebViewConfiguration()
@@ -132,23 +362,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         webView.uiDelegate = self
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
+        webView.alphaValue = 0.0
         webView.isHidden = true
 
         let rootView = NSView(frame: frame)
         rootView.wantsLayer = true
         rootView.layer?.backgroundColor = window.backgroundColor.cgColor
 
-        loadingLabel = NSTextField(labelWithString: "正在启动 Sonora 声澜引擎…")
-        loadingLabel.textColor = NSColor(white: 0.72, alpha: 1.0)
-        loadingLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        loadingLabel.translatesAutoresizingMaskIntoConstraints = false
+        let splash = SonoraSplashView(frame: frame, isLight: isLight)
+        splash.autoresizingMask = [.width, .height]
+        splashView = splash
 
         rootView.addSubview(webView)
-        rootView.addSubview(loadingLabel)
-        NSLayoutConstraint.activate([
-            loadingLabel.centerXAnchor.constraint(equalTo: rootView.centerXAnchor),
-            loadingLabel.centerYAnchor.constraint(equalTo: rootView.centerYAnchor),
-        ])
+        rootView.addSubview(splash)
 
         mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self = self else { return event }
@@ -166,6 +392,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
         window.contentView = rootView
         window.makeKeyAndOrderFront(nil)
+        splashShownAt = ProcessInfo.processInfo.systemUptime
+        splash.startLaunchAnimation()
     }
 
     private func ensureBackendAndLoad() {
@@ -286,6 +514,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 DispatchQueue.main.async { [weak self] in
                     self?.window?.performZoom(nil)
                 }
+            } else if action == "setTheme", let theme = body["theme"] as? String {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let win = self.window else { return }
+                    let light = theme == "light"
+                    win.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+                    let bg = light
+                        ? NSColor(red: 242.0 / 255.0, green: 243.0 / 255.0, blue: 246.0 / 255.0, alpha: 1.0)
+                        : NSColor(red: 8.0 / 255.0, green: 9.0 / 255.0, blue: 13.0 / 255.0, alpha: 1.0)
+                    win.backgroundColor = bg
+                    win.contentView?.layer?.backgroundColor = bg.cgColor
+                }
             }
             return
         }
@@ -379,19 +618,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         decisionHandler(.allow)
     }
 
+    private func revealWebViewSmoothly() {
+        if hasRevealedWebView {
+            webView.alphaValue = 1.0
+            webView.isHidden = false
+            return
+        }
+        if revealScheduled { return }
+        revealScheduled = true
+        let elapsed = ProcessInfo.processInfo.systemUptime - splashShownAt
+        let waitSec = max(0.0, 0.76 - elapsed)
+        DispatchQueue.main.asyncAfter(deadline: .now() + waitSec) { [weak self] in
+            guard let self = self else { return }
+            self.hasRevealedWebView = true
+            self.webView.isHidden = false
+            guard let splash = self.splashView else {
+                self.webView.alphaValue = 1.0
+                return
+            }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.40
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+                splash.animator().alphaValue = 0.0
+                self.webView.animator().alphaValue = 1.0
+            }, completionHandler: { [weak self] in
+                splash.removeFromSuperview()
+                self?.splashView = nil
+            })
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        loadingLabel.isHidden = true
-        webView.isHidden = false
+        revealWebViewSmoothly()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        loadingLabel.isHidden = true
-        webView.isHidden = false
+        revealWebViewSmoothly()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loadingLabel.isHidden = true
-        webView.isHidden = false
+        revealWebViewSmoothly()
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {

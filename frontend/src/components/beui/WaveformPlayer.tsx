@@ -26,6 +26,7 @@ export interface WaveformPlayerProps {
   accent?: 'amber' | 'emerald'
   soundEnabled?: boolean
   showTimecode?: boolean
+  locale?: 'zh' | 'en'
   className?: string
 }
 
@@ -43,6 +44,7 @@ export function WaveformPlayer({
   accent = 'amber',
   soundEnabled = true,
   showTimecode = true,
+  locale = 'zh',
   className = '',
 }: WaveformPlayerProps) {
   const [hoverRatio, setHoverRatio] = useState<number | null>(null)
@@ -52,7 +54,7 @@ export function WaveformPlayer({
 
   const [decodedPeaks, setDecodedPeaks] = useState<number[]>(() => {
     if (waveform && waveform.length) return waveform
-    const cached = getCachedWaveform(audioUrl)
+    const cached = getCachedWaveform(audioUrl, bars)
     if (cached) return cached
     return makeFallbackWaveform(audioUrl || 'wave', bars)
   })
@@ -66,16 +68,18 @@ export function WaveformPlayer({
       setDecodedPeaks(makeFallbackWaveform('empty', bars))
       return
     }
-    const cached = getCachedWaveform(audioUrl)
+    const cached = getCachedWaveform(audioUrl, bars)
     if (cached) {
       setDecodedPeaks(cached)
       return
     }
     setDecodedPeaks(makeFallbackWaveform(audioUrl, bars))
     let cancelled = false
-    decodeWaveformPeaks(audioUrl, bars).then((peaks) => {
-      if (!cancelled) setDecodedPeaks(peaks)
-    })
+    decodeWaveformPeaks(audioUrl, bars)
+      .then((peaks) => {
+        if (!cancelled) setDecodedPeaks(peaks)
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
@@ -165,9 +169,9 @@ export function WaveformPlayer({
           playUiSound('pop', soundEnabled)
           onPlayPause()
         }}
-        aria-label={isActive && isPlaying ? 'Pause' : 'Play'}
-        className={`shrink-0 inline-flex items-center justify-center rounded-full border transition-colors cursor-pointer ${
-          compact ? 'w-7 h-7' : 'w-9 h-9'
+        aria-label={isActive && isPlaying ? (locale === 'zh' ? '暂停' : 'Pause') : locale === 'zh' ? '播放' : 'Play'}
+        className={`shrink-0 inline-flex items-center justify-center rounded-full border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 ${
+          compact ? 'w-8 h-8' : 'w-9 h-9'
         } ${
           isActive && isPlaying
             ? accent === 'emerald'
@@ -187,22 +191,54 @@ export function WaveformPlayer({
 
       <div
         ref={trackRef}
-        className={`flex-1 min-w-0 overflow-hidden flex items-center gap-[1.5px] xl:gap-[2px] ${heightCls} select-none cursor-ew-resize touch-none no-drag`}
-        onPointerDown={handlePointerDown}
+        className={`relative flex-1 min-w-0 overflow-hidden flex items-center gap-[1.5px] xl:gap-[2px] ${heightCls} select-none ${
+          duration > 0 ? 'cursor-ew-resize' : 'cursor-default'
+        } touch-none no-drag focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 rounded-lg`}
+        onPointerDown={(e) => {
+          if (duration <= 0) return
+          handlePointerDown(e)
+        }}
         onPointerMove={handlePointerMove}
         onPointerUp={endScrub}
         onPointerCancel={endScrub}
         onPointerLeave={() => {
           if (!draggingRef.current) setHoverRatio(null)
         }}
-        onKeyDown={handleKeyDown}
+        onKeyDown={(e) => {
+          if (e.key === ' ' || e.key === 'Enter') {
+            e.preventDefault()
+            onPlayPause()
+            return
+          }
+          if (duration <= 0) return
+          const step = Math.max(0.5, duration * 0.05)
+          const bigStep = Math.max(2, duration * 0.15)
+          if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+            e.preventDefault()
+            onSeek(Math.min(duration, (isActive ? currentTime : 0) + (e.key === 'PageUp' ? bigStep : step)))
+            return
+          }
+          if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+            e.preventDefault()
+            onSeek(Math.max(0, (isActive ? currentTime : 0) - (e.key === 'PageDown' ? bigStep : step)))
+            return
+          }
+          handleKeyDown(e)
+        }}
         role="slider"
-        aria-label="Audio waveform scrub"
+        aria-label={locale === 'zh' ? '音频波形进度条' : 'Audio waveform scrub'}
         aria-valuemin={0}
         aria-valuemax={Number(duration.toFixed(1))}
         aria-valuenow={Number((isActive ? currentTime : 0).toFixed(1))}
+        aria-valuetext={`${formatTimecode(isActive ? currentTime : 0)} / ${formatTimecode(duration)}`}
         tabIndex={0}
       >
+        {hoverRatio !== null && duration > 0 && (
+          <div
+            style={{ left: `${hoverRatio * 100}%` }}
+            className="absolute inset-y-0 w-[1.5px] bg-amber-300/75 pointer-events-none z-10"
+          />
+        )}
         {peaks.map((amp, i) => {
           const barPos = (i + 0.5) / peaks.length
           const isPlayed = (isActive || scrubRatio !== null) && barPos <= progress
@@ -218,9 +254,10 @@ export function WaveformPlayer({
             >
               <span
                 style={{
-                  height: `${Math.min(100, pct * animatedScale)}%`,
+                  height: `${pct}%`,
+                  transform: `scaleY(${animatedScale})`,
                 }}
-                className={`w-full max-w-[3.5px] rounded-full transition-colors duration-100 ${
+                className={`w-full max-w-[3.5px] rounded-full transition-transform duration-100 ${
                   isPlayed
                     ? activeColor
                     : isHovered
@@ -234,10 +271,10 @@ export function WaveformPlayer({
       </div>
 
       {showTimecode && (
-        <span className="shrink-0 font-mono-tabular text-[11px] text-[#8d95a7] tracking-tight">
-          {formatTimecode(displayTime)}
+        <span className="shrink-0 font-mono-tabular text-[11px] text-ink-secondary tracking-tight">
+          {formatTimecode(hoverRatio !== null && duration > 0 ? hoverRatio * duration : displayTime)}
           {!compact && (isActive || scrubRatio !== null) && (
-            <span className="text-[#565d6e]"> / {formatTimecode(duration)}</span>
+            <span className="text-ink-muted"> / {formatTimecode(duration)}</span>
           )}
         </span>
       )}

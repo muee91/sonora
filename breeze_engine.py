@@ -24,6 +24,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from download_mirrors import resolve_download_urls
+
 IS_WINDOWS = sys.platform == "win32"
 AUDIOCPP_BIN_NAME = "audiocpp_server.exe" if IS_WINDOWS else "audiocpp_server"
 MAX_LOG_BYTES = 2 * 1024 * 1024
@@ -44,27 +46,27 @@ def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str,
         kw["errors"] = "replace"
     return kw
 
-AUDIOCPP_VERSION = "v0.9.8"
+AUDIOCPP_VERSION = "v0.9.8-mr3-acemusic"
 AUDIOCPP_MAC_ARM64_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8/"
-    "audio-v0.9.8-bin-macos-arm64-metal.tar.gz"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/"
+    "audio-v0.9.8-mr3-acemusic-bin-macos-arm64-metal.tar.gz"
 )
 AUDIOCPP_MAC_ARM64_SHA256 = (
-    "1382a6e0f0127e252b6fd2a9ceb1c7456d631b302b2c99ce7e1ef4183bb4b371"
+    "b0c976526a46b52b37547b6f21ea81f7af2b467ab7f3a560b7dbc792521c61e7"
 )
 AUDIOCPP_WIN_VULKAN_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8/"
-    "audio-v0.9.8-bin-windows-x64-vulkan-portable.zip"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/"
+    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-vulkan-portable.zip"
 )
 AUDIOCPP_WIN_VULKAN_SHA256 = (
-    "555af5f016e8bd7a00ec1f5d804f641fe48b52e757e9273b7eecebf3a43c35d4"
+    "654ca7de4f4b1ba484f3ec2a097971f419c1174ae7cbe361c56f0dc9b3b4d17f"
 )
 AUDIOCPP_WIN_CPU_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8/"
-    "audio-v0.9.8-bin-windows-x64-cpu-portable.zip"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/"
+    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cpu-portable.zip"
 )
 AUDIOCPP_WIN_CPU_SHA256 = (
-    "4dde346d0000d354b86f774dc6220f06f2fde572dea4e55e254dfb47c61e5b1f"
+    "a124ca7aa72a06384d69088bd8473320f45f787d2446cc34e975db6d57b49786"
 )
 
 HF_MODEL_REPO = "audio-cpp/audio.cpp-gguf"
@@ -83,11 +85,11 @@ _BINARY_VERSION_CACHE: Dict[Tuple[str, int], str] = {}
 _PROBE_LOCK = threading.Lock()
 
 
-def parse_version_tuple(ver: str) -> Tuple[int, int, int]:
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver or "")
+def parse_version_tuple(ver: str) -> Tuple[int, int, int, int]:
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)(?:-mr(\d+))?", ver or "")
     if not m:
-        return (0, 0, 0)
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return (0, 0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4) or 0))
 
 
 def is_binary_at_least(ver: str, min_ver: str = AUDIOCPP_VERSION) -> bool:
@@ -119,9 +121,13 @@ def probe_binary_version(binary: Optional[Path]) -> str:
             **_subprocess_kwargs(text=True),
         )
         combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-        m = re.search(r"v?(\d+\.\d+\.\d+)", combined)
+        m = re.search(r"v?(\d+\.\d+\.\d+(?:-mr\d+(?:-[a-z0-9]+)?)?)", combined)
         if m:
             detected = f"v{m.group(1)}"
+        if detected == "v0.9.8" and (
+            (resolved.parent / "model_specs" / "ace_music.json").is_file() or "d6b1e19f" in combined
+        ):
+            detected = "v0.9.8-mr3-acemusic"
     except Exception:
         pass
     if not detected:
@@ -159,9 +165,10 @@ def _is_executable_file(path: Path) -> bool:
     return os.access(path, os.X_OK)
 
 
-def find_audiocpp_binary(base_dir: Path) -> Optional[Path]:
+def find_audiocpp_binary(base_dir: Path, models_dir: Optional[Path] = None) -> Optional[Path]:
     """Locate audiocpp_server[.exe] binary from managed bin (>= v0.9.8), env, workspace, OmniVoice, or PATH."""
-    managed_bin = base_dir / "models" / "breeze" / "bin" / AUDIOCPP_BIN_NAME
+    models_root = Path(models_dir) if models_dir is not None else (base_dir / "models")
+    managed_bin = models_root / "breeze" / "bin" / AUDIOCPP_BIN_NAME
     if _is_executable_file(managed_bin) and is_binary_at_least(probe_binary_version(managed_bin), AUDIOCPP_VERSION):
         return managed_bin
 
@@ -194,8 +201,9 @@ def find_audiocpp_binary(base_dir: Path) -> Optional[Path]:
     return None
 
 
-def find_breeze_model(base_dir: Path) -> Optional[Path]:
+def find_breeze_model(base_dir: Path, models_dir: Optional[Path] = None) -> Optional[Path]:
     """Locate breeze-tts-2-q8_0.gguf from env, workspace, or HuggingFace cache."""
+    models_root = Path(models_dir) if models_dir is not None else (base_dir / "models")
     for env_key in ("BREEZE_MODEL_PATH", "OMNIVOICE_AUDIOCPP_MODEL"):
         val = os.environ.get(env_key, "").strip()
         if val:
@@ -207,7 +215,7 @@ def find_breeze_model(base_dir: Path) -> Optional[Path]:
                 if inner.is_file():
                     return inner
 
-    ws_model = base_dir / "models" / "breeze" / "breeze-tts-2-q8_0.gguf"
+    ws_model = models_root / "breeze" / "breeze-tts-2-q8_0.gguf"
     if ws_model.is_file():
         return ws_model
 
@@ -402,8 +410,9 @@ def build_speech_payload(
 class BreezeTTSManager:
     """Manages local audiocpp_server lifecycle, install, and inference."""
 
-    def __init__(self, base_dir: Path, work_dir: Path) -> None:
+    def __init__(self, base_dir: Path, work_dir: Path, models_dir: Optional[Path] = None) -> None:
         self.base_dir = base_dir
+        self.models_root = Path(models_dir).resolve() if models_dir is not None else (base_dir / "models")
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -653,8 +662,8 @@ class BreezeTTSManager:
             return cached
 
         ext = self._external_url()
-        binary = find_audiocpp_binary(self.base_dir)
-        model = find_breeze_model(self.base_dir)
+        binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
+        model = find_breeze_model(self.base_dir, models_dir=self.models_root)
         running = self.is_running()
         if self._device_info is not None:
             dev_info = self._device_info
@@ -693,6 +702,9 @@ class BreezeTTSManager:
             "model_path": str(model) if model else "",
             "model_size_gb": size_gb,
             "install": inst_copy,
+            "license_tier": "non_commercial",
+            "license_label_zh": "仅非商研究",
+            "license_label_en": "Non-Commercial",
             "license_note": "audio.cpp: Apache-2.0 · Breeze-TTS-2 weights: BreezeBlue Research & Non-Commercial License",
         }
         self._status_cache = (now, dict(res))
@@ -727,12 +739,12 @@ class BreezeTTSManager:
                     pass
                 return self._model_id
 
-            binary = find_audiocpp_binary(self.base_dir)
+            binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             if not binary:
                 raise RuntimeError(
                     "audiocpp_server not found. Install it from 'Engines & Models' or set BREEZE_AUDIOCPP_BIN."
                 )
-            model = find_breeze_model(self.base_dir)
+            model = find_breeze_model(self.base_dir, models_dir=self.models_root)
             if not model:
                 raise RuntimeError(
                     "breeze-tts-2-q8_0.gguf not found. Download it from 'Engines & Models' or set BREEZE_MODEL_PATH."
@@ -924,59 +936,69 @@ class BreezeTTSManager:
     ) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_suffix(dest.suffix + ".part")
-        req = urllib.request.Request(url, headers={"User-Agent": "Sonora/2.0"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            total = int(resp.headers.get("Content-Length") or 0)
-            downloaded = 0
-            samples: deque = deque()
-            last_update = 0.0
-            with open(part, "wb") as fh:
-                while True:
-                    chunk = resp.read(1024 * 256)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    downloaded += len(chunk)
-                    now = time.monotonic()
-                    if (now - last_update) < 0.15 and (total <= 0 or downloaded < total):
-                        continue
-                    last_update = now
-                    samples.append((now, downloaded))
-                    while len(samples) > 2 and (now - samples[0][0]) > 2.0:
-                        samples.popleft()
-                    speed_mbps = 0.0
-                    if len(samples) >= 2:
-                        dt = samples[-1][0] - samples[0][0]
-                        db = max(0, samples[-1][1] - samples[0][1])
-                        if dt >= 0.15:
-                            speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
-                    pct = int((downloaded * 100) / total) if total > 0 else 0
-                    dl_mb = round(downloaded / (1024.0 * 1024.0), 1)
-                    tot_mb = round(total / (1024.0 * 1024.0), 1)
+        candidates = resolve_download_urls(url) or [url]
+        last_err: Optional[Exception] = None
+        for cand_url in candidates:
+            req = urllib.request.Request(cand_url, headers={"User-Agent": "Sonora/2.0"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    downloaded = 0
+                    samples: deque = deque()
+                    last_update = 0.0
+                    with open(part, "wb") as fh:
+                        while True:
+                            chunk = resp.read(1024 * 256)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            downloaded += len(chunk)
+                            now = time.monotonic()
+                            if (now - last_update) < 0.15 and (total <= 0 or downloaded < total):
+                                continue
+                            last_update = now
+                            samples.append((now, downloaded))
+                            while len(samples) > 2 and (now - samples[0][0]) > 2.0:
+                                samples.popleft()
+                            speed_mbps = 0.0
+                            if len(samples) >= 2:
+                                dt = samples[-1][0] - samples[0][0]
+                                db = max(0, samples[-1][1] - samples[0][1])
+                                if dt >= 0.15:
+                                    speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
+                            pct = int((downloaded * 100) / total) if total > 0 else 0
+                            dl_mb = round(downloaded / (1024.0 * 1024.0), 1)
+                            tot_mb = round(total / (1024.0 * 1024.0), 1)
 
-                    def _fmt_mb(v: float) -> str:
-                        if v >= 1024.0:
-                            return f"{v / 1024.0:.2f} GB"
-                        return f"{v:.1f} MB" if v < 100.0 else f"{v:.0f} MB"
+                            def _fmt_mb(v: float) -> str:
+                                if v >= 1024.0:
+                                    return f"{v / 1024.0:.2f} GB"
+                                return f"{v:.1f} MB" if v < 100.0 else f"{v:.0f} MB"
 
-                    size_str = f"{_fmt_mb(dl_mb)} / {_fmt_mb(tot_mb)}" if tot_mb > 0.0 else _fmt_mb(dl_mb)
-                    spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
-                    if progress_cb is not None:
-                        progress_cb(pct, dl_mb, tot_mb, speed_mbps, f"正在下载 {stage}… {size_str}{spd_str}")
-                    else:
-                        with self._lock:
-                            self._install_state.update({
-                                "state": "running",
-                                "stage": stage,
-                                "percent": pct,
-                                "downloaded_mb": dl_mb,
-                                "total_mb": tot_mb,
-                                "speed_mbps": speed_mbps,
-                                "message": f"正在下载 {stage}… {size_str}{spd_str}",
-                                "error": "",
-                            })
-                            self.invalidate_status_cache()
-        os.replace(part, dest)
+                            size_str = f"{_fmt_mb(dl_mb)} / {_fmt_mb(tot_mb)}" if tot_mb > 0.0 else _fmt_mb(dl_mb)
+                            spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
+                            if progress_cb is not None:
+                                progress_cb(pct, dl_mb, tot_mb, speed_mbps, f"正在下载 {stage}… {size_str}{spd_str}")
+                            else:
+                                with self._lock:
+                                    self._install_state.update({
+                                        "state": "running",
+                                        "stage": stage,
+                                        "percent": pct,
+                                        "downloaded_mb": dl_mb,
+                                        "total_mb": tot_mb,
+                                        "speed_mbps": speed_mbps,
+                                        "message": f"正在下载 {stage}… {size_str}{spd_str}",
+                                        "error": "",
+                                    })
+                                    self.invalidate_status_cache()
+                os.replace(part, dest)
+                return
+            except Exception as exc:
+                last_err = exc
+                continue
+        if last_err is not None:
+            raise last_err
 
     @staticmethod
     def _atomic_swap_tree(stage_dir: Path, bin_dir: Path) -> None:
@@ -1003,7 +1025,7 @@ class BreezeTTSManager:
 
     def _install_audiocpp_binary(self, progress_cb: Optional[Any] = None) -> Path:
         """Download, SHA-256 verify, and atomically stage+swap audiocpp_server v0.9.8 into models/breeze/bin."""
-        models_dir = self.base_dir / "models" / "breeze"
+        models_dir = self.models_root / "breeze"
         bin_dir = models_dir / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
         sys_name = platform.system()
@@ -1112,7 +1134,7 @@ class BreezeTTSManager:
     def ensure_binary_v098(self, progress_cb: Optional[Any] = None) -> Path:
         """Ensure audiocpp_server >= v0.9.8 is installed locally, upgrading older v0.9.4 cleanly."""
         with self._infer_lock:
-            existing = find_audiocpp_binary(self.base_dir)
+            existing = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             if existing is not None and is_binary_at_least(probe_binary_version(existing), AUDIOCPP_VERSION):
                 return existing
             self._stop_all_before_binary_swap()
@@ -1123,14 +1145,14 @@ class BreezeTTSManager:
 
     def _run_install(self) -> None:
         try:
-            models_dir = self.base_dir / "models" / "breeze"
+            models_dir = self.models_root / "breeze"
             with self._infer_lock:
-                existing_bin = find_audiocpp_binary(self.base_dir)
+                existing_bin = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
                 if existing_bin is None or not is_binary_at_least(probe_binary_version(existing_bin), AUDIOCPP_VERSION):
                     self._stop_all_before_binary_swap()
                     self._install_audiocpp_binary()
 
-            if not find_breeze_model(self.base_dir):
+            if not find_breeze_model(self.base_dir, models_dir=self.models_root):
                 gguf_path = models_dir / "breeze-tts-2-q8_0.gguf"
                 self._download_with_progress(HF_MODEL_URL, gguf_path, "breeze-tts-2-q8_0.gguf")
 

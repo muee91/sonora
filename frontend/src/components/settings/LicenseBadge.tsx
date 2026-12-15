@@ -1,0 +1,102 @@
+import { ShieldAlert, ShieldCheck, ShieldOff } from 'lucide-react'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/motion/tooltip'
+import type { LicenseTier, Locale } from '../../types'
+
+export interface LicenseBadgeProps {
+  tier?: LicenseTier
+  labelZh?: string
+  labelEn?: string
+  note?: string
+  locale: Locale
+  compact?: boolean
+}
+
+export function LicenseBadge({
+  tier,
+  labelZh,
+  labelEn,
+  note,
+  locale,
+  compact = false,
+}: LicenseBadgeProps) {
+  if (!tier) return null
+  const isZh = locale === 'zh'
+  const text = isZh
+    ? labelZh ||
+      (tier === 'commercial'
+        ? '可商用'
+        : tier === 'community_commercial'
+          ? '社区限额商用 (<$1M)'
+          : '仅非商研究')
+    : labelEn ||
+      (tier === 'commercial'
+        ? 'Commercial'
+        : tier === 'community_commercial'
+          ? 'Community (<$1M)'
+          : 'Non-Commercial')
+
+  const tooltipBody = note ? `${text} · ${note}` : text
+
+  const iconColor =
+    tier === 'commercial'
+      ? 'text-emerald-400/75 hover:text-emerald-300'
+      : tier === 'community_commercial'
+        ? 'text-sky-400/75 hover:text-sky-300'
+        : 'text-amber-400/80 hover:text-amber-300'
+
+  const pillTone =
+    tier === 'commercial'
+      ? 'bg-status-emerald-bg border-status-emerald-border text-status-emerald-ink'
+      : tier === 'community_commercial'
+        ? 'bg-status-sky-bg border-status-sky-border text-status-sky-ink'
+        : 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+
+  const Icon =
+    tier === 'commercial'
+      ? ShieldCheck
+      : tier === 'community_commercial'
+        ? ShieldAlert
+        : ShieldOff
+
+  if (compact) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span
+            tabIndex={0}
+            aria-label={tooltipBody}
+            className={`inline-flex items-center justify-center w-4 h-5 shrink-0 cursor-help transition-colors ${iconColor}`}
+          >
+            <Icon className="w-3.5 h-3.5" />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent
+          side="top"
+          className="max-w-xs px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-strong text-[11.5px] leading-snug text-ink-primary shadow-xl z-[120]"
+        >
+          {tooltipBody}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          aria-label={tooltipBody}
+          className={`inline-flex items-center gap-1 rounded-full border font-medium whitespace-nowrap shrink-0 px-2 py-0.5 text-[11.5px] leading-tight cursor-help ${pillTone}`}
+        >
+          <Icon className="w-3 h-3" />
+          <span>{text}</span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent
+        side="top"
+        className="max-w-xs px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-strong text-[11.5px] leading-snug text-ink-primary shadow-xl z-[120]"
+      >
+        {tooltipBody}
+      </TooltipContent>
+    </Tooltip>
+  )
+}

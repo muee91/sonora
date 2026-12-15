@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 .env
+.sonora_paths.json
 .DS_Store
 .stitch/
 promo-video/

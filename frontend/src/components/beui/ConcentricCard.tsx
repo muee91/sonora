@@ -10,11 +10,11 @@ export interface ConcentricCardProps extends React.HTMLAttributes<HTMLDivElement
 
 const LEVEL_CLASSES: Record<NonNullable<ConcentricCardProps['level']>, string> = {
   outer:
-    'rounded-3xl bg-[#101218]/92 border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05),0_14px_38px_-18px_rgba(0,0,0,0.75)]',
+    'rounded-2xl bg-[#101218]/92 border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05),0_12px_32px_-18px_rgba(0,0,0,0.7)]',
   inner:
-    'rounded-2xl bg-[#161922]/90 border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]',
+    'rounded-xl bg-[#161922]/90 border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]',
   recessed:
-    'rounded-2xl bg-[#0b0d12]/95 border border-white/[0.06] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)]',
+    'rounded-xl bg-[#0b0d12]/95 border border-white/[0.06] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)]',
 }
 
 const ACCENT_CLASSES: Record<NonNullable<ConcentricCardProps['accent']>, string> = {

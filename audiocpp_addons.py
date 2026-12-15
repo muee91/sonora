@@ -28,6 +28,7 @@ import wave
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
+from download_mirrors import resolve_download_urls
 from breeze_engine import (
     AUDIOCPP_VERSION,
     BreezeTTSManager,
@@ -44,11 +45,63 @@ DEFAULT_ADDON_PORT = 17871
 MAX_CONCURRENT_DOWNLOADS = 3
 ASR_MODEL_IDS = ("qwen3_asr", "qwen3_asr_1_7b")
 DEFAULT_ASR_MODEL = "qwen3_asr"
-SONG_MODEL_IDS = ("ace_step", "heartmula")
+SONG_MODEL_IDS = ("ace_step", "ace_step_q8", "ace_music", "ace_music_q4", "yue2", "mulacover", "heartmula")
 DEFAULT_SONG_MODEL = "ace_step"
 COVER_MODEL_IDS = ("soulx_singer_svc", "yingmusic_singer_plus")
 DEFAULT_COVER_MODEL = "soulx_singer_svc"
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_HOST_MEMORY_CACHE: Dict[str, Optional[float]] = {}
+
+
+def _detect_host_memory_gb(backend: str) -> Optional[float]:
+    """Detect effective GPU VRAM (CUDA) or unified system RAM (macOS/Metal) in GiB, cached per backend."""
+    key = (backend or "").strip().lower() or "auto"
+    if key in _HOST_MEMORY_CACHE:
+        return _HOST_MEMORY_CACHE[key]
+    detected: Optional[float] = None
+    try:
+        if key == "metal" or (os.uname().sysname == "Darwin" if hasattr(os, "uname") else False):
+            out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2).strip()
+            total_bytes = int(out)
+            if total_bytes > 0:
+                detected = total_bytes / (1024 ** 3)
+        elif key == "cuda":
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                text=True,
+                timeout=2,
+            ).strip()
+            first = out.splitlines()[0].strip() if out else ""
+            if first:
+                detected = float(first) / 1024.0
+    except Exception:
+        detected = None
+    if detected is None and hasattr(os, "sysconf"):
+        try:
+            pages = int(os.sysconf("SC_PHYS_PAGES"))
+            page_size = int(os.sysconf("SC_PAGE_SIZE"))
+            if pages > 0 and page_size > 0 and key == "metal":
+                detected = (pages * page_size) / (1024 ** 3)
+        except Exception:
+            pass
+    _HOST_MEMORY_CACHE[key] = detected
+    return detected
+
+
+def should_use_mem_saver(addon_id: str, backend: str = "metal") -> bool:
+    """Return whether `*.mem_saver` should be enabled based on env override and real GPU/unified memory."""
+    raw = os.environ.get("SONORA_MEM_SAVER", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    mem_gb = _detect_host_memory_gb(backend)
+    if mem_gb is None:
+        return True
+    is_metal = (backend or "").strip().lower() == "metal"
+    if addon_id == "yue2":
+        return mem_gb < (48.0 if is_metal else 24.0)
+    return mem_gb < (24.0 if is_metal else 16.0)
 
 
 class _DownloadCancelled(Exception):
@@ -230,8 +283,252 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
             },
         ],
     },
+    {
+        "id": "ace_step_q8",
+        "family": "ace_step",
+        "task": "gen",
+        "server_model_id": "addon-ace-step-q8",
+        "label_zh": "ACE-Step 1.5 Turbo · Q8 轻量版",
+        "label_en": "ACE-Step 1.5 Turbo · Q8 Compact",
+        "desc_zh": "ACE-Step 1.5 Turbo Q8_0 量化版（6.19 GB，比 Q4 音质更稳且体积远小于 BF16 全量版）",
+        "desc_en": "ACE-Step 1.5 Turbo Q8_0 quantized (6.19 GB, higher fidelity than Q4 while much smaller than BF16)",
+        "size_gb": 5.76,
+        "files": [
+            {
+                "filename": "ace-step-1.5-turbo-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-q8_0.gguf",
+                "size_bytes": 6185468096,
+            }
+        ],
+    },
+    {
+        "id": "ace_music",
+        "family": "ace_music",
+        "task": "gen",
+        "server_model_id": "addon-ace-music",
+        "label_zh": "ACE Music V1 Flash · Q8 推荐",
+        "label_en": "ACE Music V1 Flash · Q8 Recommended",
+        "desc_zh": "ACE Music 新一代写歌引擎（6.31 GB，支持先生成 ABC 乐谱、最长 600s、30 种语言与纯音乐）",
+        "desc_en": "ACE Music V1 Flash Q8_0 (6.31 GB, ABC score planning, up to 600s, 30 languages & instrumental)",
+        "size_gb": 6.31,
+        "files": [
+            {
+                "filename": "ace-music-v1-flash-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/resolve/main/ace-music-v1-flash-q8_0.gguf",
+                "size_bytes": 6772986560,
+            }
+        ],
+    },
+    {
+        "id": "ace_music_q4",
+        "family": "ace_music",
+        "task": "gen",
+        "server_model_id": "addon-ace-music-q4",
+        "label_zh": "ACE Music V1 Flash · Q4 轻量",
+        "label_en": "ACE Music V1 Flash · Q4 Compact",
+        "desc_zh": "ACE Music V1 Flash Q4_0（4.55 GB，极省显存但偶有漏词，长词推荐 Q8）",
+        "desc_en": "ACE Music V1 Flash Q4_0 (4.55 GB, ultra-low VRAM; Q8_0 recommended for full lyric coverage)",
+        "size_gb": 4.55,
+        "files": [
+            {
+                "filename": "ace-music-v1-flash-q4_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/resolve/main/ace-music-v1-flash-q4_0.gguf",
+                "size_bytes": 4889678528,
+            }
+        ],
+    },
+    {
+        "id": "bs_roformer_6stem",
+        "family": "bs_roformer",
+        "task": "s2s",
+        "server_model_id": "addon-bs-roformer-6stem",
+        "label_zh": "BS-RoFormer SW · 6 轨分轨 (伴奏/鼓/贝斯/吉他/钢琴)",
+        "label_en": "BS-RoFormer SW · 6-Stem Split",
+        "desc_zh": "一键将歌曲拆分为 人声 / 鼓组 / 贝斯 / 吉他 / 钢琴 / 其他 6 条独立音轨（仅 188 MB）",
+        "desc_en": "Split any song into 6 isolated stems: vocals, drums, bass, guitar, piano, other (188 MB)",
+        "size_gb": 0.18,
+        "files": [
+            {
+                "filename": "bs-roformer-sw-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/BS-RoFormer-SW-GGUF/bs-roformer-sw-q8_0.gguf",
+                "size_bytes": 188281088,
+            }
+        ],
+    },
+    {
+        "id": "sheetsage2",
+        "family": "sheetsage2",
+        "task": "midi",
+        "server_model_id": "addon-sheetsage2",
+        "label_zh": "SheetSage2 · 音频扒谱 (ABC)",
+        "label_en": "SheetSage2 · Audio to ABC Score",
+        "desc_zh": "提取歌曲旋律、和弦、调性、BPM 与段落结构，生成可编辑五线谱（ABC）并支持送入 YuE2 照谱重奏",
+        "desc_en": "Transcribe melody, chords, key, BPM & sections into editable ABC sheet music (FP32 orig)",
+        "size_gb": 2.52,
+        "files": [
+            {
+                "filename": "sheetsage2-orig.gguf",
+                "url": "https://huggingface.co/audio-cpp/SheetSage2-GGUF/resolve/main/sheetsage2-orig.gguf",
+                "size_bytes": 2708224256,
+            }
+        ],
+    },
+    {
+        "id": "yue2",
+        "family": "yue2",
+        "task": "music",
+        "server_model_id": "addon-yue2",
+        "label_zh": "YuE2 3B · Q8 乐谱写歌",
+        "label_en": "YuE2 3B · Q8 Score-to-Song",
+        "desc_zh": "支持先写/导入 ABC 乐谱再生成歌曲或纯音乐换音色重奏（含 VAE 与分词配置，4.22 GB）",
+        "desc_en": "Symbolic ABC score planning & score-conditioned song/instrumental generation (4.22 GB)",
+        "size_gb": 4.22,
+        "files": [
+            {
+                "filename": "yue2-3b-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/yue2-3b-q8_0.gguf",
+                "size_bytes": 4264195616,
+            },
+            {
+                "filename": "yue2-vae-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/yue2-vae-f16.gguf",
+                "size_bytes": 265218656,
+            },
+            {
+                "filename": "sidecars/yue2-model-config.json",
+                "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/sidecars/yue2-model-config.json",
+                "size_bytes": 959,
+            },
+            {
+                "filename": "sidecars/yue2-generation-config.json",
+                "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/sidecars/yue2-generation-config.json",
+                "size_bytes": 466,
+            },
+            {
+                "filename": "sidecars/yue2-qwen.tiktoken",
+                "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/sidecars/yue2-qwen.tiktoken",
+                "size_bytes": 2561218,
+            },
+            {
+                "filename": "sidecars/yue2-vae-config.json",
+                "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/sidecars/yue2-vae-config.json",
+                "size_bytes": 1378,
+            },
+        ],
+    },
+    {
+        "id": "mulacover",
+        "family": "mulacover",
+        "task": "music",
+        "server_model_id": "addon-mulacover",
+        "label_zh": "MuLaCover · Q8 旋律改编",
+        "label_en": "MuLaCover · Q8 Reference Cover",
+        "desc_zh": "根据参考音频自动提取主旋律与和弦，换风格、换乐器音色或填新词重新演绎（7.66 GB）",
+        "desc_en": "Re-arrange reference audio melody & chords with new style tags, instruments or lyrics (7.66 GB)",
+        "size_gb": 7.66,
+        "files": [
+            {
+                "filename": "mulacover-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/MuLaCover-GGUF/mulacover-q8_0.gguf",
+                "size_bytes": 8220378496,
+            }
+        ],
+    },
 ]
 ADDON_MAP: Dict[str, Dict[str, Any]] = {spec["id"]: spec for spec in ADDON_CATALOG}
+
+_ADDON_LICENSE_MAP: Dict[str, Dict[str, str]] = {
+    "cosyvoice3_vc": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "CosyVoice3: Apache-2.0 License",
+    },
+    "voice_isolator": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "Voice Isolator (Inworld): Apache-2.0 License",
+    },
+    "qwen3_asr": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "Qwen3-ASR & ForcedAligner: Apache-2.0 License",
+    },
+    "qwen3_asr_1_7b": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "Qwen3-ASR & ForcedAligner: Apache-2.0 License",
+    },
+    "ace_step": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "ACE-Step 1.5: Apache-2.0 License",
+    },
+    "ace_step_q8": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "ACE-Step 1.5 Q8: Apache-2.0 License",
+    },
+    "ace_music": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区商用 (<$500K · 需署名)",
+        "license_label_en": "Community (<$500K)",
+        "license_note": "ACE Music v1 Flash Community License Agreement (<$500K/yr, acemusic.ai attribution required)",
+    },
+    "ace_music_q4": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区商用 (<$500K · 需署名)",
+        "license_label_en": "Community (<$500K)",
+        "license_note": "ACE Music v1 Flash Community License Agreement (<$500K/yr, acemusic.ai attribution required)",
+    },
+    "bs_roformer_6stem": {
+        "license_tier": "commercial",
+        "license_label_zh": "MIT 可商用",
+        "license_label_en": "MIT",
+        "license_note": "BS-RoFormer-SW: MIT License",
+    },
+    "heartmula": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "HeartMuLa-oss-3B: Apache-2.0 License",
+    },
+    "soulx_singer_svc": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "SoulX-Singer: Apache-2.0 · BS-RoFormer: MIT",
+    },
+    "yingmusic_singer_plus": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区限额商用",
+        "license_label_en": "Community (<$1M)",
+        "license_note": "YingMusic-Singer+: CC BY 4.0 · VAE under Stability AI Community License (<$1M/yr) · BS-RoFormer: MIT",
+    },
+    "sheetsage2": {
+        "license_tier": "non_commercial",
+        "license_label_zh": "CC BY-NC 4.0 非商",
+        "license_label_en": "CC BY-NC 4.0",
+        "license_note": "SheetSage2 & MERT-v2: CC BY-NC 4.0 (Non-commercial only; attribute m-a-p/SheetSage2 & MERT-v2)",
+    },
+    "yue2": {
+        "license_tier": "non_commercial",
+        "license_label_zh": "CC BY-NC 4.0 非商",
+        "license_label_en": "CC BY-NC 4.0",
+        "license_note": "YuE2-3B: CC BY-NC 4.0 (Non-commercial weights & research use; attribute m-a-p/YuE2-3B)",
+    },
+    "mulacover": {
+        "license_tier": "non_commercial",
+        "license_label_zh": "CC BY-NC 4.0 非商",
+        "license_label_en": "CC BY-NC 4.0",
+        "license_note": "MuLaCover by MuLa Labs: CC BY-NC 4.0 (Non-commercial weights & generated audio; attribution required)",
+    },
+}
 # Lightweight helper models exempt from single-slot heavy eviction so Breeze cloning & ADR stay warm
 LIGHTWEIGHT_ADDON_IDS = frozenset({"qwen3_asr", "qwen3_asr_1_7b", "voice_isolator"})
 LIGHTWEIGHT_SERVER_MODEL_IDS = frozenset({
@@ -354,8 +651,10 @@ class AudioCppAddonManager:
         base_dir: Path,
         work_dir: Path,
         breeze_manager: Optional[BreezeTTSManager] = None,
+        models_dir: Optional[Path] = None,
     ) -> None:
         self.base_dir = base_dir
+        self.models_root = Path(models_dir).resolve() if models_dir is not None else (base_dir / "models")
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.breeze_manager = breeze_manager
@@ -365,6 +664,7 @@ class AudioCppAddonManager:
         self._file_dl_locks_guard = threading.Lock()
         self._file_dl_locks: Dict[str, threading.Lock] = {}
         self._proc: Optional[subprocess.Popen] = None
+        self._backend_name: str = ""
         self._loaded_model_id: str = ""
         self._loaded_stable_audio_path: str = ""
         self._before_start_hook: Optional[Any] = None
@@ -386,6 +686,7 @@ class AudioCppAddonManager:
         }
         self._install_states: Dict[str, Dict[str, Any]] = {}
         self._cancel_events: Dict[str, threading.Event] = {}
+        self._task_cancel_event = threading.Event()
         self._worker_threads: Dict[str, threading.Thread] = {}
         self._last_install_state: Dict[str, Any] = {
             "state": "idle",
@@ -454,6 +755,21 @@ class AudioCppAddonManager:
                 st["elapsed_sec"] = round(max(0.0, time.monotonic() - float(st["started_at"])), 1)
             st.pop("started_at", None)
             return st
+
+    def reset_task_cancel(self) -> None:
+        self._task_cancel_event.clear()
+
+    def is_task_cancelled(self) -> bool:
+        return self._task_cancel_event.is_set()
+
+    def cancel_active_task(self) -> dict:
+        """Signal cooperative cancellation and fast-shutdown the active audio.cpp inference process."""
+        was_busy = self.is_busy() or bool(self._task_state.get("active"))
+        self._task_cancel_event.set()
+        self._clear_task_state()
+        if was_busy or self.is_running():
+            self.shutdown(fast=True)
+        return {"ok": True, "cancelled": True, "was_busy": was_busy}
 
     @staticmethod
     def validate_singing_vocals_activity(
@@ -731,8 +1047,24 @@ class AudioCppAddonManager:
     def _config_file(self) -> Path:
         return self.work_dir / "server.json"
 
+    def _resolved_backend_name(self) -> str:
+        """Return the active audio.cpp backend name ('metal', 'cuda', etc.)."""
+        if self._backend_name:
+            return self._backend_name
+        try:
+            cfg_path = self._config_file()
+            if cfg_path.is_file():
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                b = str(cfg.get("backend") or "").strip().lower()
+                if b:
+                    self._backend_name = b
+                    return b
+        except Exception:
+            pass
+        return "metal" if (hasattr(os, "uname") and os.uname().sysname == "Darwin") else "cpu"
+
     def _prefs_file(self) -> Path:
-        return self.base_dir / "models" / "audiocpp" / "config.json"
+        return self.models_root / "audiocpp" / "config.json"
 
     def _read_prefs(self) -> Dict[str, Any]:
         pf = self._prefs_file()
@@ -840,7 +1172,7 @@ class AudioCppAddonManager:
         raise ValueError("尚未安装 AI 写歌模型（ACE-Step 1.5 Turbo 或 HeartMuLa 3B），请前往「引擎与设置」下载安装。")
 
     def addon_dir(self, addon_id: str) -> Path:
-        return self.base_dir / "models" / "audiocpp" / addon_id
+        return self.models_root / "audiocpp" / addon_id
 
     def addon_file_paths(self, addon_id: str) -> List[Path]:
         spec = ADDON_MAP[addon_id]
@@ -857,6 +1189,23 @@ class AudioCppAddonManager:
             if not p.is_file() or p.stat().st_size <= 0:
                 return False
         return True
+
+    def is_bs_roformer_installed(self) -> bool:
+        bs_path = self.addon_file_paths("soulx_singer_svc")[1]
+        return bool(bs_path.is_file() and bs_path.stat().st_size > 0)
+
+    def is_ace_step_installed(self) -> bool:
+        return self.is_installed("ace_step") or self.is_installed("ace_step_q8")
+
+    def resolve_ace_step_addon(self) -> Optional[str]:
+        preferred = self.get_song_model()
+        if preferred in ("ace_step", "ace_step_q8") and self.is_installed(preferred):
+            return preferred
+        if self.is_installed("ace_step"):
+            return "ace_step"
+        if self.is_installed("ace_step_q8"):
+            return "ace_step_q8"
+        return None
 
     def _addon_size_mb(self, addon_id: str) -> float:
         total = 0
@@ -1084,7 +1433,7 @@ class AudioCppAddonManager:
             cached["total_speed_mbps"] = total_speed
             return cached
 
-        binary = find_audiocpp_binary(self.base_dir)
+        binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
         bin_ver = probe_binary_version(binary) if binary else ""
         bin_v098 = bool(binary is not None and is_binary_at_least(bin_ver, AUDIOCPP_VERSION))
         running = self.is_running()
@@ -1126,12 +1475,33 @@ class AudioCppAddonManager:
                 "ready": bool(inst and bin_v098),
                 "loaded": is_loaded,
                 "install": dict(addon_inst) if addon_inst is not None else None,
+                **_ADDON_LICENSE_MAP.get(
+                    aid,
+                    {
+                        "license_tier": "commercial",
+                        "license_label_zh": "Apache-2.0 可商用",
+                        "license_label_en": "Apache-2.0",
+                        "license_note": "Apache-2.0 License",
+                    },
+                ),
             })
 
         asr_model = self.get_asr_model()
         song_model = self.get_song_model()
         cover_model = self.get_cover_model()
-        song_ready = bool(self.is_installed("ace_step") or self.is_installed("heartmula"))
+        song_ready = bool(
+            self.is_installed("ace_step")
+            or self.is_installed("ace_step_q8")
+            or self.is_installed("ace_music")
+            or self.is_installed("ace_music_q4")
+            or self.is_installed("yue2")
+            or self.is_installed("mulacover")
+            or self.is_installed("heartmula")
+        )
+        stems_6_ready = bool(self.is_installed("bs_roformer_6stem"))
+        sheetsage2_ready = bool(self.is_installed("sheetsage2"))
+        yue2_ready = bool(self.is_installed("yue2"))
+        mulacover_ready = bool(self.is_installed("mulacover"))
         soulx_ready = bool(self.is_installed("soulx_singer_svc"))
         yingmusic_ready = bool(self.is_installed("yingmusic_singer_plus"))
         cover_ready = bool(soulx_ready or yingmusic_ready)
@@ -1148,6 +1518,10 @@ class AudioCppAddonManager:
             "song_model": song_model,
             "cover_model": cover_model,
             "song_ready": song_ready,
+            "stems_6_ready": stems_6_ready,
+            "sheetsage2_ready": sheetsage2_ready,
+            "yue2_ready": yue2_ready,
+            "mulacover_ready": mulacover_ready,
             "soulx_ready": soulx_ready,
             "yingmusic_ready": yingmusic_ready,
             "cover_ready": cover_ready,
@@ -1328,7 +1702,10 @@ class AudioCppAddonManager:
             headers = {"User-Agent": "Sonora/2.0"}
             if existing > 0:
                 headers["Range"] = f"bytes={existing}-"
-            req = urllib.request.Request(url, headers=headers)
+            req = urllib.request.Request(
+                (resolve_download_urls(url) or [url])[attempt % max(1, len(resolve_download_urls(url) or [url]))],
+                headers=headers,
+            )
 
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
@@ -1451,7 +1828,7 @@ class AudioCppAddonManager:
             )
 
             # 1. Ensure audiocpp_server >= v0.9.8 (coordinated across concurrent downloads)
-            existing = find_audiocpp_binary(self.base_dir)
+            existing = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             if existing is None or not is_binary_at_least(probe_binary_version(existing), AUDIOCPP_VERSION):
                 got_bin_lock = self._binary_upgrade_lock.acquire(blocking=False)
                 if not got_bin_lock:
@@ -1473,7 +1850,7 @@ class AudioCppAddonManager:
                 try:
                     if cancel_ev.is_set():
                         raise _DownloadCancelled()
-                    recheck = find_audiocpp_binary(self.base_dir)
+                    recheck = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
                     if recheck is None or not is_binary_at_least(probe_binary_version(recheck), AUDIOCPP_VERSION):
                         if self.is_running():
                             self.shutdown()
@@ -1612,8 +1989,10 @@ class AudioCppAddonManager:
                 fp.with_suffix(fp.suffix + ".part").unlink(missing_ok=True)
             target_dir = self.addon_dir(aid)
             if target_dir.is_dir():
-                remaining = list(target_dir.iterdir())
-                if not remaining:
+                for child in list(target_dir.iterdir()):
+                    if child.is_dir() and not any(child.iterdir()):
+                        shutil.rmtree(child, ignore_errors=True)
+                if not any(target_dir.iterdir()):
                     shutil.rmtree(target_dir, ignore_errors=True)
             self.invalidate_status_cache()
         return self.get_status(force=True)
@@ -1626,7 +2005,7 @@ class AudioCppAddonManager:
         with self._lock:
             if self.is_running():
                 return
-            binary = find_audiocpp_binary(self.base_dir)
+            binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             if binary is None:
                 raise RuntimeError(f"未找到 audiocpp_server {AUDIOCPP_VERSION}，请前往「引擎与设置」下载。")
             ver = probe_binary_version(binary)
@@ -1636,6 +2015,7 @@ class AudioCppAddonManager:
                 )
 
             dev_info = probe_devices(binary)
+            self._backend_name = str(dev_info.get("backend") or "").strip().lower()
             cfg = {
                 "host": "127.0.0.1",
                 "port": self._port,
@@ -1711,16 +2091,39 @@ class AudioCppAddonManager:
                 "qwen3_asr.forced_aligner_path": str(files[1].resolve()),
             }
         elif addon_id == "cosyvoice3_vc":
+            backend_name = self._resolved_backend_name()
             load_payload["session_options"] = {
-                "cosyvoice3.mem_saver": True,
+                "cosyvoice3.mem_saver": should_use_mem_saver(addon_id, backend_name),
             }
-        elif addon_id == "ace_step":
+        elif addon_id in ("ace_step", "ace_step_q8"):
+            backend_name = self._resolved_backend_name()
             load_payload["session_options"] = {
-                "ace_step.mem_saver": True,
+                "ace_step.mem_saver": should_use_mem_saver(addon_id, backend_name),
             }
+        elif addon_id in ("ace_music", "ace_music_q4"):
+            backend_name = self._resolved_backend_name()
+            mem_saver = should_use_mem_saver(addon_id, backend_name)
+            opts: Dict[str, Any] = {
+                "ace_music.mem_saver": mem_saver,
+            }
+            if not mem_saver:
+                opts["ace_music.decoder_tile_frames"] = 128
+            load_payload["session_options"] = opts
         elif addon_id == "heartmula":
+            backend_name = self._resolved_backend_name()
             load_payload["session_options"] = {
-                "heartmula.mem_saver": True,
+                "heartmula.mem_saver": should_use_mem_saver(addon_id, backend_name),
+            }
+        elif addon_id == "sheetsage2":
+            load_payload["session_options"] = {
+                "sheetsage2.attention_tile_rows": 1024,
+            }
+        elif addon_id == "yue2":
+            backend_name = self._resolved_backend_name()
+            load_payload["session_options"] = {
+                "yue2.model_gguf": "yue2-3b-q8_0.gguf",
+                "yue2.vae_gguf": "yue2-vae-f16.gguf",
+                "yue2.mem_saver": should_use_mem_saver(addon_id, backend_name),
             }
 
         self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=180)
@@ -1779,11 +2182,14 @@ class AudioCppAddonManager:
         lm_top_p: Optional[float] = None,
         lm_repetition_penalty: Optional[float] = None,
         cover_noise_strength: Optional[float] = None,
+        addon_id: str = "ace_step",
         timeout: int = 600,
     ) -> Tuple[bytes, int]:
         eff_route = (route or "text2music").strip().lower()
-        if eff_route not in ("text2music", "cover", "repaint", "complete"):
-            raise ValueError(f"Unsupported ACE-Step route: {eff_route}")
+        if eff_route not in ("text2music", "cover", "repaint"):
+            raise ValueError(
+                "当前 ACE-Step 1.5 Turbo 模型仅支持写歌 (text2music)、换风 (cover) 与局部重绘 (repaint) 模式。"
+            )
         if eff_route in ("cover", "repaint") and source_song_path is None:
             raise ValueError(f"ACE-Step {eff_route} 路由需要提供原曲音频（source_song_url）。")
         if eff_route == "repaint":
@@ -1792,18 +2198,22 @@ class AudioCppAddonManager:
             if float(repainting_start) < 0.0 or float(repainting_end) <= float(repainting_start):
                 raise ValueError("局部重绘起止时间无效：结束时间必须大于开始时间。")
 
+        eff_addon = addon_id if addon_id in ("ace_step", "ace_step_q8") else "ace_step"
+        self.reset_task_cancel()
         with self._infer_lock:
             self._set_task_state(
                 active=True,
                 task_type="song",
-                model_id="ace_step",
+                model_id=eff_addon,
                 step=1,
                 total_steps=3,
                 percent=18,
                 stage="1/3 · 加载 ACE-Step 1.5 并准备编曲参数…",
             )
             try:
-                model_id = self._ensure_addon_loaded("ace_step")
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                model_id = self._ensure_addon_loaded(eff_addon)
                 lang_val = (language or "").strip()
                 raw_dur = float(duration_sec)
                 eff_dur: float = -1.0 if raw_dur <= 0 else round(max(10.0, min(360.0, raw_dur)), 2)
@@ -1835,7 +2245,7 @@ class AudioCppAddonManager:
                     options["lm_top_p"] = round(max(0.1, min(1.0, float(lm_top_p))), 2)
                 if lm_repetition_penalty is not None:
                     options["lm_repetition_penalty"] = round(max(0.8, min(1.5, float(lm_repetition_penalty))), 2)
-                if eff_route in ("text2music", "complete"):
+                if eff_route == "text2music":
                     options["duration_sec"] = eff_dur
                 if lang_val and lang_val.lower() != "auto" and not instrumental:
                     options["language"] = lang_val
@@ -1878,24 +2288,33 @@ class AudioCppAddonManager:
                     "text": eff_prompt,
                     "options": options,
                 }
-                if source_song_path is not None and eff_route in ("cover", "repaint", "complete"):
+                if source_song_path is not None and eff_route in ("cover", "repaint"):
                     req_obj["audio"] = str(Path(source_song_path).resolve())
 
                 self._set_task_state(
                     active=True,
                     task_type="song",
-                    model_id="ace_step",
+                    model_id=eff_addon,
                     step=2,
                     total_steps=3,
                     percent=58,
                     stage="2/3 · 正在编曲并合成 48kHz 立体声人声歌曲…",
                 )
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
                 payload = {"model": model_id, "request": req_obj}
-                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                try:
+                    _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                except Exception as exc:
+                    if self.is_task_cancelled():
+                        raise RuntimeError("TASK_CANCELLED") from exc
+                    raise
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
                 self._set_task_state(
                     active=True,
                     task_type="song",
-                    model_id="ace_step",
+                    model_id=eff_addon,
                     step=3,
                     total_steps=3,
                     percent=94,
@@ -1977,6 +2396,353 @@ class AudioCppAddonManager:
             finally:
                 self._clear_task_state()
 
+    def generate_song_ace_music(
+        self,
+        *,
+        lyrics: str,
+        style_prompt: str,
+        duration_sec: float = 60.0,
+        language: str = "auto",
+        instrumental: bool = False,
+        generate_score: bool = False,
+        loop_depth: int = 2,
+        num_inference_steps: int = 15,
+        sampler_mode: str = "ab3",
+        seed: Optional[int] = None,
+        addon_id: str = "ace_music",
+        out_meta: Optional[Dict[str, Any]] = None,
+        timeout: int = 600,
+    ) -> Tuple[bytes, int]:
+        """Generate 48kHz stereo song or instrumental via ACE Music V1 Flash."""
+        eff_addon = addon_id if addon_id in ("ace_music", "ace_music_q4") else "ace_music"
+        cap = (style_prompt or "").strip()
+        lyr = "" if instrumental else (lyrics or "").strip()
+        if not cap:
+            raise ValueError("请填写曲风描述。")
+        if not instrumental and not lyr:
+            raise ValueError("请填写歌词（或开启纯音乐模式）。")
+        dur_val = round(
+            max(1.0, min(600.0, float(duration_sec if duration_sec > 0 else (45.0 if instrumental else 90.0)))),
+            2,
+        )
+        self.reset_task_cancel()
+        with self._infer_lock:
+            self._set_task_state(
+                active=True,
+                task_type="song",
+                model_id=eff_addon,
+                step=1,
+                total_steps=3,
+                percent=20,
+                stage="1/3 · 加载 ACE Music V1 Flash 模型…",
+            )
+            try:
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                model_id = self._ensure_addon_loaded(eff_addon)
+                options: Dict[str, Any] = {
+                    "lyrics": lyr,
+                    "duration_sec": dur_val,
+                    "language": "zxx" if instrumental else ((language or "").strip() or "auto"),
+                    "generate_score": bool(generate_score),
+                    "loop_depth": max(1, min(3, int(loop_depth or 2))),
+                    "num_inference_steps": max(1, min(60, int(num_inference_steps or 15))),
+                    "sampler_mode": "euler" if (sampler_mode or "").strip().lower() == "euler" else "ab3",
+                }
+                if seed is not None:
+                    options["seed"] = int(seed)
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id=eff_addon,
+                    step=2,
+                    total_steps=3,
+                    percent=62,
+                    stage="2/3 · 正在谱曲并合成 48kHz 立体声…",
+                )
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "text": cap,
+                        "options": options,
+                    },
+                }
+                try:
+                    _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                except Exception as exc:
+                    if self.is_task_cancelled():
+                        raise RuntimeError("TASK_CANCELLED") from exc
+                    raise
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id=eff_addon,
+                    step=3,
+                    total_steps=3,
+                    percent=94,
+                    stage="3/3 · 正在导出 48kHz 立体声成品…",
+                )
+                wav_bytes = self._extract_wav_bytes(res, "ACE Music V1 Flash")
+                if out_meta is not None:
+                    abc_text, _, _ = self._extract_abc_artifact(res)
+                    if abc_text:
+                        out_meta["abc_score"] = abc_text
+                return wav_bytes, int(res.get("sample_rate") or 48000)
+            finally:
+                self._clear_task_state()
+
+    def transcribe_score_sheetsage2(
+        self,
+        *,
+        audio_path: Path,
+        max_tokens: Optional[int] = None,
+        timeout: int = 420,
+    ) -> Dict[str, Any]:
+        """Transcribe an audio file into an editable ABC notation score via SheetSage2 (FP32 orig)."""
+        self.reset_task_cancel()
+        with self._infer_lock:
+            self._set_task_state(
+                active=True,
+                task_type="score",
+                model_id="sheetsage2",
+                step=1,
+                total_steps=3,
+                percent=20,
+                stage="1/3 · 加载 SheetSage2 扒谱模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("sheetsage2")
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                options: Dict[str, Any] = {}
+                if max_tokens is not None and int(max_tokens) >= 1:
+                    options["max_tokens"] = int(max_tokens)
+                self._set_task_state(
+                    active=True,
+                    task_type="score",
+                    model_id="sheetsage2",
+                    step=2,
+                    total_steps=3,
+                    percent=60,
+                    stage="2/3 · 正在分析旋律、和弦与段落结构…",
+                )
+                req_obj: Dict[str, Any] = {"audio": str(Path(audio_path).resolve())}
+                if options:
+                    req_obj["options"] = options
+                _, res = self._loopback_request(
+                    "/v1/tasks/run",
+                    payload={"model": model_id, "request": req_obj},
+                    method="POST",
+                    timeout=timeout,
+                )
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                self._set_task_state(
+                    active=True,
+                    task_type="score",
+                    model_id="sheetsage2",
+                    step=3,
+                    total_steps=3,
+                    percent=94,
+                    stage="3/3 · 正在解析 ABC 乐谱…",
+                )
+                abc_text, artifact_id, meta = self._extract_abc_artifact(res)
+                if not abc_text:
+                    raise RuntimeError(f"SheetSage2 未返回有效的 ABC 乐谱产物：{str(res)[:240]}")
+                return {
+                    "abc": abc_text,
+                    "artifact_id": artifact_id,
+                    "meta": meta,
+                }
+            finally:
+                self._clear_task_state()
+
+    def generate_song_yue2(
+        self,
+        *,
+        style: str,
+        lyrics: str = "",
+        abc: str = "",
+        cot: str = "full",
+        stop_after: str = "audio",
+        seed: Optional[int] = None,
+        num_inference_steps: int = 8,
+        guidance_scale: Optional[float] = None,
+        timeout: int = 600,
+    ) -> Dict[str, Any]:
+        """Generate ABC score and/or full 48kHz stereo song/instrumental via YuE2 3B."""
+        eff_style = (style or "").strip()
+        if not eff_style:
+            raise ValueError("YuE2 需要填写曲风/乐器描述（style）。")
+        eff_cot = (cot or "full").strip().lower()
+        if eff_cot not in ("off", "melody", "full"):
+            eff_cot = "full"
+        eff_stop = (stop_after or "audio").strip().lower()
+        if eff_stop not in ("abc", "semantic", "audio"):
+            eff_stop = "audio"
+        eff_abc = (abc or "").strip()
+        if eff_abc and eff_cot == "off":
+            eff_cot = "full"
+        self.reset_task_cancel()
+        with self._infer_lock:
+            self._set_task_state(
+                active=True,
+                task_type="song",
+                model_id="yue2",
+                step=1,
+                total_steps=3,
+                percent=18,
+                stage="1/3 · 加载 YuE2 3B 乐谱写歌模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("yue2")
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                options: Dict[str, Any] = {
+                    "style": eff_style,
+                    "lyrics": (lyrics or "").strip(),
+                    "cot": eff_cot,
+                    "stop_after": eff_stop,
+                    "num_inference_steps": max(1, min(32, int(num_inference_steps or 8))),
+                }
+                if eff_abc:
+                    options["abc"] = eff_abc
+                if guidance_scale is not None:
+                    options["guidance_scale"] = round(max(0.0, min(20.0, float(guidance_scale))), 3)
+                if seed is not None:
+                    options["seed"] = max(0, int(seed))
+                stage_msg = (
+                    "2/3 · 正在编写 ABC 乐谱…"
+                    if eff_stop == "abc"
+                    else ("2/3 · 正在照谱编曲并合成立体声…" if eff_abc else "2/3 · 正在谱曲并合成 48kHz 立体声…")
+                )
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id="yue2",
+                    step=2,
+                    total_steps=3,
+                    percent=60,
+                    stage=stage_msg,
+                )
+                _, res = self._loopback_request(
+                    "/v1/tasks/run",
+                    payload={"model": model_id, "request": {"options": options}},
+                    method="POST",
+                    timeout=timeout,
+                )
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                abc_out, _, _ = self._extract_abc_artifact(res)
+                if eff_stop == "abc":
+                    if not abc_out and not eff_abc:
+                        raise RuntimeError(f"YuE2 未返回 ABC 乐谱：{str(res)[:240]}")
+                    return {
+                        "wav_bytes": None,
+                        "sample_rate": 48000,
+                        "abc": abc_out or eff_abc,
+                    }
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id="yue2",
+                    step=3,
+                    total_steps=3,
+                    percent=94,
+                    stage="3/3 · 正在导出立体声成品…",
+                )
+                wav_bytes = self._extract_wav_bytes(res, "YuE2 3B")
+                return {
+                    "wav_bytes": wav_bytes,
+                    "sample_rate": int(res.get("sample_rate") or 48000),
+                    "abc": abc_out or eff_abc,
+                }
+            finally:
+                self._clear_task_state()
+
+    def generate_cover_mulacover(
+        self,
+        *,
+        source_audio_path: Path,
+        tags: str,
+        lyrics: str = "",
+        bpm: float = 0.0,
+        duration_sec: float = 180.0,
+        seed: Optional[int] = None,
+        num_inference_steps: int = 10,
+        guidance_scale: float = 1.5,
+        timeout: int = 600,
+    ) -> Tuple[bytes, int]:
+        """Re-arrange a reference song's melody & chords into a new style/instrumentation via MuLaCover."""
+        eff_tags = (tags or "").strip()
+        if not eff_tags:
+            raise ValueError("MuLaCover 需要填写风格/乐器标签（tags）。")
+        self.reset_task_cancel()
+        with self._infer_lock:
+            self._set_task_state(
+                active=True,
+                task_type="song",
+                model_id="mulacover",
+                step=1,
+                total_steps=3,
+                percent=18,
+                stage="1/3 · 加载 MuLaCover 旋律改编模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("mulacover")
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                options: Dict[str, Any] = {
+                    "tags": eff_tags,
+                    "lyrics": (lyrics or "").strip(),
+                    "duration_sec": round(max(10.0, min(300.0, float(duration_sec if duration_sec > 0 else 180.0))), 2),
+                    "bpm": round(max(0.0, float(bpm or 0.0)), 2),
+                    "num_inference_steps": max(1, min(32, int(num_inference_steps or 10))),
+                    "guidance_scale": round(max(0.0, min(10.0, float(guidance_scale or 1.5))), 2),
+                }
+                if seed is not None:
+                    options["seed"] = max(0, int(seed))
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id="mulacover",
+                    step=2,
+                    total_steps=3,
+                    percent=60,
+                    stage="2/3 · 正在提取旋律/和弦并重新编曲演奏…",
+                )
+                req_obj: Dict[str, Any] = {
+                    "audio": str(Path(source_audio_path).resolve()),
+                    "options": options,
+                }
+                if (lyrics or "").strip():
+                    req_obj["text"] = (lyrics or "").strip()
+                _, res = self._loopback_request(
+                    "/v1/tasks/run",
+                    payload={"model": model_id, "request": req_obj},
+                    method="POST",
+                    timeout=timeout,
+                )
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                self._set_task_state(
+                    active=True,
+                    task_type="song",
+                    model_id="mulacover",
+                    step=3,
+                    total_steps=3,
+                    percent=94,
+                    stage="3/3 · 正在导出改编音频…",
+                )
+                wav_bytes = self._extract_wav_bytes(res, "MuLaCover")
+                return wav_bytes, int(res.get("sample_rate") or 48000)
+            finally:
+                self._clear_task_state()
+
     @staticmethod
     def _run_ffmpeg_helper(args: List[str], ffmpeg_fn: Optional[Any], err_prefix: str) -> None:
         if ffmpeg_fn is not None:
@@ -2042,6 +2808,34 @@ class AudioCppAddonManager:
         inst_path.write_bytes(stems["instrumental"])
         return vocals_path, inst_path
 
+    def separate_vocals_locked(
+        self,
+        source_audio_path: Path,
+        out_dir: Path,
+        ffmpeg_fn: Optional[Any] = None,
+        timeout: int = 300,
+    ) -> Tuple[Path, Path]:
+        """Thread-safe BS-RoFormer 2-stem separation with task state reporting."""
+        with self._infer_lock:
+            self._set_task_state(
+                active=True,
+                task_type="separate",
+                model_id="bs_roformer",
+                step=1,
+                total_steps=1,
+                percent=35,
+                stage="BS-RoFormer 正在分离原曲人声与伴奏…",
+            )
+            try:
+                return self.separate_vocals_bs_roformer(
+                    source_audio_path=source_audio_path,
+                    out_dir=out_dir,
+                    ffmpeg_fn=ffmpeg_fn,
+                    timeout=timeout,
+                )
+            finally:
+                self._clear_task_state()
+
     def singing_voice_convert(
         self,
         *,
@@ -2059,6 +2853,7 @@ class AudioCppAddonManager:
         timeout: int = 600,
     ) -> Dict[str, Any]:
         """Full AI singing cover pipeline: optional BS-RoFormer split -> vocal check -> SoulX-Singer SVC -> FFmpeg mix."""
+        self.reset_task_cancel()
         with self._infer_lock:
             self._set_task_state(
                 active=True,
@@ -2070,6 +2865,8 @@ class AudioCppAddonManager:
                 stage="1/4 · BS-RoFormer 分离人声与伴奏…" if preserve_accompaniment else "1/4 · 规范化源唱人声音轨…",
             )
             try:
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
                 with tempfile.TemporaryDirectory(prefix="sonora_cover_") as td:
                     tmp_dir = Path(td)
                     instrumental_path: Optional[Path] = None
@@ -2105,6 +2902,8 @@ class AudioCppAddonManager:
                         "SVC target voice preparation failed",
                     )
 
+                    if self.is_task_cancelled():
+                        raise RuntimeError("TASK_CANCELLED")
                     model_id = self._ensure_addon_loaded("soulx_singer_svc")
                     requested_shift = max(-24, min(24, int(pitch_shift)))
                     if preserve_accompaniment:
@@ -2139,6 +2938,8 @@ class AudioCppAddonManager:
                         percent=66,
                         stage="3/4 · 提取音高旋律并合成目标唱腔（约 1–3 分钟）…",
                     )
+                    if self.is_task_cancelled():
+                        raise RuntimeError("TASK_CANCELLED")
                     payload = {
                         "model": model_id,
                         "request": {
@@ -2147,7 +2948,14 @@ class AudioCppAddonManager:
                             "options": options,
                         },
                     }
-                    _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                    try:
+                        _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                    except Exception as exc:
+                        if self.is_task_cancelled():
+                            raise RuntimeError("TASK_CANCELLED") from exc
+                        raise
+                    if self.is_task_cancelled():
+                        raise RuntimeError("TASK_CANCELLED")
                     vocals_only_bytes = self._extract_wav_bytes(res, "SoulX-Singer SVC")
 
                     self._set_task_state(
@@ -2232,6 +3040,7 @@ class AudioCppAddonManager:
         if align_val not in ("sentence_level", "put_to_front"):
             raise ValueError(f"Unsupported lyric_alignment: {align_val} (expected 'sentence_level' or 'put_to_front')")
 
+        self.reset_task_cancel()
         with self._infer_lock:
             self._set_task_state(
                 active=True,
@@ -2243,6 +3052,8 @@ class AudioCppAddonManager:
                 stage="1/4 · BS-RoFormer 提取原曲人声与伴奏…" if preserve_accompaniment else "1/4 · 规范化原曲旋律参考音轨…",
             )
             try:
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
                 with tempfile.TemporaryDirectory(prefix="sonora_ymcover_") as td:
                     tmp_dir = Path(td)
                     instrumental_path: Optional[Path] = None
@@ -2278,6 +3089,8 @@ class AudioCppAddonManager:
                         "YingMusic target voice preparation failed",
                     )
 
+                    if self.is_task_cancelled():
+                        raise RuntimeError("TASK_CANCELLED")
                     model_id = self._ensure_addon_loaded("yingmusic_singer_plus")
                     options: Dict[str, Any] = {
                         "reference_text": ref_txt,
@@ -2306,14 +3119,20 @@ class AudioCppAddonManager:
                             "options": options,
                         },
                     }
+                    if self.is_task_cancelled():
+                        raise RuntimeError("TASK_CANCELLED")
                     try:
                         _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
                     except RuntimeError as exc:
+                        if self.is_task_cancelled():
+                            raise RuntimeError("TASK_CANCELLED") from exc
                         if "espeak" in str(exc).lower():
                             raise RuntimeError(
                                 "英文填词翻唱需要系统安装 espeak-ng；纯中文歌词可直接使用。"
                             ) from exc
                         raise
+                    if self.is_task_cancelled():
+                        raise RuntimeError("TASK_CANCELLED")
                     vocals_only_bytes = self._extract_wav_bytes(res, "YingMusic-Singer+")
 
                     self._set_task_state(
@@ -2379,7 +3198,11 @@ class AudioCppAddonManager:
                     "path": resolved,
                     "task": "gen",
                     "mode": "offline",
-                    "session_options": {"stable_audio.mem_saver": True},
+                    "session_options": {
+                        "stable_audio.mem_saver": should_use_mem_saver(
+                            "stable_audio", self._resolved_backend_name()
+                        ),
+                    },
                 }
                 self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=180)
                 self._loaded_model_id = model_id
@@ -2483,6 +3306,122 @@ class AudioCppAddonManager:
             _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
             return self._extract_wav_bytes(res, "Voice Isolator")
 
+    def separate_stems_6_bs_roformer(
+        self,
+        audio_path: Path,
+        out_dir: Path,
+        timeout: int = 300,
+    ) -> Dict[str, Path]:
+        """Split an audio file into 6 stems (vocals, drums, bass, guitar, piano, other) using BS-RoFormer SW."""
+        out_dir.mkdir(parents=True, exist_ok=True)
+        self.reset_task_cancel()
+        with self._infer_lock:
+            self._set_task_state(
+                active=True,
+                task_type="stems",
+                model_id="bs_roformer_6stem",
+                step=1,
+                total_steps=2,
+                percent=22,
+                stage="1/2 · 加载 BS-RoFormer SW 6 轨分轨模型…",
+            )
+            try:
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                model_id = self._ensure_addon_loaded("bs_roformer_6stem")
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                self._set_task_state(
+                    active=True,
+                    task_type="stems",
+                    model_id="bs_roformer_6stem",
+                    step=2,
+                    total_steps=2,
+                    percent=62,
+                    stage="2/2 · 正在拆分人声/鼓/贝斯/吉他/钢琴/其他 6 条音轨…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "audio": str(audio_path.resolve()),
+                    },
+                }
+                try:
+                    _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                except Exception as exc:
+                    if self.is_task_cancelled():
+                        raise RuntimeError("TASK_CANCELLED") from exc
+                    raise
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                named = res.get("named_audio_outputs") or []
+                stems: Dict[str, Path] = {}
+                for idx, item in enumerate(named):
+                    if not isinstance(item, dict):
+                        continue
+                    stem_id = str(item.get("id") or f"stem_{idx}").strip().lower()
+                    b64 = item.get("audio")
+                    if not b64:
+                        continue
+                    wav_bytes = base64.b64decode(b64)
+                    stem_path = out_dir / f"{stem_id}.wav"
+                    stem_path.write_bytes(wav_bytes)
+                    stems[stem_id] = stem_path
+                if not stems:
+                    raise RuntimeError("BS-RoFormer 6-Stem 未返回有效的分轨音频数据。")
+                return stems
+            finally:
+                self._clear_task_state()
+
+    def synthesize_tts_cosyvoice3(
+        self,
+        *,
+        text: str,
+        ref_audio_path: Path,
+        ref_text: str = "",
+        instruct: str = "",
+        speed: float = 1.0,
+        num_inference_steps: int = 10,
+        seed: Optional[int] = None,
+        timeout: int = 240,
+    ) -> bytes:
+        """Synthesize speech using CosyVoice3 (Apache-2.0) via already-installed cosyvoice3_vc GGUF."""
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise ValueError("合成文本不能为空。")
+        with self._infer_lock:
+            model_id = self._ensure_addon_loaded("cosyvoice3_vc")
+            clean_instruct = (instruct or "").strip()
+            clean_ref_text = (ref_text or "").strip()
+            if clean_instruct:
+                template_name = "instruct"
+            elif clean_ref_text:
+                template_name = "zero_shot"
+            else:
+                template_name = "cross_lingual"
+            opts: Dict[str, Any] = {
+                "template_name": template_name,
+                "text_chunk_mode": "tag_aware",
+                "speed": f"{max(0.5, min(2.0, float(speed or 1.0))):.2f}",
+                "num_inference_steps": max(4, min(32, int(num_inference_steps or 10))),
+            }
+            if template_name == "zero_shot":
+                opts["reference_text"] = clean_ref_text
+            elif template_name == "instruct":
+                opts["instruct"] = clean_instruct
+            if seed is not None:
+                opts["seed"] = int(seed)
+            payload = {
+                "model": model_id,
+                "request": {
+                    "text": clean_text,
+                    "voice_ref": str(ref_audio_path.resolve()),
+                    "options": opts,
+                },
+            }
+            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+            return self._extract_wav_bytes(res, "CosyVoice3 TTS")
+
     def run_qwen3_asr(
         self,
         source_wav: Path,
@@ -2515,6 +3454,36 @@ class AudioCppAddonManager:
                 timeout=timeout,
             )
             return res
+
+    @staticmethod
+    def _extract_abc_artifact(res: dict) -> Tuple[str, str, Dict[str, Any]]:
+        """Extract an ABC notation score artifact from an audio.cpp /v1/tasks/run response."""
+        artifacts = res.get("artifacts")
+        if not isinstance(artifacts, list):
+            return "", "", {}
+        fallback: Tuple[str, str, Dict[str, Any]] = ("", "", {})
+        for entry in artifacts:
+            if not isinstance(entry, dict):
+                continue
+            kind = str(entry.get("kind") or "").lower()
+            aid = str(entry.get("id") or "")
+            meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+            raw_text = ""
+            if isinstance(entry.get("text"), str) and entry["text"].strip():
+                raw_text = entry["text"]
+            elif isinstance(entry.get("payload"), str) and entry["payload"].strip():
+                try:
+                    raw_text = base64.b64decode(entry["payload"]).decode("utf-8", errors="ignore")
+                except (binascii.Error, ValueError):
+                    raw_text = ""
+            raw_text = raw_text.strip()
+            if not raw_text:
+                continue
+            if "abc" in kind or ("X:" in raw_text and "K:" in raw_text):
+                return raw_text, aid, meta
+            if not fallback[0] and ("score" in kind or "midi" in kind):
+                fallback = (raw_text, aid, meta)
+        return fallback
 
     @staticmethod
     def _extract_wav_bytes(res: dict, label: str) -> bytes:

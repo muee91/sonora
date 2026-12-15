@@ -28,6 +28,8 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiDelete, apiGet, apiPost } from '../lib/api'
+import { Switch } from '@/components/motion/switch'
+import { TextShimmer } from '@/components/motion/text-shimmer'
 import { normalizeAudioUrl } from '../lib/audio'
 import { CASTING_POOL, getEffectivePolyphoneMap } from '../lib/storage'
 import type { AudioTrack, LocalVoice, VoicesViewProps } from '../types'
@@ -58,6 +60,8 @@ interface UnifiedVoiceCard {
   canRename: boolean
   canDelete: boolean
   canRemix: boolean
+  group?: string
+  moodTag?: string
 }
 
 const ACCENT_PALETTE = ['#f59e0b', '#10b981', '#38bdf8', '#a855f7', '#ec4899', '#14b8a6']
@@ -103,6 +107,9 @@ export function VoicesView({
   // Inline rename state (local saved voices)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingName, setEditingName] = useState('')
+  const [editingGroup, setEditingGroup] = useState('')
+  const [editingMood, setEditingMood] = useState('')
+  const [selectedGroup, setSelectedGroup] = useState<string>('all')
 
   // Audition-first Remix Modal state
   const [remixSource, setRemixSource] = useState<UnifiedVoiceCard | null>(null)
@@ -121,7 +128,7 @@ export function VoicesView({
   const [remixCompare, setRemixCompare] = useState<'original' | 'remixed'>('original')
 
   const isCompatible = (compat: UnifiedVoiceCard['compatibility']): boolean => {
-    if (engine === 'breeze-tts-2') return compat === 'breeze' || compat === 'both'
+    if (engine === 'breeze-tts-2' || engine === 'cosyvoice3-tts') return compat === 'breeze' || compat === 'both'
     return compat === 'gemini' || compat === 'both'
   }
 
@@ -171,6 +178,8 @@ export function VoicesView({
         canRename: true,
         canDelete: true,
         canRemix: true,
+        group: lv.group,
+        moodTag: lv.moodTag,
       })
     }
 
@@ -230,25 +239,21 @@ export function VoicesView({
         persona: preset.persona,
         canRename: false,
         canDelete: false,
-        canRemix: isLocalPreset || engine === 'breeze-tts-2',
+        canRemix: isLocalPreset || engine === 'breeze-tts-2' || engine === 'cosyvoice3-tts',
       })
     }
 
     return list
   }, [state.localBreezeVoices, cloudVoices, cachedPreviews, isZh, engine])
 
-  const mineCount = useMemo(
+  const distinctGroups = useMemo(
     () =>
-      allVoices.filter((v) => v.category === 'mine' && (!onlyCurrentEngine || isCompatible(v.compatibility)))
-        .length,
-    [allVoices, onlyCurrentEngine, engine],
-  )
-  const builtinCount = useMemo(
-    () =>
-      allVoices.filter(
-        (v) => v.category === 'builtin' && (!onlyCurrentEngine || isCompatible(v.compatibility)),
-      ).length,
-    [allVoices, onlyCurrentEngine, engine],
+      Array.from(
+        new Set(
+          state.localBreezeVoices.map((v) => (v.group || '').trim()).filter(Boolean),
+        ),
+      ),
+    [state.localBreezeVoices],
   )
 
   const visibleVoices = useMemo(
@@ -256,9 +261,12 @@ export function VoicesView({
       allVoices.filter((v) => {
         if (v.category !== category) return false
         if (onlyCurrentEngine && !isCompatible(v.compatibility)) return false
+        if (category === 'mine' && selectedGroup !== 'all' && (v.group || '').trim() !== selectedGroup) {
+          return false
+        }
         return true
       }),
-    [allVoices, category, onlyCurrentEngine, engine],
+    [allVoices, category, onlyCurrentEngine, engine, selectedGroup],
   )
 
   const resolveDefaultPreviewUrl = async (voice: UnifiedVoiceCard): Promise<{ url: string; dur: number }> => {
@@ -281,7 +289,11 @@ export function VoicesView({
     const sampleText = voice.lang.toLowerCase().startsWith('zh')
       ? '有些故事，不需要大声宣讲，时间会替它说话。'
       : 'Every great story begins with a voice that feels unmistakably real.'
-    const effModel = voice.compatibility === 'both' ? state.model : 'breeze-tts-2'
+    const effModel = voice.compatibility === 'both'
+      ? state.model
+      : state.model === 'cosyvoice3-tts'
+        ? 'cosyvoice3-tts'
+        : 'breeze-tts-2'
     const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
       '/api/tts/synthesize',
       {
@@ -340,7 +352,11 @@ export function VoicesView({
           audioUrl = normalizeAudioUrl(res.audio_url)
           dur = res.duration || 5.0
         } else {
-          const effModel = voice.compatibility === 'both' ? state.model : 'breeze-tts-2'
+          const effModel = voice.compatibility === 'both'
+      ? state.model
+      : state.model === 'cosyvoice3-tts'
+        ? 'cosyvoice3-tts'
+        : 'breeze-tts-2'
           const parsedSeed = Number.parseInt(state.breeze.seed.trim(), 10)
           const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
             '/api/tts/synthesize',
@@ -393,24 +409,28 @@ export function VoicesView({
   const startInlineRename = (voice: UnifiedVoiceCard) => {
     setEditingId(voice.id)
     setEditingName(voice.name)
+    setEditingGroup(voice.group || '')
+    setEditingMood(voice.moodTag || '')
   }
 
   const commitInlineRename = (voiceId: string) => {
     const trimmed = editingName.trim()
+    const nextGroup = editingGroup.trim() || undefined
+    const nextMood = editingMood.trim() || undefined
     setEditingId(null)
     if (!trimmed) return
     playUiSound('success', soundEnabled)
     setState((prev) => ({
       ...prev,
       localBreezeVoices: prev.localBreezeVoices.map((v) =>
-        v.id === voiceId ? { ...v, name: trimmed } : v,
+        v.id === voiceId ? { ...v, name: trimmed, group: nextGroup, moodTag: nextMood } : v,
       ),
     }))
-    onNotify(isZh ? `已重命名为「${trimmed}」` : `Renamed to "${trimmed}"`, 'success')
+    onNotify(isZh ? `已更新「${trimmed}」` : `Updated "${trimmed}"`, 'success')
   }
 
   const cleanupOrphanVoiceRefs = (deletedId: string) => {
-    const isBreeze = state.model === 'breeze-tts-2'
+    const isBreeze = state.model === 'breeze-tts-2' || state.model === 'cosyvoice3-tts'
     setState((prev) => ({
       ...prev,
       localBreezeVoices: prev.localBreezeVoices.filter((v) => v.id !== deletedId),
@@ -521,7 +541,7 @@ export function VoicesView({
     const isBreeze =
       remixSource.kind === 'local_saved' ||
       remixSource.kind === 'local_preset' ||
-      (remixSource.kind === 'recipe' && state.model === 'breeze-tts-2') ||
+      (remixSource.kind === 'recipe' && (state.model === 'breeze-tts-2' || state.model === 'cosyvoice3-tts')) ||
       remixSource.id.startsWith('breeze_')
     return {
       base_voice: remixSource.id,
@@ -534,7 +554,7 @@ export function VoicesView({
       pace_shift: remixPace,
       note: remixNote.trim(),
       audition_text: remixAuditionText.trim(),
-      model: isBreeze ? 'breeze-tts-2' : 'gemini-3.8-flash-tts',
+      model: isBreeze ? (state.model === 'cosyvoice3-tts' ? 'cosyvoice3-tts' : 'breeze-tts-2') : 'gemini-3.8-flash-tts',
       ref_audio: remixSource.refAudio || null,
       ref_text: remixSource.refText || '',
       preview_only: previewOnly,
@@ -658,7 +678,7 @@ export function VoicesView({
     }
     if (compat === 'breeze') {
       return {
-        label: isZh ? '仅限 Breeze' : 'Breeze Only',
+        label: isZh ? '本地通用' : 'Local',
         cls: 'bg-amber-500/12 text-amber-300 border-amber-400/25',
       }
     }
@@ -680,29 +700,48 @@ export function VoicesView({
 
   return (
     <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
-      <div className="max-w-6xl mx-auto space-y-5">
-      {/* Header Control Bar — Rule #1 Subtraction: clean category tabs + engine filter; NO redundant + Clone/Design button */}
+      <div className="max-w-[1360px] mx-auto space-y-5">
+      {/* Header Control Bar — primary category tabs live in #studio-topbar; keep group chips & filters flush here */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <SlidingTabs<'mine' | 'builtin'>
-          layoutId="voices-category-tab"
-          value={category}
-          onChange={(next) => setState((prev) => ({ ...prev, voicesTab: next }))}
-          soundEnabled={soundEnabled}
-          options={[
-            {
-              value: 'mine',
-              label: isZh ? '我的声优' : 'My Voices',
-              badge: mineCount,
-            },
-            {
-              value: 'builtin',
-              label: isZh ? '内置与官方' : 'Built-in & Official',
-              badge: builtinCount,
-            },
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-1.5">
+          {category === 'mine' && distinctGroups.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  playUiSound('tick', soundEnabled)
+                  setSelectedGroup('all')
+                }}
+                className={`px-3 py-1 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                  selectedGroup === 'all'
+                    ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                    : 'bg-surface-inner border-border-subtle text-ink-muted hover:text-ink-primary'
+                }`}
+              >
+                {isZh ? '全部分组' : 'All Groups'}
+              </button>
+              {distinctGroups.map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => {
+                    playUiSound('tick', soundEnabled)
+                    setSelectedGroup(g)
+                  }}
+                  className={`px-3 py-1 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                    selectedGroup === g
+                      ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                      : 'bg-surface-inner border-border-subtle text-ink-muted hover:text-ink-primary'
+                  }`}
+                >
+                  {g}
+                </button>
+              ))}
+            </>
+          )}
+        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
           {/* Cloud-only actions when Gemini Cloud is active */}
           {engine === 'gemini-3.8-flash-tts' && (
             <>
@@ -729,43 +768,26 @@ export function VoicesView({
             </>
           )}
 
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.97 }}
-            transition={BEUI_SPRING_TACTILE}
-            onClick={() => {
-              playUiSound('switch', soundEnabled)
-              setState((prev) => ({ ...prev, voicesCompatOnly: !prev.voicesCompatOnly }))
-            }}
-            className={`inline-flex items-center gap-2.5 h-9 pl-3.5 pr-2 rounded-full border text-[12.5px] font-medium transition-colors cursor-pointer select-none ${
-              onlyCurrentEngine
-                ? 'bg-amber-500/12 border-amber-400/35 text-amber-200'
-                : 'bg-[#12151d] border-white/[0.08] text-[#9aa1b2] hover:text-[#e5e8f0] hover:border-white/[0.14]'
-            }`}
-          >
-            <Filter className="w-3.5 h-3.5" />
+          <div className="inline-flex items-center gap-2.5 h-8 px-2.5 rounded-full text-[12px] font-medium text-ink-secondary select-none">
+            <Filter className="w-3.5 h-3.5 text-ink-muted" />
             <span>{isZh ? '仅当前引擎可用' : 'Current engine only'}</span>
-            <span
-              className={`relative w-8 h-5 rounded-full transition-colors flex items-center px-0.5 ${
-                onlyCurrentEngine ? 'bg-amber-400' : 'bg-white/[0.12]'
-              }`}
-            >
-              <motion.span
-                layout
-                transition={BEUI_SPRING_SNAPPY}
-                className={`w-4 h-4 rounded-full bg-[#08090d] shadow-sm ${
-                  onlyCurrentEngine ? 'ml-auto' : 'ml-0'
-                }`}
-              />
-            </span>
-          </motion.button>
+            <Switch
+              size="sm"
+              checked={onlyCurrentEngine}
+              ariaLabel={isZh ? '仅当前引擎可用' : 'Current engine only'}
+              onCheckedChange={(next) => {
+                playUiSound('switch', soundEnabled)
+                setState((prev) => ({ ...prev, voicesCompatOnly: next }))
+              }}
+            />
+          </div>
         </div>
       </div>
 
-      {/* Full-width Tactile Custom Audition Line Pill Bar */}
-      <ConcentricCard level="outer" padding="sm" className="!rounded-full">
-        <div className="flex items-center gap-3 px-2">
-          <div className="w-8 h-8 rounded-full bg-amber-500/14 border border-amber-400/25 flex items-center justify-center text-amber-300 shrink-0">
+      {/* Full-width Tactile Custom Audition Line Bar */}
+      <ConcentricCard level="outer" padding="sm">
+        <div className="flex items-center gap-3 px-1">
+          <div className="w-8 h-8 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-amber-400 shrink-0">
             <AudioLines className="w-4 h-4" />
           </div>
           <div className="flex-1 min-w-0">
@@ -783,7 +805,7 @@ export function VoicesView({
           </div>
           {auditionLine.trim().length > 0 && (
             <>
-              <span className="hidden sm:inline-flex font-mono-tabular text-[11px] text-amber-300 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-400/25">
+              <span className="hidden sm:inline-flex font-mono-tabular text-[11px] text-amber-300 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-400/25">
                 {isZh ? '实时试听模式' : 'Live Custom Line'}
               </span>
               <PillButton
@@ -879,19 +901,12 @@ export function VoicesView({
               const isEditing = editingId === voice.id
 
               return (
-                <motion.div
-                  key={voice.id}
-                  layout
-                  initial={{ opacity: 0, y: 10, scale: 0.985 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.96 }}
-                  transition={BEUI_SPRING_TACTILE}
-                >
+                <div key={voice.id}>
                   <ConcentricCard
                     level="inner"
                     accent={isActive ? 'amber' : 'none'}
                     padding="md"
-                    className={`h-full flex flex-col justify-between gap-4 transition-all ${
+                    className={`h-full flex flex-col justify-between gap-4 transition-colors ${
                       compatible ? '' : 'opacity-72'
                     }`}
                   >
@@ -900,31 +915,61 @@ export function VoicesView({
                       <div className="flex items-start justify-between gap-2.5">
                         <div className="flex items-center gap-3 min-w-0 flex-1">
                           <div
-                            className="w-11 h-11 rounded-2xl flex items-center justify-center font-display font-bold text-[14px] shrink-0 border"
-                            style={{
-                              backgroundColor: `${voice.accentColor}1c`,
-                              borderColor: `${voice.accentColor}48`,
-                              color: voice.accentColor,
-                              boxShadow: `inset 0 1px 0 0 ${voice.accentColor}30`,
-                            }}
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center font-mono-tabular font-semibold text-[13px] shrink-0 border transition-colors ${
+                              isActive
+                                ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                                : 'bg-surface-inner border-border-default text-ink-secondary'
+                            }`}
                           >
                             {voice.code}
                           </div>
                           <div className="min-w-0 flex-1">
                             {isEditing ? (
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="text"
-                                  autoFocus
-                                  value={editingName}
-                                  onChange={(e) => setEditingName(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') commitInlineRename(voice.id)
-                                    if (e.key === 'Escape') setEditingId(null)
-                                  }}
-                                  onBlur={() => commitInlineRename(voice.id)}
-                                  className="w-full h-7 px-2 rounded-lg bg-[#0b0d12] border border-amber-400/50 text-[13.5px] text-[#f4f5f8] focus:outline-none"
-                                />
+                              <div className="space-y-1.5">
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editingName}
+                                    onChange={(e) => setEditingName(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') commitInlineRename(voice.id)
+                                      if (e.key === 'Escape') setEditingId(null)
+                                    }}
+                                    className="w-full h-7 px-3 rounded-full bg-[#0b0d12] border border-amber-400/50 text-[13px] text-[#f4f5f8] focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => commitInlineRename(voice.id)}
+                                    className="h-7 px-3 rounded-full bg-status-emerald-bg border border-status-emerald-border text-status-emerald-ink text-[11px] font-medium cursor-pointer shrink-0"
+                                  >
+                                    {isZh ? '保存' : 'Save'}
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-2 gap-1">
+                                  <input
+                                    type="text"
+                                    value={editingGroup}
+                                    onChange={(e) => setEditingGroup(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') commitInlineRename(voice.id)
+                                      if (e.key === 'Escape') setEditingId(null)
+                                    }}
+                                    placeholder={isZh ? '角色分组(可选)' : 'Group (opt)'}
+                                    className="w-full h-6.5 px-2.5 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[11px] text-[#cfd5e2] focus:outline-none"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editingMood}
+                                    onChange={(e) => setEditingMood(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') commitInlineRename(voice.id)
+                                      if (e.key === 'Escape') setEditingId(null)
+                                    }}
+                                    placeholder={isZh ? '情绪标签(可选)' : 'Mood (opt)'}
+                                    className="w-full h-6.5 px-2.5 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[11px] text-[#cfd5e2] focus:outline-none"
+                                  />
+                                </div>
                               </div>
                             ) : (
                               <div className="flex items-center gap-1.5">
@@ -943,7 +988,7 @@ export function VoicesView({
                                 )}
                               </div>
                             )}
-                            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-[#7a8296] font-mono-tabular">
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-[#7a8296] font-mono-tabular">
                               <span className="truncate">{voice.lang}</span>
                               {voice.badge && (
                                 <>
@@ -951,21 +996,31 @@ export function VoicesView({
                                   <span className="truncate">{voice.badge}</span>
                                 </>
                               )}
+                              {voice.group && (
+                                <span className="text-ink-secondary">
+                                  · {voice.group}
+                                </span>
+                              )}
+                              {voice.moodTag && (
+                                <span className="text-amber-400/85">
+                                  · {voice.moodTag}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
 
                         {!compatible ? (
-                          <span className="shrink-0 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full border bg-rose-500/10 border-rose-400/25 text-rose-300">
+                          <span className="shrink-0 text-[10.5px] font-medium px-2 py-0.5 rounded-lg border bg-rose-500/10 border-rose-400/25 text-rose-300">
                             {isZh ? '需切换引擎' : 'Switch engine'}
                           </span>
-                        ) : (
+                        ) : voice.compatibility === 'gemini' ? (
                           <span
-                            className={`shrink-0 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full border ${badge.cls}`}
+                            className={`shrink-0 text-[10.5px] font-medium px-2 py-0.5 rounded-full border ${badge.cls}`}
                           >
                             {badge.label}
                           </span>
-                        )}
+                        ) : null}
                       </div>
 
                       {/* Concise 1-line Description (only when non-empty) */}
@@ -979,8 +1034,9 @@ export function VoicesView({
                       <div className="rounded-xl bg-[#0b0d12]/90 border border-white/[0.06] px-3 py-2 space-y-1">
                         {isLoadingAudio && (
                           <div className="flex items-center gap-1.5 text-[11px] text-amber-300">
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                            <span>{isZh ? '正在合成试听…' : 'Synthesizing audition…'}</span>
+                            <TextShimmer className="text-[11px]">
+                              {isZh ? '正在合成试听…' : 'Synthesizing audition…'}
+                            </TextShimmer>
                           </div>
                         )}
                         <WaveformPlayer
@@ -1066,20 +1122,20 @@ export function VoicesView({
                         )}
 
                         {voice.canDelete && (
-                          <PillButton
-                            variant="danger"
-                            size="xs"
-                            soundEnabled={soundEnabled}
+                          <button
+                            type="button"
                             onClick={() => handleDeleteVoice(voice)}
                             aria-label={isZh ? '删除声优' : 'Delete voice'}
+                            title={isZh ? '删除声优' : 'Delete voice'}
+                            className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/25 transition-colors cursor-pointer shrink-0"
                           >
-                            <Trash2 className="w-3 h-3" />
-                          </PillButton>
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         )}
                       </div>
                     </div>
                   </ConcentricCard>
-                </motion.div>
+                </div>
               )
             })}
           </AnimatePresence>
@@ -1133,7 +1189,7 @@ export function VoicesView({
                   <button
                     type="button"
                     onClick={closeRemixModal}
-                    className="w-8 h-8 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] flex items-center justify-center text-[#9ca3b5] hover:text-white cursor-pointer transition-colors"
+                    className="w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] flex items-center justify-center text-[#9ca3b5] hover:text-white cursor-pointer transition-colors"
                     aria-label="Close"
                   >
                     <X className="w-4 h-4" />
@@ -1287,7 +1343,7 @@ export function VoicesView({
                         {isZh ? 'A/B 真实听感对比' : 'A/B Live Audition'}
                       </span>
                       {remixPreviewAudio && (
-                        <span className="inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+                        <span className="inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
                           <Check className="w-3 h-3" />
                           {isZh ? '微调预览就绪' : 'Preview ready'}
                         </span>

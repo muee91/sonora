@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  AudioLines,
   Check,
   ChevronDown,
   Cloud,
@@ -10,7 +11,9 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileMusic,
   Flame,
+  ImagePlus,
   KeyRound,
   Languages,
   Loader2,
@@ -44,7 +47,22 @@ import {
   playUiSound,
 } from '../components/beui'
 import { BrandMark } from '../components/BrandMark'
-import { apiDelete, apiGet, apiPost } from '../lib/api'
+import { AppUpdateCard } from '../components/settings/AppUpdateCard'
+import { PasswordReveal } from '@/components/motion/password-reveal'
+import { InlineSlider } from '@/components/motion/range-slider-inline'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/motion/select'
+import { Switch } from '@/components/motion/switch'
+import { LicenseBadge } from '../components/settings/LicenseBadge'
+import { StoragePathsCard } from '../components/settings/StoragePathsCard'
+import { SystemSetupPanel, type BundleTarget } from '../components/settings/SystemSetupPanel'
+import { apiDelete, apiGet, apiPost, apiPostForm } from '../lib/api'
+import { normalizeAudioUrl } from '../lib/audio'
 import type {
   AddonId,
   AddonModelInfo,
@@ -58,14 +76,16 @@ import type {
   LocalLlmDiscoverResponse,
   LocalLlmStatus,
   Locale,
+  SettingsTab,
   SettingsViewProps,
   SfxModelInfo,
   SfxStatus,
   SongModelId,
+  StorageCleanupResponse,
+  StorageStats,
+  SystemProfile,
   UpdateInfo,
 } from '../types'
-
-type SettingsTab = 'engines' | 'prefs'
 
 const ACTIVE_INSTALL_STATES = new Set(['running', 'downloading'])
 const ACTIVE_ADDON_STATES = new Set(['running', 'downloading', 'queued'])
@@ -146,6 +166,123 @@ const FALLBACK_ADDONS: AddonModelInfo[] = [
     installed: false,
     ready: false,
   },
+  {
+    id: 'bs_roformer_6stem',
+    family: 'bs_roformer',
+    task: 'stems',
+    label_zh: 'BS-RoFormer SW · 6 轨分轨',
+    label_en: 'BS-RoFormer SW · 6-Stem',
+    desc_zh: '人声/鼓/贝斯/吉他/钢琴/其他分轨',
+    desc_en: 'Split vocals/drums/bass/guitar/piano/other',
+    size_gb: 0.19,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'qwen3_asr_1_7b',
+    family: 'qwen3_asr',
+    task: 'asr',
+    label_zh: 'Qwen3-ASR 1.7B 高精 + 对齐',
+    label_en: 'Qwen3-ASR 1.7B Pro + Aligner',
+    desc_zh: '22 种方言 / 混说 / 歌声高精识别',
+    desc_en: 'High-accuracy dialects & noisy speech',
+    size_gb: 3.6,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'ace_step',
+    family: 'ace_step',
+    task: 'song',
+    label_zh: 'ACE-Step 1.5 Turbo',
+    label_en: 'ACE-Step 1.5 Turbo',
+    desc_zh: '歌词+编曲+演唱全能写歌',
+    desc_en: 'Full vocal song generation',
+    size_gb: 10.1,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'ace_step_q8',
+    family: 'ace_step',
+    task: 'song',
+    label_zh: 'ACE-Step 1.5 Turbo · Q8',
+    label_en: 'ACE-Step 1.5 Turbo · Q8',
+    desc_zh: '轻量高保真全能写歌',
+    desc_en: 'Compact high-fidelity vocal song',
+    size_gb: 6.2,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'ace_music',
+    family: 'ace_music',
+    task: 'song',
+    label_zh: 'ACE Music V1 Flash · Q8 推荐',
+    label_en: 'ACE Music V1 Flash · Q8 Recommended',
+    desc_zh: '新一代写歌引擎（6.31 GB，ABC 乐谱、最长 600s）',
+    desc_en: 'Next-gen song engine (6.31 GB, ABC score, up to 600s)',
+    size_gb: 6.31,
+    installed: false,
+    ready: false,
+    license_tier: 'community_commercial',
+    license_label_zh: '社区商用 (<$500K · 需署名)',
+    license_label_en: 'Community (<$500K)',
+  },
+  {
+    id: 'ace_music_q4',
+    family: 'ace_music',
+    task: 'song',
+    label_zh: 'ACE Music V1 Flash · Q4 轻量',
+    label_en: 'ACE Music V1 Flash · Q4 Compact',
+    desc_zh: '极省显存版（4.55 GB，偶有漏词）',
+    desc_en: 'Ultra-low VRAM (4.55 GB)',
+    size_gb: 4.55,
+    installed: false,
+    ready: false,
+    license_tier: 'community_commercial',
+    license_label_zh: '社区商用 (<$500K · 需署名)',
+    license_label_en: 'Community (<$500K)',
+  },
+  {
+    id: 'soulx_singer_svc',
+    family: 'soulx_singer_svc',
+    task: 'cover',
+    label_zh: 'SoulX-Singer 原词换声',
+    label_en: 'SoulX-Singer SVC Cover',
+    desc_zh: 'SVC 换声 + 伴奏分离',
+    desc_en: 'SVC cover + stem separation',
+    size_gb: 1.8,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'yingmusic_singer_plus',
+    family: 'yingmusic_singer_plus',
+    task: 'cover',
+    label_zh: 'YingMusic-Singer+ 改词翻唱',
+    label_en: 'YingMusic-Singer+ Lyric Cover',
+    desc_zh: '保留原曲旋律 · 改写中文新词',
+    desc_en: 'Sing new lyrics on original melody',
+    size_gb: 2.0,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'sheetsage2',
+    family: 'sheetsage2',
+    task: 'midi',
+    label_zh: 'SheetSage2 · 音频扒谱',
+    label_en: 'SheetSage2 · Audio to Score',
+    desc_zh: '提取旋律/和弦/调性生成 ABC 五线谱',
+    desc_en: 'Transcribe audio to editable ABC score',
+    size_gb: 2.52,
+    installed: false,
+    ready: false,
+    license_tier: 'non_commercial',
+    license_label_zh: 'CC BY-NC 4.0 非商',
+    license_label_en: 'CC BY-NC 4.0',
+  },
 ]
 
 const ADDON_UI_META: Record<
@@ -205,6 +342,42 @@ const ADDON_UI_META: Record<
     variantEn: 'BF16 · Full Song',
     sizeNotInstalledZh: '10.1 GB',
   },
+  ace_step_q8: {
+    titleZh: 'ACE-Step 1.5 Turbo · Q8',
+    titleEn: 'ACE-Step 1.5 Turbo · Q8',
+    subZh: '轻量高保真全能写歌',
+    subEn: 'Compact high-fidelity vocal song',
+    variantZh: 'Q8_0',
+    variantEn: 'Q8_0',
+    sizeNotInstalledZh: '6.2 GB',
+  },
+  ace_music: {
+    titleZh: 'ACE Music V1 Flash · Q8',
+    titleEn: 'ACE Music V1 Flash · Q8',
+    subZh: 'ABC 乐谱规划 · 最长 600s',
+    subEn: 'ABC score · up to 600s',
+    variantZh: 'Q8_0',
+    variantEn: 'Q8_0',
+    sizeNotInstalledZh: '6.31 GB',
+  },
+  ace_music_q4: {
+    titleZh: 'ACE Music V1 Flash · Q4',
+    titleEn: 'ACE Music V1 Flash · Q4',
+    subZh: '极省显存 · 偶有漏词',
+    subEn: 'Ultra-low VRAM',
+    variantZh: 'Q4_0',
+    variantEn: 'Q4_0',
+    sizeNotInstalledZh: '4.55 GB',
+  },
+  bs_roformer_6stem: {
+    titleZh: 'BS-RoFormer SW · 6 轨分轨',
+    titleEn: 'BS-RoFormer SW · 6-Stem',
+    subZh: '人声/鼓/贝斯/吉他/钢琴/其他分轨',
+    subEn: 'Split vocals/drums/bass/guitar/piano/other',
+    variantZh: 'Q8_0 · 6 轨独立导出',
+    variantEn: 'Q8_0 · 6-Stem Split',
+    sizeNotInstalledZh: '188 MB',
+  },
   heartmula: {
     titleZh: 'HeartMuLa 3B',
     titleEn: 'HeartMuLa 3B',
@@ -232,10 +405,37 @@ const ADDON_UI_META: Record<
     variantEn: 'F16 · 44.1kHz Stereo',
     sizeNotInstalledZh: '2.0 GB',
   },
+  sheetsage2: {
+    titleZh: 'SheetSage2 · 音频扒谱',
+    titleEn: 'SheetSage2 · Score',
+    subZh: '提取旋律/和弦/调性输出 ABC 乐谱',
+    subEn: 'Extract melody, chords & ABC score',
+    variantZh: 'FP32 原版',
+    variantEn: 'FP32 Orig',
+    sizeNotInstalledZh: '2.52 GB',
+  },
+  yue2: {
+    titleZh: 'YuE2 3B · Q8',
+    titleEn: 'YuE2 3B · Q8',
+    subZh: 'ABC 乐谱规划 · 照谱写歌/换音色重奏',
+    subEn: 'ABC score planning & score-to-song',
+    variantZh: 'Q8_0 + VAE',
+    variantEn: 'Q8_0 + VAE',
+    sizeNotInstalledZh: '4.22 GB',
+  },
+  mulacover: {
+    titleZh: 'MuLaCover · Q8',
+    titleEn: 'MuLaCover · Q8',
+    subZh: '参考原曲旋律和弦 · 换风格/换乐器重编',
+    subEn: 'Reference audio melody cover & remix',
+    variantZh: 'Q8_0 改编',
+    variantEn: 'Q8_0 Cover',
+    sizeNotInstalledZh: '7.66 GB',
+  },
 }
 
-// Rows 4-5 single-variant core addons (Row 3 is dual-variant Qwen3-ASR)
-const ORDERED_SINGLE_ADDON_IDS: AddonId[] = ['cosyvoice3_vc', 'voice_isolator']
+// Standalone single-variant core addons
+const ORDERED_SINGLE_ADDON_IDS: AddonId[] = ['cosyvoice3_vc', 'voice_isolator', 'bs_roformer_6stem', 'sheetsage2']
 
 const DOMESTIC_LLM_PRESETS = [
   {
@@ -378,20 +578,41 @@ function cleanProgressStageLabel(
   return cleaned || fallbackLabel
 }
 
-function conciseSfxOptionLabel(m: SfxModelInfo, isZh: boolean): string {
-  const mark = m.installed ? ' ✓' : ''
-  if (m.id === 'medium') return `${isZh ? 'Medium · 全能主力' : 'Medium · All-in-One'}${mark}`
-  if (m.id === 'small-sfx') return `${isZh ? 'Small-SFX · 轻量拟音' : 'Small-SFX · Foley'}${mark}`
-  if (m.id === 'small-music') return `${isZh ? 'Small-Music · 轻量配乐' : 'Small-Music · BGM'}${mark}`
-  return `${isZh ? m.label_zh : m.label_en}${mark}`
-}
-
 function formatLoadedLabel(memoryMb: number | undefined, isZh: boolean): string {
   if (memoryMb && memoryMb > 0) {
     const mem = memoryMb < 1024 ? `${Math.round(memoryMb)}M` : `${(memoryMb / 1024).toFixed(1)}G`
     return isZh ? `运行中 · ${mem}` : `Active · ${mem}`
   }
   return isZh ? '运行中' : 'Active'
+}
+
+const MODEL_ROW_GRID =
+  'grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_132px_138px] items-center gap-2.5 md:gap-4'
+
+const MODEL_BTN_PRIMARY =
+  'inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] text-[11.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed'
+
+const MODEL_BTN_NEUTRAL =
+  'inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-ink-primary text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed'
+
+const MODEL_GHOST_TRASH_CLS =
+  'w-7 h-7 rounded-full inline-flex items-center justify-center shrink-0 text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/25 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed'
+
+const MODEL_CHEVRON_CLS =
+  'w-7 h-7 rounded-full inline-flex items-center justify-center shrink-0 text-ink-muted hover:text-ink-primary hover:bg-white/[0.06] transition-colors cursor-pointer'
+
+function conciseSfxVariantName(m: SfxModelInfo, isZh: boolean): string {
+  if (m.id === 'medium') return isZh ? 'Medium · 全能主力' : 'Medium · All-in-One'
+  if (m.id === 'small-sfx') return isZh ? 'Small-SFX · 轻量拟音' : 'Small-SFX · Foley'
+  if (m.id === 'small-music') return isZh ? 'Small-Music · 轻量配乐' : 'Small-Music · BGM'
+  return isZh ? m.label_zh : m.label_en
+}
+
+function conciseSfxVariantSpec(m: SfxModelInfo, isZh: boolean): string {
+  if (m.id === 'medium') return isZh ? '拟音 / 配乐 / 乐器' : 'SFX / BGM / Loop'
+  if (m.id === 'small-sfx') return isZh ? '环境拟音专精' : 'Foley specialist'
+  if (m.id === 'small-music') return isZh ? '配乐与乐器专精' : 'Music & loop specialist'
+  return isZh ? m.desc_zh || '' : m.desc_en || ''
 }
 
 function LiveProgressBar({
@@ -427,27 +648,28 @@ function LiveProgressBar({
         <span className="text-amber-200/90 truncate">{stageLabel}</span>
         <span className="font-mono-tabular text-amber-300 shrink-0">{metricParts.join(' · ')}</span>
       </div>
-      <div className="relative h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+      <div className="relative h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
         {isQueued ? (
           <motion.div
-            className="h-full w-1/3 rounded-full bg-amber-400/45"
+            key="progress-queued"
+            className="absolute inset-y-0 left-0 w-1/3 rounded-full bg-amber-400/45"
             animate={{ x: ['-100%', '300%'] }}
             transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
           />
         ) : (
-          <>
+          <div
+            key="progress-fill"
+            className="relative h-full rounded-full bg-gradient-to-r from-amber-500 via-amber-300 to-amber-400 transition-[width] duration-300 ease-out overflow-hidden"
+            style={{ width: `${pct}%` }}
+          >
             <motion.div
-              className="h-full rounded-full bg-gradient-to-r from-amber-500 via-amber-300 to-amber-400"
-              animate={{ width: `${pct}%` }}
-              transition={{ duration: 0.35, ease: 'easeOut' }}
-            />
-            <motion.div
+              key="fill-shimmer"
               aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 w-24 bg-gradient-to-r from-transparent via-white/35 to-transparent"
-              animate={{ x: ['-6rem', '36rem'] }}
-              transition={{ duration: 1.6, repeat: Infinity, ease: 'linear' }}
+              className="pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent"
+              animate={{ x: ['-100%', '300%'] }}
+              transition={{ duration: 1.4, repeat: Infinity, ease: 'linear' }}
             />
-          </>
+          </div>
         )}
       </div>
     </div>
@@ -467,12 +689,23 @@ export function SettingsView({
   confirmDialog,
   focusKeyNonce,
   onResetDemoData,
+  onOpenOnboarding,
+  activeSubTab: controlledSubTab,
+  onChangeSubTab,
 }: SettingsViewProps) {
   const isZh = locale === 'zh'
   const engine = state.model
   const soundEnabled = state.uiSound
 
-  const [activeSubTab, setActiveSubTab] = useState<SettingsTab>('engines')
+  const [internalSubTab, setInternalSubTab] = useState<SettingsTab>('engines')
+  const activeSubTab = controlledSubTab ?? internalSubTab
+  const setActiveSubTab = useCallback(
+    (next: SettingsTab) => {
+      if (onChangeSubTab) onChangeSubTab(next)
+      else setInternalSubTab(next)
+    },
+    [onChangeSubTab],
+  )
   const [llmOpen, setLlmOpen] = useState(false)
 
   // Gemini API key input
@@ -489,10 +722,90 @@ export function SettingsView({
   const [asrSelectBusy, setAsrSelectBusy] = useState(false)
   const [songSelectBusy, setSongSelectBusy] = useState(false)
   const [coverSelectBusy, setCoverSelectBusy] = useState(false)
+  const defaultCoverInputRef = useRef<HTMLInputElement>(null)
+  const [defaultCoverUploading, setDefaultCoverUploading] = useState(false)
+  const [defaultCoverError, setDefaultCoverError] = useState('')
+  const defaultSongMeta = state.defaultSongMetadata ?? {
+    artist: '',
+    album: '',
+    year: '',
+    genre: '',
+    comment: '',
+    coverUrl: undefined,
+  }
+  const updateDefaultSongMeta = (
+    patch: Partial<{
+      artist: string
+      album: string
+      year: string
+      genre: string
+      comment: string
+      coverUrl?: string
+    }>,
+  ) => {
+    setState((prev) => {
+      const cur = prev.defaultSongMetadata ?? {
+        artist: '',
+        album: '',
+        year: '',
+        genre: '',
+        comment: '',
+      }
+      return {
+        ...prev,
+        defaultSongMetadata: {
+          ...cur,
+          ...patch,
+        },
+      }
+    })
+  }
+  const handleUploadDefaultCover = async (file: File) => {
+    setDefaultCoverError('')
+    if (!/\.(png|jpe?g|webp)$/i.test(file.name) && !/^image\/(png|jpeg|webp)$/i.test(file.type)) {
+      setDefaultCoverError(isZh ? '仅支持 PNG / JPG / WebP 图片' : 'PNG / JPG / WebP only')
+      return
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setDefaultCoverError(isZh ? '封面图片不能超过 8 MB' : 'Cover must be under 8 MB')
+      return
+    }
+    setDefaultCoverUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('cover', file)
+      const res = await apiPostForm<{ ok: boolean; cover_url: string }>(
+        '/api/music/song/upload-cover',
+        fd,
+      )
+      updateDefaultSongMeta({ coverUrl: normalizeAudioUrl(res.cover_url) })
+      playUiSound('success', soundEnabled)
+    } catch (err) {
+      setDefaultCoverError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDefaultCoverUploading(false)
+    }
+  }
   const [addonUnloading, setAddonUnloading] = useState(false)
   const [memPolicyBusy, setMemPolicyBusy] = useState(false)
+  const [expandedFamilies, setExpandedFamilies] = useState<
+    Record<'sfx' | 'asr' | 'song' | 'cover', boolean>
+  >({
+    sfx: false,
+    asr: false,
+    song: false,
+    cover: false,
+  })
+  const toggleFamily = useCallback((key: 'sfx' | 'asr' | 'song' | 'cover') => {
+    playUiSound('tick', soundEnabled)
+    setExpandedFamilies((prev) => ({ ...prev, [key]: !prev[key] }))
+  }, [soundEnabled])
   const [addonsLive, setAddonsLive] = useState<AddonsStatus | null>(null)
   const seenActiveAddonsRef = useRef<Set<string>>(new Set())
+  const [systemProfile, setSystemProfile] = useState<SystemProfile | null>(null)
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null)
+  const [storageBusy, setStorageBusy] = useState(false)
+  const [bundleInstalling, setBundleInstalling] = useState(false)
 
   // Local built-in LLM (Qwen3.5-4B via llama.cpp) + Local Ollama/LM Studio discovery + Model Fetch/Test
   const [localLlmBusy, setLocalLlmBusy] = useState(false)
@@ -797,6 +1110,18 @@ export function SettingsView({
         'warning',
       )
       window.setTimeout(() => keyInputRef.current?.focus(), 80)
+    } else if (next === 'cosyvoice3-tts') {
+      const cosyReady = Boolean(backend.cosyvoice3_tts_ready ?? backend.vc_ready)
+      onNotify(
+        cosyReady
+          ? isZh
+            ? '已切换为 CosyVoice3（本地可商用 · Apache-2.0）'
+            : 'Active engine switched to CosyVoice3 (Apache-2.0 Commercial)'
+          : isZh
+            ? '已切换为 CosyVoice3，请先在下方下载安装 CosyVoice3 模型'
+            : 'Switched to CosyVoice3 — install the CosyVoice3 model below',
+        cosyReady ? 'success' : 'warning',
+      )
     } else {
       onNotify(
         next === 'breeze-tts-2'
@@ -889,6 +1214,123 @@ export function SettingsView({
       onNotify(isZh ? `Breeze 操作失败：${msg}` : `Breeze error: ${msg}`, 'error')
     } finally {
       setBreezeBusy(false)
+    }
+  }
+
+  const refreshSystemAndStorage = async () => {
+    try {
+      const [prof, st] = await Promise.all([
+        apiGet<SystemProfile>('/api/system/profile').catch(() => null),
+        apiGet<StorageStats>('/api/storage/stats').catch(() => null),
+      ])
+      if (prof?.ok) setSystemProfile(prof)
+      if (st?.ok) setStorageStats(st)
+    } catch {
+      // ignore transient probe errors
+    }
+  }
+
+  useEffect(() => {
+    refreshSystemAndStorage()
+  }, [])
+
+  const collectAppReferencedUrls = (): string[] => {
+    const urls: string[] = []
+    const walk = (node: unknown) => {
+      if (typeof node === 'string') {
+        if (node.includes('workspace_audio/')) urls.push(node)
+      } else if (Array.isArray(node)) {
+        node.forEach(walk)
+      } else if (node && typeof node === 'object') {
+        Object.values(node).forEach(walk)
+      }
+    }
+    walk(state)
+    return Array.from(new Set(urls))
+  }
+
+  const handleCleanupStorage = async () => {
+    if (storageBusy) return
+    const count = storageStats?.orphan_count ?? 0
+    const mb = storageStats?.orphan_mb ?? 0
+    if (count === 0) return
+    const ok = await confirmDialog({
+      title: isZh ? '清理闲置音频缓存' : 'Clean Orphan Audio Cache',
+      message: isZh
+        ? `检测到 ${count} 个未被任何声优、剧本或历史记录引用的旧临时文件（共 ${mb.toFixed(1)} MB）。清理不会影响任何已保存声优、剧本与创作记录。确认清理？`
+        : `Found ${count} unreferenced temporary audio files (${mb.toFixed(1)} MB). Saved voices, scripts, and history will NOT be touched. Proceed?`,
+      okLabel: isZh ? '确认清理' : 'Clean Now',
+    })
+    if (!ok) return
+    setStorageBusy(true)
+    playUiSound('tap', soundEnabled)
+    try {
+      const res = await apiPost<StorageCleanupResponse>('/api/storage/cleanup', {
+        keep_urls: collectAppReferencedUrls(),
+        min_age_sec: 600,
+      })
+      if (res?.stats?.ok) setStorageStats(res.stats)
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh
+          ? `已清理 ${res.deleted_count} 个闲置文件，释放 ${res.freed_mb.toFixed(1)} MB`
+          : `Cleaned ${res.deleted_count} files, freed ${res.freed_mb.toFixed(1)} MB`,
+        'success',
+      )
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(isZh ? `清理失败：${msg}` : `Cleanup failed: ${msg}`, 'error')
+    } finally {
+      setStorageBusy(false)
+    }
+  }
+
+  const handleInstallBundle = async (targets: BundleTarget[], bundleTitle: string) => {
+    if (bundleInstalling || targets.length === 0) return
+    setBundleInstalling(true)
+    playUiSound('spark', soundEnabled)
+    let started = 0
+    try {
+      for (const t of targets) {
+        if (t.kind === 'breeze') {
+          const st = await apiPost<BreezeStatus & { ok?: boolean }>('/api/local/breeze/install')
+          setBreezeLive(st)
+          startBreezeInstallPoll()
+          started += 1
+        } else if (t.kind === 'sfx') {
+          const st = await apiPost<SfxStatus & { ok?: boolean }>('/api/local/sfx/install', {
+            model_id: t.modelId,
+          })
+          setSfxLive(st)
+          startSfxInstallPoll()
+          started += 1
+        } else if (t.kind === 'addon') {
+          const st = await apiPost<AddonsStatus & { ok?: boolean }>('/api/local/addons/install', {
+            addon_id: t.addonId,
+          })
+          if (Array.isArray(st?.addons)) setAddonsLive(st)
+          startAddonsPoll()
+          started += 1
+        } else if (t.kind === 'local_llm') {
+          const st = await apiPost<LocalLlmStatus & { ok?: boolean }>('/api/local/llm/install')
+          if (typeof st?.installed === 'boolean') setLocalLlmLive(st)
+          startLocalLlmPoll()
+          started += 1
+        }
+      }
+      if (started > 0) {
+        onNotify(
+          isZh
+            ? `已启动「${bundleTitle}」${started} 项模型下载`
+            : `Started downloading ${started} model(s) for ${bundleTitle}`,
+          'success',
+        )
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(isZh ? `套装安装失败：${msg}` : `Bundle install failed: ${msg}`, 'error')
+    } finally {
+      setBundleInstalling(false)
     }
   }
 
@@ -1552,8 +1994,8 @@ export function SettingsView({
   const allAddons = addonsStatus?.addons?.length ? addonsStatus.addons : FALLBACK_ADDONS
   const addonById = (id: AddonId): AddonModelInfo | undefined => allAddons.find((a) => a.id === id)
   const orderedSingleAddons: AddonModelInfo[] = ORDERED_SINGLE_ADDON_IDS.map(
-    (id) => addonById(id) || FALLBACK_ADDONS.find((f) => f.id === id)!,
-  )
+    (id) => addonById(id) || FALLBACK_ADDONS.find((f) => f.id === id),
+  ).filter((a): a is AddonModelInfo => Boolean(a))
 
   const activeAsrModelId: AsrModelId =
     addonsStatus?.asr_model || backend.asr_model || 'qwen3_asr'
@@ -1561,11 +2003,13 @@ export function SettingsView({
   const asr17Addon = addonById('qwen3_asr_1_7b')
   const activeAsrAddon = activeAsrModelId === 'qwen3_asr_1_7b' ? asr17Addon : asr06Addon
 
-  const activeSongModelId: SongModelId =
-    addonsStatus?.song_model || backend.song_model || 'ace_step'
+  const visibleSongIds: SongModelId[] = ['ace_step', 'ace_step_q8', 'ace_music', 'ace_music_q4']
+  const rawSongModelId = addonsStatus?.song_model || backend.song_model || 'ace_step'
+  const activeSongModelId: SongModelId = visibleSongIds.includes(rawSongModelId)
+    ? rawSongModelId
+    : visibleSongIds.find((id) => addonById(id)?.ready) || 'ace_step'
   const aceStepAddon = addonById('ace_step')
-  const heartmulaAddon = addonById('heartmula')
-  const activeSongAddon = activeSongModelId === 'heartmula' ? heartmulaAddon : aceStepAddon
+  const activeSongAddon = addonById(activeSongModelId) || aceStepAddon
 
   const activeCoverModelId: CoverModelId =
     addonsStatus?.cover_model || backend.cover_model || 'soulx_singer_svc'
@@ -1592,2062 +2036,275 @@ export function SettingsView({
       : 'https://github.com/muee91/sonora/releases')
 
   return (
-    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-3.5 pb-dock">
-      <div className="max-w-4xl mx-auto space-y-3">
-        {/* Clean 2-Tab Sub-Navigation */}
-        <div className="flex items-center justify-between gap-3">
-          <SlidingTabs<SettingsTab>
-            layoutId="settings-sub-tab"
-            value={activeSubTab}
-            onChange={setActiveSubTab}
-            soundEnabled={soundEnabled}
-            options={[
-              { value: 'engines', label: isZh ? '语音与模型' : 'Engines & Models' },
-              {
-                value: 'prefs',
-                label: isZh ? '偏好与高级' : 'Preferences',
-                badge: updateInfo?.has_update ? 'NEW' : undefined,
-              },
-            ]}
-          />
-          {deviceBadge && activeSubTab === 'engines' && (
-            <span className="hidden sm:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#8d95a7]">
-              <Cpu className="w-3 h-3 text-emerald-400" />
-              <span>{deviceBadge}</span>
-            </span>
-          )}
-        </div>
+    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
+      <div className="max-w-5xl mx-auto space-y-4">
+          {activeSubTab === 'engines' && (
+            <div key="settings-tab-engines" className="space-y-5">
+              {/* Merged 2-Row Utility Card: Hardware Summary + Download Channel + Starter Bundles */}
+              <SystemSetupPanel
+                locale={locale}
+                soundEnabled={soundEnabled}
+                downloadSource={backend.download_source || 'auto'}
+                onChangeDownloadSource={async (optId) => {
+                  playUiSound('switch', soundEnabled)
+                  try {
+                    await apiPost('/api/settings/download-source', { download_source: optId })
+                    await refreshHealth()
+                    const label =
+                      optId === 'cn'
+                        ? isZh ? '魔搭国内源' : 'ModelScope'
+                        : optId === 'official'
+                          ? isZh ? '官方源' : 'Official'
+                          : isZh ? '自动' : 'Auto'
+                    onNotify(
+                      isZh ? `已切换下载通道：${label}` : `Download source: ${label}`,
+                      'success',
+                    )
+                  } catch (err) {
+                    onNotify(err instanceof Error ? err.message : String(err), 'error')
+                  }
+                }}
+                systemProfile={systemProfile}
+                storageStats={storageStats}
+                storageBusy={storageBusy}
+                bundleInstalling={bundleInstalling}
+                breezeStatus={breezeStatus}
+                sfxStatus={sfxStatus}
+                addonsStatus={addonsStatus}
+                localLlmStatus={localLlmStatus}
+                onRefreshStorage={refreshSystemAndStorage}
+                onCleanupStorage={handleCleanupStorage}
+                onInstallBundle={handleInstallBundle}
+              />
 
-        <AnimatePresence mode="wait" initial={false}>
-          {activeSubTab === 'engines' ? (
-            <motion.div
-              key="settings-tab-engines"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-              className="space-y-3"
-            >
-              {/* Card 1 — Active Voice Engine + Integrated Gemini API Key */}
-              <ConcentricCard level="outer" padding="none" className="p-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-2 px-0.5">
-                  <h2 className="font-display text-[14.5px] font-semibold text-[#f4f5f8]">
-                    {isZh ? '语音引擎' : 'Voice Engine'}
+              {/* Section: 默认引擎与密钥 */}
+              <section className="space-y-2">
+                <div className="px-0.5 flex items-center justify-between gap-2">
+                  <h2 className="font-display text-[13px] font-semibold text-ink-secondary">
+                    {isZh ? '默认引擎与密钥' : 'Default Engines & Keys'}
                   </h2>
-                  <span className="text-[11.5px] text-[#7a8296]">
+                  <span className="text-[11.5px] text-ink-muted">
                     {isZh ? '配音、长篇剧本与录音改词同步使用' : 'Shared across Studio, Longform & ADR'}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {/* Card 1 — Active Voice Engine + Integrated Gemini API Key */}
+                <ConcentricCard level="outer" padding="none">
+                  <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-2.5">
                   {/* Option 1: Breeze-TTS-2 Local Metal */}
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.985 }}
                     transition={BEUI_SPRING_TACTILE}
                     onClick={() => handleSelectEngine('breeze-tts-2')}
-                    className="relative text-left rounded-2xl p-3 bg-[#141720]/90 border border-white/[0.07] hover:border-white/[0.15] transition-colors cursor-pointer overflow-hidden"
+                    className="relative text-left rounded-xl p-3 bg-surface-inner border border-border-subtle hover:border-border-strong transition-colors cursor-pointer overflow-hidden"
                   >
                     {engine === 'breeze-tts-2' && (
                       <motion.span
                         layoutId="active-engine-ring"
                         transition={BEUI_SPRING_SNAPPY}
-                        className="pointer-events-none absolute inset-0 rounded-2xl border-2 border-amber-400/70 bg-amber-500/[0.05] shadow-[inset_0_1px_0_0_rgba(251,191,36,0.18)]"
+                        className="pointer-events-none absolute inset-0 rounded-xl border border-amber-400/65 bg-amber-500/[0.06]"
                       />
                     )}
                     <div className="relative z-10 flex items-start justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-emerald-500/14 border border-emerald-400/30 flex items-center justify-center text-emerald-300 shrink-0 mt-0.5">
-                          <Cpu className="w-4.5 h-4.5" />
+                        <div className="w-9 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-ink-secondary shrink-0 mt-0.5">
+                          <Cpu className="w-4 h-4" />
                         </div>
                         <div className="min-w-0">
-                          <div className="font-display text-[14.5px] font-semibold text-[#f4f5f8]">
-                            Breeze-TTS-2 · {isZh ? '本地 Metal' : 'Local Metal'}
+                          <div className="font-display text-[14px] font-semibold text-[#f4f5f8] whitespace-nowrap truncate">
+                            Breeze-TTS-2
                           </div>
-                          <p className="text-[12px] text-[#8d95a7] mt-0.5 truncate">
-                            {isZh
-                              ? '完全离线 · 克隆、造音与局部补录'
-                              : 'Offline · zero-shot clone, design & ADR'}
+                          <p className="text-[11.5px] text-[#8d95a7] mt-0.5 truncate">
+                            {isZh ? '本地离线' : 'Local Offline'}
                           </p>
                         </div>
                       </div>
                       {engine === 'breeze-tts-2' ? (
-                        <span className="w-5 h-5 rounded-full bg-amber-400 text-[#08090d] flex items-center justify-center shrink-0 mt-0.5">
-                          <Check className="w-3 h-3 stroke-[3]" />
+                        <span className="w-4.5 h-4.5 rounded-full bg-amber-400 text-[#08090d] flex items-center justify-center shrink-0 mt-0.5">
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
                         </span>
                       ) : (
-                        <span className="w-5 h-5 rounded-full border border-white/[0.15] shrink-0 mt-0.5" />
+                        <span className="w-4.5 h-4.5 rounded-full border border-white/[0.15] shrink-0 mt-0.5" />
                       )}
                     </div>
                   </motion.button>
 
-                  {/* Option 2: Gemini 3.8 Flash Cloud */}
+                  {/* Option 2: CosyVoice3 Local Commercial (Apache-2.0) */}
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.985 }}
+                    transition={BEUI_SPRING_TACTILE}
+                    onClick={() => handleSelectEngine('cosyvoice3-tts')}
+                    className="relative text-left rounded-xl p-3 bg-surface-inner border border-border-subtle hover:border-border-strong transition-colors cursor-pointer overflow-hidden"
+                  >
+                    {engine === 'cosyvoice3-tts' && (
+                      <motion.span
+                        layoutId="active-engine-ring"
+                        transition={BEUI_SPRING_SNAPPY}
+                        className="pointer-events-none absolute inset-0 rounded-xl border border-amber-400/65 bg-amber-500/[0.06]"
+                      />
+                    )}
+                    <div className="relative z-10 flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-ink-secondary shrink-0 mt-0.5">
+                          <Cpu className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-display text-[14px] font-semibold text-[#f4f5f8] whitespace-nowrap truncate">
+                            CosyVoice3
+                          </div>
+                          <p className="text-[11.5px] text-[#8d95a7] mt-0.5 truncate">
+                            {isZh ? '本地可商用 · Apache-2.0' : 'Local · Apache-2.0'}
+                          </p>
+                        </div>
+                      </div>
+                      {engine === 'cosyvoice3-tts' ? (
+                        <span className="w-4.5 h-4.5 rounded-full bg-amber-400 text-[#08090d] flex items-center justify-center shrink-0 mt-0.5">
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        </span>
+                      ) : (
+                        <span className="w-4.5 h-4.5 rounded-full border border-white/[0.15] shrink-0 mt-0.5" />
+                      )}
+                    </div>
+                  </motion.button>
+
+                  {/* Option 3: Gemini 3.8 Flash Cloud */}
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.985 }}
                     transition={BEUI_SPRING_TACTILE}
                     onClick={() => handleSelectEngine('gemini-3.8-flash-tts')}
-                    className="relative text-left rounded-2xl p-3 bg-[#141720]/90 border border-white/[0.07] hover:border-white/[0.15] transition-colors cursor-pointer overflow-hidden"
+                    className="relative text-left rounded-xl p-3 bg-surface-inner border border-border-subtle hover:border-border-strong transition-colors cursor-pointer overflow-hidden"
                   >
                     {engine === 'gemini-3.8-flash-tts' && (
                       <motion.span
                         layoutId="active-engine-ring"
                         transition={BEUI_SPRING_SNAPPY}
-                        className="pointer-events-none absolute inset-0 rounded-2xl border-2 border-amber-400/70 bg-amber-500/[0.05] shadow-[inset_0_1px_0_0_rgba(251,191,36,0.18)]"
+                        className="pointer-events-none absolute inset-0 rounded-xl border border-amber-400/65 bg-amber-500/[0.06]"
                       />
                     )}
                     <div className="relative z-10 flex items-start justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-sky-500/14 border border-sky-400/30 flex items-center justify-center text-sky-300 shrink-0 mt-0.5">
-                          <Cloud className="w-4.5 h-4.5" />
+                        <div className="w-9 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-ink-secondary shrink-0 mt-0.5">
+                          <Cloud className="w-4 h-4" />
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-display text-[14.5px] font-semibold text-[#f4f5f8]">
-                              Gemini 3.8 Flash · {isZh ? '云端' : 'Cloud'}
+                          <div className="flex items-center gap-1.5 flex-nowrap">
+                            <span className="font-display text-[14px] font-semibold text-[#f4f5f8] whitespace-nowrap truncate">
+                              Gemini 3.8 Flash
                             </span>
                             {!backend.has_gemini_key && (
-                              <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300">
+                              <span className="text-[11px] font-medium text-amber-400/90 whitespace-nowrap shrink-0">
                                 {isZh ? '需 Key' : 'Key'}
                               </span>
                             )}
                           </div>
-                          <p className="text-[12px] text-[#8d95a7] mt-0.5 truncate">
-                            {isZh
-                              ? '云端极速 · 0 显存占用，中英混读自然'
-                              : 'Fast cloud · 0 local VRAM, fluent bilingual'}
+                          <p className="text-[11.5px] text-[#8d95a7] mt-0.5 truncate">
+                            {isZh ? '云端 · 0 显存占用' : 'Cloud · Zero VRAM'}
                           </p>
                         </div>
                       </div>
                       {engine === 'gemini-3.8-flash-tts' ? (
-                        <span className="w-5 h-5 rounded-full bg-amber-400 text-[#08090d] flex items-center justify-center shrink-0 mt-0.5">
-                          <Check className="w-3 h-3 stroke-[3]" />
+                        <span className="w-4.5 h-4.5 rounded-full bg-amber-400 text-[#08090d] flex items-center justify-center shrink-0 mt-0.5">
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
                         </span>
                       ) : (
-                        <span className="w-5 h-5 rounded-full border border-white/[0.15] shrink-0 mt-0.5" />
+                        <span className="w-4.5 h-4.5 rounded-full border border-white/[0.15] shrink-0 mt-0.5" />
                       )}
                     </div>
                   </motion.button>
                 </div>
 
                 {/* Integrated Gemini API Key Row */}
-                <div className="pt-2.5 border-t border-white/[0.06] flex flex-wrap items-center gap-2.5">
+                <div className="px-5 py-3 border-t border-white/[0.06] flex flex-wrap items-center gap-3 bg-surface-recessed/35">
                   <div className="flex items-center gap-2 shrink-0">
-                    <KeyRound className="w-3.5 h-3.5 text-[#8d95a7]" />
+                    <KeyRound className="w-3.5 h-3.5 text-ink-muted" />
                     <label
                       htmlFor="cfg-gemini-key"
-                      className="text-[12.5px] font-medium text-[#d6dbe6]"
+                      className="text-[12.5px] font-medium text-ink-primary"
                     >
                       Gemini API Key
                     </label>
                     {backend.has_gemini_key ? (
-                      <span className="inline-flex items-center gap-1 text-[10.5px] font-mono-tabular px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-emerald-300">
-                        <ShieldCheck className="w-3 h-3" />
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-tabular text-ink-muted">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
                         {backend.masked_gemini_key || (isZh ? '已配置' : 'Saved')}
                       </span>
                     ) : (
-                      <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[#7a8296]">
+                      <span className="text-[11px] text-ink-muted">
                         {isZh ? '未配置' : 'Not set'}
                       </span>
                     )}
                   </div>
 
                   <div className="flex-1 min-w-[200px] flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <input
-                        id="cfg-gemini-key"
-                        ref={keyInputRef}
-                        type={showKey ? 'text' : 'password'}
-                        value={keyDraft}
-                        onChange={(e) => setKeyDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleSaveGeminiKey()
-                        }}
-                        placeholder={
-                          backend.has_gemini_key
-                            ? isZh
-                              ? '输入新 Key 覆盖…'
-                              : 'Enter new key to replace…'
-                            : 'AIzaSy••••••••••••••••••••'
-                        }
-                        className="w-full h-9 pl-3 pr-9 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#4e5668] focus:outline-none focus:border-amber-400/55 shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowKey((v) => !v)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#737c91] hover:text-[#e5e8f0] cursor-pointer"
-                        aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                      >
-                        {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      </button>
-                    </div>
-                    <PillButton
-                      variant="secondary"
-                      size="sm"
+                    <PasswordReveal
+                      id="cfg-gemini-key"
+                      value={keyDraft}
+                      onValueChange={setKeyDraft}
+                      visible={showKey}
+                      onVisibleChange={setShowKey}
+                      autoComplete="off"
+                      labels={{
+                        password: 'Gemini API Key',
+                        show: isZh ? '显示 Key' : 'Show API key',
+                        hide: isZh ? '隐藏 Key' : 'Hide API key',
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleSaveGeminiKey()
+                      }}
+                      placeholder={
+                        backend.has_gemini_key
+                          ? isZh
+                            ? '输入新 Key 覆盖…'
+                            : 'Enter new key to replace…'
+                          : 'AIzaSy••••••••••••••••••••'
+                      }
+                      className="flex-1"
+                      inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
+                    />
+                    <button
+                      type="button"
                       disabled={savingKey}
-                      soundEnabled={soundEnabled}
                       onClick={handleSaveGeminiKey}
+                      className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
                     >
                       {savingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
                       <span>{isZh ? '保存' : 'Save'}</span>
-                    </PillButton>
+                    </button>
                     {backend.has_gemini_key && (
-                      <PillButton
-                        variant="ghost"
-                        size="sm"
+                      <button
+                        type="button"
                         disabled={savingKey}
-                        soundEnabled={soundEnabled}
                         onClick={handleClearGeminiKey}
+                        className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
                       >
-                        <span className="text-rose-300">{isZh ? '清除' : 'Clear'}</span>
-                      </PillButton>
+                        {isZh ? '清除' : 'Clear'}
+                      </button>
                     )}
-                  </div>
-                </div>
-              </ConcentricCard>
-
-              {/* Card 2 — Unified 7-Row Local Model Manager (2 core + 5 audio.cpp v0.9.8 addons, strict 4-col grid!) */}
-              <ConcentricCard level="outer" padding="none" className="overflow-hidden">
-                <div className="px-5 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-baseline gap-2.5">
-                    <h2 className="font-display text-[14.5px] font-semibold text-[#f4f5f8]">
-                      {isZh ? '本地模型管理' : 'Local Models'}
-                    </h2>
-                    <span className="text-[11.5px] text-[#7a8296]">
-                      {isZh ? '按需下载与预热，不用时可随时卸载释放内存' : 'Download, warm up, or unload anytime'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    disabled={memPolicyBusy}
-                    aria-checked={backend.auto_evict_idle_models ?? true}
-                    title={
-                      isZh
-                        ? '开启后切换配音/音效/歌曲翻唱模型时自动卸载上一个闲置大模型，避免内存叠加'
-                        : 'Automatically unload idle heavy audio models when switching features to save RAM'
-                    }
-                    onClick={async () => {
-                      if (memPolicyBusy) return
-                      const nextVal = !(backend.auto_evict_idle_models ?? true)
-                      setMemPolicyBusy(true)
-                      playUiSound('switch', soundEnabled)
-                      try {
-                        await apiPost('/api/settings/memory-policy', {
-                          auto_evict_idle_models: nextVal,
-                        })
-                        await refreshHealth()
-                        onNotify(
-                          nextVal
-                            ? isZh
-                              ? '已开启单槽自动互斥（切模型时自动释放闲置内存）'
-                              : 'Auto-unload idle heavy models enabled'
-                            : isZh
-                              ? '已关闭自动互斥（多个大模型可同时驻留内存）'
-                              : 'Auto-unload idle heavy models disabled',
-                          'default',
-                        )
-                      } catch (err) {
-                        onNotify(err instanceof Error ? err.message : String(err), 'error')
-                      } finally {
-                        setMemPolicyBusy(false)
-                      }
-                    }}
-                    className={`inline-flex items-center gap-2 h-7 px-2.5 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
-                      (backend.auto_evict_idle_models ?? true)
-                        ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
-                        : 'bg-white/[0.04] border-white/[0.08] text-[#8d95a7] hover:text-white'
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        (backend.auto_evict_idle_models ?? true) ? 'bg-emerald-400' : 'bg-[#666f82]'
-                      }`}
-                    />
-                    <span>{isZh ? '自动释放闲置模型' : 'Auto-Evict Idle RAM'}</span>
-                  </button>
-                </div>
-
-                <div className="divide-y divide-white/[0.06]">
-                  {/* Row 1: Breeze-TTS-2 */}
-                  <div className="px-5 py-2">
-                    <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_230px] xl:grid-cols-[minmax(190px,1fr)_220px_126px_216px] items-center gap-2.5 xl:gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-emerald-500/12 border border-emerald-400/25 flex items-center justify-center text-emerald-300 shrink-0">
-                          <Cpu className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-display text-[14px] font-semibold text-[#f4f5f8] truncate">
-                            Breeze-TTS-2
-                          </div>
-                          <div className="text-[11.5px] text-[#7a8296] truncate">
-                            {isZh ? '本地零样本克隆与配音' : 'Local zero-shot clone & TTS'}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="h-8 w-full px-3 rounded-full bg-white/[0.03] border border-white/[0.06] text-[12px] text-[#8d95a7] flex items-center truncate">
-                        {isZh ? 'GGUF Q8_0 · 双语' : 'GGUF Q8_0 · Bilingual'}
-                      </div>
-
-                      <div className="flex xl:justify-center">
-                        <span
-                          className={`inline-flex items-center justify-center w-auto xl:w-full font-mono-tabular text-[11px] px-2.5 h-7 rounded-full border whitespace-nowrap ${
-                            breezeInstalling
-                              ? 'bg-amber-500/12 border-amber-400/35 text-amber-300'
-                              : breezeStatus?.running
-                                ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
-                                : breezeStatus?.ready
-                                  ? 'bg-white/[0.04] border-white/[0.08] text-[#b4bac9]'
-                                  : 'bg-amber-500/10 border-amber-400/25 text-amber-300'
-                          }`}
-                        >
-                          {breezeInstalling
-                            ? `${Math.round(breezeStatus?.install?.percent ?? 0)}%`
-                            : breezeStatus?.running
-                              ? isZh
-                                ? `运行中 · ${((breezeStatus.memory_mb || 4800) / 1024).toFixed(1)} GB`
-                                : `Active · ${((breezeStatus.memory_mb || 4800) / 1024).toFixed(1)} GB`
-                              : breezeStatus?.ready
-                                ? isZh
-                                  ? `已就绪 · ${(breezeStatus.model_size_gb || 4.7).toFixed(1)} GB`
-                                  : `Ready · ${(breezeStatus.model_size_gb || 4.7).toFixed(1)} GB`
-                                : isZh
-                                  ? '未下载 · 5.1 GB'
-                                  : 'Not Installed'}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center md:justify-end gap-1.5">
-                        {!breezeStatus?.ready ? (
-                          <PillButton
-                            variant="primary"
-                            size="xs"
-                            disabled={breezeBusy || breezeInstalling}
-                            soundEnabled={soundEnabled}
-                            onClick={() => handleBreezeAction('install')}
-                          >
-                            {breezeBusy || breezeInstalling ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Download className="w-3 h-3" />
-                            )}
-                            <span>{breezeInstalling ? (isZh ? '下载中' : 'Downloading') : isZh ? '一键下载' : 'Download'}</span>
-                          </PillButton>
-                        ) : (
-                          <>
-                            <PillButton
-                              variant="emerald"
-                              size="xs"
-                              disabled={breezeBusy || breezeStatus.running}
-                              soundEnabled={soundEnabled}
-                              onClick={() => handleBreezeAction('start')}
-                            >
-                              {breezeBusy ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Flame className="w-3 h-3" />
-                              )}
-                              <span>{isZh ? '启动预热' : 'Warm Up'}</span>
-                            </PillButton>
-                            <PillButton
-                              variant="secondary"
-                              size="xs"
-                              disabled={breezeBusy || !breezeStatus.running}
-                              soundEnabled={soundEnabled}
-                              onClick={() => handleBreezeAction('unload')}
-                            >
-                              <Power className="w-3 h-3" />
-                              <span>{isZh ? '卸载' : 'Unload'}</span>
-                            </PillButton>
-                            <span className="hidden md:inline-block w-7 shrink-0" aria-hidden="true" />
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {breezeInstalling && (
-                      <LiveProgressBar
-                        progress={breezeStatus?.install}
-                        fallbackLabel={isZh ? '正在下载 Breeze-TTS-2 权重…' : 'Downloading Breeze-TTS-2…'}
-                        isZh={isZh}
-                      />
-                    )}
-                    {breezeStatus?.install?.state === 'error' && breezeStatus.install.error && (
-                      <p className="mt-2.5 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2">
-                        {breezeStatus.install.error}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Row 2: Stable Audio 3 */}
-                  <div className="px-5 py-2">
-                    <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_230px] xl:grid-cols-[minmax(190px,1fr)_220px_126px_216px] items-center gap-2.5 xl:gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-amber-500/12 border border-amber-400/25 flex items-center justify-center text-amber-300 shrink-0">
-                          <Waves className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-display text-[14px] font-semibold text-[#f4f5f8] truncate">
-                            Stable Audio 3
-                          </div>
-                          <div className="text-[11.5px] text-[#7a8296] truncate">
-                            {isZh ? '本地音效与配乐' : 'Local SFX, BGM & Loops'}
-                          </div>
-                        </div>
-                      </div>
-
-                      <select
-                        aria-label="Stable Audio 3 Model"
-                        disabled={sfxBusy || sfxInstalling}
-                        value={activeSfxModelId}
-                        onChange={(e) => handleSfxSelectModel(e.target.value)}
-                        className="w-full h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[12px] text-[#e6e9f1] focus:outline-none focus:border-amber-400/45 cursor-pointer disabled:opacity-50 truncate"
-                      >
-                        {sfxModels.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {conciseSfxOptionLabel(m, isZh)}
-                          </option>
-                        ))}
-                      </select>
-
-                      <div className="flex xl:justify-center">
-                        <span
-                          className={`inline-flex items-center justify-center w-auto xl:w-full font-mono-tabular text-[11px] px-2.5 h-7 rounded-full border whitespace-nowrap ${
-                            sfxInstalling
-                              ? 'bg-amber-500/12 border-amber-400/35 text-amber-300'
-                              : sfxStatus?.running
-                                ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
-                                : selectedSfxReady
-                                  ? 'bg-white/[0.04] border-white/[0.08] text-[#b4bac9]'
-                                  : 'bg-amber-500/10 border-amber-400/25 text-amber-300'
-                          }`}
-                        >
-                          {sfxInstalling
-                            ? `${Math.round(sfxStatus?.install?.percent ?? 0)}%`
-                            : sfxStatus?.running
-                              ? isZh
-                                ? `运行中 · ${((sfxStatus.memory_mb || 3500) / 1024).toFixed(1)} GB`
-                                : `Active · ${((sfxStatus.memory_mb || 3500) / 1024).toFixed(1)} GB`
-                              : selectedSfxReady
-                                ? isZh
-                                  ? `已就绪 · ${(selectedSfxModel?.size_gb ?? 3.5).toFixed(1)} GB`
-                                  : `Ready · ${(selectedSfxModel?.size_gb ?? 3.5).toFixed(1)} GB`
-                                : isZh
-                                  ? `未下载 · ${(selectedSfxModel?.size_gb ?? 5.8).toFixed(1)} GB`
-                                  : `Not Installed`}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center md:justify-end gap-1.5">
-                        {!selectedSfxReady ? (
-                          <PillButton
-                            variant="primary"
-                            size="xs"
-                            disabled={sfxBusy || sfxInstalling}
-                            soundEnabled={soundEnabled}
-                            onClick={() => handleSfxAction('install', activeSfxModelId)}
-                          >
-                            {sfxBusy || sfxInstalling ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Download className="w-3 h-3" />
-                            )}
-                            <span>{sfxInstalling ? (isZh ? '下载中' : 'Downloading') : isZh ? '一键下载' : 'Download'}</span>
-                          </PillButton>
-                        ) : (
-                          <>
-                            <PillButton
-                              variant="emerald"
-                              size="xs"
-                              disabled={sfxBusy || sfxStatus?.running}
-                              soundEnabled={soundEnabled}
-                              onClick={() => handleSfxAction('start')}
-                            >
-                              {sfxBusy ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Flame className="w-3 h-3" />
-                              )}
-                              <span>{isZh ? '启动预热' : 'Warm Up'}</span>
-                            </PillButton>
-                            <PillButton
-                              variant="secondary"
-                              size="xs"
-                              disabled={sfxBusy || !sfxStatus?.running}
-                              soundEnabled={soundEnabled}
-                              onClick={() => handleSfxAction('unload')}
-                            >
-                              <Power className="w-3 h-3" />
-                              <span>{isZh ? '卸载' : 'Unload'}</span>
-                            </PillButton>
-                            {selectedSfxInstalled ? (
-                              <PillButton
-                                variant="danger"
-                                size="xs"
-                                disabled={sfxBusy || sfxInstalling}
-                                soundEnabled={soundEnabled}
-                                onClick={() => handleSfxDeleteModel(activeSfxModelId)}
-                                title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                aria-label={isZh ? '删除缓存' : 'Delete cache'}
-                                className="w-7 px-0"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </PillButton>
-                            ) : (
-                              <span className="hidden md:inline-block w-7 shrink-0" aria-hidden="true" />
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {sfxInstalling && (
-                      <LiveProgressBar
-                        progress={sfxStatus?.install}
-                        fallbackLabel={
-                          isZh
-                            ? `正在下载 ${selectedSfxModel?.label_zh || 'Stable Audio 3'}…`
-                            : `Downloading ${selectedSfxModel?.label_en || 'Stable Audio 3'}…`
-                        }
-                        isZh={isZh}
-                      />
-                    )}
-                    {sfxStatus?.install?.state === 'error' && sfxStatus.install.error && (
-                      <p className="mt-2.5 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2">
-                        {sfxStatus.install.error}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Subtle Section Sub-Header: 增强与识别能力包 (audio.cpp v0.9.8) */}
-                  <div className="px-5 py-1.5 bg-white/[0.015] flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium tracking-wide text-[#8d95a7]">
-                      {isZh
-                        ? '增强与识别能力包 (audio.cpp v0.9.8)'
-                        : 'ASR & Enhancement Addons (audio.cpp v0.9.8)'}
-                    </span>
-                    {anyAddonDownloading ? (
-                      <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[10.5px] text-amber-300 truncate">
-                        <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                        <span className="truncate">
-                          {isZh
-                            ? `并行下载中 · ${activeAddonDlCount} 个进行中${queuedAddonDlCount > 0 ? `（${queuedAddonDlCount} 个排队）` : ''}${totalAddonSpeedMbps > 0.05 ? ` · ${totalAddonSpeedMbps.toFixed(1)} MB/s` : ''}`
-                            : `Downloading · ${activeAddonDlCount} active${queuedAddonDlCount > 0 ? ` (${queuedAddonDlCount} queued)` : ''}${totalAddonSpeedMbps > 0.05 ? ` · ${totalAddonSpeedMbps.toFixed(1)} MB/s` : ''}`}
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="font-mono-tabular text-[10.5px] text-[#666f82]">
-                        {isZh ? '按需下载 · 独立热加载' : 'On-demand · Hot-loaded'}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Row 3: Qwen3-ASR + 对齐 (0.6B 快速 | 1.7B 高精) */}
-                  {(() => {
-                    const asrIds: AsrModelId[] = ['qwen3_asr', 'qwen3_asr_1_7b']
-                    const activeInst = getAddonInstall(
-                      addonsStatus,
-                      activeAsrAddon,
-                      activeAsrModelId,
-                    )
-                    const isAsrRunning = ACTIVE_INSTALL_STATES.has(activeInst?.state || '')
-                    const isAsrQueued = activeInst?.state === 'queued'
-                    const isActiveAsrDownloading = isAsrRunning || isAsrQueued
-                    const isActiveBusy = Boolean(addonBusyIds[activeAsrModelId])
-                    const asrInstalled = Boolean(activeAsrAddon?.installed)
-                    const asrLoaded = Boolean(activeAsrAddon?.loaded)
-                    const asrPartialMb =
-                      !asrInstalled &&
-                      typeof activeAsrAddon?.partial_mb === 'number' &&
-                      activeAsrAddon.partial_mb > 0.5
-                        ? activeAsrAddon.partial_mb
-                        : 0
-                    const asrHasPartial = asrPartialMb > 0
-                    const asrSizeMb =
-                      activeAsrAddon?.size_mb && activeAsrAddon.size_mb > 0
-                        ? activeAsrAddon.size_mb
-                        : (activeAsrModelId === 'qwen3_asr_1_7b' ? 3.6 : 2.1) * 1024
-                    const asrSizeLabel = formatCompactSizeMb(asrSizeMb)
-
-                    const activeAsrDownloads = asrIds
-                      .map((aid) => {
-                        const a = aid === 'qwen3_asr_1_7b' ? asr17Addon : asr06Addon
-                        const inst = getAddonInstall(addonsStatus, a, aid)
-                        return { aid, inst }
-                      })
-                      .filter(({ inst }) => ACTIVE_ADDON_STATES.has(inst?.state || ''))
-
-                    const asrErrors = asrIds
-                      .map((aid) => {
-                        const a = aid === 'qwen3_asr_1_7b' ? asr17Addon : asr06Addon
-                        const inst = getAddonInstall(addonsStatus, a, aid)
-                        return { aid, inst }
-                      })
-                      .filter(({ inst }) => inst?.state === 'error' && Boolean(inst.error))
-
-                    return (
-                      <div className="px-5 py-2">
-                        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_230px] xl:grid-cols-[minmax(190px,1fr)_220px_126px_216px] items-center gap-2.5 xl:gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-sky-500/12 border border-sky-400/25 flex items-center justify-center text-sky-300 shrink-0">
-                              <Languages className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="font-display text-[14px] font-semibold text-[#f4f5f8] truncate">
-                                {isZh ? 'Qwen3-ASR + 对齐' : 'Qwen3-ASR + Aligner'}
-                              </div>
-                              <div className="text-[11.5px] text-[#7a8296] truncate">
-                                {isZh ? '本地语音识别与字级对齐' : 'Local ASR & word aligner'}
-                              </div>
-                            </div>
-                          </div>
-
-                          <select
-                            aria-label={isZh ? 'Qwen3-ASR 模型挡位' : 'Qwen3-ASR Model Variant'}
-                            disabled={asrSelectBusy}
-                            value={activeAsrModelId}
-                            onChange={(e) => handleSelectAsrModel(e.target.value as AsrModelId)}
-                            className="w-full h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[12px] text-[#e6e9f1] focus:outline-none focus:border-amber-400/45 cursor-pointer disabled:opacity-50 truncate"
-                          >
-                            <option value="qwen3_asr">
-                              {`${isZh ? '0.6B 快速 + 对齐' : '0.6B Fast + Aligner'}${asr06Addon?.installed ? ' ✓' : ''}`}
-                            </option>
-                            <option value="qwen3_asr_1_7b">
-                              {`${isZh ? '1.7B 高精 + 对齐' : '1.7B Pro + Aligner'}${asr17Addon?.installed ? ' ✓' : ''}`}
-                            </option>
-                          </select>
-
-                          <div className="flex xl:justify-center">
-                            <span
-                              className={`inline-flex items-center justify-center w-auto xl:w-full font-mono-tabular text-[11px] px-2.5 h-7 rounded-full border whitespace-nowrap ${
-                                isAsrRunning
-                                  ? 'bg-amber-500/12 border-amber-400/35 text-amber-300'
-                                  : isAsrQueued
-                                    ? 'bg-amber-500/10 border-amber-400/25 text-amber-200/90'
-                                    : asrLoaded
-                                      ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
-                                      : asrInstalled
-                                        ? 'bg-white/[0.04] border-white/[0.08] text-[#b4bac9]'
-                                        : asrHasPartial
-                                          ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                                          : 'bg-amber-500/10 border-amber-400/25 text-amber-300'
-                              }`}
-                            >
-                              {isAsrRunning
-                                ? `${Math.round(activeInst?.percent ?? 0)}%`
-                                : isAsrQueued
-                                  ? isZh
-                                    ? '排队中'
-                                    : 'Queued'
-                                  : asrLoaded
-                                    ? formatLoadedLabel(addonMemoryMb, isZh)
-                                    : asrInstalled
-                                      ? isZh
-                                        ? `已就绪 · ${asrSizeLabel}`
-                                        : `Ready · ${asrSizeLabel}`
-                                      : asrHasPartial
-                                        ? isZh
-                                          ? `已暂停 · ${formatCompactSizeMb(asrPartialMb)}`
-                                          : `Paused · ${formatCompactSizeMb(asrPartialMb)}`
-                                        : isZh
-                                          ? `未下载 · ${ADDON_UI_META[activeAsrModelId].sizeNotInstalledZh}`
-                                          : `Not Installed`}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center md:justify-end gap-1.5">
-                            {isActiveAsrDownloading ? (
-                              <PillButton
-                                variant="secondary"
-                                size="xs"
-                                disabled={isActiveBusy}
-                                soundEnabled={soundEnabled}
-                                onClick={() => handleAddonCancel(activeAsrModelId)}
-                              >
-                                {isActiveBusy ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Pause className="w-3 h-3" />
-                                )}
-                                <span>
-                                  {isAsrQueued
-                                    ? isZh
-                                      ? '取消'
-                                      : 'Cancel'
-                                    : isZh
-                                      ? '暂停'
-                                      : 'Pause'}
-                                </span>
-                              </PillButton>
-                            ) : !asrInstalled ? (
-                              <>
-                                <PillButton
-                                  variant="primary"
-                                  size="xs"
-                                  disabled={isActiveBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={() => handleAddonInstall(activeAsrModelId)}
-                                >
-                                  {isActiveBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : asrHasPartial ? (
-                                    <Play className="w-3 h-3" />
-                                  ) : (
-                                    <Download className="w-3 h-3" />
-                                  )}
-                                  <span>
-                                    {asrHasPartial
-                                      ? isZh
-                                        ? '继续下载'
-                                        : 'Resume'
-                                      : isZh
-                                        ? '一键下载'
-                                        : 'Download'}
-                                  </span>
-                                </PillButton>
-                                {asrHasPartial && (
-                                  <PillButton
-                                    variant="danger"
-                                    size="xs"
-                                    disabled={isActiveBusy}
-                                    soundEnabled={soundEnabled}
-                                    onClick={() => handleAddonDelete(activeAsrModelId)}
-                                    title={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    className="w-7 px-0"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </PillButton>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                <PillButton
-                                  variant="secondary"
-                                  size="xs"
-                                  disabled={!asrLoaded || addonUnloading}
-                                  soundEnabled={soundEnabled}
-                                  onClick={handleAddonUnload}
-                                >
-                                  {addonUnloading && asrLoaded ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Power className="w-3 h-3" />
-                                  )}
-                                  <span>{isZh ? '卸载' : 'Unload'}</span>
-                                </PillButton>
-                                <PillButton
-                                  variant="danger"
-                                  size="xs"
-                                  disabled={isActiveBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={() => handleAddonDelete(activeAsrModelId)}
-                                  title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                  aria-label={isZh ? '删除缓存' : 'Delete cache'}
-                                  className="w-7 px-0"
-                                >
-                                  {isActiveBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Trash2 className="w-3 h-3" />
-                                  )}
-                                </PillButton>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        {activeAsrDownloads.map(({ aid, inst }) => {
-                          const meta = ADDON_UI_META[aid]
-                          const isOtherModel = aid !== activeAsrModelId
-                          const queued = inst?.state === 'queued'
-                          return (
-                            <div key={aid} className="relative">
-                              <LiveProgressBar
-                                progress={inst}
-                                fallbackLabel={
-                                  queued
-                                    ? isZh
-                                      ? `排队等待下载 ${meta.titleZh}…`
-                                      : `Queued: ${meta.titleEn}…`
-                                    : isZh
-                                      ? `正在下载 ${meta.titleZh}…`
-                                      : `Downloading ${meta.titleEn}…`
-                                }
-                                isZh={isZh}
-                              />
-                              {isOtherModel && (
-                                <div className="mt-1 flex items-center justify-between text-[10.5px] text-[#7a8296]">
-                                  <span>
-                                    {isZh
-                                      ? `后台下载：${meta.titleZh}`
-                                      : `Background: ${meta.titleEn}`}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={Boolean(addonBusyIds[aid])}
-                                    onClick={() => handleAddonCancel(aid)}
-                                    className="text-amber-300/90 hover:text-amber-200 underline underline-offset-2 cursor-pointer disabled:opacity-50"
-                                  >
-                                    {queued
-                                      ? isZh
-                                        ? '取消排队'
-                                        : 'Cancel'
-                                      : isZh
-                                        ? '暂停此下载'
-                                        : 'Pause'}
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          )
-                        })}
-                        {asrErrors.map(({ aid, inst }) => (
-                          <div
-                            key={`err-${aid}`}
-                            className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-1.5"
-                          >
-                            <span className="truncate">
-                              {`${isZh ? ADDON_UI_META[aid].titleZh : ADDON_UI_META[aid].titleEn}：${inst?.error}`}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={Boolean(addonBusyIds[aid])}
-                              onClick={() => handleAddonInstall(aid)}
-                              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              <span>{isZh ? '继续重试' : 'Retry'}</span>
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )
-                  })()}
-
-                  {/* Rows 4–5: CosyVoice3, Voice Isolator */}
-                  {orderedSingleAddons.map((addon) => {
-                    const meta = ADDON_UI_META[addon.id]
-                    const inst = getAddonInstall(addonsStatus, addon, addon.id)
-                    const isRunning = ACTIVE_INSTALL_STATES.has(inst?.state || '')
-                    const isQueued = inst?.state === 'queued'
-                    const isThisDownloading = isRunning || isQueued
-                    const isThisError = inst?.state === 'error' && Boolean(inst.error)
-                    const isBusy = Boolean(addonBusyIds[addon.id])
-                    const isLoaded = Boolean(addon.loaded)
-                    const partialMb =
-                      !addon.installed &&
-                      typeof addon.partial_mb === 'number' &&
-                      addon.partial_mb > 0.5
-                        ? addon.partial_mb
-                        : 0
-                    const hasPartial = partialMb > 0
-                    const sizeMb =
-                      addon.size_mb && addon.size_mb > 0 ? addon.size_mb : addon.size_gb * 1024
-                    const sizeLabel = formatCompactSizeMb(sizeMb)
-
-                    const iconNode =
-                      addon.id === 'cosyvoice3_vc' ? (
-                        <Repeat className="w-4 h-4" />
-                      ) : (
-                        <ShieldCheck className="w-4 h-4" />
-                      )
-                    const iconTone =
-                      addon.id === 'cosyvoice3_vc'
-                        ? 'bg-purple-500/12 border-purple-400/25 text-purple-300'
-                        : 'bg-emerald-500/12 border-emerald-400/25 text-emerald-300'
-
-                    return (
-                      <div key={addon.id} className="px-5 py-2">
-                        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_230px] xl:grid-cols-[minmax(190px,1fr)_220px_126px_216px] items-center gap-2.5 xl:gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div
-                              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${iconTone}`}
-                            >
-                              {iconNode}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="font-display text-[14px] font-semibold text-[#f4f5f8] truncate">
-                                {meta ? (isZh ? meta.titleZh : meta.titleEn) : addon.label_zh}
-                              </div>
-                              <div className="text-[11.5px] text-[#7a8296] truncate">
-                                {meta ? (isZh ? meta.subZh : meta.subEn) : addon.desc_zh}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="h-8 w-full px-3 rounded-full bg-white/[0.03] border border-white/[0.06] text-[12px] text-[#8d95a7] flex items-center truncate">
-                            {meta ? (isZh ? meta.variantZh : meta.variantEn) : addon.family}
-                          </div>
-
-                          <div className="flex xl:justify-center">
-                            <span
-                              className={`inline-flex items-center justify-center w-auto xl:w-full font-mono-tabular text-[11px] px-2.5 h-7 rounded-full border whitespace-nowrap ${
-                                isRunning
-                                  ? 'bg-amber-500/12 border-amber-400/35 text-amber-300'
-                                  : isQueued
-                                    ? 'bg-amber-500/10 border-amber-400/25 text-amber-200/90'
-                                    : isLoaded
-                                      ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
-                                      : addon.installed
-                                        ? 'bg-white/[0.04] border-white/[0.08] text-[#b4bac9]'
-                                        : hasPartial
-                                          ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                                          : 'bg-amber-500/10 border-amber-400/25 text-amber-300'
-                              }`}
-                            >
-                              {isRunning
-                                ? `${Math.round(inst?.percent ?? 0)}%`
-                                : isQueued
-                                  ? isZh
-                                    ? '排队中'
-                                    : 'Queued'
-                                  : isLoaded
-                                    ? formatLoadedLabel(addonMemoryMb, isZh)
-                                    : addon.installed
-                                      ? isZh
-                                        ? `已就绪 · ${sizeLabel}`
-                                        : `Ready · ${sizeLabel}`
-                                      : hasPartial
-                                        ? isZh
-                                          ? `已暂停 · ${formatCompactSizeMb(partialMb)}`
-                                          : `Paused · ${formatCompactSizeMb(partialMb)}`
-                                        : isZh
-                                          ? `未下载 · ${meta?.sizeNotInstalledZh || formatCompactSizeMb(addon.size_gb * 1024)}`
-                                          : `Not Installed`}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center md:justify-end gap-1.5">
-                            {isThisDownloading ? (
-                              <PillButton
-                                variant="secondary"
-                                size="xs"
-                                disabled={isBusy}
-                                soundEnabled={soundEnabled}
-                                onClick={() => handleAddonCancel(addon.id)}
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Pause className="w-3 h-3" />
-                                )}
-                                <span>
-                                  {isQueued
-                                    ? isZh
-                                      ? '取消'
-                                      : 'Cancel'
-                                    : isZh
-                                      ? '暂停'
-                                      : 'Pause'}
-                                </span>
-                              </PillButton>
-                            ) : !addon.installed ? (
-                              <>
-                                <PillButton
-                                  variant="primary"
-                                  size="xs"
-                                  disabled={isBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={() => handleAddonInstall(addon.id)}
-                                >
-                                  {isBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : hasPartial ? (
-                                    <Play className="w-3 h-3" />
-                                  ) : (
-                                    <Download className="w-3 h-3" />
-                                  )}
-                                  <span>
-                                    {hasPartial
-                                      ? isZh
-                                        ? '继续下载'
-                                        : 'Resume'
-                                      : isZh
-                                        ? '一键下载'
-                                        : 'Download'}
-                                  </span>
-                                </PillButton>
-                                {hasPartial && (
-                                  <PillButton
-                                    variant="danger"
-                                    size="xs"
-                                    disabled={isBusy}
-                                    soundEnabled={soundEnabled}
-                                    onClick={() => handleAddonDelete(addon.id)}
-                                    title={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    className="w-7 px-0"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </PillButton>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                <PillButton
-                                  variant="secondary"
-                                  size="xs"
-                                  disabled={!isLoaded || addonUnloading}
-                                  soundEnabled={soundEnabled}
-                                  onClick={handleAddonUnload}
-                                >
-                                  {addonUnloading && isLoaded ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Power className="w-3 h-3" />
-                                  )}
-                                  <span>{isZh ? '卸载' : 'Unload'}</span>
-                                </PillButton>
-                                <PillButton
-                                  variant="danger"
-                                  size="xs"
-                                  disabled={isBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={() => handleAddonDelete(addon.id)}
-                                  title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                  aria-label={isZh ? '删除缓存' : 'Delete cache'}
-                                  className="w-7 px-0"
-                                >
-                                  {isBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Trash2 className="w-3 h-3" />
-                                  )}
-                                </PillButton>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        {isThisDownloading && (
-                          <LiveProgressBar
-                            progress={inst}
-                            fallbackLabel={
-                              isQueued
-                                ? isZh
-                                  ? `排队等待下载 ${meta?.titleZh || addon.label_zh}…`
-                                  : `Queued: ${meta?.titleEn || addon.label_en}…`
-                                : isZh
-                                  ? `正在下载 ${meta?.titleZh || addon.label_zh}…`
-                                  : `Downloading ${meta?.titleEn || addon.label_en}…`
-                            }
-                            isZh={isZh}
-                          />
-                        )}
-                        {isThisError && (
-                          <div className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-1.5">
-                            <span className="truncate">{inst?.error}</span>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleAddonInstall(addon.id)}
-                              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              <span>{isZh ? '继续重试' : 'Retry'}</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-
-                  {/* Row 6: AI 写歌引擎 (ACE-Step 1.5 Turbo | HeartMuLa 3B) */}
-                  {(() => {
-                    const songIds: SongModelId[] = ['ace_step', 'heartmula']
-                    const activeInst = getAddonInstall(
-                      addonsStatus,
-                      activeSongAddon,
-                      activeSongModelId,
-                    )
-                    const isSongRunning = ACTIVE_INSTALL_STATES.has(activeInst?.state || '')
-                    const isSongQueued = activeInst?.state === 'queued'
-                    const isActiveSongDownloading = isSongRunning || isSongQueued
-                    const isActiveBusy = Boolean(addonBusyIds[activeSongModelId])
-                    const songInstalled = Boolean(activeSongAddon?.installed)
-                    const songLoaded = Boolean(activeSongAddon?.loaded)
-                    const songPartialMb =
-                      !songInstalled &&
-                      typeof activeSongAddon?.partial_mb === 'number' &&
-                      activeSongAddon.partial_mb > 0.5
-                        ? activeSongAddon.partial_mb
-                        : 0
-                    const songHasPartial = songPartialMb > 0
-                    const songSizeMb =
-                      activeSongAddon?.size_mb && activeSongAddon.size_mb > 0
-                        ? activeSongAddon.size_mb
-                        : (activeSongModelId === 'heartmula' ? 7.7 : 10.1) * 1024
-                    const songSizeLabel = formatCompactSizeMb(songSizeMb)
-
-                    const activeSongDownloads = songIds
-                      .map((sid) => {
-                        const a = sid === 'heartmula' ? heartmulaAddon : aceStepAddon
-                        const inst = getAddonInstall(addonsStatus, a, sid)
-                        return { sid, inst }
-                      })
-                      .filter(({ inst }) => ACTIVE_ADDON_STATES.has(inst?.state || ''))
-
-                    const songErrors = songIds
-                      .map((sid) => {
-                        const a = sid === 'heartmula' ? heartmulaAddon : aceStepAddon
-                        const inst = getAddonInstall(addonsStatus, a, sid)
-                        return { sid, inst }
-                      })
-                      .filter(({ inst }) => inst?.state === 'error' && Boolean(inst.error))
-
-                    return (
-                      <div className="px-5 py-2">
-                        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_230px] xl:grid-cols-[minmax(190px,1fr)_220px_126px_216px] items-center gap-2.5 xl:gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-amber-500/12 border border-amber-400/25 flex items-center justify-center text-amber-300 shrink-0">
-                              <Disc3 className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="font-display text-[14px] font-semibold text-[#f4f5f8] truncate">
-                                {isZh ? 'AI 写歌引擎' : 'AI Song Engine'}
-                              </div>
-                              <div className="text-[11.5px] text-[#7a8296] truncate">
-                                {isZh ? '歌词+编曲+演唱' : 'Lyrics, arrangement & vocals'}
-                              </div>
-                            </div>
-                          </div>
-
-                          <select
-                            aria-label={isZh ? 'AI 写歌引擎模型' : 'AI Song Model'}
-                            disabled={songSelectBusy}
-                            value={activeSongModelId}
-                            onChange={(e) => handleSelectSongModel(e.target.value as SongModelId)}
-                            className="w-full h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[12px] text-[#e6e9f1] focus:outline-none focus:border-amber-400/45 cursor-pointer disabled:opacity-50 truncate"
-                          >
-                            <option value="ace_step">
-                              {`${isZh ? 'ACE-Step 1.5 · 全能主力' : 'ACE-Step 1.5 · Full'}${aceStepAddon?.installed ? ' ✓' : ''}`}
-                            </option>
-                            <option value="heartmula">
-                              {`${isZh ? 'HeartMuLa 3B · 轻量长曲' : 'HeartMuLa 3B · Compact'}${heartmulaAddon?.installed ? ' ✓' : ''}`}
-                            </option>
-                          </select>
-
-                          <div className="flex xl:justify-center">
-                            <span
-                              className={`inline-flex items-center justify-center w-auto xl:w-full font-mono-tabular text-[11px] px-2.5 h-7 rounded-full border whitespace-nowrap ${
-                                isSongRunning
-                                  ? 'bg-amber-500/12 border-amber-400/35 text-amber-300'
-                                  : isSongQueued
-                                    ? 'bg-amber-500/10 border-amber-400/25 text-amber-200/90'
-                                    : songLoaded
-                                      ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
-                                      : songInstalled
-                                        ? 'bg-white/[0.04] border-white/[0.08] text-[#b4bac9]'
-                                        : songHasPartial
-                                          ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                                          : 'bg-amber-500/10 border-amber-400/25 text-amber-300'
-                              }`}
-                            >
-                              {isSongRunning
-                                ? `${Math.round(activeInst?.percent ?? 0)}%`
-                                : isSongQueued
-                                  ? isZh
-                                    ? '排队中'
-                                    : 'Queued'
-                                  : songLoaded
-                                    ? formatLoadedLabel(addonMemoryMb, isZh)
-                                    : songInstalled
-                                      ? isZh
-                                        ? `已就绪 · ${songSizeLabel}`
-                                        : `Ready · ${songSizeLabel}`
-                                      : songHasPartial
-                                        ? isZh
-                                          ? `已暂停 · ${formatCompactSizeMb(songPartialMb)}`
-                                          : `Paused · ${formatCompactSizeMb(songPartialMb)}`
-                                        : isZh
-                                          ? `未下载 · ${songSizeLabel}`
-                                          : `Not Installed`}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center md:justify-end gap-1.5">
-                            {isActiveSongDownloading ? (
-                              <PillButton
-                                variant="secondary"
-                                size="xs"
-                                disabled={isActiveBusy}
-                                soundEnabled={soundEnabled}
-                                onClick={() => handleAddonCancel(activeSongModelId)}
-                              >
-                                {isActiveBusy ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Pause className="w-3 h-3" />
-                                )}
-                                <span>
-                                  {isSongQueued
-                                    ? isZh
-                                      ? '取消'
-                                      : 'Cancel'
-                                    : isZh
-                                      ? '暂停'
-                                      : 'Pause'}
-                                </span>
-                              </PillButton>
-                            ) : !songInstalled ? (
-                              <>
-                                <PillButton
-                                  variant="primary"
-                                  size="xs"
-                                  disabled={isActiveBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={() => handleAddonInstall(activeSongModelId)}
-                                >
-                                  {isActiveBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : songHasPartial ? (
-                                    <Play className="w-3 h-3" />
-                                  ) : (
-                                    <Download className="w-3 h-3" />
-                                  )}
-                                  <span>
-                                    {songHasPartial
-                                      ? isZh
-                                        ? '继续下载'
-                                        : 'Resume'
-                                      : isZh
-                                        ? '一键下载'
-                                        : 'Download'}
-                                  </span>
-                                </PillButton>
-                                {songHasPartial && (
-                                  <PillButton
-                                    variant="danger"
-                                    size="xs"
-                                    disabled={isActiveBusy}
-                                    soundEnabled={soundEnabled}
-                                    onClick={() => handleAddonDelete(activeSongModelId)}
-                                    title={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    className="w-7 px-0"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </PillButton>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                <PillButton
-                                  variant="secondary"
-                                  size="xs"
-                                  disabled={!songLoaded || addonUnloading}
-                                  soundEnabled={soundEnabled}
-                                  onClick={handleAddonUnload}
-                                >
-                                  {addonUnloading && songLoaded ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Power className="w-3 h-3" />
-                                  )}
-                                  <span>{isZh ? '卸载' : 'Unload'}</span>
-                                </PillButton>
-                                <PillButton
-                                  variant="danger"
-                                  size="xs"
-                                  disabled={isActiveBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={() => handleAddonDelete(activeSongModelId)}
-                                  title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                  aria-label={isZh ? '删除缓存' : 'Delete cache'}
-                                  className="w-7 px-0"
-                                >
-                                  {isActiveBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Trash2 className="w-3 h-3" />
-                                  )}
-                                </PillButton>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        {activeSongDownloads.map(({ sid, inst }) => {
-                          const meta = ADDON_UI_META[sid]
-                          const isOtherModel = sid !== activeSongModelId
-                          const queued = inst?.state === 'queued'
-                          return (
-                            <div key={sid} className="relative">
-                              <LiveProgressBar
-                                progress={inst}
-                                fallbackLabel={
-                                  queued
-                                    ? isZh
-                                      ? `排队等待下载 ${meta.titleZh}…`
-                                      : `Queued: ${meta.titleEn}…`
-                                    : isZh
-                                      ? `正在下载 ${meta.titleZh}…`
-                                      : `Downloading ${meta.titleEn}…`
-                                }
-                                isZh={isZh}
-                              />
-                              {isOtherModel && (
-                                <div className="mt-1 flex items-center justify-between text-[10.5px] text-[#7a8296]">
-                                  <span>
-                                    {isZh
-                                      ? `后台下载：${meta.titleZh}`
-                                      : `Background: ${meta.titleEn}`}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={Boolean(addonBusyIds[sid])}
-                                    onClick={() => handleAddonCancel(sid)}
-                                    className="text-amber-300/90 hover:text-amber-200 underline underline-offset-2 cursor-pointer disabled:opacity-50"
-                                  >
-                                    {queued
-                                      ? isZh
-                                        ? '取消排队'
-                                        : 'Cancel'
-                                      : isZh
-                                        ? '暂停此下载'
-                                        : 'Pause'}
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          )
-                        })}
-                        {songErrors.map(({ sid, inst }) => (
-                          <div
-                            key={`err-${sid}`}
-                            className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-1.5"
-                          >
-                            <span className="truncate">
-                              {`${isZh ? ADDON_UI_META[sid].titleZh : ADDON_UI_META[sid].titleEn}：${inst?.error}`}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={Boolean(addonBusyIds[sid])}
-                              onClick={() => handleAddonInstall(sid)}
-                              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              <span>{isZh ? '继续重试' : 'Retry'}</span>
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )
-                  })()}
-
-                  {/* Row 7: AI 翻唱引擎 (SoulX-Singer 原词换声 | YingMusic-Singer+ 改词翻唱) */}
-                  {(() => {
-                    const coverIds: CoverModelId[] = ['soulx_singer_svc', 'yingmusic_singer_plus']
-                    const activeInst = getAddonInstall(
-                      addonsStatus,
-                      activeCoverAddon,
-                      activeCoverModelId,
-                    )
-                    const isCoverRunning = ACTIVE_INSTALL_STATES.has(activeInst?.state || '')
-                    const isCoverQueued = activeInst?.state === 'queued'
-                    const isActiveCoverDownloading = isCoverRunning || isCoverQueued
-                    const isActiveBusy = Boolean(addonBusyIds[activeCoverModelId])
-                    const installed = Boolean(activeCoverAddon?.installed)
-                    const loaded = Boolean(activeCoverAddon?.loaded)
-                    const partialMb =
-                      !installed &&
-                      typeof activeCoverAddon?.partial_mb === 'number' &&
-                      activeCoverAddon.partial_mb > 0.5
-                        ? activeCoverAddon.partial_mb
-                        : 0
-                    const hasPartial = partialMb > 0
-                    const sizeMb =
-                      activeCoverAddon?.size_mb && activeCoverAddon.size_mb > 0
-                        ? activeCoverAddon.size_mb
-                        : (activeCoverModelId === 'yingmusic_singer_plus' ? 2.0 : 1.8) * 1024
-                    const sizeLabel = formatCompactSizeMb(sizeMb)
-
-                    const activeCoverDownloads = coverIds
-                      .map((cid) => {
-                        const a = cid === 'yingmusic_singer_plus' ? yingmusicAddon : soulxAddon
-                        const inst = getAddonInstall(addonsStatus, a, cid)
-                        return { cid, inst }
-                      })
-                      .filter(({ inst }) => ACTIVE_ADDON_STATES.has(inst?.state || ''))
-
-                    const coverErrors = coverIds
-                      .map((cid) => {
-                        const a = cid === 'yingmusic_singer_plus' ? yingmusicAddon : soulxAddon
-                        const inst = getAddonInstall(addonsStatus, a, cid)
-                        return { cid, inst }
-                      })
-                      .filter(({ inst }) => inst?.state === 'error' && Boolean(inst.error))
-
-                    return (
-                      <div className="px-5 py-2">
-                        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_230px] xl:grid-cols-[minmax(190px,1fr)_220px_126px_216px] items-center gap-2.5 xl:gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-rose-500/12 border border-rose-400/25 flex items-center justify-center text-rose-300 shrink-0">
-                              <Music2 className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="font-display text-[14px] font-semibold text-[#f4f5f8] truncate">
-                                {isZh ? 'AI 翻唱引擎' : 'AI Cover Engine'}
-                              </div>
-                              <div className="text-[11.5px] text-[#7a8296] truncate">
-                                {isZh ? '原词换声 · 改词填词翻唱' : 'SVC voice swap & lyric cover'}
-                              </div>
-                            </div>
-                          </div>
-
-                          <select
-                            aria-label={isZh ? 'AI 翻唱引擎模型' : 'AI Cover Model'}
-                            disabled={coverSelectBusy}
-                            value={activeCoverModelId}
-                            onChange={(e) => handleSelectCoverModel(e.target.value as CoverModelId)}
-                            className="w-full h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[12px] text-[#e6e9f1] focus:outline-none focus:border-amber-400/45 cursor-pointer disabled:opacity-50 truncate"
-                          >
-                            <option value="soulx_singer_svc">
-                              {`${isZh ? 'SoulX-Singer · 原词换声' : 'SoulX-Singer · SVC'}${soulxAddon?.installed ? ' ✓' : ''}`}
-                            </option>
-                            <option value="yingmusic_singer_plus">
-                              {`${isZh ? 'YingMusic-Singer+ · 改词翻唱' : 'YingMusic-Singer+ · Lyrics'}${yingmusicAddon?.installed ? ' ✓' : ''}`}
-                            </option>
-                          </select>
-
-                          <div className="flex xl:justify-center">
-                            <span
-                              className={`inline-flex items-center justify-center w-auto xl:w-full font-mono-tabular text-[11px] px-2.5 h-7 rounded-full border whitespace-nowrap ${
-                                isCoverRunning
-                                  ? 'bg-amber-500/12 border-amber-400/35 text-amber-300'
-                                  : isCoverQueued
-                                    ? 'bg-amber-500/10 border-amber-400/25 text-amber-200/90'
-                                    : loaded
-                                      ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
-                                      : installed
-                                        ? 'bg-white/[0.04] border-white/[0.08] text-[#b4bac9]'
-                                        : hasPartial
-                                          ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                                          : 'bg-amber-500/10 border-amber-400/25 text-amber-300'
-                              }`}
-                            >
-                              {isCoverRunning
-                                ? `${Math.round(activeInst?.percent ?? 0)}%`
-                                : isCoverQueued
-                                  ? isZh
-                                    ? '排队中'
-                                    : 'Queued'
-                                  : loaded
-                                    ? formatLoadedLabel(addonMemoryMb, isZh)
-                                    : installed
-                                      ? isZh
-                                        ? `已就绪 · ${sizeLabel}`
-                                        : `Ready · ${sizeLabel}`
-                                      : hasPartial
-                                        ? isZh
-                                          ? `已暂停 · ${formatCompactSizeMb(partialMb)}`
-                                          : `Paused · ${formatCompactSizeMb(partialMb)}`
-                                        : isZh
-                                          ? `未下载 · ${ADDON_UI_META[activeCoverModelId].sizeNotInstalledZh}`
-                                          : `Not Installed`}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center md:justify-end gap-1.5">
-                            {isActiveCoverDownloading ? (
-                              <PillButton
-                                variant="secondary"
-                                size="xs"
-                                disabled={isActiveBusy}
-                                soundEnabled={soundEnabled}
-                                onClick={() => handleAddonCancel(activeCoverModelId)}
-                              >
-                                {isActiveBusy ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Pause className="w-3 h-3" />
-                                )}
-                                <span>
-                                  {isCoverQueued
-                                    ? isZh
-                                      ? '取消'
-                                      : 'Cancel'
-                                    : isZh
-                                      ? '暂停'
-                                      : 'Pause'}
-                                </span>
-                              </PillButton>
-                            ) : !installed ? (
-                              <>
-                                <PillButton
-                                  variant="primary"
-                                  size="xs"
-                                  disabled={isActiveBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={() => handleAddonInstall(activeCoverModelId)}
-                                >
-                                  {isActiveBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : hasPartial ? (
-                                    <Play className="w-3 h-3" />
-                                  ) : (
-                                    <Download className="w-3 h-3" />
-                                  )}
-                                  <span>
-                                    {hasPartial
-                                      ? isZh
-                                        ? '继续下载'
-                                        : 'Resume'
-                                      : isZh
-                                        ? '一键下载'
-                                        : 'Download'}
-                                  </span>
-                                </PillButton>
-                                {hasPartial && (
-                                  <PillButton
-                                    variant="danger"
-                                    size="xs"
-                                    disabled={isActiveBusy}
-                                    soundEnabled={soundEnabled}
-                                    onClick={() => handleAddonDelete(activeCoverModelId)}
-                                    title={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    className="w-7 px-0"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </PillButton>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                <PillButton
-                                  variant="secondary"
-                                  size="xs"
-                                  disabled={!loaded || addonUnloading}
-                                  soundEnabled={soundEnabled}
-                                  onClick={handleAddonUnload}
-                                >
-                                  {addonUnloading && loaded ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Power className="w-3 h-3" />
-                                  )}
-                                  <span>{isZh ? '卸载' : 'Unload'}</span>
-                                </PillButton>
-                                <PillButton
-                                  variant="danger"
-                                  size="xs"
-                                  disabled={isActiveBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={() => handleAddonDelete(activeCoverModelId)}
-                                  title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                  aria-label={isZh ? '删除缓存' : 'Delete cache'}
-                                  className="w-7 px-0"
-                                >
-                                  {isActiveBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Trash2 className="w-3 h-3" />
-                                  )}
-                                </PillButton>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        {activeCoverDownloads.map(({ cid, inst }) => {
-                          const meta = ADDON_UI_META[cid]
-                          const isOtherModel = cid !== activeCoverModelId
-                          const queued = inst?.state === 'queued'
-                          return (
-                            <div key={cid} className="relative">
-                              <LiveProgressBar
-                                progress={inst}
-                                fallbackLabel={
-                                  queued
-                                    ? isZh
-                                      ? `排队等待下载 ${meta.titleZh}…`
-                                      : `Queued: ${meta.titleEn}…`
-                                    : isZh
-                                      ? `正在下载 ${meta.titleZh}…`
-                                      : `Downloading ${meta.titleEn}…`
-                                }
-                                isZh={isZh}
-                              />
-                              {isOtherModel && (
-                                <div className="mt-1 flex items-center justify-between text-[10.5px] text-[#7a8296]">
-                                  <span>
-                                    {isZh
-                                      ? `后台下载：${meta.titleZh}`
-                                      : `Background: ${meta.titleEn}`}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={Boolean(addonBusyIds[cid])}
-                                    onClick={() => handleAddonCancel(cid)}
-                                    className="text-amber-300/90 hover:text-amber-200 underline underline-offset-2 cursor-pointer disabled:opacity-50"
-                                  >
-                                    {queued
-                                      ? isZh
-                                        ? '取消排队'
-                                        : 'Cancel'
-                                      : isZh
-                                        ? '暂停此下载'
-                                        : 'Pause'}
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          )
-                        })}
-                        {coverErrors.map(({ cid, inst }) => (
-                          <div
-                            key={`err-${cid}`}
-                            className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-1.5"
-                          >
-                            <span className="truncate">
-                              {`${isZh ? ADDON_UI_META[cid].titleZh : ADDON_UI_META[cid].titleEn}：${inst?.error}`}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={Boolean(addonBusyIds[cid])}
-                              onClick={() => handleAddonInstall(cid)}
-                              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              <span>{isZh ? '继续重试' : 'Retry'}</span>
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )
-                  })()}
-
-                  {/* Row 8: Qwen3.5-4B · 本地写词与导演 (llama.cpp Metal/Vulkan) */}
-                  {(() => {
-                    const inst = localLlmStatus?.install ?? null
-                    const isRunningDl = ACTIVE_INSTALL_STATES.has(inst?.state || '')
-                    const isQueuedDl = inst?.state === 'queued'
-                    const isDownloading = isRunningDl || isQueuedDl
-                    const isError = inst?.state === 'error' && Boolean(inst.error)
-                    const installed = Boolean(localLlmStatus?.installed || backend.local_llm_ready)
-                    const running = Boolean(localLlmStatus?.running)
-                    const partialMb =
-                      !installed &&
-                      typeof localLlmStatus?.partial_mb === 'number' &&
-                      localLlmStatus.partial_mb > 0.5
-                        ? localLlmStatus.partial_mb
-                        : 0
-                    const hasPartial = partialMb > 0
-                    const sizeGb = localLlmStatus?.model_size_gb || 2.55
-                    const sizeLabel = formatCompactSizeMb(sizeGb * 1024)
-
-                    return (
-                      <div className="px-5 py-2">
-                        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_230px] xl:grid-cols-[minmax(190px,1fr)_220px_126px_216px] items-center gap-2.5 xl:gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-indigo-500/14 border border-indigo-400/25 flex items-center justify-center text-indigo-300 shrink-0">
-                              <Sparkles className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="font-display text-[14px] font-semibold text-[#f4f5f8] truncate">
-                                Qwen3.5-4B
-                              </div>
-                              <div className="text-[11.5px] text-[#7a8296] truncate">
-                                {isZh
-                                  ? '离线写词编曲 · AI 导演 · 提示词润色'
-                                  : 'Offline lyrics, director & prompt LLM'}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="h-8 w-full px-3 rounded-full bg-white/[0.03] border border-white/[0.06] text-[12px] text-[#8d95a7] flex items-center truncate">
-                            {isZh ? 'Q4_K_M · 离线 LLM' : 'Q4_K_M · Offline LLM'}
-                          </div>
-
-                          <div className="flex xl:justify-center">
-                            <span
-                              className={`inline-flex items-center justify-center w-auto xl:w-full font-mono-tabular text-[11px] px-2.5 h-7 rounded-full border whitespace-nowrap ${
-                                isRunningDl
-                                  ? 'bg-amber-500/12 border-amber-400/35 text-amber-300'
-                                  : isQueuedDl
-                                    ? 'bg-amber-500/10 border-amber-400/25 text-amber-200/90'
-                                    : running
-                                      ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
-                                      : installed
-                                        ? 'bg-white/[0.04] border-white/[0.08] text-[#b4bac9]'
-                                        : hasPartial
-                                          ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                                          : 'bg-amber-500/10 border-amber-400/25 text-amber-300'
-                              }`}
-                            >
-                              {isRunningDl
-                                ? `${Math.round(inst?.percent ?? 0)}%`
-                                : isQueuedDl
-                                  ? isZh
-                                    ? '排队中'
-                                    : 'Queued'
-                                  : running
-                                    ? formatLoadedLabel(localLlmStatus?.memory_mb, isZh)
-                                    : installed
-                                      ? isZh
-                                        ? `已就绪 · ${sizeLabel}`
-                                        : `Ready · ${sizeLabel}`
-                                      : hasPartial
-                                        ? isZh
-                                          ? `已暂停 · ${formatCompactSizeMb(partialMb)}`
-                                          : `Paused · ${formatCompactSizeMb(partialMb)}`
-                                        : isZh
-                                          ? '未下载 · 2.6 GB'
-                                          : 'Not Installed'}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center md:justify-end gap-1.5">
-                            {isDownloading ? (
-                              <PillButton
-                                variant="secondary"
-                                size="xs"
-                                disabled={localLlmBusy}
-                                soundEnabled={soundEnabled}
-                                onClick={handleLocalLlmCancel}
-                              >
-                                {localLlmBusy ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Pause className="w-3 h-3" />
-                                )}
-                                <span>
-                                  {isQueuedDl
-                                    ? isZh
-                                      ? '取消'
-                                      : 'Cancel'
-                                    : isZh
-                                      ? '暂停'
-                                      : 'Pause'}
-                                </span>
-                              </PillButton>
-                            ) : !installed ? (
-                              <>
-                                <PillButton
-                                  variant="primary"
-                                  size="xs"
-                                  disabled={localLlmBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={handleLocalLlmInstall}
-                                >
-                                  {localLlmBusy ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : hasPartial ? (
-                                    <Play className="w-3 h-3" />
-                                  ) : (
-                                    <Download className="w-3 h-3" />
-                                  )}
-                                  <span>
-                                    {hasPartial
-                                      ? isZh
-                                        ? '继续下载'
-                                        : 'Resume'
-                                      : isZh
-                                        ? '一键下载'
-                                        : 'Download'}
-                                  </span>
-                                </PillButton>
-                                {hasPartial && (
-                                  <PillButton
-                                    variant="danger"
-                                    size="xs"
-                                    disabled={localLlmBusy}
-                                    soundEnabled={soundEnabled}
-                                    onClick={handleLocalLlmDelete}
-                                    title={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                    className="w-7 px-0"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </PillButton>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                <PillButton
-                                  variant="emerald"
-                                  size="xs"
-                                  disabled={localLlmBusy || running}
-                                  soundEnabled={soundEnabled}
-                                  onClick={handleLocalLlmWarmup}
-                                >
-                                  {localLlmBusy && !running ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Flame className="w-3 h-3" />
-                                  )}
-                                  <span>{isZh ? '启动预热' : 'Warm Up'}</span>
-                                </PillButton>
-                                <PillButton
-                                  variant="secondary"
-                                  size="xs"
-                                  disabled={localLlmBusy || !running}
-                                  soundEnabled={soundEnabled}
-                                  onClick={handleLocalLlmUnload}
-                                >
-                                  <Power className="w-3 h-3" />
-                                  <span>{isZh ? '卸载' : 'Unload'}</span>
-                                </PillButton>
-                                <PillButton
-                                  variant="danger"
-                                  size="xs"
-                                  disabled={localLlmBusy}
-                                  soundEnabled={soundEnabled}
-                                  onClick={handleLocalLlmDelete}
-                                  title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                  aria-label={isZh ? '删除缓存' : 'Delete cache'}
-                                  className="w-7 px-0"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </PillButton>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        {isDownloading && (
-                          <LiveProgressBar
-                            progress={inst}
-                            fallbackLabel={
-                              isQueuedDl
-                                ? isZh
-                                  ? '排队等待下载 Qwen3.5-4B…'
-                                  : 'Queued: Qwen3.5-4B…'
-                                : isZh
-                                  ? '正在下载 Qwen3.5-4B (离线写词与导演)…'
-                                  : 'Downloading Qwen3.5-4B…'
-                            }
-                            isZh={isZh}
-                          />
-                        )}
-                        {isError && (
-                          <div className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-1.5">
-                            <span className="truncate">{inst?.error}</span>
-                            <button
-                              type="button"
-                              disabled={localLlmBusy}
-                              onClick={handleLocalLlmInstall}
-                              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              <span>{isZh ? '继续重试' : 'Retry'}</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })()}
-                </div>
-              </ConcentricCard>
-            </motion.div>
-          ) : (
-            <motion.div
-              key="settings-tab-prefs"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-              className="space-y-4"
-            >
-              {/* Card 1 — General Preferences (Clean 2-Column Grid) */}
-              <ConcentricCard level="outer" padding="lg" className="space-y-5">
-                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
-                  {isZh ? '常规偏好' : 'General Preferences'}
-                </h2>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5">
-                  {/* Interface Language */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[13px] font-medium text-[#e6e9f1]">
-                        {isZh ? '界面语言' : 'Language'}
-                      </div>
-                      <div className="text-[11.5px] text-[#757e92]">
-                        {isZh ? '工作台双语切换' : 'Workspace language'}
-                      </div>
-                    </div>
-                    <SlidingTabs<Locale>
-                      layoutId="settings-locale"
-                      size="sm"
-                      value={locale}
-                      onChange={(lang) => setState((prev) => ({ ...prev, lang }))}
-                      soundEnabled={soundEnabled}
-                      options={[
-                        { value: 'zh', label: '中文' },
-                        { value: 'en', label: 'English' },
-                      ]}
-                    />
-                  </div>
-
-                  {/* UI Micro-Sound */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[13px] font-medium text-[#e6e9f1]">
-                        {isZh ? '界面微音效' : 'UI Micro-Sounds'}
-                      </div>
-                      <div className="text-[11.5px] text-[#757e92]">
-                        {isZh ? '按压与切换触感反馈' : 'Tactile click feedback'}
-                      </div>
-                    </div>
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.96 }}
-                      transition={BEUI_SPRING_TACTILE}
-                      onClick={() => {
-                        const next = !soundEnabled
-                        setState((prev) => ({ ...prev, uiSound: next }))
-                        if (next) playUiSound('spark', true)
-                      }}
-                      className={`inline-flex items-center gap-2 h-8 pl-3 pr-1.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer select-none ${
-                        soundEnabled
-                          ? 'bg-amber-500/14 border-amber-400/35 text-amber-200'
-                          : 'bg-[#12151d] border-white/[0.08] text-[#8d95a7]'
-                      }`}
-                    >
-                      {soundEnabled ? (
-                        <Volume2 className="w-3.5 h-3.5" />
-                      ) : (
-                        <VolumeX className="w-3.5 h-3.5" />
-                      )}
-                      <span>{soundEnabled ? (isZh ? '开启' : 'On') : isZh ? '静音' : 'Off'}</span>
-                      <span
-                        className={`relative w-7 h-4 rounded-full flex items-center px-0.5 transition-colors ${
-                          soundEnabled ? 'bg-amber-400' : 'bg-white/[0.14]'
-                        }`}
-                      >
-                        <motion.span
-                          layout
-                          transition={BEUI_SPRING_SNAPPY}
-                          className={`w-3 h-3 rounded-full bg-[#08090d] ${
-                            soundEnabled ? 'ml-auto' : 'ml-0'
-                          }`}
-                        />
-                      </span>
-                    </motion.button>
-                  </div>
-
-                  {/* Export Sample Rate */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[13px] font-medium text-[#e6e9f1]">
-                        {isZh ? '导出采样率' : 'Export Sample Rate'}
-                      </div>
-                      <div className="text-[11.5px] text-[#757e92]">
-                        {isZh ? '无损 WAV 母带规格' : 'Master WAV export rate'}
-                      </div>
-                    </div>
-                    <SlidingTabs<'24000' | '44100' | '48000'>
-                      layoutId="settings-samplerate"
-                      size="sm"
-                      value={String(state.sampleRate) as '24000' | '44100' | '48000'}
-                      onChange={(sr) =>
-                        setState((prev) => ({
-                          ...prev,
-                          sampleRate: Number(sr) as 24000 | 44100 | 48000,
-                        }))
-                      }
-                      soundEnabled={soundEnabled}
-                      options={[
-                        { value: '24000', label: '24k' },
-                        { value: '44100', label: '44.1k' },
-                        { value: '48000', label: '48k' },
-                      ]}
-                    />
-                  </div>
-
-                  {/* Default Script Gap */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[13px] font-medium text-[#e6e9f1]">
-                        {isZh ? '长篇默认段间停顿' : 'Default Script Gap'}
-                      </div>
-                      <div className="text-[11.5px] text-[#757e92]">
-                        {isZh ? '对白句间呼吸留白' : 'Pause between segments'}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2.5 w-44">
-                      <input
-                        type="range"
-                        min={0.1}
-                        max={1.5}
-                        step={0.05}
-                        value={state.defaultGapSec}
-                        onChange={(e) =>
-                          setState((prev) => ({ ...prev, defaultGapSec: Number(e.target.value) }))
-                        }
-                        className="flex-1 beui-slider"
-                      />
-                      <span className="font-mono-tabular text-[12px] text-amber-300 w-12 text-right">
-                        {state.defaultGapSec.toFixed(2)}s
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* ASR Priority Strategy — 3 clean options (local-first Qwen3-ASR -> Gemini) */}
-                  <div className="md:col-span-2 pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[13px] font-medium text-[#e6e9f1]">
-                        {isZh ? '语音识别优先引擎' : 'ASR Priority Engine'}
-                      </div>
-                      <div className="text-[11.5px] text-[#757e92]">
-                        {isZh
-                          ? '克隆参考音转写与录音改词切分时的识别策略'
-                          : 'Speech recognition engine for clone transcripts & ADR'}
-                      </div>
-                    </div>
-                    <select
-                      aria-label={isZh ? '语音识别优先引擎' : 'ASR Priority Engine'}
-                      value={state.asrEngine}
-                      onChange={(e) => {
-                        playUiSound('switch', soundEnabled)
-                        setState((prev) => ({
-                          ...prev,
-                          asrEngine: e.target.value as AsrEngine,
-                        }))
-                      }}
-                      className="h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[12.5px] text-[#e6e9f1] focus:outline-none focus:border-amber-400/45 cursor-pointer min-w-[270px]"
-                    >
-                      <option value="auto">
-                        {isZh
-                          ? '自动（优先本地 Qwen3-ASR → 云端 Gemini）'
-                          : 'Auto (Local Qwen3-ASR -> Cloud Gemini)'}
-                      </option>
-                      <option value="qwen3_asr">
-                        {isZh
-                          ? '本地 Qwen3-ASR + 对齐（中文方言 / 字级时间轴）'
-                          : 'Local Qwen3-ASR + Aligner (Dialects & Word Timestamps)'}
-                      </option>
-                      <option value="gemini_transcribe">
-                        {isZh
-                          ? '云端 Gemini Transcribe（免本地下载）'
-                          : 'Cloud Gemini Transcribe (Zero local download)'}
-                      </option>
-                    </select>
                   </div>
                 </div>
               </ConcentricCard>
 
               {/* Card 2 — Collapsible AI Lyrics, Director & Prompt LLM */}
-              <ConcentricCard level="outer" padding="none" className="overflow-hidden">
+              <ConcentricCard level="outer" padding="none">
                 <button
                   type="button"
                   onClick={() => {
                     playUiSound('switch', soundEnabled)
                     setLlmOpen((v) => !v)
                   }}
-                  className="w-full flex items-center justify-between gap-3 px-5 py-4 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-3 px-5 py-3.5 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5">
-                    <SlidersHorizontal className="w-4 h-4 text-amber-300" />
-                    <span className="font-display text-[14.5px] font-semibold text-[#f4f5f8]">
+                    <SlidersHorizontal className="w-4 h-4 text-ink-muted" />
+                    <span className="font-display text-[14px] font-semibold text-ink-primary">
                       {isZh ? 'AI 写词、导演与润色 LLM' : 'AI Lyrics, Director & Prompt LLM'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2.5">
-                    <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#8d95a7]">
+                    <span className="font-mono-tabular text-[11.5px] text-ink-muted">
                       {state.llm.provider === 'local_llm'
                         ? `Qwen3.5-4B · ${
                             localLlmStatus?.installed || backend.local_llm_ready
@@ -3663,7 +2320,7 @@ export function SettingsView({
                           : `OpenAI / Ollama · ${state.llm.model}`}
                     </span>
                     <ChevronDown
-                      className={`w-4 h-4 text-[#7a8296] transition-transform duration-200 ${
+                      className={`w-4 h-4 text-ink-muted transition-transform duration-200 ${
                         llmOpen ? 'rotate-180' : ''
                       }`}
                     />
@@ -3733,7 +2390,7 @@ export function SettingsView({
                                           ? '搜索模型（如 deepseek / qwen / claude）…'
                                           : 'Search models (e.g. deepseek / qwen / claude)…'
                                       }
-                                      className="w-full h-7.5 pl-8 pr-2.5 rounded-lg bg-white/[0.03] border border-white/[0.07] text-[11.5px] text-[#f4f5f8] placeholder:text-[#555e72] focus:outline-none focus:border-amber-400/45"
+                                      className="w-full h-8 pl-8 pr-3 rounded-full bg-white/[0.03] border border-white/[0.07] text-[11.5px] text-[#f4f5f8] placeholder:text-[#555e72] focus:outline-none focus:border-amber-400/45"
                                     />
                                   </div>
                                   <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#8d95a7] shrink-0">
@@ -3867,11 +2524,6 @@ export function SettingsView({
                                         </span>
                                       )}
                                     </div>
-                                    <p className="text-[11.5px] text-[#7a8296]">
-                                      {isZh
-                                        ? '驱动灵感写歌 AI 写词编曲、长篇 AI 导演与音效提示词润色，100% 本地离线运行。'
-                                        : 'Powers AI lyrics & arrangement, AI Director, and SFX prompt refinement 100% offline.'}
-                                    </p>
                                   </div>
                                   {localInstalled ? (
                                     <PillButton
@@ -3954,12 +2606,6 @@ export function SettingsView({
                                 </div>
 
                                 {renderTestAndFetchFeedback()}
-
-                                <p className="text-[11.5px] text-[#7a8296]">
-                                  {isZh
-                                    ? '提示：未配置 Key 时若已下载 Qwen3.5-4B 将自动离线接管。'
-                                    : 'Tip: If no Gemini Key is set, installed local Qwen3.5-4B automatically takes over offline.'}
-                                </p>
                               </div>
                             ) : (
                               <div className="space-y-3">
@@ -4257,129 +2903,2007 @@ export function SettingsView({
                   )}
                 </AnimatePresence>
               </ConcentricCard>
+              </section>
 
-              {/* Card 3 — About, Updates & Quiet Reset Demo Link */}
-              <ConcentricCard level="inner" padding="md" className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <BrandMark variant="tile" className="w-10 h-10 rounded-[12px]" />
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-display text-[14.5px] font-semibold text-[#f4f5f8]">
-                          Sonora · 声澜
-                        </span>
-                        <span className="font-mono-tabular text-[11px] px-2 py-0.5 rounded-full bg-amber-500/12 border border-amber-400/30 text-amber-300">
-                          v{currentVersion}
-                        </span>
-                        {updateInfo?.has_update ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-amber-500/18 border border-amber-400/40 text-amber-200">
-                            <Sparkles className="w-3 h-3" />
-                            {isZh ? `新版 v${updateInfo.latest_version}` : `v${updateInfo.latest_version} available`}
-                          </span>
-                        ) : updateInfo?.ok ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-400/25 text-emerald-300">
-                            <Check className="w-3 h-3" />
-                            {isZh ? '已是最新' : 'Up to date'}
-                          </span>
-                        ) : null}
+              {(() => {
+                const renderLicenseLeading = (
+                  tier: 'commercial' | 'community_commercial' | 'non_commercial',
+                  labelZh?: string,
+                  labelEn?: string,
+                  note?: string,
+                ) => (
+                  <div className="w-4 h-5 flex items-center justify-center shrink-0">
+                    <LicenseBadge
+                      compact
+                      locale={locale}
+                      tier={tier}
+                      labelZh={labelZh}
+                      labelEn={labelEn}
+                      note={note}
+                    />
+                  </div>
+                )
+
+                const renderStatusReadout = (
+                  dotCls: string,
+                  label: string,
+                  sizeText?: string,
+                  labelCls = 'text-ink-muted',
+                ) => (
+                  <div className="flex items-center justify-between gap-2 w-full md:w-[132px]">
+                    <span className={`inline-flex items-center gap-1.5 text-[11.5px] whitespace-nowrap ${labelCls}`}>
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
+                      <span>{label}</span>
+                    </span>
+                    {sizeText ? (
+                      <span className="font-mono-tabular text-[11.5px] text-ink-secondary tabular-nums whitespace-nowrap">
+                        {sizeText}
+                      </span>
+                    ) : null}
+                  </div>
+                )
+
+                const renderAddonFamilyRow = <T extends AddonId>({
+                  familyKey,
+                  icon,
+                  titleZh,
+                  titleEn,
+                  subZh,
+                  subEn,
+                  titleBadge,
+                  ids,
+                  activeId,
+                  activeAddon,
+                  selectBusy,
+                  onSelect,
+                }: {
+                  familyKey: 'asr' | 'song' | 'cover'
+                  icon: ReactNode
+                  titleZh: string
+                  titleEn: string
+                  subZh: string
+                  subEn: string
+                  titleBadge?: ReactNode
+                  ids: T[]
+                  activeId: T
+                  activeAddon?: AddonModelInfo
+                  selectBusy: boolean
+                  onSelect: (id: T) => void
+                }) => {
+                  const isExpanded = expandedFamilies[familyKey]
+                  const addonsList = ids.map((id) => ({
+                    id,
+                    addon: addonById(id),
+                    meta: ADDON_UI_META[id],
+                  }))
+                  const installedCount = addonsList.filter((item) => Boolean(item.addon?.installed)).length
+                  const activeMeta = ADDON_UI_META[activeId]
+                  const activeInst = getAddonInstall(addonsStatus, activeAddon, activeId)
+                  const isActRunning = ACTIVE_INSTALL_STATES.has(activeInst?.state || '')
+                  const isActQueued = activeInst?.state === 'queued'
+                  const isActDownloading = isActRunning || isActQueued
+                  const isActBusy = Boolean(addonBusyIds[activeId])
+                  const actInstalled = Boolean(activeAddon?.installed)
+                  const actLoaded = Boolean(activeAddon?.loaded)
+                  const actPartialMb =
+                    !actInstalled &&
+                    typeof activeAddon?.partial_mb === 'number' &&
+                    activeAddon.partial_mb > 0.5
+                      ? activeAddon.partial_mb
+                      : 0
+                  const actHasPartial = actPartialMb > 0
+                  const actSizeMb =
+                    activeAddon?.size_mb && activeAddon.size_mb > 0
+                      ? activeAddon.size_mb
+                      : (activeAddon?.size_gb ?? 2.0) * 1024
+                  const actSizeLabel = formatCompactSizeMb(actSizeMb)
+
+                  const activeDownloads = addonsList
+                    .map(({ id, addon }) => ({
+                      id,
+                      inst: getAddonInstall(addonsStatus, addon, id),
+                    }))
+                    .filter(({ inst }) => ACTIVE_ADDON_STATES.has(inst?.state || ''))
+
+                  const familyErrors = addonsList
+                    .map(({ id, addon }) => ({
+                      id,
+                      inst: getAddonInstall(addonsStatus, addon, id),
+                    }))
+                    .filter(({ inst }) => inst?.state === 'error' && Boolean(inst.error))
+
+                  const activeVariantLabel = (isZh ? activeMeta.titleZh : activeMeta.titleEn)
+                    .replace(/^Qwen3-ASR\s*/i, '')
+                    .trim()
+
+                  const dotCls = isActRunning
+                    ? 'bg-amber-400 animate-pulse'
+                    : isActQueued
+                      ? 'bg-amber-400/70'
+                      : actLoaded
+                        ? 'bg-emerald-400'
+                        : actInstalled
+                          ? 'bg-white/35'
+                          : 'bg-amber-400/85'
+                  const statusLabel = isActRunning
+                    ? `${Math.round(activeInst?.percent ?? 0)}%`
+                    : isActQueued
+                      ? isZh ? '排队中' : 'Queued'
+                      : actLoaded
+                        ? isZh ? '运行中' : 'Active'
+                        : actInstalled
+                          ? isZh ? '已就绪' : 'Ready'
+                          : actHasPartial
+                            ? isZh ? '已暂停' : 'Paused'
+                            : isZh ? '未下载' : 'Missing'
+                  const statusSize = isActRunning
+                    ? undefined
+                    : actLoaded
+                      ? addonMemoryMb && addonMemoryMb > 0
+                        ? addonMemoryMb < 1024
+                          ? `${Math.round(addonMemoryMb)}M`
+                          : `${(addonMemoryMb / 1024).toFixed(1)}G`
+                        : undefined
+                      : actInstalled
+                        ? actSizeLabel
+                        : actHasPartial
+                          ? formatCompactSizeMb(actPartialMb)
+                          : activeMeta.sizeNotInstalledZh
+                  const labelCls = actLoaded
+                    ? 'text-emerald-400/90'
+                    : isActRunning || (!actInstalled && !actHasPartial)
+                      ? 'text-amber-400/90'
+                      : 'text-ink-muted'
+
+                  return (
+                    <div key={`family-${familyKey}`}>
+                      <div className="px-5 py-3 hover:bg-white/[0.018] transition-colors">
+                        <div className={MODEL_ROW_GRID}>
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() => toggleFamily(familyKey)}
+                            className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="w-9 h-9 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-secondary shrink-0">
+                              {icon}
+                            </div>
+                            <div className="flex items-start gap-2 min-w-0 flex-1">
+                              {renderLicenseLeading(
+                                activeAddon?.license_tier || 'commercial',
+                                activeAddon?.license_label_zh,
+                                activeAddon?.license_label_en,
+                                activeAddon?.license_note,
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
+                                    {isZh ? titleZh : titleEn}
+                                  </span>
+                                  {titleBadge}
+                                </div>
+                                <div className="text-[11.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                  {isZh
+                                    ? `${subZh} · ${activeVariantLabel}`
+                                    : `${subEn} · ${activeVariantLabel}`}
+                                  <span className="font-mono-tabular text-ink-muted/70">
+                                    {` · ${installedCount}/${ids.length}`}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() => toggleFamily(familyKey)}
+                            className="flex items-center cursor-pointer"
+                          >
+                            {renderStatusReadout(dotCls, statusLabel, statusSize, labelCls)}
+                          </button>
+
+                          <div className="flex items-center md:justify-end gap-1.5">
+                            {isActDownloading ? (
+                              <button
+                                type="button"
+                                disabled={isActBusy}
+                                onClick={() => handleAddonCancel(activeId)}
+                                className={MODEL_BTN_NEUTRAL}
+                              >
+                                {isActBusy ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Pause className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {isActQueued
+                                    ? isZh ? '取消' : 'Cancel'
+                                    : isZh ? '暂停' : 'Pause'}
+                                </span>
+                              </button>
+                            ) : !actInstalled ? (
+                              <button
+                                type="button"
+                                disabled={isActBusy}
+                                onClick={() => handleAddonInstall(activeId)}
+                                className={MODEL_BTN_PRIMARY}
+                              >
+                                {isActBusy ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : actHasPartial ? (
+                                  <Play className="w-3 h-3" />
+                                ) : (
+                                  <Download className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {actHasPartial
+                                    ? isZh ? '继续' : 'Resume'
+                                    : isZh ? '下载' : 'Download'}
+                                </span>
+                              </button>
+                            ) : actLoaded ? (
+                              <button
+                                type="button"
+                                disabled={addonUnloading}
+                                onClick={handleAddonUnload}
+                                className={MODEL_BTN_NEUTRAL}
+                              >
+                                {addonUnloading ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Power className="w-3 h-3" />
+                                )}
+                                <span>{isZh ? '卸载' : 'Unload'}</span>
+                              </button>
+                            ) : null}
+
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              aria-label={
+                                isExpanded
+                                  ? isZh ? `收起 ${titleZh}` : `Collapse ${titleEn}`
+                                  : isZh ? `展开 ${titleZh}` : `Expand ${titleEn}`
+                              }
+                              title={isExpanded ? (isZh ? '收起' : 'Collapse') : isZh ? '展开全部模型' : 'Show variants'}
+                              onClick={() => toggleFamily(familyKey)}
+                              className={MODEL_CHEVRON_CLS}
+                            >
+                              <ChevronDown
+                                className={`w-4 h-4 transition-transform duration-200 ${
+                                  isExpanded ? 'rotate-180 text-ink-primary' : ''
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        </div>
+
+                        {!isExpanded &&
+                          activeDownloads.map(({ id, inst }) => {
+                            const meta = ADDON_UI_META[id]
+                            const isOtherModel = id !== activeId
+                            const queued = inst?.state === 'queued'
+                            return (
+                              <div key={id} className="relative">
+                                <LiveProgressBar
+                                  progress={inst}
+                                  fallbackLabel={
+                                    queued
+                                      ? isZh ? `排队等待下载 ${meta.titleZh}…` : `Queued: ${meta.titleEn}…`
+                                      : isZh ? `正在下载 ${meta.titleZh}…` : `Downloading ${meta.titleEn}…`
+                                  }
+                                  isZh={isZh}
+                                />
+                                {isOtherModel && (
+                                  <div className="mt-1 flex items-center justify-between text-[10.5px] text-ink-muted">
+                                    <span>
+                                      {isZh ? `后台下载：${meta.titleZh}` : `Background: ${meta.titleEn}`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(addonBusyIds[id])}
+                                      onClick={() => handleAddonCancel(id)}
+                                      className="text-amber-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer disabled:opacity-50"
+                                    >
+                                      {queued
+                                        ? isZh ? '取消排队' : 'Cancel'
+                                        : isZh ? '暂停此下载' : 'Pause'}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+
+                        {!isExpanded &&
+                          familyErrors.map(({ id, inst }) => (
+                            <div
+                              key={`err-${id}`}
+                              className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5"
+                            >
+                              <span className="truncate">
+                                {`${isZh ? ADDON_UI_META[id].titleZh : ADDON_UI_META[id].titleEn}：${inst?.error}`}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={Boolean(addonBusyIds[id])}
+                                onClick={() => handleAddonInstall(id)}
+                                className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>{isZh ? '重试' : 'Retry'}</span>
+                              </button>
+                            </div>
+                          ))}
                       </div>
-                      <p className="font-mono-tabular text-[11px] text-[#757e92] mt-0.5">
-                        {isZh
-                          ? `${backend.ffmpeg_ready ? 'FFmpeg 已就绪' : '缺少 FFmpeg'} · 本地 Metal + Gemini 云端`
-                          : `${backend.ffmpeg_ready ? 'FFmpeg Ready' : 'FFmpeg Missing'} · Local Metal + Gemini Cloud`}
-                      </p>
+
+                      <AnimatePresence initial={false}>
+                        {isExpanded && (
+                          <motion.div
+                            key={`panel-${familyKey}`}
+                            initial={{ height: 0, opacity: 0 }}
+                            animate={{ height: 'auto', opacity: 1 }}
+                            exit={{ height: 0, opacity: 0 }}
+                            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                            className="overflow-hidden bg-surface-recessed/50 border-t border-white/[0.04]"
+                          >
+                            <div className="divide-y divide-white/[0.04]">
+                              {addonsList.map(({ id, addon, meta }) => {
+                                const isActive = id === activeId
+                                const inst = getAddonInstall(addonsStatus, addon, id)
+                                const isRunning = ACTIVE_INSTALL_STATES.has(inst?.state || '')
+                                const isQueued = inst?.state === 'queued'
+                                const isDl = isRunning || isQueued
+                                const isBusy = Boolean(addonBusyIds[id])
+                                const isError = inst?.state === 'error' && Boolean(inst.error)
+                                const installed = Boolean(addon?.installed)
+                                const loaded = Boolean(addon?.loaded)
+                                const partialMb =
+                                  !installed &&
+                                  typeof addon?.partial_mb === 'number' &&
+                                  addon.partial_mb > 0.5
+                                    ? addon.partial_mb
+                                    : 0
+                                const hasPartial = partialMb > 0
+                                const sizeMb =
+                                  addon?.size_mb && addon.size_mb > 0
+                                    ? addon.size_mb
+                                    : (addon?.size_gb ?? 2.0) * 1024
+                                const sizeLabel = formatCompactSizeMb(sizeMb)
+
+                                const cDotCls = isRunning
+                                  ? 'bg-amber-400 animate-pulse'
+                                  : isQueued
+                                    ? 'bg-amber-400/70'
+                                    : loaded
+                                      ? 'bg-emerald-400'
+                                      : installed
+                                        ? 'bg-white/35'
+                                        : 'bg-amber-400/85'
+                                const cStatusLabel = isRunning
+                                  ? `${Math.round(inst?.percent ?? 0)}%`
+                                  : isQueued
+                                    ? isZh ? '排队中' : 'Queued'
+                                    : loaded
+                                      ? isZh ? '运行中' : 'Active'
+                                      : installed
+                                        ? isZh ? '已就绪' : 'Ready'
+                                        : hasPartial
+                                          ? isZh ? '已暂停' : 'Paused'
+                                          : isZh ? '未下载' : 'Missing'
+                                const cSize = isRunning
+                                  ? undefined
+                                  : loaded
+                                    ? undefined
+                                    : installed
+                                      ? sizeLabel
+                                      : hasPartial
+                                        ? formatCompactSizeMb(partialMb)
+                                        : meta.sizeNotInstalledZh
+                                const cLabelCls = loaded
+                                  ? 'text-emerald-400/90'
+                                  : isRunning || (!installed && !hasPartial)
+                                    ? 'text-amber-400/90'
+                                    : 'text-ink-muted'
+
+                                return (
+                                  <div key={id} className="relative px-5 py-2.5">
+                                    <span
+                                      aria-hidden="true"
+                                      className="pointer-events-none absolute left-[38px] top-0 bottom-0 w-px bg-white/[0.08]"
+                                    />
+                                    <div className={MODEL_ROW_GRID}>
+                                      <div className="flex items-start gap-2 min-w-0 pl-12">
+                                        {renderLicenseLeading(
+                                          addon?.license_tier || 'commercial',
+                                          addon?.license_label_zh,
+                                          addon?.license_label_en,
+                                          addon?.license_note,
+                                        )}
+                                        <div className="min-w-0 flex-1">
+                                          <div
+                                            className={`text-[13px] font-medium truncate leading-5 ${
+                                              isActive ? 'text-ink-primary' : 'text-ink-secondary'
+                                            }`}
+                                          >
+                                            {isZh ? meta.titleZh : meta.titleEn}
+                                          </div>
+                                          <div className="text-[11px] text-ink-muted truncate leading-4">
+                                            {isZh
+                                              ? `${meta.subZh} · ${meta.variantZh}`
+                                              : `${meta.subEn} · ${meta.variantEn}`}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center">
+                                        {renderStatusReadout(cDotCls, cStatusLabel, cSize, cLabelCls)}
+                                      </div>
+
+                                      <div className="flex items-center md:justify-end gap-1.5">
+                                        {isDl ? (
+                                          <>
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleAddonCancel(id)}
+                                              className={MODEL_BTN_NEUTRAL}
+                                            >
+                                              {isBusy ? (
+                                                <Loader2 className="w-3 h-3 animate-spin" />
+                                              ) : (
+                                                <Pause className="w-3 h-3" />
+                                              )}
+                                              <span>
+                                                {isQueued
+                                                  ? isZh ? '取消' : 'Cancel'
+                                                  : isZh ? '暂停' : 'Pause'}
+                                              </span>
+                                            </button>
+                                            <span className="w-7 shrink-0" aria-hidden="true" />
+                                          </>
+                                        ) : !installed ? (
+                                          <>
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleAddonInstall(id)}
+                                              className={MODEL_BTN_PRIMARY}
+                                            >
+                                              {isBusy ? (
+                                                <Loader2 className="w-3 h-3 animate-spin" />
+                                              ) : hasPartial ? (
+                                                <Play className="w-3 h-3" />
+                                              ) : (
+                                                <Download className="w-3 h-3" />
+                                              )}
+                                              <span>
+                                                {hasPartial
+                                                  ? isZh ? '继续' : 'Resume'
+                                                  : isZh ? '下载' : 'Download'}
+                                              </span>
+                                            </button>
+                                            {hasPartial ? (
+                                              <button
+                                                type="button"
+                                                disabled={isBusy}
+                                                onClick={() => handleAddonDelete(id)}
+                                                title={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                                aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                                className={MODEL_GHOST_TRASH_CLS}
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                              </button>
+                                            ) : (
+                                              <span className="w-7 shrink-0" aria-hidden="true" />
+                                            )}
+                                          </>
+                                        ) : (
+                                          <>
+                                            {isActive ? (
+                                              loaded ? (
+                                                <button
+                                                  type="button"
+                                                  disabled={addonUnloading}
+                                                  onClick={handleAddonUnload}
+                                                  className={MODEL_BTN_NEUTRAL}
+                                                >
+                                                  {addonUnloading ? (
+                                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                                  ) : (
+                                                    <Power className="w-3 h-3" />
+                                                  )}
+                                                  <span>{isZh ? '卸载' : 'Unload'}</span>
+                                                </button>
+                                              ) : (
+                                                <span className="inline-flex items-center gap-1 px-2 text-[11.5px] font-medium text-amber-400/90 whitespace-nowrap">
+                                                  <Check className="w-3 h-3" />
+                                                  <span>{isZh ? '使用中' : 'Active'}</span>
+                                                </span>
+                                              )
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                disabled={selectBusy}
+                                                onClick={() => onSelect(id)}
+                                                className={MODEL_BTN_NEUTRAL}
+                                              >
+                                                <span>{isZh ? '启用' : 'Use'}</span>
+                                              </button>
+                                            )}
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleAddonDelete(id)}
+                                              title={isZh ? '删除该模型缓存' : 'Delete cache'}
+                                              aria-label={isZh ? '删除缓存' : 'Delete cache'}
+                                              className={MODEL_GHOST_TRASH_CLS}
+                                            >
+                                              {isBusy ? (
+                                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                              ) : (
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                              )}
+                                            </button>
+                                          </>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    {isDl && (
+                                      <div className="pl-12">
+                                        <LiveProgressBar
+                                          progress={inst}
+                                          fallbackLabel={
+                                            isQueued
+                                              ? isZh ? `排队等待下载 ${meta.titleZh}…` : `Queued: ${meta.titleEn}…`
+                                              : isZh ? `正在下载 ${meta.titleZh}…` : `Downloading ${meta.titleEn}…`
+                                          }
+                                          isZh={isZh}
+                                        />
+                                      </div>
+                                    )}
+                                    {isError && (
+                                      <div className="mt-2 ml-12 flex items-center justify-between gap-2 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
+                                        <span className="truncate">{inst?.error}</span>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleAddonInstall(id)}
+                                          className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
+                                        >
+                                          <RotateCcw className="w-3 h-3" />
+                                          <span>{isZh ? '重试' : 'Retry'}</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  )
+                }
+
+                const sfxInstalledCount = sfxModels.filter((m) => m.installed).length
+                const sfxExpanded = expandedFamilies.sfx
+
+                return (
+                  <>
+                    {/* Section 1: 核心引擎 */}
+                    <section className="space-y-2">
+                      <div className="px-0.5 flex flex-wrap items-center justify-between gap-3">
+                        <h2 className="font-display text-[13px] font-semibold text-ink-secondary">
+                          {isZh ? '核心引擎' : 'Core Engines'}
+                        </h2>
+                        <div className="flex items-center gap-4 shrink-0 text-[12px]">
+                          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                            <span className="text-ink-muted">
+                              {isZh ? '切模型释放' : 'Auto-evict'}
+                            </span>
+                            <Switch
+                              size="sm"
+                              disabled={memPolicyBusy}
+                              checked={backend.auto_evict_idle_models ?? true}
+                              ariaLabel={isZh ? '切模型释放' : 'Auto-evict'}
+                              onCheckedChange={async (nextVal) => {
+                                if (memPolicyBusy) return
+                                setMemPolicyBusy(true)
+                                playUiSound('switch', soundEnabled)
+                                try {
+                                  await apiPost('/api/settings/memory-policy', {
+                                    auto_evict_idle_models: nextVal,
+                                  })
+                                  await refreshHealth()
+                                  onNotify(
+                                    nextVal
+                                      ? isZh ? '已开启单槽自动互斥' : 'Auto-evict enabled'
+                                      : isZh ? '已关闭自动互斥' : 'Auto-evict disabled',
+                                    'default',
+                                  )
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : String(err), 'error')
+                                } finally {
+                                  setMemPolicyBusy(false)
+                                }
+                              }}
+                            />
+                          </label>
+
+                          <div className="inline-flex items-center gap-2">
+                            <span className="text-ink-muted">{isZh ? '空闲卸载' : 'Idle'}</span>
+                            <Select
+                              disabled={memPolicyBusy}
+                              value={String(backend.idle_unload_minutes ?? 10)}
+                              onValueChange={async (val) => {
+                                if (memPolicyBusy) return
+                                const mins = Number(val)
+                                setMemPolicyBusy(true)
+                                playUiSound('tick', soundEnabled)
+                                try {
+                                  await apiPost('/api/settings/memory-policy', {
+                                    idle_unload_minutes: mins,
+                                  })
+                                  await refreshHealth()
+                                  onNotify(
+                                    mins === 0
+                                      ? isZh ? '已关闭空闲定时卸载' : 'Idle auto-unload disabled'
+                                      : isZh ? `空闲 ${mins} 分钟后自动卸载` : `Auto-unload after ${mins}m idle`,
+                                    'success',
+                                  )
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : String(err), 'error')
+                                } finally {
+                                  setMemPolicyBusy(false)
+                                }
+                              }}
+                              className="w-[104px]"
+                            >
+                              <SelectTrigger className="h-7 px-3 text-[11.5px] font-medium bg-surface-inner border-border-default">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="5">{isZh ? '5 分钟' : '5m'}</SelectItem>
+                                <SelectItem value="10">{isZh ? '10 分钟' : '10m'}</SelectItem>
+                                <SelectItem value="30">{isZh ? '30 分钟' : '30m'}</SelectItem>
+                                <SelectItem value="0">{isZh ? '关闭' : 'Off'}</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                      </div>
+
+                      <ConcentricCard level="outer" padding="none">
+                        <div className="divide-y divide-white/[0.06]">
+                          {/* Breeze-TTS-2 */}
+                          <div className="px-5 py-3">
+                            <div className={MODEL_ROW_GRID}>
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-9 h-9 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-secondary shrink-0">
+                                  <Cpu className="w-4 h-4" />
+                                </div>
+                                <div className="flex items-start gap-2 min-w-0 flex-1">
+                                  {renderLicenseLeading(
+                                    breezeStatus?.license_tier || 'non_commercial',
+                                    breezeStatus?.license_label_zh,
+                                    breezeStatus?.license_label_en,
+                                    breezeStatus?.license_note,
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
+                                      Breeze-TTS-2
+                                    </div>
+                                    <div className="text-[11.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                      {isZh ? '本地零样本克隆与配音 · GGUF Q8_0' : 'Local zero-shot clone & TTS · GGUF Q8_0'}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center">
+                                {renderStatusReadout(
+                                  breezeInstalling
+                                    ? 'bg-amber-400 animate-pulse'
+                                    : breezeStatus?.running
+                                      ? 'bg-emerald-400'
+                                      : breezeStatus?.ready
+                                        ? 'bg-white/35'
+                                        : 'bg-amber-400/85',
+                                  breezeInstalling
+                                    ? `${Math.round(breezeStatus?.install?.percent ?? 0)}%`
+                                    : breezeStatus?.running
+                                      ? isZh ? '运行中' : 'Active'
+                                      : breezeStatus?.ready
+                                        ? isZh ? '已就绪' : 'Ready'
+                                        : isZh ? '未下载' : 'Missing',
+                                  breezeInstalling
+                                    ? undefined
+                                    : breezeStatus?.running
+                                      ? `${((breezeStatus.memory_mb || 4800) / 1024).toFixed(1)} GB`
+                                      : breezeStatus?.ready
+                                        ? `${(breezeStatus.model_size_gb || 4.7).toFixed(1)} GB`
+                                        : '5.1 GB',
+                                  breezeStatus?.running
+                                    ? 'text-emerald-400/90'
+                                    : breezeInstalling || !breezeStatus?.ready
+                                      ? 'text-amber-400/90'
+                                      : 'text-ink-muted',
+                                )}
+                              </div>
+
+                              <div className="flex items-center md:justify-end gap-1.5">
+                                {!breezeStatus?.ready ? (
+                                  <button
+                                    type="button"
+                                    disabled={breezeBusy || breezeInstalling}
+                                    onClick={() => handleBreezeAction('install')}
+                                    className={MODEL_BTN_PRIMARY}
+                                  >
+                                    {breezeBusy || breezeInstalling ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3 h-3" />
+                                    )}
+                                    <span>{breezeInstalling ? (isZh ? '下载中' : 'Downloading') : isZh ? '下载' : 'Download'}</span>
+                                  </button>
+                                ) : breezeStatus.running ? (
+                                  <button
+                                    type="button"
+                                    disabled={breezeBusy}
+                                    onClick={() => handleBreezeAction('unload')}
+                                    className={MODEL_BTN_NEUTRAL}
+                                  >
+                                    <Power className="w-3 h-3" />
+                                    <span>{isZh ? '卸载' : 'Unload'}</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={breezeBusy}
+                                    onClick={() => handleBreezeAction('start')}
+                                    className={MODEL_BTN_NEUTRAL}
+                                  >
+                                    {breezeBusy ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Flame className="w-3 h-3 text-ink-muted" />
+                                    )}
+                                    <span>{isZh ? '预热' : 'Warm Up'}</span>
+                                  </button>
+                                )}
+                                <span className="w-7 shrink-0" aria-hidden="true" />
+                              </div>
+                            </div>
+
+                            {breezeInstalling && (
+                              <LiveProgressBar
+                                progress={breezeStatus?.install}
+                                fallbackLabel={isZh ? '正在下载 Breeze-TTS-2 权重…' : 'Downloading Breeze-TTS-2…'}
+                                isZh={isZh}
+                              />
+                            )}
+                            {breezeStatus?.install?.state === 'error' && breezeStatus.install.error && (
+                              <p className="mt-2.5 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+                                {breezeStatus.install.error}
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Stable Audio 3 (Expandable) */}
+                          <div>
+                            <div className="px-5 py-3 hover:bg-white/[0.018] transition-colors">
+                              <div className={MODEL_ROW_GRID}>
+                                <button
+                                  type="button"
+                                  aria-expanded={sfxExpanded}
+                                  onClick={() => toggleFamily('sfx')}
+                                  className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
+                                >
+                                  <div className="w-9 h-9 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-secondary shrink-0">
+                                    <Waves className="w-4 h-4" />
+                                  </div>
+                                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                                    {renderLicenseLeading(
+                                      selectedSfxModel?.license_tier || sfxStatus?.license_tier || 'community_commercial',
+                                      selectedSfxModel?.license_label_zh || sfxStatus?.license_label_zh,
+                                      selectedSfxModel?.license_label_en || sfxStatus?.license_label_en,
+                                      selectedSfxModel?.license_note || sfxStatus?.license_note,
+                                    )}
+                                    <div className="min-w-0 flex-1">
+                                      <div className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
+                                        Stable Audio 3
+                                      </div>
+                                      <div className="text-[11.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                        {isZh
+                                          ? `本地音效与配乐 · ${selectedSfxModel ? conciseSfxVariantName(selectedSfxModel, true) : 'Medium'}`
+                                          : `Local SFX & BGM · ${selectedSfxModel ? conciseSfxVariantName(selectedSfxModel, false) : 'Medium'}`}
+                                        <span className="font-mono-tabular text-ink-muted/70">
+                                          {` · ${sfxInstalledCount}/${sfxModels.length}`}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  aria-expanded={sfxExpanded}
+                                  onClick={() => toggleFamily('sfx')}
+                                  className="flex items-center cursor-pointer"
+                                >
+                                  {renderStatusReadout(
+                                    sfxInstalling
+                                      ? 'bg-amber-400 animate-pulse'
+                                      : sfxStatus?.running
+                                        ? 'bg-emerald-400'
+                                        : selectedSfxReady
+                                          ? 'bg-white/35'
+                                          : 'bg-amber-400/85',
+                                    sfxInstalling
+                                      ? `${Math.round(sfxStatus?.install?.percent ?? 0)}%`
+                                      : sfxStatus?.running
+                                        ? isZh ? '运行中' : 'Active'
+                                        : selectedSfxReady
+                                          ? isZh ? '已就绪' : 'Ready'
+                                          : isZh ? '未下载' : 'Missing',
+                                    sfxInstalling
+                                      ? undefined
+                                      : sfxStatus?.running
+                                        ? `${((sfxStatus.memory_mb || 3500) / 1024).toFixed(1)} GB`
+                                        : `${(selectedSfxModel?.size_gb ?? 3.5).toFixed(1)} GB`,
+                                    sfxStatus?.running
+                                      ? 'text-emerald-400/90'
+                                      : sfxInstalling || !selectedSfxReady
+                                        ? 'text-amber-400/90'
+                                        : 'text-ink-muted',
+                                  )}
+                                </button>
+
+                                <div className="flex items-center md:justify-end gap-1.5">
+                                  {!selectedSfxReady ? (
+                                    <button
+                                      type="button"
+                                      disabled={sfxBusy || sfxInstalling}
+                                      onClick={() => handleSfxAction('install', activeSfxModelId)}
+                                      className={MODEL_BTN_PRIMARY}
+                                    >
+                                      {sfxBusy || sfxInstalling ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Download className="w-3 h-3" />
+                                      )}
+                                      <span>{sfxInstalling ? (isZh ? '下载中' : 'Downloading') : isZh ? '下载' : 'Download'}</span>
+                                    </button>
+                                  ) : sfxStatus?.running ? (
+                                    <button
+                                      type="button"
+                                      disabled={sfxBusy}
+                                      onClick={() => handleSfxAction('unload')}
+                                      className={MODEL_BTN_NEUTRAL}
+                                    >
+                                      <Power className="w-3 h-3" />
+                                      <span>{isZh ? '卸载' : 'Unload'}</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={sfxBusy}
+                                      onClick={() => handleSfxAction('start')}
+                                      className={MODEL_BTN_NEUTRAL}
+                                    >
+                                      {sfxBusy ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Flame className="w-3 h-3 text-ink-muted" />
+                                      )}
+                                      <span>{isZh ? '预热' : 'Warm Up'}</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    aria-expanded={sfxExpanded}
+                                    aria-label={sfxExpanded ? (isZh ? '收起 Stable Audio 3' : 'Collapse Stable Audio 3') : isZh ? '展开 Stable Audio 3' : 'Expand Stable Audio 3'}
+                                    title={sfxExpanded ? (isZh ? '收起' : 'Collapse') : isZh ? '展开全部模型' : 'Show variants'}
+                                    onClick={() => toggleFamily('sfx')}
+                                    className={MODEL_CHEVRON_CLS}
+                                  >
+                                    <ChevronDown
+                                      className={`w-4 h-4 transition-transform duration-200 ${
+                                        sfxExpanded ? 'rotate-180 text-ink-primary' : ''
+                                      }`}
+                                    />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {sfxInstalling && (
+                                <LiveProgressBar
+                                  progress={sfxStatus?.install}
+                                  fallbackLabel={
+                                    isZh
+                                      ? `正在下载 ${selectedSfxModel?.label_zh || 'Stable Audio 3'}…`
+                                      : `Downloading ${selectedSfxModel?.label_en || 'Stable Audio 3'}…`
+                                  }
+                                  isZh={isZh}
+                                />
+                              )}
+                              {sfxStatus?.install?.state === 'error' && sfxStatus.install.error && (
+                                <p className="mt-2.5 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+                                  {sfxStatus.install.error}
+                                </p>
+                              )}
+                            </div>
+
+                            <AnimatePresence initial={false}>
+                              {sfxExpanded && (
+                                <motion.div
+                                  key="panel-sfx"
+                                  initial={{ height: 0, opacity: 0 }}
+                                  animate={{ height: 'auto', opacity: 1 }}
+                                  exit={{ height: 0, opacity: 0 }}
+                                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                                  className="overflow-hidden bg-surface-recessed/50 border-t border-white/[0.04]"
+                                >
+                                  <div className="divide-y divide-white/[0.04]">
+                                    {sfxModels.map((m) => {
+                                      const isActive = m.id === activeSfxModelId
+                                      const isRunningHere = Boolean(isActive && sfxStatus?.running)
+                                      const sizeLabel = `${(m.size_gb ?? 3.5).toFixed(1)} GB`
+                                      return (
+                                        <div key={m.id} className="relative px-5 py-2.5">
+                                          <span
+                                            aria-hidden="true"
+                                            className="pointer-events-none absolute left-[38px] top-0 bottom-0 w-px bg-white/[0.08]"
+                                          />
+                                          <div className={MODEL_ROW_GRID}>
+                                            <div className="flex items-start gap-2 min-w-0 pl-12">
+                                              {renderLicenseLeading(
+                                                m.license_tier || sfxStatus?.license_tier || 'community_commercial',
+                                                m.license_label_zh || sfxStatus?.license_label_zh,
+                                                m.license_label_en || sfxStatus?.license_label_en,
+                                                m.license_note || sfxStatus?.license_note,
+                                              )}
+                                              <div className="min-w-0 flex-1">
+                                                <div
+                                                  className={`text-[13px] font-medium truncate leading-5 ${
+                                                    isActive ? 'text-ink-primary' : 'text-ink-secondary'
+                                                  }`}
+                                                >
+                                                  {conciseSfxVariantName(m, isZh)}
+                                                </div>
+                                                <div className="text-[11px] text-ink-muted truncate leading-4">
+                                                  {`${conciseSfxVariantSpec(m, isZh)}${m.max_duration ? ` · ≤ ${m.max_duration}s` : ''}`}
+                                                </div>
+                                              </div>
+                                            </div>
+
+                                            <div className="flex items-center">
+                                              {renderStatusReadout(
+                                                isRunningHere
+                                                  ? 'bg-emerald-400'
+                                                  : m.installed
+                                                    ? 'bg-white/35'
+                                                    : 'bg-amber-400/85',
+                                                isRunningHere
+                                                  ? isZh ? '运行中' : 'Active'
+                                                  : m.installed
+                                                    ? isZh ? '已就绪' : 'Ready'
+                                                    : isZh ? '未下载' : 'Missing',
+                                                isRunningHere
+                                                  ? `${((sfxStatus?.memory_mb || 3500) / 1024).toFixed(1)} GB`
+                                                  : sizeLabel,
+                                                isRunningHere
+                                                  ? 'text-emerald-400/90'
+                                                  : !m.installed
+                                                    ? 'text-amber-400/90'
+                                                    : 'text-ink-muted',
+                                              )}
+                                            </div>
+
+                                            <div className="flex items-center md:justify-end gap-1.5">
+                                              {!m.installed ? (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    disabled={sfxBusy || sfxInstalling}
+                                                    onClick={() => handleSfxAction('install', m.id)}
+                                                    className={MODEL_BTN_PRIMARY}
+                                                  >
+                                                    {sfxInstalling && isActive ? (
+                                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                                    ) : (
+                                                      <Download className="w-3 h-3" />
+                                                    )}
+                                                    <span>{isZh ? '下载' : 'Download'}</span>
+                                                  </button>
+                                                  <span className="w-7 shrink-0" aria-hidden="true" />
+                                                </>
+                                              ) : (
+                                                <>
+                                                  {isActive ? (
+                                                    <span className="inline-flex items-center gap-1 px-2 text-[11.5px] font-medium text-amber-400/90 whitespace-nowrap">
+                                                      <Check className="w-3 h-3" />
+                                                      <span>{isZh ? '使用中' : 'Active'}</span>
+                                                    </span>
+                                                  ) : (
+                                                    <button
+                                                      type="button"
+                                                      disabled={sfxBusy || sfxInstalling}
+                                                      onClick={() => handleSfxSelectModel(m.id)}
+                                                      className={MODEL_BTN_NEUTRAL}
+                                                    >
+                                                      <span>{isZh ? '启用' : 'Use'}</span>
+                                                    </button>
+                                                  )}
+                                                  <button
+                                                    type="button"
+                                                    disabled={sfxBusy || sfxInstalling}
+                                                    onClick={() => handleSfxDeleteModel(m.id)}
+                                                    title={isZh ? '删除该模型缓存' : 'Delete cache'}
+                                                    aria-label={isZh ? '删除缓存' : 'Delete cache'}
+                                                    className={MODEL_GHOST_TRASH_CLS}
+                                                  >
+                                                    <Trash2 className="w-3.5 h-3.5" />
+                                                  </button>
+                                                </>
+                                              )}
+                                            </div>
+                                          </div>
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                          </div>
+                        </div>
+                      </ConcentricCard>
+                    </section>
+
+                    {/* Section 2: 增强能力包 */}
+                    <section className="space-y-2">
+                      <div className="px-0.5 flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="font-display text-[13px] font-semibold text-ink-secondary">
+                          {isZh ? '增强能力包' : 'Addons'}
+                        </h2>
+                        {anyAddonDownloading ? (
+                          <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-amber-400 truncate">
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                            <span className="truncate">
+                              {isZh
+                                ? `并行下载 ${activeAddonDlCount} 个${queuedAddonDlCount > 0 ? `（${queuedAddonDlCount} 排队）` : ''}${totalAddonSpeedMbps > 0.05 ? ` · ${totalAddonSpeedMbps.toFixed(1)} MB/s` : ''}`
+                                : `${activeAddonDlCount} active${queuedAddonDlCount > 0 ? ` (${queuedAddonDlCount} queued)` : ''}${totalAddonSpeedMbps > 0.05 ? ` · ${totalAddonSpeedMbps.toFixed(1)} MB/s` : ''}`}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="font-mono-tabular text-[11px] text-ink-muted">
+                            {`audio.cpp ${addonsStatus?.binary_target_version || 'v0.9.8-mr3-acemusic'}`}
+                          </span>
+                        )}
+                      </div>
+
+                      <ConcentricCard level="outer" padding="none">
+                        <div className="divide-y divide-white/[0.06]">
+                          {/* Qwen3-ASR + 对齐 */}
+                          {renderAddonFamilyRow<AsrModelId>({
+                            familyKey: 'asr',
+                            icon: <Languages className="w-4 h-4" />,
+                            titleZh: 'Qwen3-ASR + 对齐',
+                            titleEn: 'Qwen3-ASR + Aligner',
+                            subZh: '本地语音识别与字级对齐',
+                            subEn: 'Local ASR & word aligner',
+                            ids: ['qwen3_asr', 'qwen3_asr_1_7b'],
+                            activeId: activeAsrModelId,
+                            activeAddon: activeAsrAddon,
+                            selectBusy: asrSelectBusy,
+                            onSelect: (id) => void handleSelectAsrModel(id),
+                          })}
+
+                          {/* Single-variant core addons */}
+                          {orderedSingleAddons.map((addon) => {
+                            const meta = ADDON_UI_META[addon.id]
+                            const inst = getAddonInstall(addonsStatus, addon, addon.id)
+                            const isRunning = ACTIVE_INSTALL_STATES.has(inst?.state || '')
+                            const isQueued = inst?.state === 'queued'
+                            const isThisDownloading = isRunning || isQueued
+                            const isThisError = inst?.state === 'error' && Boolean(inst.error)
+                            const isBusy = Boolean(addonBusyIds[addon.id])
+                            const isLoaded = Boolean(addon.loaded)
+                            const partialMb =
+                              !addon.installed &&
+                              typeof addon.partial_mb === 'number' &&
+                              addon.partial_mb > 0.5
+                                ? addon.partial_mb
+                                : 0
+                            const hasPartial = partialMb > 0
+                            const sizeMb =
+                              addon.size_mb && addon.size_mb > 0 ? addon.size_mb : addon.size_gb * 1024
+                            const sizeLabel = formatCompactSizeMb(sizeMb)
+
+                            const iconNode =
+                              addon.id === 'cosyvoice3_vc' ? (
+                                <Repeat className="w-4 h-4" />
+                              ) : addon.id === 'voice_isolator' ? (
+                                <AudioLines className="w-4 h-4" />
+                              ) : addon.id === 'sheetsage2' ? (
+                                <FileMusic className="w-4 h-4" />
+                              ) : (
+                                <SlidersHorizontal className="w-4 h-4" />
+                              )
+
+                            return (
+                              <div key={addon.id} className="px-5 py-3">
+                                <div className={MODEL_ROW_GRID}>
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div className="w-9 h-9 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-secondary shrink-0">
+                                      {iconNode}
+                                    </div>
+                                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                                      {renderLicenseLeading(
+                                        addon.license_tier || 'commercial',
+                                        addon.license_label_zh,
+                                        addon.license_label_en,
+                                        addon.license_note,
+                                      )}
+                                      <div className="min-w-0 flex-1">
+                                        <div className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
+                                          {meta ? (isZh ? meta.titleZh : meta.titleEn) : addon.label_zh}
+                                        </div>
+                                        <div className="text-[11.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                          {meta
+                                            ? isZh
+                                              ? `${meta.subZh} · ${meta.variantZh.split('·')[0].trim()}`
+                                              : `${meta.subEn} · ${meta.variantEn.split('·')[0].trim()}`
+                                            : addon.desc_zh}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center">
+                                    {renderStatusReadout(
+                                      isRunning
+                                        ? 'bg-amber-400 animate-pulse'
+                                        : isQueued
+                                          ? 'bg-amber-400/70'
+                                          : isLoaded
+                                            ? 'bg-emerald-400'
+                                            : addon.installed
+                                              ? 'bg-white/35'
+                                              : 'bg-amber-400/85',
+                                      isRunning
+                                        ? `${Math.round(inst?.percent ?? 0)}%`
+                                        : isQueued
+                                          ? isZh ? '排队中' : 'Queued'
+                                          : isLoaded
+                                            ? isZh ? '运行中' : 'Active'
+                                            : addon.installed
+                                              ? isZh ? '已就绪' : 'Ready'
+                                              : hasPartial
+                                                ? isZh ? '已暂停' : 'Paused'
+                                                : isZh ? '未下载' : 'Missing',
+                                      isRunning
+                                        ? undefined
+                                        : isLoaded
+                                          ? addonMemoryMb && addonMemoryMb > 0
+                                            ? addonMemoryMb < 1024
+                                              ? `${Math.round(addonMemoryMb)}M`
+                                              : `${(addonMemoryMb / 1024).toFixed(1)}G`
+                                            : undefined
+                                          : addon.installed
+                                            ? sizeLabel
+                                            : hasPartial
+                                              ? formatCompactSizeMb(partialMb)
+                                              : meta?.sizeNotInstalledZh || formatCompactSizeMb(addon.size_gb * 1024),
+                                      isLoaded
+                                        ? 'text-emerald-400/90'
+                                        : isRunning || (!addon.installed && !hasPartial)
+                                          ? 'text-amber-400/90'
+                                          : 'text-ink-muted',
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center md:justify-end gap-1.5">
+                                    {isThisDownloading ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleAddonCancel(addon.id)}
+                                          className={MODEL_BTN_NEUTRAL}
+                                        >
+                                          {isBusy ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : (
+                                            <Pause className="w-3 h-3" />
+                                          )}
+                                          <span>
+                                            {isQueued
+                                              ? isZh ? '取消' : 'Cancel'
+                                              : isZh ? '暂停' : 'Pause'}
+                                          </span>
+                                        </button>
+                                        <span className="w-7 shrink-0" aria-hidden="true" />
+                                      </>
+                                    ) : !addon.installed ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleAddonInstall(addon.id)}
+                                          className={MODEL_BTN_PRIMARY}
+                                        >
+                                          {isBusy ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : hasPartial ? (
+                                            <Play className="w-3 h-3" />
+                                          ) : (
+                                            <Download className="w-3 h-3" />
+                                          )}
+                                          <span>
+                                            {hasPartial
+                                              ? isZh ? '继续' : 'Resume'
+                                              : isZh ? '下载' : 'Download'}
+                                          </span>
+                                        </button>
+                                        {hasPartial ? (
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            onClick={() => handleAddonDelete(addon.id)}
+                                            title={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                            aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                            className={MODEL_GHOST_TRASH_CLS}
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        ) : (
+                                          <span className="w-7 shrink-0" aria-hidden="true" />
+                                        )}
+                                      </>
+                                    ) : (
+                                      <>
+                                        {isLoaded && (
+                                          <button
+                                            type="button"
+                                            disabled={addonUnloading}
+                                            onClick={handleAddonUnload}
+                                            className={MODEL_BTN_NEUTRAL}
+                                          >
+                                            {addonUnloading ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <Power className="w-3 h-3" />
+                                            )}
+                                            <span>{isZh ? '卸载' : 'Unload'}</span>
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleAddonDelete(addon.id)}
+                                          title={isZh ? '删除该模型缓存' : 'Delete cache'}
+                                          aria-label={isZh ? '删除缓存' : 'Delete cache'}
+                                          className={MODEL_GHOST_TRASH_CLS}
+                                        >
+                                          {isBusy ? (
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                          ) : (
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          )}
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {isThisDownloading && (
+                                  <LiveProgressBar
+                                    progress={inst}
+                                    fallbackLabel={
+                                      isQueued
+                                        ? isZh ? `排队等待下载 ${meta?.titleZh || addon.label_zh}…` : `Queued: ${meta?.titleEn || addon.label_en}…`
+                                        : isZh ? `正在下载 ${meta?.titleZh || addon.label_zh}…` : `Downloading ${meta?.titleEn || addon.label_en}…`
+                                    }
+                                    isZh={isZh}
+                                  />
+                                )}
+                                {isThisError && (
+                                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
+                                    <span className="truncate">{inst?.error}</span>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleAddonInstall(addon.id)}
+                                      className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>{isZh ? '重试' : 'Retry'}</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+
+                          {/* AI 写歌引擎 */}
+                          {renderAddonFamilyRow<SongModelId>({
+                            familyKey: 'song',
+                            icon: <Disc3 className="w-4 h-4" />,
+                            titleZh: 'AI 写歌引擎',
+                            titleEn: 'AI Song Engine',
+                            subZh: '歌词+编曲+演唱',
+                            subEn: 'Lyrics, arrangement & vocals',
+                            titleBadge:
+                              systemProfile?.total_ram_gb != null && systemProfile.total_ram_gb < 18 ? (
+                                <span className="text-[11px] font-medium text-amber-400/90 whitespace-nowrap shrink-0">
+                                  {isZh ? '16GB+' : '16GB+'}
+                                </span>
+                              ) : undefined,
+                            ids: ['ace_step', 'ace_step_q8', 'ace_music', 'ace_music_q4'],
+                            activeId: activeSongModelId,
+                            activeAddon: activeSongAddon,
+                            selectBusy: songSelectBusy,
+                            onSelect: (id) => void handleSelectSongModel(id),
+                          })}
+
+                          {/* AI 翻唱引擎 */}
+                          {renderAddonFamilyRow<CoverModelId>({
+                            familyKey: 'cover',
+                            icon: <Music2 className="w-4 h-4" />,
+                            titleZh: 'AI 翻唱引擎',
+                            titleEn: 'AI Cover Engine',
+                            subZh: '原词换声 · 改词填词翻唱',
+                            subEn: 'SVC voice swap & lyric cover',
+                            ids: ['soulx_singer_svc', 'yingmusic_singer_plus'],
+                            activeId: activeCoverModelId,
+                            activeAddon: activeCoverAddon,
+                            selectBusy: coverSelectBusy,
+                            onSelect: (id) => void handleSelectCoverModel(id),
+                          })}
+
+                          {/* Qwen3.5-4B */}
+                          {(() => {
+                            const inst = localLlmStatus?.install ?? null
+                            const isRunningDl = ACTIVE_INSTALL_STATES.has(inst?.state || '')
+                            const isQueuedDl = inst?.state === 'queued'
+                            const isDownloading = isRunningDl || isQueuedDl
+                            const isError = inst?.state === 'error' && Boolean(inst.error)
+                            const installed = Boolean(localLlmStatus?.installed || backend.local_llm_ready)
+                            const running = Boolean(localLlmStatus?.running)
+                            const partialMb =
+                              !installed &&
+                              typeof localLlmStatus?.partial_mb === 'number' &&
+                              localLlmStatus.partial_mb > 0.5
+                                ? localLlmStatus.partial_mb
+                                : 0
+                            const hasPartial = partialMb > 0
+                            const sizeGb = localLlmStatus?.model_size_gb || 2.55
+                            const sizeLabel = formatCompactSizeMb(sizeGb * 1024)
+
+                            return (
+                              <div className="px-5 py-3">
+                                <div className={MODEL_ROW_GRID}>
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div className="w-9 h-9 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-secondary shrink-0">
+                                      <Sparkles className="w-4 h-4" />
+                                    </div>
+                                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                                      {renderLicenseLeading(
+                                        localLlmStatus?.license_tier || 'commercial',
+                                        localLlmStatus?.license_label_zh,
+                                        localLlmStatus?.license_label_en,
+                                        localLlmStatus?.license_note,
+                                      )}
+                                      <div className="min-w-0 flex-1">
+                                        <div className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
+                                          Qwen3.5-4B
+                                        </div>
+                                        <div className="text-[11.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                          {isZh
+                                            ? '离线写词编曲 · AI 导演 · 提示词润色 · Q4_K_M'
+                                            : 'Offline lyrics, director & prompt LLM · Q4_K_M'}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center">
+                                    {renderStatusReadout(
+                                      isRunningDl
+                                        ? 'bg-amber-400 animate-pulse'
+                                        : isQueuedDl
+                                          ? 'bg-amber-400/70'
+                                          : running
+                                            ? 'bg-emerald-400'
+                                            : installed
+                                              ? 'bg-white/35'
+                                              : 'bg-amber-400/85',
+                                      isRunningDl
+                                        ? `${Math.round(inst?.percent ?? 0)}%`
+                                        : isQueuedDl
+                                          ? isZh ? '排队中' : 'Queued'
+                                          : running
+                                            ? isZh ? '运行中' : 'Active'
+                                            : installed
+                                              ? isZh ? '已就绪' : 'Ready'
+                                              : hasPartial
+                                                ? isZh ? '已暂停' : 'Paused'
+                                                : isZh ? '未下载' : 'Missing',
+                                      isRunningDl
+                                        ? undefined
+                                        : running
+                                          ? localLlmStatus?.memory_mb && localLlmStatus.memory_mb > 0
+                                            ? localLlmStatus.memory_mb < 1024
+                                              ? `${Math.round(localLlmStatus.memory_mb)}M`
+                                              : `${(localLlmStatus.memory_mb / 1024).toFixed(1)}G`
+                                            : undefined
+                                          : installed
+                                            ? sizeLabel
+                                            : hasPartial
+                                              ? formatCompactSizeMb(partialMb)
+                                              : '2.6 GB',
+                                      running
+                                        ? 'text-emerald-400/90'
+                                        : isRunningDl || (!installed && !hasPartial)
+                                          ? 'text-amber-400/90'
+                                          : 'text-ink-muted',
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center md:justify-end gap-1.5">
+                                    {isDownloading ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={localLlmBusy}
+                                          onClick={handleLocalLlmCancel}
+                                          className={MODEL_BTN_NEUTRAL}
+                                        >
+                                          {localLlmBusy ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : (
+                                            <Pause className="w-3 h-3" />
+                                          )}
+                                          <span>
+                                            {isQueuedDl
+                                              ? isZh ? '取消' : 'Cancel'
+                                              : isZh ? '暂停' : 'Pause'}
+                                          </span>
+                                        </button>
+                                        <span className="w-7 shrink-0" aria-hidden="true" />
+                                      </>
+                                    ) : !installed ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={localLlmBusy}
+                                          onClick={handleLocalLlmInstall}
+                                          className={MODEL_BTN_PRIMARY}
+                                        >
+                                          {localLlmBusy ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : hasPartial ? (
+                                            <Play className="w-3 h-3" />
+                                          ) : (
+                                            <Download className="w-3 h-3" />
+                                          )}
+                                          <span>
+                                            {hasPartial
+                                              ? isZh ? '继续' : 'Resume'
+                                              : isZh ? '下载' : 'Download'}
+                                          </span>
+                                        </button>
+                                        {hasPartial ? (
+                                          <button
+                                            type="button"
+                                            disabled={localLlmBusy}
+                                            onClick={handleLocalLlmDelete}
+                                            title={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                            aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                            className={MODEL_GHOST_TRASH_CLS}
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        ) : (
+                                          <span className="w-7 shrink-0" aria-hidden="true" />
+                                        )}
+                                      </>
+                                    ) : (
+                                      <>
+                                        {running ? (
+                                          <button
+                                            type="button"
+                                            disabled={localLlmBusy}
+                                            onClick={handleLocalLlmUnload}
+                                            className={MODEL_BTN_NEUTRAL}
+                                          >
+                                            <Power className="w-3 h-3" />
+                                            <span>{isZh ? '卸载' : 'Unload'}</span>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled={localLlmBusy}
+                                            onClick={handleLocalLlmWarmup}
+                                            className={MODEL_BTN_NEUTRAL}
+                                          >
+                                            {localLlmBusy ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <Flame className="w-3 h-3 text-ink-muted" />
+                                            )}
+                                            <span>{isZh ? '预热' : 'Warm Up'}</span>
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          disabled={localLlmBusy}
+                                          onClick={handleLocalLlmDelete}
+                                          title={isZh ? '删除该模型缓存' : 'Delete cache'}
+                                          aria-label={isZh ? '删除缓存' : 'Delete cache'}
+                                          className={MODEL_GHOST_TRASH_CLS}
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {isDownloading && (
+                                  <LiveProgressBar
+                                    progress={inst}
+                                    fallbackLabel={
+                                      isQueuedDl
+                                        ? isZh ? '排队等待下载 Qwen3.5-4B…' : 'Queued: Qwen3.5-4B…'
+                                        : isZh ? '正在下载 Qwen3.5-4B (离线写词与导演)…' : 'Downloading Qwen3.5-4B…'
+                                    }
+                                    isZh={isZh}
+                                  />
+                                )}
+                                {isError && (
+                                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
+                                    <span className="truncate">{inst?.error}</span>
+                                    <button
+                                      type="button"
+                                      disabled={localLlmBusy}
+                                      onClick={handleLocalLlmInstall}
+                                      className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>{isZh ? '重试' : 'Retry'}</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })()}
+                        </div>
+                      </ConcentricCard>
+                    </section>
+                  </>
+                )
+              })()}
+            </div>
+          )}
+
+          {activeSubTab === 'prefs' && (
+            <div key="settings-tab-prefs" className="space-y-4">
+              <div className="px-0.5 flex items-center justify-between">
+                <h2 className="font-display text-[13px] font-semibold text-ink-secondary">
+                  {isZh ? '常规与音频' : 'General & Audio'}
+                </h2>
+              </div>
+              <ConcentricCard level="outer" padding="none">
+                <div className="divide-y divide-white/[0.06]">
+                  {/* Interface Language */}
+                  <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13.5px] font-medium text-ink-primary">
+                        {isZh ? '界面语言' : 'Language'}
+                      </div>
+                      <div className="text-[11.5px] text-ink-muted mt-0.5">
+                        {isZh ? '工作台双语切换' : 'Workspace language'}
+                      </div>
+                    </div>
+                    <div className="inline-flex items-center gap-0.5 rounded-full bg-surface-inner p-0.5 border border-border-subtle shrink-0">
+                      {(
+                        [
+                          { value: 'zh' as const, label: '中文' },
+                          { value: 'en' as const, label: 'English' },
+                        ]
+                      ).map((opt) => {
+                        const active = locale === opt.value
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => {
+                              if (!active) {
+                                playUiSound('switch', soundEnabled)
+                                setState((prev) => ({ ...prev, lang: opt.value }))
+                              }
+                            }}
+                            className={`h-7 px-3 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-status-amber-bg text-amber-300 border border-status-amber-border'
+                                : 'text-ink-muted hover:text-ink-primary border border-transparent'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    {updateInfo?.has_update && updateInfo.can_one_click_update && (
-                      <PillButton
-                        variant="primary"
-                        size="sm"
-                        disabled={updatingApp}
-                        soundEnabled={soundEnabled}
-                        onClick={handleOneClickUpdate}
-                      >
-                        {updatingApp ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Download className="w-3.5 h-3.5" />
-                        )}
-                        <span>{updatingApp ? (isZh ? '更新中…' : 'Updating…') : isZh ? '立即更新' : 'Update Now'}</span>
-                      </PillButton>
-                    )}
-
-                    <PillButton
-                      variant="secondary"
+                  {/* UI Micro-Sound */}
+                  <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13.5px] font-medium text-ink-primary">
+                        {isZh ? '界面微音效' : 'UI Micro-Sounds'}
+                      </div>
+                      <div className="text-[11.5px] text-ink-muted mt-0.5">
+                        {isZh ? '按压与切换触感反馈' : 'Tactile click feedback'}
+                      </div>
+                    </div>
+                    <Switch
                       size="sm"
-                      disabled={checkingUpdate}
-                      soundEnabled={soundEnabled}
-                      onClick={handleCheckUpdate}
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                      <span>
-                        {checkingUpdate
-                          ? isZh
-                            ? '检查中…'
-                            : 'Checking…'
-                          : isZh
-                            ? '检查更新'
-                            : 'Check Updates'}
-                      </span>
-                    </PillButton>
+                      checked={soundEnabled}
+                      ariaLabel={isZh ? '界面微音效' : 'UI Micro-Sounds'}
+                      onCheckedChange={(next) => {
+                        setState((prev) => ({ ...prev, uiSound: next }))
+                        if (next) playUiSound('spark', true)
+                      }}
+                    />
+                  </div>
 
-                    <a
-                      href={releaseUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium text-[#9ca3b5] hover:text-[#f4f5f8] hover:bg-white/[0.06] transition-colors"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>{isZh ? '发布页' : 'Releases'}</span>
-                    </a>
+                  {/* Export Sample Rate */}
+                  <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13.5px] font-medium text-ink-primary">
+                        {isZh ? '导出采样率' : 'Export Sample Rate'}
+                      </div>
+                      <div className="text-[11.5px] text-ink-muted mt-0.5">
+                        {isZh ? '无损 WAV 母带规格' : 'Master WAV export rate'}
+                      </div>
+                    </div>
+                    <div className="inline-flex items-center gap-0.5 rounded-full bg-surface-inner p-0.5 border border-border-subtle shrink-0">
+                      {(
+                        [
+                          { value: 24000 as const, label: '24k' },
+                          { value: 44100 as const, label: '44.1k' },
+                          { value: 48000 as const, label: '48k' },
+                        ]
+                      ).map((opt) => {
+                        const active = state.sampleRate === opt.value
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => {
+                              if (!active) {
+                                playUiSound('tick', soundEnabled)
+                                setState((prev) => ({ ...prev, sampleRate: opt.value }))
+                              }
+                            }}
+                            className={`h-7 px-3 rounded-full font-mono-tabular text-[12px] font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-status-amber-bg text-amber-300 border border-status-amber-border'
+                                : 'text-ink-muted hover:text-ink-primary border border-transparent'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
 
-                    <a
-                      href={authorProfileUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      title={
-                        isZh
-                          ? `访问作者 GitHub 主页 (${authorProfileUrl})`
-                          : `Visit author profile (${authorProfileUrl})`
-                      }
-                      className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium text-[#9ca3b5] hover:text-[#f4f5f8] hover:bg-white/[0.06] transition-colors"
+                  {/* Default Script Gap */}
+                  <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13.5px] font-medium text-ink-primary">
+                        {isZh ? '长篇默认段间停顿' : 'Default Script Gap'}
+                      </div>
+                      <div className="text-[11.5px] text-ink-muted mt-0.5">
+                        {isZh ? '对白句间呼吸留白' : 'Pause between segments'}
+                      </div>
+                    </div>
+                    <div className="w-[270px] shrink-0">
+                      <InlineSlider
+                        label=""
+                        aria-label={isZh ? '长篇默认段间停顿' : 'Default Script Gap'}
+                        min={0.1}
+                        max={1.5}
+                        step={0.05}
+                        value={state.defaultGapSec}
+                        format={(v) => `${v.toFixed(2)}s`}
+                        onValueChange={(v) =>
+                          setState((prev) => ({ ...prev, defaultGapSec: v }))
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {/* Startup Onboarding */}
+                  {onOpenOnboarding && (
+                    <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-[13.5px] font-medium text-ink-primary">
+                          {isZh ? '首次启动引导' : 'Setup Wizard'}
+                        </div>
+                        <div className="text-[11.5px] text-ink-muted mt-0.5">
+                          {isZh ? '重新查看目录与下载线路引导' : 'Re-run initial setup guide'}
+                        </div>
+                      </div>
+                      <PillButton
+                        size="xs"
+                        variant="secondary"
+                        soundEnabled={soundEnabled}
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          onOpenOnboarding()
+                        }}
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>{isZh ? '重新打开' : 'Replay'}</span>
+                      </PillButton>
+                    </div>
+                  )}
+
+                  {/* ASR Priority Strategy */}
+                  <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13.5px] font-medium text-ink-primary">
+                        {isZh ? '语音识别优先引擎' : 'ASR Priority Engine'}
+                      </div>
+                      <div className="text-[11.5px] text-ink-muted mt-0.5">
+                        {isZh
+                          ? '克隆参考音转写与录音改词切分时的识别策略'
+                          : 'Speech recognition engine for clone transcripts & ADR'}
+                      </div>
+                    </div>
+                    <Select
+                      value={state.asrEngine}
+                      onValueChange={(val) => {
+                        playUiSound('switch', soundEnabled)
+                        setState((prev) => ({
+                          ...prev,
+                          asrEngine: val as AsrEngine,
+                        }))
+                      }}
+                      className="w-[270px] shrink-0"
                     >
-                      <UserRound className="w-3.5 h-3.5" />
-                      <span>{isZh ? `作者 ${authorHandle}` : `By ${authorHandle}`}</span>
-                    </a>
+                      <SelectTrigger className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="auto">
+                          {isZh
+                            ? '自动（本地 Qwen3-ASR → 云端 Gemini）'
+                            : 'Auto (Local Qwen3-ASR → Cloud Gemini)'}
+                        </SelectItem>
+                        <SelectItem value="qwen3_asr">
+                          {isZh
+                            ? '本地 Qwen3-ASR + 对齐'
+                            : 'Local Qwen3-ASR + Aligner'}
+                        </SelectItem>
+                        <SelectItem value="gemini_transcribe">
+                          {isZh
+                            ? '云端 Gemini Transcribe'
+                            : 'Cloud Gemini Transcribe'}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              </ConcentricCard>
+
+              <div className="px-0.5 pt-2 flex items-center justify-between gap-2">
+                <h2 className="font-display text-[13px] font-semibold text-ink-secondary">
+                  {isZh ? '默认音乐元数据' : 'Default Music Metadata'}
+                </h2>
+                <span className="text-[11px] text-ink-muted">
+                  {isZh ? '自动写入新生成歌曲' : 'Auto-applied to new songs'}
+                </span>
+              </div>
+              <ConcentricCard level="outer" padding="md" className="space-y-4">
+                <div className="flex items-center gap-4">
+                  <div className="w-16 h-16 rounded-2xl shrink-0 overflow-hidden bg-surface-inner border border-border-default flex items-center justify-center">
+                    {defaultSongMeta.coverUrl ? (
+                      <img
+                        src={normalizeAudioUrl(defaultSongMeta.coverUrl)}
+                        alt={isZh ? '默认封面' : 'Default cover'}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Disc3 className="w-7 h-7 text-ink-muted/60" />
+                    )}
+                  </div>
+                  <input
+                    ref={defaultCoverInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) void handleUploadDefaultCover(f)
+                      e.target.value = ''
+                    }}
+                  />
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <PillButton
+                        size="xs"
+                        variant="secondary"
+                        disabled={defaultCoverUploading}
+                        soundEnabled={soundEnabled}
+                        onClick={() => defaultCoverInputRef.current?.click()}
+                      >
+                        {defaultCoverUploading ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <ImagePlus className="w-3 h-3" />
+                        )}
+                        <span>
+                          {defaultSongMeta.coverUrl
+                            ? isZh
+                              ? '更换默认封面'
+                              : 'Replace Cover'
+                            : isZh
+                              ? '上传默认封面'
+                              : 'Upload Cover'}
+                        </span>
+                      </PillButton>
+                      {defaultSongMeta.coverUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playUiSound('tick', soundEnabled)
+                            updateDefaultSongMeta({ coverUrl: undefined })
+                          }}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11.5px] text-ink-muted hover:text-rose-400 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>{isZh ? '移除' : 'Remove'}</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-ink-muted">
+                      {isZh
+                        ? 'PNG / JPG / WebP，≤ 8 MB · 导出 MP3 / FLAC 时自动内嵌封面'
+                        : 'PNG / JPG / WebP, ≤ 8 MB · embedded on MP3 / FLAC export'}
+                    </div>
+                    {defaultCoverError && (
+                      <div className="text-[11.5px] text-rose-500 dark:text-rose-400">
+                        {defaultCoverError}
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                {updateInfo?.has_update && updateInfo.release_notes && (
-                  <p className="text-[12px] text-[#9aa1b2] bg-[#0b0d12]/80 border border-white/[0.06] rounded-xl px-3.5 py-2.5 line-clamp-3">
-                    {updateInfo.release_notes}
-                  </p>
-                )}
-
-                <div className="pt-2.5 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[11.5px]">
-                  <span className="text-[#697286]">
-                    {isZh
-                      ? '恢复内置演示剧本与默认参数（不删除本地音频文件）'
-                      : 'Restore demo scripts & defaults (keeps local audio files)'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleResetDemo}
-                    className="inline-flex items-center gap-1.5 text-rose-300/80 hover:text-rose-300 transition-colors cursor-pointer shrink-0"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>{isZh ? '重置演示数据' : 'Reset Demo Data'}</span>
-                  </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                  <label className="block space-y-1.5 min-w-0">
+                    <span className="text-[12px] font-medium text-ink-secondary">
+                      {isZh ? '作者 / 艺人' : 'Artist'}
+                    </span>
+                    <input
+                      type="text"
+                      value={defaultSongMeta.artist}
+                      onChange={(e) => updateDefaultSongMeta({ artist: e.target.value })}
+                      placeholder={isZh ? '例如：Sonora Studio / 你的艺名' : 'Artist or credit…'}
+                      className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default text-[12.5px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+                    />
+                  </label>
+                  <label className="block space-y-1.5 min-w-0">
+                    <span className="text-[12px] font-medium text-ink-secondary">
+                      {isZh ? '专辑' : 'Album'}
+                    </span>
+                    <input
+                      type="text"
+                      value={defaultSongMeta.album}
+                      onChange={(e) => updateDefaultSongMeta({ album: e.target.value })}
+                      placeholder={isZh ? '选填专辑名…' : 'Album name…'}
+                      className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default text-[12.5px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+                    />
+                  </label>
+                  <label className="block space-y-1.5 min-w-0">
+                    <span className="text-[12px] font-medium text-ink-secondary">
+                      {isZh ? '年份' : 'Year'}
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={16}
+                      value={defaultSongMeta.year}
+                      onChange={(e) => updateDefaultSongMeta({ year: e.target.value })}
+                      placeholder={String(new Date().getFullYear())}
+                      className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default font-mono-tabular text-[12.5px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+                    />
+                  </label>
+                  <label className="block space-y-1.5 min-w-0">
+                    <span className="text-[12px] font-medium text-ink-secondary">
+                      {isZh ? '流派' : 'Genre'}
+                    </span>
+                    <input
+                      type="text"
+                      value={defaultSongMeta.genre}
+                      onChange={(e) => updateDefaultSongMeta({ genre: e.target.value })}
+                      placeholder={isZh ? '例如：City Pop / Indie Folk' : 'e.g. City Pop / Indie Folk'}
+                      className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default text-[12.5px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+                    />
+                  </label>
+                  <label className="block space-y-1.5 sm:col-span-2 min-w-0">
+                    <span className="text-[12px] font-medium text-ink-secondary">
+                      {isZh ? '备注' : 'Comment'}
+                    </span>
+                    <input
+                      type="text"
+                      value={defaultSongMeta.comment}
+                      onChange={(e) => updateDefaultSongMeta({ comment: e.target.value })}
+                      placeholder={isZh ? '例如：Made with Sonora' : 'e.g. Made with Sonora'}
+                      className="w-full h-9 px-3.5 rounded-full bg-surface-inner border border-border-default text-[12.5px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+                    />
+                  </label>
                 </div>
+                <p className="text-[11px] text-ink-muted">
+                  {isZh
+                    ? '生成时自动写入 WAV 文字标签；导出 MP3 / FLAC 可内嵌封面。'
+                    : 'Auto-written to WAV tags on generation; embedded cover on MP3 / FLAC export.'}
+                </p>
               </ConcentricCard>
-            </motion.div>
+
+              <StoragePathsCard
+                locale={locale}
+                soundEnabled={soundEnabled}
+                onNotify={onNotify}
+              />
+            </div>
           )}
-        </AnimatePresence>
+
+          {activeSubTab === 'about' && (
+            <div key="settings-tab-about" className="space-y-4">
+              <AppUpdateCard
+                locale={locale}
+                soundEnabled={soundEnabled}
+                currentVersion={currentVersion}
+                ffmpegReady={backend.ffmpeg_ready}
+                updateInfo={updateInfo}
+                checkingUpdate={checkingUpdate}
+                updatingApp={updatingApp}
+                releaseUrl={releaseUrl}
+                authorProfileUrl={authorProfileUrl}
+                authorHandle={authorHandle}
+                attribution={
+                  <>
+                    <span>
+                      {isZh
+                        ? '部分音乐生成能力由 ACE Music V1 Flash（社区商用 <$500K）提供支持'
+                        : 'Optional music generation powered by ACE Music V1 Flash'}
+                    </span>
+                    <a
+                      href="https://acemusic.ai"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-amber-400 hover:text-amber-300 underline underline-offset-2 font-medium"
+                    >
+                      ACE Music (acemusic.ai)
+                    </a>
+                  </>
+                }
+                onCheckUpdate={handleCheckUpdate}
+                onOneClickUpdate={handleOneClickUpdate}
+                onResetDemo={handleResetDemo}
+              />
+            </div>
+          )}
       </div>
     </div>
   )

@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Check, Loader2, Mic, ShieldCheck, Square, Upload, X } from 'lucide-react'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/motion/select'
+import { Switch } from '@/components/motion/switch'
 import { apiPostForm } from '../../lib/api'
 import { CONSENT_PHRASES } from '../../lib/storage'
 import type { AudioTrack, Locale } from '../../types'
@@ -131,7 +139,10 @@ export function ReplicateModal({
         stream.getTracks().forEach((t) => t.stop())
         if (streamRef.current === stream) streamRef.current = null
         setRecordingSlot(null)
-        if (blob.size === 0) return
+        if (blob.size === 0) {
+          onNotify(isZh ? '未录制到有效音频，请检查麦克风权限后重试' : 'Empty recording — check microphone permissions', 'warning')
+          return
+        }
         const label =
           slot === 'source'
             ? isZh
@@ -181,7 +192,7 @@ export function ReplicateModal({
       fd.append('language_code', lang)
       fd.append('sample_text', sampleText.trim())
       fd.append('store', 'true')
-      fd.append('model', model === 'breeze-tts-2' ? 'gemini-3.8-flash-tts' : model)
+      fd.append('model', model === 'gemini-3.8-flash-tts' ? model : 'gemini-3.8-flash-tts')
       fd.append('denoise', denoise ? 'true' : 'false')
       const srcExt = sourceBlob.type.includes('mp4') ? 'm4a' : sourceBlob.type.includes('wav') ? 'wav' : 'webm'
       const conExt = consentBlob.type.includes('mp4') ? 'm4a' : consentBlob.type.includes('wav') ? 'wav' : 'webm'
@@ -280,14 +291,20 @@ export function ReplicateModal({
                   <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
                     {isZh ? '语言' : 'Language'}
                   </label>
-                  <select
+                  <Select
+                   
                     value={lang}
-                    onChange={(e) => setLang(e.target.value as 'zh-CN' | 'en-US')}
-                    className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                    onValueChange={(v) => setLang(v as 'zh-CN' | 'en-US')}
+                    className="w-full"
                   >
-                    <option value="zh-CN">普通话 (zh-CN)</option>
-                    <option value="en-US">English (en-US)</option>
-                  </select>
+                    <SelectTrigger className="h-9 px-3.5 bg-[#0b0d12] border-white/[0.09] text-[13px] text-[#f4f5f8]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="zh-CN">普通话 (zh-CN)</SelectItem>
+                      <SelectItem value="en-US">English (en-US)</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
@@ -416,15 +433,17 @@ export function ReplicateModal({
 
               {/* Optional Sample Line + Denoise */}
               <div className="flex items-center justify-between gap-3 px-1">
-                <label className="inline-flex items-center gap-2 text-[12.5px] text-[#b4bac8] cursor-pointer">
-                  <input
-                    type="checkbox"
+                <div className="inline-flex items-center gap-2.5">
+                  <Switch
+                    size="sm"
                     checked={denoise}
-                    onChange={(e) => setDenoise(e.target.checked)}
-                    className="accent-amber-400"
+                    ariaLabel={isZh ? '上传前自动标准人声降噪' : 'Auto-denoise before replication'}
+                    onCheckedChange={setDenoise}
                   />
-                  <span>{isZh ? '上传前自动标准人声降噪' : 'Auto-denoise before replication'}</span>
-                </label>
+                  <span className="text-[12.5px] text-[#b4bac8]">
+                    {isZh ? '上传前自动标准人声降噪' : 'Auto-denoise before replication'}
+                  </span>
+                </div>
               </div>
 
               <input

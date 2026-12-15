@@ -1,13 +1,16 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
+  Download,
   Loader2,
+  Mic,
   Play,
   Plus,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Star,
   Trash2,
   Users,
@@ -15,6 +18,22 @@ import {
   X,
   Zap,
 } from 'lucide-react'
+import { DeleteButton } from '@/components/motion/delete-button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu'
+import { InlineSlider } from '@/components/motion/range-slider-inline'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/motion/select'
+import { Switch } from '@/components/motion/switch'
 import {
   BEUI_SPRING_SHEET,
   BEUI_SPRING_SNAPPY,
@@ -23,15 +42,17 @@ import {
   ConcentricCard,
   PillButton,
   SlidingTabs,
+  StylePresetPicker,
+  VocalCuePicker,
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
-import { apiPost } from '../lib/api'
+import { apiPost, apiPostForm } from '../lib/api'
 import {
   CASTING_POOL,
-  ENGINE_CUES,
   MASTERING_PRESETS,
   ROLE_COLORS,
+  appendSegmentTake,
   getEffectivePolyphoneMap,
 } from '../lib/storage'
 import type {
@@ -54,12 +75,17 @@ export interface LongformViewProps extends SharedViewProps {
   onCancelBatch: () => void
   onOpenExport: () => void
   onGoVoices: () => void
+  onSelectProject: (id: string) => void
+  onNewProject: () => void
+  onDeleteProject: () => void
+  onBatchRender: () => void
 }
 
 export function LongformView({
   locale,
   state,
   setState,
+  backend,
   cloudVoices,
   player,
   onPlayTrack,
@@ -76,9 +102,14 @@ export function LongformView({
   onCancelBatch,
   onOpenExport,
   onGoVoices,
+  onSelectProject,
+  onNewProject,
+  onDeleteProject,
+  onBatchRender,
 }: LongformViewProps) {
   const isZh = locale === 'zh'
-  const isBreeze = state.model === 'breeze-tts-2'
+  const isCosyVoice3 = state.model === 'cosyvoice3-tts'
+  const isBreeze = state.model === 'breeze-tts-2' || isCosyVoice3
   const soundEnabled = state.uiSound
 
   const [directorInput, setDirectorInput] = useState('')
@@ -92,6 +123,167 @@ export function LongformView({
   const [batchPasteOpen, setBatchPasteOpen] = useState(false)
   const [batchPasteText, setBatchPasteText] = useState('')
   const [inspectorWidth, setInspectorWidth] = useState(320)
+  const [actingSegId, setActingSegId] = useState<string | null>(null)
+  const [convertingSegId, setConvertingSegId] = useState<string | null>(null)
+  const [micElapsedSec, setMicElapsedSec] = useState(0)
+  const micRecorderRef = useRef<MediaRecorder | null>(null)
+  const micStreamRef = useRef<MediaStream | null>(null)
+  const micChunksRef = useRef<Blob[]>([])
+  const micTimerRef = useRef<number | null>(null)
+
+  const cleanupActMic = (abortOnly = false) => {
+    if (micTimerRef.current) {
+      window.clearInterval(micTimerRef.current)
+      micTimerRef.current = null
+    }
+    const rec = micRecorderRef.current
+    micRecorderRef.current = null
+    if (rec && rec.state !== 'inactive') {
+      if (abortOnly) {
+        rec.onstop = null
+        rec.ondataavailable = null
+      }
+      try {
+        rec.stop()
+      } catch {
+        // ignore
+      }
+    }
+    if (abortOnly || !rec) {
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach((t) => t.stop())
+        micStreamRef.current = null
+      }
+    }
+    setActingSegId(null)
+  }
+
+  useEffect(() => {
+    return () => cleanupActMic(true)
+  }, [])
+
+  const resolveRoleTargetRefAudio = (role?: ProjectRole): string => {
+    if (!role) return ''
+    if (role.refAudio) return role.refAudio
+    if (role.previewAudio) return role.previewAudio
+    const lv = state.localBreezeVoices.find((v) => v.id === role.voiceId)
+    if (lv?.refAudio) return lv.refAudio
+    const preset = CASTING_POOL.find((p) => p.id === role.voiceId)
+    return preset?.audio || ''
+  }
+
+  const handleToggleActSwap = async (seg: ProjectSegment) => {
+    if (actingSegId === seg.id) {
+      cleanupActMic(false)
+      return
+    }
+    if (actingSegId) {
+      cleanupActMic(true)
+    }
+    if (backend.checked && !backend.vc_ready) {
+      onNotify(
+        isZh
+          ? '请先在「引擎与设置 -> 语音与模型」下载 CosyVoice3 原声换声模型'
+          : 'Install CosyVoice3 VC model in Engines & Settings first',
+        'warning',
+      )
+      return
+    }
+    const role = project.cast.find((c) => c.roleId === seg.roleId)
+    const targetRefUrl = resolveRoleTargetRefAudio(role)
+    if (!targetRefUrl) {
+      onNotify(
+        isZh
+          ? '当前角色缺少本地参考音频，请先在右侧为角色绑定本地声优'
+          : 'Current role has no local reference audio for voice swap',
+        'warning',
+      )
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      onNotify(
+        isZh ? '当前环境不支持麦克风录制' : 'Microphone recording unavailable',
+        'warning',
+      )
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      micStreamRef.current = stream
+      micChunksRef.current = []
+      const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(
+        (m) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m),
+      )
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) micChunksRef.current.push(ev.data)
+      }
+      rec.onstop = async () => {
+        if (micStreamRef.current) {
+          micStreamRef.current.getTracks().forEach((t) => t.stop())
+          micStreamRef.current = null
+        }
+        const blob = new Blob(micChunksRef.current, { type: rec.mimeType || 'audio/webm' })
+        micChunksRef.current = []
+        if (blob.size < 512) {
+          onNotify(isZh ? '录音过短，请重试' : 'Recording too short', 'warning')
+          return
+        }
+        setConvertingSegId(seg.id)
+        try {
+          const ext = (rec.mimeType || '').includes('mp4') ? 'm4a' : 'webm'
+          const fd = new FormData()
+          fd.append('source_audio', blob, `act_${seg.id}.${ext}`)
+          fd.append('target_voice_audio_url', targetRefUrl)
+          fd.append('target_voice_id', role?.voiceId || '')
+          fd.append('preclean', 'true')
+          const res = await apiPostForm<{ ok: boolean; audio_url: string; duration: number }>(
+            '/api/vc/convert',
+            fd,
+          )
+          const { takes: nextTakes, selectedTake: nextSel } = appendSegmentTake(
+            seg.takes,
+            {
+              label: isZh ? '示范换声 ★' : 'Act Swap ★',
+              dur: res.duration || 2.0,
+              audio: res.audio_url,
+            },
+            isZh,
+            seg.selectedTake,
+          )
+          updateSegment(seg.id, {
+            takes: nextTakes,
+            selectedTake: nextSel,
+          })
+          playUiSound('success', soundEnabled)
+          onPlayTrack({
+            id: `${seg.id}-${nextSel}`,
+            url: res.audio_url,
+            title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${isZh ? '示范换声' : 'Act Swap'}`,
+            subtitle: seg.text.slice(0, 48),
+            duration: res.duration || 2.0,
+            source: 'longform',
+          })
+          onNotify(isZh ? '示范换声完成' : 'Act & Swap complete', 'success')
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : String(err), 'error')
+        } finally {
+          setConvertingSegId(null)
+        }
+      }
+      micRecorderRef.current = rec
+      setMicElapsedSec(0)
+      setActingSegId(seg.id)
+      playUiSound('tap', soundEnabled)
+      rec.start(250)
+      micTimerRef.current = window.setInterval(() => {
+        setMicElapsedSec((s) => s + 1)
+      }, 1000)
+    } catch (err) {
+      cleanupActMic(true)
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }
   const masterQueueRef = useRef<number>(-1)
 
   const handleResizeInspectorStart = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -200,10 +392,17 @@ export function LongformView({
   }
 
   const updateSegment = (segId: string, patch: Partial<ProjectSegment>) => {
-    onUpdateProject({
-      ...project,
-      segments: project.segments.map((s) => (s.id === segId ? { ...s, ...patch } : s)),
-    })
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === project.id
+          ? {
+              ...p,
+              segments: p.segments.map((s) => (s.id === segId ? { ...s, ...patch } : s)),
+            }
+          : p,
+      ),
+    }))
   }
 
   const handleRenderSegment = async (seg: ProjectSegment) => {
@@ -243,32 +442,32 @@ export function LongformView({
 
       if (res.asr_warning) onNotify(res.asr_warning, 'warning')
 
-      const nextNum = seg.takes.length + 1
-      const newTake = {
-        label: isZh ? `版本 ${nextNum} ★` : `Take ${nextNum} ★`,
-        dur: res.duration || 3,
-        audio: res.audio_url,
-        seed: isBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
-        synthText: seg.text.trim(),
-        synthStyle: seg.style.trim(),
-        synthRoleId: seg.roleId,
-      }
-      const nextTakes = [
-        ...seg.takes.map((t) => ({ ...t, label: t.label.replace(/\s*★$/, '') })),
-        newTake,
-      ]
+      const { takes: nextTakes, selectedTake: nextSel } = appendSegmentTake(
+        seg.takes,
+        {
+          dur: res.duration || 3,
+          audio: res.audio_url,
+          seed: isBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
+          synthText: seg.text.trim(),
+          synthStyle: seg.style.trim(),
+          synthRoleId: seg.roleId,
+        },
+        isZh,
+        seg.selectedTake,
+      )
       updateSegment(seg.id, {
         takes: nextTakes,
-        selectedTake: nextTakes.length - 1,
+        selectedTake: nextSel,
       })
 
+      const latestTake = nextTakes[nextSel]
       playUiSound('success', soundEnabled)
       onPlayTrack({
-        id: `${seg.id}-${nextTakes.length - 1}`,
-        url: newTake.audio,
-        title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${newTake.label}`,
+        id: `${seg.id}-${nextSel}`,
+        url: latestTake.audio,
+        title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${latestTake.label}`,
         subtitle: seg.text.slice(0, 48),
-        duration: newTake.dur,
+        duration: latestTake.dur,
         source: 'longform',
       })
     } catch (err) {
@@ -493,13 +692,45 @@ export function LongformView({
     onUpdateProject({ ...project, cast: [...project.cast, newRole] })
   }
 
-  const cues = isBreeze ? ENGINE_CUES.breeze : ENGINE_CUES.gemini
+  const handleDeleteTake = (segId: string, takeIdx: number) => {
+    playUiSound('tap', soundEnabled)
+    const seg = project.segments.find((s) => s.id === segId)
+    if (!seg || seg.takes.length === 0) return
+    const remaining = seg.takes.filter((_, i) => i !== takeIdx)
+    if (remaining.length === 0) {
+      updateSegment(segId, { takes: [], selectedTake: 0 })
+      return
+    }
+    const nextSel =
+      takeIdx === seg.selectedTake
+        ? Math.max(0, Math.min(takeIdx - 1, remaining.length - 1))
+        : takeIdx < seg.selectedTake
+          ? Math.max(0, seg.selectedTake - 1)
+          : seg.selectedTake
+    const starred = remaining.map((t, i) => ({
+      ...t,
+      label: `${t.label.replace(/\s*★$/, '')}${i === nextSel ? ' ★' : ''}`,
+    }))
+    updateSegment(segId, { takes: starred, selectedTake: nextSel })
+  }
+
+  const handleKeepOnlySelectedTake = (segId: string) => {
+    playUiSound('tap', soundEnabled)
+    const seg = project.segments.find((s) => s.id === segId)
+    if (!seg || seg.takes.length <= 1) return
+    const keep = seg.takes[seg.selectedTake] ?? seg.takes[0]
+    updateSegment(segId, {
+      takes: [{ ...keep, label: `${keep.label.replace(/\s*★$/, '')} ★` }],
+      selectedTake: 0,
+    })
+    onNotify(isZh ? '已仅保留当前选中版本' : 'Kept only the selected take', 'success')
+  }
 
   return (
     <div className="relative h-full flex overflow-hidden">
       {/* Main Script Lectern */}
       <div className="flex-1 min-w-0 h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
-        <div className="max-w-[940px] mx-auto space-y-4">
+        <div className="max-w-5xl mx-auto space-y-4">
           {/* Batch Render Live Progress Strip */}
           <AnimatePresence>
             {batchProgress.active && (
@@ -625,31 +856,78 @@ export function LongformView({
             )}
           </AnimatePresence>
 
-          {/* Summary Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-            <div className="flex items-center gap-3">
-              <span className="font-mono-tabular text-[12px] text-[#9ea5b6]">
-                {project.segments.length} {isZh ? '句台词' : 'segments'}
-              </span>
-              <span className="text-white/15">•</span>
-              <span className="font-mono-tabular text-[12px] text-[#9ea5b6]">
-                {project.cast.length} {isZh ? '个角色' : 'roles'}
-              </span>
-              <span className="text-white/15">•</span>
-              <span className="font-mono-tabular text-[12px] text-amber-300">
-                {isZh ? '总时长' : 'Total'} {totalDuration.toFixed(1)}s
+          {/* Workspace Toolbar — single compact row on desktop */}
+          <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+              <Select
+                value={project.id}
+                onValueChange={(val) => {
+                  playUiSound('tick', soundEnabled)
+                  onSelectProject(val)
+                }}
+                className="w-[186px]"
+              >
+                <SelectTrigger className="h-7 px-3 text-[12px] bg-[#141720] border-white/[0.08] text-[#e7eaf2]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {state.projects.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {isZh ? p.nameZh : p.nameEn}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <button
+                type="button"
+                title={isZh ? '新建剧本' : 'New Script'}
+                onClick={() => {
+                  playUiSound('pop', soundEnabled)
+                  onNewProject()
+                }}
+                className="w-7 h-7 rounded-full bg-[#141720] hover:bg-[#1c202c] border border-white/[0.08] flex items-center justify-center text-[#9ea5b6] hover:text-amber-300 cursor-pointer transition-colors shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              {state.projects.length > 1 && (
+                <button
+                  type="button"
+                  title={isZh ? '删除当前剧本' : 'Delete Project'}
+                  onClick={onDeleteProject}
+                  className="w-7 h-7 rounded-full hover:bg-rose-500/10 border border-transparent hover:border-rose-400/25 flex items-center justify-center text-[#8c93a4] hover:text-rose-400 cursor-pointer transition-colors shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              <span className="hidden lg:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-[#8d95a7] ml-1.5 whitespace-nowrap">
+                <span>{project.segments.length}{isZh ? '句' : 's'}</span>
+                <span className="text-white/15">·</span>
+                <span>{project.cast.length}{isZh ? '角' : 'r'}</span>
+                <span className="text-white/15">·</span>
+                <span className="text-ink-secondary">{totalDuration.toFixed(1)}s</span>
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap xl:flex-nowrap shrink-0">
               <PillButton
                 size="xs"
-                variant="secondary"
+                variant="ghost"
                 soundEnabled={soundEnabled}
                 onClick={() => setBatchPasteOpen((v) => !v)}
               >
                 <Plus className="w-3 h-3" />
-                <span>{isZh ? '批量粘贴拆句' : 'Paste & Split'}</span>
+                <span>{isZh ? '拆句' : 'Split'}</span>
+              </PillButton>
+              <PillButton
+                size="xs"
+                variant="secondary"
+                active={directorOpen}
+                soundEnabled={soundEnabled}
+                onClick={() => setDirectorOpen(!directorOpen)}
+              >
+                <Wand2 className="w-3 h-3 text-amber-400" />
+                <span>{isZh ? 'AI 导演' : 'Director'}</span>
               </PillButton>
               <PillButton
                 size="xs"
@@ -658,7 +936,37 @@ export function LongformView({
                 onClick={() => playMasterFromIndex(0)}
               >
                 <Play className="w-3 h-3 fill-current text-amber-400" />
-                <span>{isZh ? '整片连播' : 'Play Full Cut'}</span>
+                <span>{isZh ? '连播' : 'Play'}</span>
+              </PillButton>
+              <PillButton
+                size="xs"
+                variant="primary"
+                disabled={batchProgress.active}
+                soundEnabled={soundEnabled}
+                onClick={onBatchRender}
+              >
+                <Zap className="w-3 h-3" />
+                <span>{isZh ? '全部生成' : 'Render All'}</span>
+              </PillButton>
+              <PillButton
+                size="xs"
+                variant="secondary"
+                soundEnabled={soundEnabled}
+                onClick={onOpenExport}
+              >
+                <Download className="w-3 h-3" />
+                <span>{isZh ? '导出' : 'Export'}</span>
+              </PillButton>
+              <PillButton
+                size="xs"
+                variant="ghost"
+                active={inspectorOpen}
+                soundEnabled={soundEnabled}
+                onClick={() => setInspectorOpen(!inspectorOpen)}
+                title={isZh ? '声优与润色' : 'Cast & Polish'}
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+                <span>{isZh ? '角色' : 'Cast'}</span>
               </PillButton>
             </div>
           </div>
@@ -712,50 +1020,109 @@ export function LongformView({
                         {String(index + 1).padStart(2, '0')}
                       </span>
 
-                      <div className="inline-flex items-center gap-2 h-8 pl-1.5 pr-3 rounded-full bg-[#171a23] border border-white/[0.08]">
-                        <span
-                          className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-[#08090d]"
-                          style={{ backgroundColor: role?.color ?? '#f59e0b' }}
-                        >
-                          {(isZh ? role?.roleNameZh : role?.roleNameEn)?.slice(0, 1) ?? 'R'}
-                        </span>
-                        <select
-                          value={seg.roleId}
-                          onChange={(e) => {
-                            playUiSound('tick', soundEnabled)
-                            updateSegment(seg.id, { roleId: e.target.value })
-                          }}
-                          className="bg-transparent text-[12.5px] font-medium text-[#f4f5f8] focus:outline-none cursor-pointer"
-                        >
+                      <Select
+                       
+                        value={seg.roleId}
+                        onValueChange={(v) => {
+                          playUiSound('tick', soundEnabled)
+                          updateSegment(seg.id, { roleId: v })
+                        }}
+                        className="w-[144px]"
+                      >
+                        <SelectTrigger className="h-8 pl-1.5 pr-2.5 bg-[#171a23] border-white/[0.08] text-[12.5px] font-medium text-[#f4f5f8]">
+                          <span className="inline-flex items-center gap-2 min-w-0">
+                            <span className="w-5 h-5 rounded-md bg-white/[0.08] border border-white/[0.1] flex items-center justify-center text-[10px] font-semibold text-ink-primary shrink-0">
+                              {(isZh ? role?.roleNameZh : role?.roleNameEn)?.slice(0, 1) ?? 'R'}
+                            </span>
+                            <SelectValue />
+                          </span>
+                        </SelectTrigger>
+                        <SelectContent className="min-w-[160px]">
                           {project.cast.map((r) => (
-                            <option key={r.roleId} value={r.roleId} className="bg-[#101218]">
+                            <SelectItem key={r.roleId} value={r.roleId}>
                               {isZh ? r.roleNameZh : r.roleNameEn}
-                            </option>
+                            </SelectItem>
                           ))}
-                        </select>
-                      </div>
+                        </SelectContent>
+                      </Select>
 
                       {isDirty && (
-                        <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/25">
+                        <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-400/25">
                           {isZh ? '台词已改 · 待重生成' : 'Edited'}
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <input
                         type="text"
                         value={seg.style}
                         onChange={(e) => updateSegment(seg.id, { style: e.target.value })}
                         placeholder={isZh ? '本句语气' : 'Delivery cue'}
-                        className="w-32 h-7 px-2.5 rounded-full bg-[#0b0d12] border border-white/[0.07] text-[11.5px] text-amber-200/90 text-center focus:outline-none focus:border-amber-400/40"
+                        className="w-28 sm:w-32 h-7 px-3 rounded-full bg-[#0b0d12] border border-white/[0.07] text-[11.5px] text-amber-200/90 text-center focus:outline-none focus:border-amber-400/40"
                       />
-                      <span className="font-mono-tabular text-[11px] px-2.5 py-1 rounded-full bg-[#0b0d12] border border-white/[0.06] text-[#848c9f]">
+                      <StylePresetPicker
+                        compact
+                        engine={state.model}
+                        locale={locale}
+                        soundEnabled={soundEnabled}
+                        currentStyle={seg.style}
+                        customPresets={state.customStylePresets || []}
+                        onApplyStyle={(prompt) => updateSegment(seg.id, { style: prompt })}
+                        onSaveCustomPreset={(name, prompt) =>
+                          setState((prev) => ({
+                            ...prev,
+                            customStylePresets: [
+                              { id: `sty_${Date.now()}`, name, prompt },
+                              ...(prev.customStylePresets || []),
+                            ].slice(0, 30),
+                          }))
+                        }
+                        onDeleteCustomPreset={(id) =>
+                          setState((prev) => ({
+                            ...prev,
+                            customStylePresets: (prev.customStylePresets || []).filter((p) => p.id !== id),
+                          }))
+                        }
+                      />
+                      <VocalCuePicker
+                        compact
+                        engine={state.model}
+                        locale={locale}
+                        soundEnabled={soundEnabled}
+                        customCues={state.customCuePresets || []}
+                        onInsertCue={(tag) =>
+                          updateSegment(seg.id, { text: `${seg.text}${seg.text.endsWith(' ') || !seg.text ? '' : ' '}${tag}` })
+                        }
+                        onAddCustomCue={(label, tag) =>
+                          setState((prev) => ({
+                            ...prev,
+                            customCuePresets: [
+                              { id: `cue_${Date.now()}`, label, tag },
+                              ...(prev.customCuePresets || []),
+                            ].slice(0, 30),
+                          }))
+                        }
+                        onDeleteCustomCue={(id) =>
+                          setState((prev) => ({
+                            ...prev,
+                            customCuePresets: (prev.customCuePresets || []).filter((c) => c.id !== id),
+                          }))
+                        }
+                      />
+                      <span className="font-mono-tabular text-[11px] px-1.5 text-[#848c9f]">
                         +{Math.round((seg.pauseAfter ?? state.defaultGapSec) * 1000)}ms
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
+                      <DeleteButton
+                        disabled={project.segments.length <= 1}
+                        labels={{
+                          delete: isZh ? '删除台词' : 'Delete segment',
+                          confirm: isZh ? '确认删除' : 'Confirm delete',
+                          cancel: isZh ? '取消' : 'Cancel',
+                          deleting: isZh ? '删除中' : 'Deleting',
+                          deleted: isZh ? '已删除' : 'Deleted',
+                        }}
+                        onDelete={() => {
                           if (project.segments.length <= 1) return
                           playUiSound('tap', soundEnabled)
                           onUpdateProject({
@@ -763,82 +1130,175 @@ export function LongformView({
                             segments: project.segments.filter((s) => s.id !== seg.id),
                           })
                         }}
-                        aria-label="Delete segment"
-                        className="w-7 h-7 rounded-full flex items-center justify-center text-[#687082] hover:text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                        className="h-7 [&_button]:size-7 [&_svg]:size-3.5"
+                      />
                     </div>
                   </div>
 
                   <textarea
-                    rows={2}
+                    rows={1}
                     value={seg.text}
                     onChange={(e) => updateSegment(seg.id, { text: e.target.value })}
                     placeholder={isZh ? '输入本句台词…' : 'Enter dialogue or narration…'}
-                    className="w-full px-3.5 py-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.07] focus:border-amber-400/40 text-[14.5px] leading-relaxed text-[#f4f5f8] focus:outline-none resize-none mb-3"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0b0d12] border border-white/[0.07] focus:border-amber-400/40 text-[14px] leading-relaxed text-[#f4f5f8] focus:outline-none resize-y mb-2.5"
                   />
 
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-2">
+                    {/* Row A: Takes selector strip (decoupled so waveform NEVER jumps!) */}
+                    {seg.takes.length > 0 && (
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {seg.takes.map((take, tIdx) => {
-                        const selected = tIdx === seg.selectedTake
+                      {(() => {
+                        const total = seg.takes.length
+                        let visibleIdxs: number[] = []
+                        if (total <= 3) {
+                          visibleIdxs = seg.takes.map((_, i) => i)
+                        } else {
+                          const newest = [total - 2, total - 1]
+                          const set = new Set<number>(newest)
+                          if (!set.has(seg.selectedTake)) {
+                            visibleIdxs = [seg.selectedTake, ...newest]
+                          } else {
+                            visibleIdxs = [total - 3, ...newest]
+                          }
+                        }
+                        const visibleSet = new Set(visibleIdxs)
+                        const overflowIdxs = seg.takes
+                          .map((_, i) => i)
+                          .filter((i) => !visibleSet.has(i))
+
                         return (
-                          <motion.button
-                            key={`${seg.id}-tk-${tIdx}`}
-                            type="button"
-                            whileTap={{ scale: 0.95 }}
-                            transition={BEUI_SPRING_TACTILE}
-                            onClick={() => {
-                              playUiSound('switch', soundEnabled)
-                              updateSegment(seg.id, { selectedTake: tIdx })
-                              onPlayTrack({
-                                id: `${seg.id}-${tIdx}`,
-                                url: take.audio,
-                                title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${take.label}`,
-                                subtitle: seg.text.slice(0, 48),
-                                duration: take.dur,
-                                source: 'longform',
-                              })
-                            }}
-                            className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer ${
-                              selected
-                                ? 'bg-amber-400/16 text-amber-200 border-amber-400/40'
-                                : 'bg-[#171a23] text-[#9ea5b6] border-white/[0.08] hover:text-white'
-                            }`}
-                          >
-                            <span>
-                              {(() => {
-                                const clean = take.label.replace(/\s*★$/, '')
-                                return isZh ? clean : clean.replace(/^版本\s*/, 'Take ')
-                              })()}
-                            </span>
-                            {selected && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
-                            <span className="font-mono-tabular text-[10.5px] opacity-75">
-                              {take.dur.toFixed(1)}s
-                            </span>
-                          </motion.button>
+                          <>
+                            {visibleIdxs.map((tIdx) => {
+                              const take = seg.takes[tIdx]
+                              if (!take) return null
+                              const selected = tIdx === seg.selectedTake
+                              const clean = take.label.replace(/\s*★$/, '')
+                              const displayLabel = isZh ? clean : clean.replace(/^版本\s*/, 'Take ')
+                              return (
+                                <div
+                                  key={`${seg.id}-tk-${tIdx}`}
+                                  className={`group/take inline-flex items-center h-6.5 rounded-full border transition-colors ${
+                                    selected
+                                      ? 'bg-amber-400/14 text-amber-200 border-amber-400/40'
+                                      : 'bg-[#171a23] text-[#9ea5b6] border-white/[0.08] hover:text-white'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playUiSound('switch', soundEnabled)
+                                      updateSegment(seg.id, { selectedTake: tIdx })
+                                      onPlayTrack({
+                                        id: `${seg.id}-${tIdx}`,
+                                        url: take.audio,
+                                        title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${take.label}`,
+                                        subtitle: seg.text.slice(0, 48),
+                                        duration: take.dur,
+                                        source: 'longform',
+                                      })
+                                    }}
+                                    className="inline-flex items-center gap-1.5 h-full pl-2 pr-1 text-[11px] font-medium cursor-pointer"
+                                  >
+                                    <span>{displayLabel}</span>
+                                    {selected && <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />}
+                                    <span className="font-mono-tabular text-[10.5px] opacity-75">
+                                      {take.dur.toFixed(1)}s
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={isZh ? `删除 ${displayLabel}` : `Delete ${displayLabel}`}
+                                    title={isZh ? '删除该版本' : 'Delete take'}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      handleDeleteTake(seg.id, tIdx)
+                                    }}
+                                    className="w-4.5 h-4.5 mr-0.5 rounded-full flex items-center justify-center opacity-45 group-hover/take:opacity-100 hover:bg-rose-500/20 hover:text-rose-300 transition-all cursor-pointer"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
+                              )
+                            })}
+
+                            {overflowIdxs.length > 0 && (
+                              <DropdownMenu sound={soundEnabled}>
+                                <DropdownMenuTrigger>
+                                  <button
+                                    type="button"
+                                    className="h-6.5 px-2.5 rounded-full bg-[#171a23] border border-white/[0.08] hover:border-amber-400/35 text-[11px] font-mono-tabular text-[#9ea5b6] hover:text-amber-200 transition-colors cursor-pointer"
+                                  >
+                                    +{overflowIdxs.length} {isZh ? '更多' : 'more'}
+                                  </button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="start" className="w-48 bg-surface-card border border-border-strong">
+                                  {overflowIdxs.map((tIdx) => {
+                                    const take = seg.takes[tIdx]
+                                    const clean = take.label.replace(/\s*★$/, '')
+                                    const displayLabel = isZh ? clean : clean.replace(/^版本\s*/, 'Take ')
+                                    return (
+                                      <DropdownMenuItem
+                                        key={`${seg.id}-ov-${tIdx}`}
+                                        onSelect={() => {
+                                          updateSegment(seg.id, { selectedTake: tIdx })
+                                          onPlayTrack({
+                                            id: `${seg.id}-${tIdx}`,
+                                            url: take.audio,
+                                            title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${take.label}`,
+                                            subtitle: seg.text.slice(0, 48),
+                                            duration: take.dur,
+                                            source: 'longform',
+                                          })
+                                        }}
+                                        className="flex items-center justify-between gap-2"
+                                      >
+                                        <span>
+                                          {displayLabel} · {take.dur.toFixed(1)}s
+                                        </span>
+                                        <span
+                                          role="button"
+                                          tabIndex={-1}
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            handleDeleteTake(seg.id, tIdx)
+                                          }}
+                                          className="p-0.5 rounded hover:bg-rose-500/20 hover:text-rose-300"
+                                        >
+                                          <X className="w-3 h-3" />
+                                        </span>
+                                      </DropdownMenuItem>
+                                    )
+                                  })}
+                                  <DropdownMenuItem
+                                    onSelect={() => handleKeepOnlySelectedTake(seg.id)}
+                                    className="text-amber-300 border-t border-border-subtle mt-1 pt-1.5"
+                                  >
+                                    {isZh ? '仅保留当前选中版本' : 'Keep only selected'}
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            )}
+
+                            {seg.takes.length === 3 && (
+                              <button
+                                type="button"
+                                onClick={() => handleKeepOnlySelectedTake(seg.id)}
+                                title={isZh ? '删除其余废稿，仅保留当前选中版本' : 'Keep only selected take'}
+                                className="h-6.5 px-2.5 rounded-full text-[11px] text-[#757e92] hover:text-amber-300 hover:bg-white/[0.05] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                {isZh ? '仅保留当前' : 'Keep 1'}
+                              </button>
+                            )}
+                          </>
                         )
-                      })}
-
-                      {cues.slice(0, 2).map((c) => (
-                        <button
-                          key={c.tag}
-                          type="button"
-                          onClick={() => {
-                            playUiSound('tick', soundEnabled)
-                            updateSegment(seg.id, { text: `${seg.text} ${c.tag}` })
-                          }}
-                          className="h-7 px-2 rounded-full text-[10.5px] font-mono-tabular text-[#757e92] hover:text-amber-200 hover:bg-white/[0.05] transition-colors cursor-pointer"
-                        >
-                          +{c.tag}
-                        </button>
-                      ))}
+                      })()}
                     </div>
+                    )}
 
-                    <div className="flex items-center gap-2.5 flex-1 justify-end min-w-0">
-                      {activeTake?.audio && (
-                        <div className="w-44 hidden sm:block">
+                    {/* Row B: Fixed aligned playback & action bar across EVERY segment card */}
+                    <div className="flex items-center justify-between gap-3 pt-1 border-t border-white/[0.05]">
+                      <div className="flex-1 min-w-0 max-w-md">
+                        {activeTake?.audio ? (
                           <WaveformPlayer
                             compact
                             showTimecode={false}
@@ -876,34 +1336,62 @@ export function LongformView({
                                   )
                             }
                           />
-                        </div>
-                      )}
-                      <PillButton
-                        size="xs"
-                        variant={seg.takes.length === 0 || isDirty ? 'primary' : 'secondary'}
-                        soundEnabled={soundEnabled}
-                        disabled={isRendering || batchProgress.active}
-                        onClick={() => handleRenderSegment(seg)}
-                      >
-                        {isRendering ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         ) : (
-                          <AudioLines className="w-3.5 h-3.5" />
+                          <span className="text-[11.5px] text-ink-muted">
+                            {isZh ? '尚未生成音频' : 'Not rendered yet'}
+                          </span>
                         )}
-                        <span>
-                          {isRendering
-                            ? isZh
-                              ? '合成中…'
-                              : 'Rendering…'
-                            : seg.takes.length === 0
-                              ? isZh
-                                ? '生成'
-                                : 'Generate'
-                              : isZh
-                                ? '重生成'
-                                : 'Re-take'}
-                        </span>
-                      </PillButton>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <PillButton
+                          size="xs"
+                          variant={actingSegId === seg.id ? 'danger' : 'secondary'}
+                          soundEnabled={soundEnabled}
+                          disabled={isRendering || batchProgress.active || convertingSegId === seg.id}
+                          onClick={() => void handleToggleActSwap(seg)}
+                          title={
+                            isZh
+                              ? '自己演一遍语气节奏，用 CosyVoice3 原声换成该角色音色'
+                              : 'Record your delivery and swap into this role voice via CosyVoice3'
+                          }
+                        >
+                          {convertingSegId === seg.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : actingSegId === seg.id ? (
+                            <Square className="w-3 h-3 fill-current" />
+                          ) : (
+                            <Mic className="w-3.5 h-3.5 text-amber-400" />
+                          )}
+                          <span>
+                            {convertingSegId === seg.id
+                              ? isZh ? '换声中…' : 'Swapping…'
+                              : actingSegId === seg.id
+                                ? `${isZh ? '停止' : 'Stop'} ${micElapsedSec}s`
+                                : isZh ? '示范换声' : 'Act'}
+                          </span>
+                        </PillButton>
+                        <PillButton
+                          size="xs"
+                          variant={seg.takes.length === 0 || isDirty ? 'primary' : 'secondary'}
+                          soundEnabled={soundEnabled}
+                          disabled={isRendering || batchProgress.active}
+                          onClick={() => handleRenderSegment(seg)}
+                        >
+                          {isRendering ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <AudioLines className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {isRendering
+                              ? isZh ? '合成中…' : 'Rendering…'
+                              : seg.takes.length === 0
+                                ? isZh ? '生成' : 'Generate'
+                                : isZh ? '重生成' : 'Re-take'}
+                          </span>
+                        </PillButton>
+                      </div>
                     </div>
                   </div>
                 </ConcentricCard>
@@ -927,16 +1415,24 @@ export function LongformView({
       </div>
 
       {/* ==================== RIGHT SLIDE-OVER INSPECTOR ==================== */}
-      <AnimatePresence>
+      <AnimatePresence initial={false}>
         {inspectorOpen && (
-          <motion.aside
-            initial={{ x: 340, opacity: 0 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: 340, opacity: 0 }}
-            transition={BEUI_SPRING_SHEET}
-            style={{ width: inspectorWidth }}
-            className="absolute right-0 top-0 bottom-0 xl:static max-w-[88vw] shrink-0 h-full border-l border-white/[0.07] bg-[#0e1016]/96 backdrop-blur-2xl shadow-2xl xl:shadow-none flex flex-col z-20"
-          >
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setInspectorOpen(false)}
+              className="xl:hidden fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
+            />
+            <motion.aside
+              initial={{ x: 340, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: 340, opacity: 0 }}
+              transition={BEUI_SPRING_SHEET}
+              style={{ width: inspectorWidth }}
+              className="fixed xl:static right-0 top-0 bottom-0 max-w-[88vw] shrink-0 h-full border-l border-border-subtle bg-surface-card backdrop-blur-2xl shadow-2xl xl:shadow-none flex flex-col z-50 xl:z-20"
+            >
             {/* Drag-to-resize left handle */}
             <div
               role="separator"
@@ -1029,10 +1525,11 @@ export function LongformView({
                         )}
                       </div>
 
-                      <select
+                      <Select
+                       
                         value={role.voiceId}
-                        onChange={(e) => {
-                          const picked = allVoiceChoices.find((v) => v.id === e.target.value)
+                        onValueChange={(nextId) => {
+                          const picked = allVoiceChoices.find((v) => v.id === nextId)
                           playUiSound('tick', soundEnabled)
                           onUpdateProject({
                             ...project,
@@ -1040,8 +1537,8 @@ export function LongformView({
                               r.roleId === role.roleId
                                 ? {
                                     ...r,
-                                    voiceId: e.target.value,
-                                    refAudio: picked?.refAudio ?? r.refAudio,
+                                    voiceId: nextId,
+                                    refAudio: picked?.refAudio ?? undefined,
                                     refText: picked?.refText ?? '',
                                     previewAudio: picked?.previewAudio ?? r.previewAudio,
                                     persona: picked?.persona ?? r.persona,
@@ -1051,19 +1548,24 @@ export function LongformView({
                             ),
                           })
                         }}
-                        className="w-full h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45"
+                        className="w-full"
                       >
-                        {!allVoiceChoices.some((v) => v.id === role.voiceId) && (
-                          <option value={role.voiceId}>
-                            {`${role.voiceId} (${isZh ? '不兼容当前引擎' : 'Incompatible with active engine'})`}
-                          </option>
-                        )}
-                        {allVoiceChoices.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </select>
+                        <SelectTrigger className="h-8 px-3 bg-[#0b0d12] border-white/[0.08] text-[12px] text-[#e7eaf2]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {!allVoiceChoices.some((v) => v.id === role.voiceId) && (
+                            <SelectItem value={role.voiceId}>
+                              {`${role.voiceId} (${isZh ? '不兼容当前引擎' : 'Incompatible with active engine'})`}
+                            </SelectItem>
+                          )}
+                          {allVoiceChoices.map((v) => (
+                            <SelectItem key={v.id} value={v.id}>
+                              {v.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
 
                       {isBreeze && role.refAudio && (
                         <div>
@@ -1099,31 +1601,21 @@ export function LongformView({
                           {isZh ? '压缩句内长标点停顿至 ~170ms' : 'Tighten long internal pauses to ~170ms'}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={Boolean(state.breeze.tightRhythm)}
-                        aria-label={isZh ? '开关紧凑口播节奏' : 'Toggle tight speech pacing'}
-                        onClick={() => {
+                      <Switch
+                        size="sm"
+                        checked={Boolean(state.breeze.tightRhythm)}
+                        ariaLabel={isZh ? '开关紧凑口播节奏' : 'Toggle tight speech pacing'}
+                        onCheckedChange={() => {
                           playUiSound('switch', soundEnabled)
                           setState((prev) => ({
                             ...prev,
                             breeze: { ...prev.breeze, tightRhythm: !prev.breeze.tightRhythm },
                           }))
                         }}
-                        className={`relative shrink-0 w-9 h-5 rounded-full flex items-center px-0.5 transition-colors cursor-pointer ${
-                          state.breeze.tightRhythm ? 'bg-emerald-400' : 'bg-white/[0.14]'
-                        }`}
-                      >
-                        <span
-                          className={`w-4 h-4 rounded-full bg-[#08090d] transition-transform ${
-                            state.breeze.tightRhythm ? 'translate-x-4' : 'translate-x-0'
-                          }`}
-                        />
-                      </button>
+                      />
                     </div>
 
-                    {isBreeze && (
+                    {state.model === 'breeze-tts-2' && (
                       <div>
                         <div className="text-[11.5px] text-[#8d95a7] mb-2">
                           {isZh ? '本地 Breeze 统一引导参数' : 'Shared Breeze Guidance'}
@@ -1147,10 +1639,10 @@ export function LongformView({
                       <label className="block text-[11.5px] text-[#8d95a7] mb-1.5">
                         {isZh ? '母带润色预设' : 'Mastering Preset'}
                       </label>
-                      <select
+                      <Select
+                       
                         value={masteringPresetKey}
-                        onChange={(e) => {
-                          const key = e.target.value
+                        onValueChange={(key) => {
                           setMasteringPresetKey(key)
                           const preset = MASTERING_PRESETS[key]
                           if (preset) {
@@ -1158,14 +1650,19 @@ export function LongformView({
                             setState((prev) => ({ ...prev, fx: { ...preset.fx } }))
                           }
                         }}
-                        className="w-full h-8 px-3 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                        className="w-full"
                       >
-                        {Object.entries(MASTERING_PRESETS).map(([k, v]) => (
-                          <option key={k} value={k}>
-                            {isZh ? v.nameZh : v.nameEn}
-                          </option>
-                        ))}
-                      </select>
+                        <SelectTrigger className="h-8 px-3 bg-[#0b0d12] border-white/[0.08] text-[12px] text-[#f4f5f8]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {Object.entries(MASTERING_PRESETS).map(([k, v]) => (
+                            <SelectItem key={k} value={k}>
+                              {isZh ? v.nameZh : v.nameEn}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     </div>
 
                     {[
@@ -1198,75 +1695,57 @@ export function LongformView({
                           setState((p) => ({ ...p, fx: { ...p.fx, eqOn: !p.fx.eqOn } })),
                       },
                     ].map((row) => (
-                      <button
+                      <div
                         key={row.label}
-                        type="button"
-                        onClick={() => {
-                          playUiSound('switch', soundEnabled)
-                          row.toggle()
-                        }}
-                        className="w-full flex items-center justify-between gap-3 text-left p-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.06] cursor-pointer"
+                        className="w-full flex items-center justify-between gap-3 text-left p-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.06]"
                       >
                         <div>
                           <div className="text-[12.5px] font-medium text-[#e7eaf2]">{row.label}</div>
                           <div className="font-mono-tabular text-[11px] text-[#6d7588]">{row.sub}</div>
                         </div>
-                        <span
-                          className={`w-10 h-6 rounded-full p-0.5 transition-colors flex items-center ${
-                            row.val ? 'bg-amber-400 justify-end' : 'bg-white/[0.12] justify-start'
-                          }`}
-                        >
-                          <motion.span
-                            layout
-                            transition={BEUI_SPRING_SNAPPY}
-                            className="w-5 h-5 rounded-full bg-[#08090d] shadow"
-                          />
-                        </span>
-                      </button>
+                        <Switch
+                          size="sm"
+                          checked={row.val}
+                          ariaLabel={row.label}
+                          onCheckedChange={() => {
+                            playUiSound('switch', soundEnabled)
+                            row.toggle()
+                          }}
+                        />
+                      </div>
                     ))}
                   </ConcentricCard>
 
-                  <ConcentricCard level="inner" padding="sm" className="space-y-3">
-                    <div className="flex items-center justify-between text-[12px]">
-                      <span className="text-[#9ea5b6]">{isZh ? '胸腔暖度 (120Hz)' : 'Chest Warmth'}</span>
-                      <span className="font-mono-tabular text-amber-300">
-                        {state.fx.eqLow >= 0 ? `+${state.fx.eqLow.toFixed(1)}` : state.fx.eqLow.toFixed(1)} dB
-                      </span>
-                    </div>
-                    <input
-                      type="range"
+                  <ConcentricCard level="inner" padding="sm" className="space-y-2.5">
+                    <InlineSlider
+                      label={isZh ? '胸腔暖度 (120Hz)' : 'Chest Warmth'}
                       min={-4}
                       max={5}
                       step={0.5}
                       value={state.fx.eqLow}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         setState((p) => ({
                           ...p,
-                          fx: { ...p.fx, eqOn: true, eqLow: Number(e.target.value) },
+                          fx: { ...p.fx, eqOn: true, eqLow: v },
                         }))
                       }
-                      className="w-full beui-slider"
+                      format={(v) => `${v >= 0 ? `+${v.toFixed(1)}` : v.toFixed(1)} dB`}
+                      showTicks={false}
                     />
-
-                    <div className="flex items-center justify-between text-[12px] pt-1">
-                      <span className="text-[#9ea5b6]">{isZh ? '空气感 (10kHz)' : 'Air Presence'}</span>
-                      <span className="font-mono-tabular text-amber-300">
-                        {state.fx.eqHigh >= 0 ? `+${state.fx.eqHigh.toFixed(1)}` : state.fx.eqHigh.toFixed(1)} dB
-                      </span>
-                    </div>
-                    <input
-                      type="range"
+                    <InlineSlider
+                      label={isZh ? '空气感 (10kHz)' : 'Air Presence'}
                       min={-4}
                       max={5}
                       step={0.5}
                       value={state.fx.eqHigh}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         setState((p) => ({
                           ...p,
-                          fx: { ...p.fx, eqOn: true, eqHigh: Number(e.target.value) },
+                          fx: { ...p.fx, eqOn: true, eqHigh: v },
                         }))
                       }
-                      className="w-full beui-slider"
+                      format={(v) => `${v >= 0 ? `+${v.toFixed(1)}` : v.toFixed(1)} dB`}
+                      showTicks={false}
                     />
 
                     <div className="flex items-center justify-between text-[12px] pt-1">
@@ -1277,7 +1756,7 @@ export function LongformView({
                             key={lufs}
                             type="button"
                             onClick={() => setState((p) => ({ ...p, fx: { ...p.fx, lufs } }))}
-                            className={`h-6 px-2 rounded-full font-mono-tabular text-[11px] border cursor-pointer ${
+                            className={`h-6 px-2.5 rounded-full font-mono-tabular text-[11px] border cursor-pointer ${
                               state.fx.lufs === lufs
                                 ? 'bg-amber-400/20 text-amber-200 border-amber-400/45'
                                 : 'bg-[#0b0d12] text-[#8d95a7] border-white/[0.08]'
@@ -1293,6 +1772,7 @@ export function LongformView({
               )}
             </div>
           </motion.aside>
+          </>
         )}
       </AnimatePresence>
     </div>

@@ -1,5 +1,88 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-surface-canvas: var(--surface-canvas);
+  --color-surface-card: var(--surface-card);
+  --color-surface-inner: var(--surface-inner);
+  --color-surface-recessed: var(--surface-recessed);
+  --color-surface-hover: var(--surface-hover);
+  --color-ink-primary: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-status-emerald-bg: var(--status-emerald-bg);
+  --color-status-emerald-border: var(--status-emerald-border);
+  --color-status-emerald-ink: var(--status-emerald-ink);
+  --color-status-amber-bg: var(--status-amber-bg);
+  --color-status-amber-border: var(--status-amber-border);
+  --color-status-amber-ink: var(--status-amber-ink);
+  --color-status-sky-bg: var(--status-sky-bg);
+  --color-status-sky-border: var(--status-sky-border);
+  --color-status-sky-ink: var(--status-sky-ink);
+  --color-status-rose-bg: var(--status-rose-bg);
+  --color-status-rose-border: var(--status-rose-border);
+  --color-status-rose-ink: var(--status-rose-ink);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --color-neon: var(--neon);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --animate-marquee: marquee 30s linear infinite;
+  --animate-marquee-vertical: marquee-vertical 30s linear infinite;
+  --animate-shimmer: shimmer 2.5s linear infinite;
+  --color-glass-thin-bg: var(--glass-thin-bg);
+  --color-glass-strong-bg: var(--glass-strong-bg);
+  --color-glass-border: var(--glass-border);
+  --color-glass-bg: var(--glass-bg);
+  @keyframes marquee {
+  from {
+    transform: translateX(0);
+    }
+  to {
+    transform: translateX(calc(-100% - var(--gap, 1rem)));
+    }
+  }
+  @keyframes marquee-vertical {
+  from {
+    transform: translateY(0);
+    }
+  to {
+    transform: translateY(calc(-100% - var(--gap, 1rem)));
+    }
+  }
+  @keyframes shimmer {
+  from {
+    background-position: 200% 0;
+    }
+  to {
+    background-position: -200% 0;
+    }
+  }
+}
+
 @layer base {
   :root {
     --bg-canvas: #08090d;
@@ -15,6 +98,49 @@
     --text-secondary: #a1a7b5;
     --text-muted: #687082;
     --view-pb: 20px;
+    /* Strangler semantic tokens (Dark Obsidian) */
+    --surface-canvas: #08090d;
+    --surface-card: #101218;
+    --surface-inner: #141720;
+    --surface-recessed: #0b0d12;
+    --surface-hover: rgba(255, 255, 255, 0.06);
+    --ink-primary: #f4f5f8;
+    --ink-secondary: #b4bac9;
+    --ink-muted: #7a8296;
+    --border-subtle: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --status-emerald-bg: rgba(16, 185, 129, 0.12);
+    --status-emerald-border: rgba(52, 211, 153, 0.30);
+    --status-emerald-ink: #6ee7b7;
+    --status-amber-bg: rgba(245, 158, 11, 0.12);
+    --status-amber-border: rgba(251, 191, 36, 0.30);
+    --status-amber-ink: #fcd34d;
+    --status-sky-bg: rgba(14, 165, 233, 0.12);
+    --status-sky-border: rgba(56, 189, 248, 0.30);
+    --status-sky-ink: #7dd3fc;
+    --status-rose-bg: rgba(244, 63, 94, 0.12);
+    --status-rose-border: rgba(251, 113, 133, 0.32);
+    --status-rose-ink: #fda4af;
+    /* shadcn & beUI semantic bridge (Dark Obsidian) */
+    --background: #08090d;
+    --foreground: #f4f5f8;
+    --card: #101218;
+    --card-foreground: #f4f5f8;
+    --popover: #11141c;
+    --popover-foreground: #f4f5f8;
+    --primary: #f59e0b;
+    --primary-foreground: #0b0d12;
+    --secondary: #191d27;
+    --secondary-foreground: #e7eaf2;
+    --muted: #141720;
+    --muted-foreground: #8d95a7;
+    --accent: rgba(255, 255, 255, 0.06);
+    --accent-foreground: #f4f5f8;
+    --destructive: #f43f5e;
+    --destructive-foreground: #fff1f2;
+    --border: rgba(255, 255, 255, 0.08);
+    --input: rgba(255, 255, 255, 0.1);
+    --ring: rgba(251, 191, 36, 0.72);
   }
 
   body.has-audio-dock {
@@ -24,6 +150,11 @@
   * {
     box-sizing: border-box;
     border-color: var(--border-hairline);
+  }
+
+  :where(button, a, input, select, textarea, [role='button'], [role='tab'], [role='slider'], [role='switch'], [role='radio'], [tabindex]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 
   html,
@@ -119,6 +250,32 @@
   display: none;
 }
 
+/* Unified single-chevron styling for all native <select> controls (unlayered so it overrides Tailwind px-* utilities & UA arrows) */
+select:not([multiple]):not([size]) {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238d95a7' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.6rem center;
+  background-size: 12px 12px;
+  padding-right: 1.9rem;
+}
+
+select:not([multiple]):not([size])::picker-icon,
+select:not([multiple]):not([size])::-ms-expand {
+  display: none;
+}
+
+html[data-theme='light'] select:not([multiple]):not([size]) {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235b6476' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+select.select-inline:not([multiple]):not([size]) {
+  background-position: right 0.1rem center;
+  padding-right: 1.15rem;
+}
+
 /* Custom range slider for beUI studio controls (WKWebView-safe 22px hit target) */
 input[type='range'].beui-slider {
   -webkit-appearance: none;
@@ -154,13 +311,96 @@ input[type='range'].beui-slider::-webkit-slider-thumb:hover {
   transform: scale(1.14);
 }
 
-/* Native macOS WKWebView / Tauri 2 overlay titlebar traffic-light clearance */
-html.is-desktop-app.is-macos .sidebar-brand,
-body.is-desktop-app.is-macos .sidebar-brand {
-  padding-top: 32px;
-  height: auto;
-  padding-bottom: 12px;
+input[type='range'].beui-slider::-moz-range-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
 }
+
+input[type='range'].beui-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #fbbf24;
+  border: 2px solid #08090d;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.45), 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+/* Slim, refined dock volume control (zero oversized knob noise) */
+input[type='range'].dock-volume-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: none;
+}
+
+input[type='range'].dock-volume-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.34);
+}
+
+.dark input[type='range'].dock-volume-slider::-webkit-slider-runnable-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+input[type='range'].dock-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: var(--ink-primary);
+  border: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  margin-top: -3.5px;
+  transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.15s ease;
+}
+
+input[type='range'].dock-volume-slider.is-boosted::-webkit-slider-thumb {
+  background: #f59e0b;
+}
+
+input[type='range'].dock-volume-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.22);
+}
+
+input[type='range'].dock-volume-slider::-moz-range-track {
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.34);
+}
+
+input[type='range'].dock-volume-slider::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: var(--ink-primary);
+  border: 0;
+}
+
+input[type='range'].dock-volume-slider.is-boosted::-moz-range-thumb {
+  background: #f59e0b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Native macOS window uses transparent titlebar above content; sidebar brand needs no traffic-light offset. */
 
 [data-drag-region],
 [data-tauri-drag-region] {
@@ -207,6 +447,49 @@ html[data-theme='light'] {
   --text-primary: #111827;
   --text-secondary: #475569;
   --text-muted: #64748b;
+  /* Strangler semantic tokens (Light Alabaster) */
+  --surface-canvas: #f2f3f6;
+  --surface-card: #ffffff;
+  --surface-inner: #f8f9fc;
+  --surface-recessed: #f1f3f7;
+  --surface-hover: rgba(15, 23, 42, 0.055);
+  --ink-primary: #111827;
+  --ink-secondary: #334155;
+  --ink-muted: #64748b;
+  --border-subtle: rgba(15, 23, 42, 0.085);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --status-emerald-bg: #ecfdf5;
+  --status-emerald-border: rgba(5, 150, 105, 0.32);
+  --status-emerald-ink: #047857;
+  --status-amber-bg: #fffbeb;
+  --status-amber-border: rgba(217, 119, 6, 0.34);
+  --status-amber-ink: #b45309;
+  --status-sky-bg: #f0f9ff;
+  --status-sky-border: rgba(2, 132, 199, 0.30);
+  --status-sky-ink: #0369a1;
+  --status-rose-bg: #fff1f2;
+  --status-rose-border: rgba(225, 29, 72, 0.30);
+  --status-rose-ink: #be123c;
+  /* shadcn & beUI semantic bridge (Light Alabaster) */
+  --background: #f2f3f6;
+  --foreground: #111827;
+  --card: #ffffff;
+  --card-foreground: #111827;
+  --popover: rgba(255, 255, 255, 0.97);
+  --popover-foreground: #111827;
+  --primary: #d97706;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f3f7;
+  --secondary-foreground: #1e293b;
+  --muted: #f1f3f7;
+  --muted-foreground: #475569;
+  --accent: rgba(15, 23, 42, 0.06);
+  --accent-foreground: #0f172a;
+  --destructive: #e11d48;
+  --destructive-foreground: #ffffff;
+  --border: rgba(15, 23, 42, 0.09);
+  --input: rgba(15, 23, 42, 0.14);
+  --ring: rgba(217, 119, 6, 0.65);
 }
 
 html[data-theme='light'],
@@ -278,13 +561,13 @@ html[data-theme='light'] [class*='bg-[#13161f]'] {
 }
 
 /* Inner Cards -> Soft Warm Alabaster Surface */
-html[data-theme='light'] [class*='bg-[#12151d]'],
-html[data-theme='light'] [class*='bg-[#12151e]'],
-html[data-theme='light'] [class*='bg-[#12151f]'],
-html[data-theme='light'] [class*='bg-[#141720]'],
-html[data-theme='light'] [class*='bg-[#161922]'],
-html[data-theme='light'] [class*='bg-[#171a23]'],
-html[data-theme='light'] [class*='bg-[#171b26]'] {
+html[data-theme='light'] [class~='bg-[#12151d]'],
+html[data-theme='light'] [class~='bg-[#12151e]'],
+html[data-theme='light'] [class~='bg-[#12151f]'],
+html[data-theme='light'] [class~='bg-[#141720]'],
+html[data-theme='light'] [class~='bg-[#161922]'],
+html[data-theme='light'] [class~='bg-[#171a23]'],
+html[data-theme='light'] [class~='bg-[#171b26]'] {
   background-color: #f8f9fc !important;
   box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.9) !important;
 }
@@ -305,7 +588,8 @@ html[data-theme='light'] [class*='bg-[#141722]'] {
 html[data-theme='light'] [class*='bg-[#191d27]'],
 html[data-theme='light'] [class*='bg-[#1b1f2b]'],
 html[data-theme='light'] [class~='bg-[#1c202c]'],
-html[data-theme='light'] [class*='bg-[#1e222e]'] {
+html[data-theme='light'] [class*='bg-[#1e222e]'],
+html[data-theme='light'] [class~='bg-[#252a39]'] {
   background-color: #ffffff !important;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.9) !important;
 }
@@ -363,10 +647,20 @@ html[data-theme='light'] aside button > span[class*='bg-white/[0.08]'] {
 }
 
 /* Waveform Inactive Bars (bg-white/[0.14], bg-white/[0.16], bg-white/[0.18]) */
-html[data-theme='light'] [class*='bg-white/[0.14]'],
-html[data-theme='light'] [class*='bg-white/[0.16]'],
-html[data-theme='light'] [class*='bg-white/[0.18]'] {
+html[data-theme='light'] [class~='bg-white/[0.14]'],
+html[data-theme='light'] [class~='bg-white/[0.16]'],
+html[data-theme='light'] [class~='bg-white/[0.18]'],
+html[data-theme='light'] [class~='bg-white/20'] {
   background-color: rgba(15, 23, 42, 0.18) !important;
+}
+html[data-theme='light'] [class*='divide-white/[0.06]'] > :not(:last-child) {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+html[data-theme='light'] [class~='text-white/15'] {
+  color: rgba(15, 23, 42, 0.25) !important;
+}
+html[data-theme='light'] [class~='bg-[#666f82]'] {
+  background-color: #94a3b8 !important;
 }
 
 /* Modal Backdrops stay refined dim slate-black */
@@ -541,14 +835,16 @@ html[data-theme='light'] [class*='border-emerald-500/'] {
 /* Rose -> Rich Studio Rose-700 */
 html[data-theme='light'] [class~='text-rose-100'],
 html[data-theme='light'] [class~='text-rose-200'],
-html[data-theme='light'] [class~='text-rose-300'] {
+html[data-theme='light'] [class~='text-rose-300'],
+html[data-theme='light'] [class*='text-rose-300/'] {
   color: #be123c !important;
 }
 html[data-theme='light'] [class~='text-rose-400'] {
   color: #e11d48 !important;
 }
-html[data-theme='light'] [class*='hover:text-rose-300']:hover {
-  color: #be123c !important;
+html[data-theme='light'] [class*='hover:text-rose-300']:hover,
+html[data-theme='light'] [class*='hover:text-rose-100']:hover {
+  color: #9f1239 !important;
 }
 html[data-theme='light'] [class*='border-rose-400/'],
 html[data-theme='light'] [class*='border-rose-500/'] {
@@ -585,6 +881,22 @@ html[data-theme='light'] [class*='border-violet-400/'] {
   border-color: rgba(124, 58, 237, 0.32) !important;
 }
 
+/* Cyan & Indigo -> Rich Studio Contrast */
+html[data-theme='light'] [class~='text-cyan-300'],
+html[data-theme='light'] [class*='text-cyan-300/'] {
+  color: #0e7490 !important;
+}
+html[data-theme='light'] [class*='border-cyan-400/'] {
+  border-color: rgba(14, 116, 144, 0.32) !important;
+}
+html[data-theme='light'] [class~='text-indigo-300'],
+html[data-theme='light'] [class*='text-indigo-300/'] {
+  color: #4338ca !important;
+}
+html[data-theme='light'] [class*='border-indigo-400/'] {
+  border-color: rgba(67, 56, 202, 0.32) !important;
+}
+
 /* Active Waveform Played Bars & Play Buttons stay vibrant in Light Mode */
 html[data-theme='light'] [class~='bg-amber-400'] {
   background-color: #f59e0b !important;
@@ -593,4 +905,91 @@ html[data-theme='light'] [class~='bg-emerald-400'] {
   background-color: #10b981 !important;
 }
 
+:root {
+  --border-strong: oklch(15% 0 0 / 0.12);
+  --neon: oklch(80% 0.22 145);
+  --success: oklch(70% 0.18 155);
+  --warning: oklch(78% 0.18 75);
+  --glass-bg: oklch(99% 0 0 / 0.55);
+  --glass-border: oklch(15% 0 0 / 0.08);
+  --glass-strong-bg: rgb(255 255 255 / 0.7);
+  --glass-thin-bg: rgb(255 255 255 / 0.45);
+}
 
+.dark {
+  --border-strong: rgb(255 255 255 / 0.1);
+  --neon: oklch(80% 0.22 145);
+  --success: oklch(70% 0.18 155);
+  --warning: oklch(78% 0.18 75);
+  --glass-bg: rgb(28 28 28 / 0.55);
+  --glass-border: rgb(255 255 255 / 0.08);
+  --glass-strong-bg: rgb(28 28 28 / 0.6);
+  --glass-thin-bg: rgb(21 21 21 / 0.45);
+}
+
+@utility scrollbar-hide {
+  &::-webkit-scrollbar {
+    display: none;
+  }
+    scrollbar-width: none;
+}
+
+@utility mask-radial-fade {
+    mask-image: radial-gradient(ellipse at center, black 40%, transparent 75%);
+}
+
+@utility mask-b-fade {
+    mask-image: linear-gradient(to bottom, black 60%, transparent);
+}
+
+@utility glass {
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px) saturate(160%);
+    border: 1px solid var(--glass-border);
+    box-shadow: 0 1px 0 0 rgb(255 255 255 / 0.06) inset, 0 24px 60px -24px rgb(0 0 0 / 0.45);
+}
+
+@utility glass-strong {
+    background: var(--glass-strong-bg);
+    backdrop-filter: blur(16px);
+}
+
+@utility glass-thin {
+    background: var(--glass-thin-bg);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--glass-border);
+}
+
+@utility press {
+    transition: transform 120ms var(--ease-out);
+  &:active {
+    transform: scale(0.97);
+  }
+}
+
+/* abcjs SVG score ink bridge (Dark Obsidian + Light Alabaster) */
+.sonora-abc-paper svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.sonora-abc-paper svg path,
+.sonora-abc-paper svg rect,
+.sonora-abc-paper svg text {
+  fill: var(--ink-primary);
+}
+.sonora-abc-paper svg .abcjs-staff,
+.sonora-abc-paper svg .abcjs-bar,
+.sonora-abc-paper svg .abcjs-ledger {
+  fill: var(--ink-secondary);
+  stroke: var(--ink-secondary);
+}
+.sonora-abc-paper svg .abcjs-chord {
+  fill: var(--accent-amber);
+  font-weight: 600;
+}
+.sonora-abc-paper svg .abcjs-tempo,
+.sonora-abc-paper svg .abcjs-title,
+.sonora-abc-paper svg .abcjs-subtitle {
+  fill: var(--ink-primary);
+}

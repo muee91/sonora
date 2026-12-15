@@ -17,6 +17,17 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
+import { InlineSlider } from '@/components/motion/range-slider-inline'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/motion/select'
+import { StatusIcon } from '@/components/motion/status-icon'
+import { Switch } from '@/components/motion/switch'
+import { TextShimmer } from '@/components/motion/text-shimmer'
 import {
   BEUI_SPRING_SNAPPY,
   ConcentricCard,
@@ -83,7 +94,7 @@ export function VoiceConvertView({
         group: 'mine',
         lang: lv.lang || 'zh-CN',
         desc: lv.desc || lv.refText || (isZh ? '我的本地克隆音色' : 'My local voice'),
-        accent: '#10b981',
+        accent: '#f59e0b',
         refAudio: lv.refAudio || lv.previewAudio || '',
         dur: lv.dur || 6,
       }))
@@ -94,7 +105,7 @@ export function VoiceConvertView({
       id: p.id,
       name: isZh ? p.nameZh : p.nameEn,
       code: p.num,
-      badge: `PRESET · ${p.num}`,
+      badge: 'PRESET',
       gender: p.gender,
       group: 'preset',
       lang: p.lang,
@@ -338,7 +349,7 @@ export function VoiceConvertView({
       if (!vcReady) {
         onNotify(
           isZh
-            ? '请先在「引擎与设置 → 本地模型管理」下载 CosyVoice3 原声换声模型'
+            ? '请先在「引擎与模型」下载 CosyVoice3 原声换声模型'
             : 'Install CosyVoice3 Voice Swap in Settings first',
           'warning',
         )
@@ -640,7 +651,7 @@ export function VoiceConvertView({
                       playUiSound('tick', soundEnabled)
                       setNumInferenceSteps(p.steps)
                     }}
-                    className={`h-7 px-2 rounded-full text-[11px] font-medium border transition-colors cursor-pointer truncate ${
+                    className={`h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer truncate ${
                       active
                         ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
                         : 'bg-[#141722] border-white/[0.07] text-[#9aa1b2] hover:text-[#e5e8f0]'
@@ -651,19 +662,15 @@ export function VoiceConvertView({
                 )
               })}
             </div>
-            <input
-              type="range"
+            <InlineSlider
+              label={isZh ? '精修步数' : 'Refinement Steps'}
               min={10}
               max={25}
               step={1}
               value={numInferenceSteps}
-              aria-label={isZh ? '精修步数' : 'Refinement Steps'}
-              onChange={(e) => setNumInferenceSteps(Number(e.target.value))}
-              onDoubleClick={() => {
-                playUiSound('tick', soundEnabled)
-                setNumInferenceSteps(10)
-              }}
-              className="w-full beui-slider"
+              onValueChange={setNumInferenceSteps}
+              format={(v) => String(Math.round(v))}
+              showTicks={false}
             />
           </div>
 
@@ -672,19 +679,18 @@ export function VoiceConvertView({
               <div className="text-[12px] font-medium text-[#e7eaf2]">
                 {isZh ? '源音频预清理（去静音/降噪）' : 'Pre-Clean Source Audio'}
               </div>
-              <div className="text-[10.5px] text-[#757e92]">
+              <div className="text-[11px] text-[#757e92]">
                 {isZh ? '自动降底噪、切首尾静音并等响度对齐' : 'Denoise, trim silence & loudness-match A/B'}
               </div>
             </div>
-            <input
-              type="checkbox"
-              aria-label={isZh ? '源音频预清理' : 'Pre-Clean Source Audio'}
+            <Switch
+              size="sm"
               checked={preclean}
-              onChange={(e) => {
+              ariaLabel={isZh ? '源音频预清理' : 'Pre-Clean Source Audio'}
+              onCheckedChange={(v) => {
                 playUiSound('switch', soundEnabled)
-                setPreclean(e.target.checked)
+                setPreclean(v)
               }}
-              className="accent-amber-400 w-4 h-4 rounded cursor-pointer shrink-0"
             />
           </div>
 
@@ -699,7 +705,7 @@ export function VoiceConvertView({
                 value={seed}
                 onChange={(e) => setSeed(e.target.value)}
                 placeholder={isZh ? '留空随机抽卡' : 'Random each run'}
-                className="flex-1 h-8 px-3 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
               />
               <button
                 type="button"
@@ -742,7 +748,7 @@ export function VoiceConvertView({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
           {/* ==================== LEFT COLUMN: FLUSH FULL-HEIGHT VC COMPOSER ==================== */}
-          <div className="lg:col-span-7 flex flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto scrollbar-hidden">
+          <div className="lg:col-span-7 flex flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto subtle-scroll pr-0.5">
 
           {/* CARD 1: TARGET VOICE */}
           <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5">
@@ -766,38 +772,47 @@ export function VoiceConvertView({
                   >
                     {activeTarget.code}
                   </div>
-                  <select
-                    aria-label={isZh ? '选择目标音色' : 'Select Target Voice'}
+                  <Select
+                   
                     value={activeTarget.id}
-                    onChange={(e) => {
+                    onValueChange={(v) => {
                       playUiSound('tick', soundEnabled)
-                      setTargetVoiceId(e.target.value)
+                      setTargetVoiceId(v)
                     }}
-                    className="flex-1 min-w-0 h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13.5px] font-medium text-[#f4f5f8] focus:outline-none focus:border-amber-400/45 transition-colors cursor-pointer"
+                    className="flex-1 min-w-0"
                   >
-                    {myGroup.length > 0 && (
-                      <optgroup label={isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}>
-                        {myGroup.map((v) => {
-                          const gTag =
-                            v.gender === 'male'
+                    <SelectTrigger
+                      aria-label={isZh ? '选择目标音色' : 'Select Target Voice'}
+                      className="h-9 px-3.5 bg-[#0b0d12] border-white/[0.09] text-[13.5px] font-medium text-[#f4f5f8]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {myGroup.length > 0 && (
+                        <div className="px-2.5 pt-1.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          {isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}
+                        </div>
+                      )}
+                      {myGroup.map((v) => {
+                        const gTag =
+                          v.gender === 'male'
+                            ? isZh
+                              ? ' · 男'
+                              : ' · M'
+                            : v.gender === 'female'
                               ? isZh
-                                ? ' · 男'
-                                : ' · M'
-                              : v.gender === 'female'
-                                ? isZh
-                                  ? ' · 女'
-                                  : ' · F'
-                                : ''
-                          return (
-                            <option key={v.id} value={v.id}>
-                              {v.name}
-                              {gTag} · {v.badge}
-                            </option>
-                          )
-                        })}
-                      </optgroup>
-                    )}
-                    <optgroup label={isZh ? '内置预设 (01–09)' : 'Built-in Presets'}>
+                                ? ' · 女'
+                                : ' · F'
+                              : ''
+                        return (
+                          <SelectItem key={v.id} value={v.id}>
+                            {`${v.name}${gTag} · ${v.badge}`}
+                          </SelectItem>
+                        )
+                      })}
+                      <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        {isZh ? '内置预设 (01–09)' : 'Built-in Presets'}
+                      </div>
                       {presetGroup.map((v) => {
                         const gTag =
                           v.gender === 'male'
@@ -810,14 +825,13 @@ export function VoiceConvertView({
                                 : ' · F'
                               : ''
                         return (
-                          <option key={v.id} value={v.id}>
-                            {v.name}
-                            {gTag} · {v.badge}
-                          </option>
+                          <SelectItem key={v.id} value={v.id}>
+                            {`${v.name}${gTag} · ${v.badge}`}
+                          </SelectItem>
                         )
                       })}
-                    </optgroup>
-                  </select>
+                    </SelectContent>
+                  </Select>
                   <PillButton
                     variant="secondary"
                     size="sm"
@@ -965,7 +979,7 @@ export function VoiceConvertView({
                     )}
                   </div>
                   <div>
-                    <div className="text-[13.5px] font-medium text-[#e7eaf2]">
+                    <div className="text-[13.5px] font-medium text-[#e7eaf2] font-mono-tabular">
                       {recording
                         ? isZh
                           ? `正在现场念词录制… ${recElapsed.toFixed(1)}s`
@@ -976,8 +990,8 @@ export function VoiceConvertView({
                     </div>
                     <p className="text-[12px] text-[#757e92] mt-1">
                       {isZh
-                        ? '支持 WAV / MP3 / M4A / FLAC / OGG，原声情绪与节奏将完整迁移至目标音色'
-                        : 'Supports WAV / MP3 / M4A / FLAC / OGG — transfers your exact cadence to the target voice'}
+                        ? '支持 WAV / MP3 / M4A / FLAC / OGG 及 MP4 / MOV 视频，原声情绪与节奏将完整迁移至目标音色'
+                        : 'Supports WAV / MP3 / M4A / FLAC / OGG & MP4 / MOV video — transfers your exact cadence'}
                     </p>
                   </div>
                   <div className="flex items-center justify-center gap-2 pt-1">
@@ -1020,7 +1034,7 @@ export function VoiceConvertView({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg"
+                accept="audio/*,video/*,.wav,.mp3,.m4a,.flac,.ogg,.mp4,.mov,.webm,.mkv"
                 hidden
                 onChange={(e) => {
                   const file = e.target.files?.[0]
@@ -1036,28 +1050,17 @@ export function VoiceConvertView({
             {/* Compact Speed Control + Portal 换声微调 + Bottom CTA */}
             <div className="shrink-0 pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 flex-wrap">
-                <div
-                  className="flex items-center gap-2"
-                  title={isZh ? '输出语速微调（双击滑块重置 1.0x）' : 'Output speed (double-click to reset 1.0x)'}
-                >
-                  <span className="text-[12px] text-[#8d95a7]">{isZh ? '语速' : 'Speed'}</span>
-                  <input
-                    type="range"
+                <div className="w-44 shrink-0">
+                  <InlineSlider
+                    label={isZh ? '语速' : 'Speed'}
                     min={0.8}
                     max={1.2}
                     step={0.05}
                     value={speed}
-                    aria-label={isZh ? '换声语速' : 'Voice Swap Speed'}
-                    onChange={(e) => setSpeed(Number(e.target.value))}
-                    onDoubleClick={() => {
-                      playUiSound('tick', soundEnabled)
-                      setSpeed(1.0)
-                    }}
-                    className="w-24 beui-slider"
+                    onValueChange={setSpeed}
+                    format={(v) => `${v.toFixed(2).replace(/0$/, '')}x`}
+                    showTicks={false}
                   />
-                  <span className="font-mono-tabular text-[11.5px] text-[#cfd5e2] w-9">
-                    {speed.toFixed(2).replace(/0$/, '')}x
-                  </span>
                 </div>
 
                 <button
@@ -1069,7 +1072,7 @@ export function VoiceConvertView({
                     playUiSound('tap', soundEnabled)
                     setTuneOpen((v) => !v)
                   }}
-                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
                     tuneOpen || hasCustomVcTune
                       ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
                       : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.07] hover:text-white'
@@ -1091,16 +1094,18 @@ export function VoiceConvertView({
               </div>
 
               {converting ? (
-                <div className="ml-auto flex items-center gap-2.5 h-11 pl-3.5 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35 max-w-full">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                <div className="ml-auto flex items-center gap-2.5 h-11 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
+                  <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                   <div className="flex flex-col min-w-[120px] pr-1">
-                    <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-amber-200 leading-tight">
+                    <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight">
                       <span className="truncate max-w-[165px]">
-                        {vcTask.stage || (isZh ? '换声中' : 'Converting')}
+                        <TextShimmer className="text-[11px]">
+                          {vcTask.stage || (isZh ? '换声中' : 'Converting')}
+                        </TextShimmer>
                       </span>
                       <span className="shrink-0">{convElapsed.toFixed(1)}s</span>
                     </div>
-                    <div className="w-full h-1 mt-1 rounded-full bg-white/[0.08] overflow-hidden">
+                    <div className="w-full h-1 mt-1 rounded-full bg-black/10 dark:bg-white/[0.08] overflow-hidden">
                       <div
                         className="h-full rounded-full bg-amber-400 transition-all duration-300"
                         style={{
@@ -1130,7 +1135,7 @@ export function VoiceConvertView({
                 >
                   <ArrowLeftRight className="w-4 h-4" />
                   <span>{isZh ? '开始换声' : 'Swap Voice'}</span>
-                  <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full bg-black/18 text-[#0b0d12]/80">
+                  <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-lg bg-black/18 text-[#0b0d12]/80">
                     ⌘↵
                   </kbd>
                 </PillButton>
@@ -1151,7 +1156,7 @@ export function VoiceConvertView({
                 <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                   {isZh ? '换声试听' : 'Swapped Takes'}
                 </h2>
-                <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0] border border-white/[0.07]">
+                <span className="font-mono-tabular text-[11.5px] text-ink-muted">
                   {state.vcHistory.length}
                 </span>
               </div>
@@ -1212,7 +1217,7 @@ export function VoiceConvertView({
                               {item.targetVoiceName}
                             </span>
                             {idx === 0 && (
-                              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/25">
+                              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-lg bg-amber-400/15 text-amber-300 border border-amber-400/25">
                                 LATEST
                               </span>
                             )}
@@ -1222,12 +1227,12 @@ export function VoiceConvertView({
                               </span>
                             )}
                             {item.steps != null && item.steps > 10 && (
-                              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-full bg-white/[0.06] text-[#b4bac9] border border-white/[0.08]">
+                              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-lg bg-white/[0.06] text-[#b4bac9] border border-white/[0.08]">
                                 {item.steps} {isZh ? '步' : 'steps'}
                               </span>
                             )}
                             {item.preclean && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-400/25">
+                              <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-300 border border-emerald-400/25">
                                 {isZh ? '预清理' : 'Clean'}
                               </span>
                             )}

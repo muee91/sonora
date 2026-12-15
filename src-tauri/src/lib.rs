@@ -367,6 +367,8 @@ fn launch_backend_and_navigate(app: tauri::AppHandle, sidecar_state: SidecarStat
             if let (Some(window), Ok(url)) =
                 (app.get_webview_window("main"), Url::parse(&app_url_str))
             {
+                let _ = window.eval("window.__sonoraBeginExit && window.__sonoraBeginExit()");
+                std::thread::sleep(Duration::from_millis(260));
                 let _ = window.navigate(url);
             }
             return;
@@ -444,7 +446,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 builder = builder
-                    .title_bar_style(TitleBarStyle::Overlay)
+                    .title_bar_style(TitleBarStyle::Transparent)
                     .hidden_title(true)
                     .theme(Some(Theme::Dark));
             }

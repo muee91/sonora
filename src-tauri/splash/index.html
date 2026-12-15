@@ -25,10 +25,15 @@
       justify-content: center;
       gap: 20px;
       background:
-        radial-gradient(520px 320px at 50% 42%, rgba(245, 158, 11, 0.08), transparent 70%),
-        #0b0d11;
+        radial-gradient(520px 320px at 50% 42%, rgba(245, 158, 11, 0.11), transparent 70%),
+        #08090d;
       padding: 32px;
       text-align: center;
+      transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .splash.is-exiting {
+      opacity: 0;
+      transform: scale(1.03);
     }
     .badge {
       width: 78px;
@@ -39,19 +44,57 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6), 0 0 36px rgba(245, 158, 11, 0.14);
       padding: 10px;
+      animation: badgeIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    @keyframes badgeIn {
+      from { opacity: 0; transform: scale(0.86) translateY(8px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
     }
     .ribbon-svg {
       width: 100%;
       height: 100%;
     }
+    .wave-draw {
+      stroke-dasharray: 64;
+      stroke-dashoffset: 64;
+      animation: drawIn 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .wave-draw.d2 { animation-delay: 0.08s; }
+    .wave-draw.d3 { animation-delay: 0.16s; }
+    @keyframes drawIn {
+      to { stroke-dashoffset: 0; }
+    }
     .wave-anim {
-      animation: flow 1.5s ease-in-out infinite alternate;
+      animation: flow 1.8s ease-in-out 0.75s infinite alternate;
     }
     @keyframes flow {
-      from { opacity: 0.78; transform: translateX(-0.8px); }
-      to { opacity: 1; transform: translateX(0.8px); }
+      from { opacity: 0.86; transform: translateX(-0.7px); }
+      to { opacity: 1; transform: translateX(0.7px); }
+    }
+    .progress-track {
+      width: 148px;
+      height: 2px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+      margin-top: -2px;
+    }
+    .progress-bar {
+      width: 44%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f59e0b, #fb7144);
+      animation: indeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    @keyframes indeterminate {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(250%); }
+    }
+    html.light .progress-track { background: rgba(15, 23, 42, 0.1); }
+    @media (prefers-reduced-motion: reduce) {
+      .badge, .wave-draw, .wave-anim, .progress-bar { animation: none !important; stroke-dashoffset: 0; }
     }
     .title {
       font-size: 16px;
@@ -83,9 +126,31 @@
       user-select: text;
       -webkit-user-select: text;
     }
+    html.light, html.light body {
+      background: #f2f3f6;
+      color: #111827;
+    }
+    html.light .splash {
+      background:
+        radial-gradient(520px 320px at 50% 42%, rgba(217, 119, 6, 0.08), transparent 70%),
+        #f2f3f6;
+    }
+    html.light .title { color: #111827; }
+    html.light .subtitle { color: #475569; }
     .splash.is-error .wave-anim { animation: none; opacity: 0.55; }
     .splash.is-error .error-box { display: block; }
   </style>
+  <script>
+    (function () {
+      try {
+        var pref = localStorage.getItem('sonora_theme') || 'dark';
+        var resolved = pref === 'system'
+          ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+          : (pref === 'light' ? 'light' : 'dark');
+        if (resolved === 'light') document.documentElement.classList.add('light');
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <main id="splash-root" class="splash" data-tauri-drag-region>
@@ -99,19 +164,33 @@
           </linearGradient>
         </defs>
         <g class="wave-anim">
-          <path d="M 14.0 33.5 C 25.5 33.5 27.5 18.2 42.5 18.2" stroke="url(#spWave)" stroke-width="4.6" stroke-linecap="round" />
-          <path d="M 14.0 39.5 C 28.0 39.5 30.8 24.2 49.5 24.2" stroke="url(#spWave)" stroke-width="4.6" stroke-linecap="round" />
-          <path d="M 21.0 45.5 C 34.0 45.5 36.5 30.2 49.5 30.2" stroke="url(#spWave)" stroke-width="4.6" stroke-linecap="round" />
-          <path d="M 20.8 39.2 C 25.6 38.2 28.6 33.2 31.8 29.0" stroke="#F8FAFC" stroke-width="2.4" stroke-linecap="round" />
+          <path class="wave-draw" d="M 14.0 33.5 C 25.5 33.5 27.5 18.2 42.5 18.2" stroke="url(#spWave)" stroke-width="4.6" stroke-linecap="round" />
+          <path class="wave-draw d2" d="M 14.0 39.5 C 28.0 39.5 30.8 24.2 49.5 24.2" stroke="url(#spWave)" stroke-width="4.6" stroke-linecap="round" />
+          <path class="wave-draw d3" d="M 21.0 45.5 C 34.0 45.5 36.5 30.2 49.5 30.2" stroke="url(#spWave)" stroke-width="4.6" stroke-linecap="round" />
+          <path class="wave-draw d2" d="M 20.8 39.2 C 25.6 38.2 28.6 33.2 31.8 29.0" stroke="#F8FAFC" stroke-width="2.4" stroke-linecap="round" />
           <circle cx="34.8" cy="26.4" r="1.6" fill="#F8FAFC" />
         </g>
       </svg>
     </div>
     <div id="splash-title" class="title" data-tauri-drag-region>正在启动 Sonora 声澜引擎…</div>
     <div id="splash-subtitle" class="subtitle" data-tauri-drag-region>正在初始化本地音频服务与工作区，请稍候</div>
+    <div class="progress-track" aria-hidden="true"><div class="progress-bar"></div></div>
     <div id="splash-error" class="error-box"></div>
   </main>
   <script>
+    (function () {
+      var isEn = navigator.language && !navigator.language.toLowerCase().startsWith('zh');
+      if (isEn) {
+        var t = document.getElementById('splash-title');
+        var s = document.getElementById('splash-subtitle');
+        if (t) t.textContent = 'Starting Sonora Audio Engine…';
+        if (s) s.textContent = 'Initializing local audio services and workspace, please wait';
+      }
+    })();
+    window.__sonoraBeginExit = function () {
+      var root = document.getElementById("splash-root");
+      if (root) root.classList.add("is-exiting");
+    };
     window.__sonoraShowError = function (title, detail) {
       var root = document.getElementById("splash-root");
       var titleEl = document.getElementById("splash-title");

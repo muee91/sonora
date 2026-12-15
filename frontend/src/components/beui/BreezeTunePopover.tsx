@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { BookOpenCheck, ChevronDown, Dices, Plus, SlidersHorizontal, X } from 'lucide-react'
+import { InlineSlider } from '@/components/motion/range-slider-inline'
 import { DEFAULT_POLYPHONE_RULES } from '../../lib/storage'
 import type { BreezeTuning, Locale } from '../../types'
 import { BEUI_SPRING_SNAPPY } from './springs'
@@ -49,9 +50,10 @@ export function BreezeTunePopover({
   const isZh = locale === 'zh'
   const polyEnabled = tuning.polyphoneFixEnabled !== false
   const polyRules =
-    tuning.polyphoneRules && Object.keys(tuning.polyphoneRules).length > 0
+    tuning.polyphoneRules !== undefined
       ? tuning.polyphoneRules
       : DEFAULT_POLYPHONE_RULES
+  const polyCount = Object.keys(polyRules).length
 
   const updatePosition = useCallback(() => {
     const btn = triggerRef.current
@@ -85,7 +87,7 @@ export function BreezeTunePopover({
       window.removeEventListener('resize', updatePosition)
       window.removeEventListener('scroll', updatePosition, true)
     }
-  }, [open, polyOpen, updatePosition])
+  }, [open, polyOpen, polyCount, updatePosition])
 
   useEffect(() => {
     if (!open) return
@@ -186,37 +188,34 @@ export function BreezeTunePopover({
 
           {/* Continuous CFG Slider */}
           <div className="rounded-2xl bg-[#0b0d12]/90 border border-white/[0.06] p-3 mb-3">
-            <div className="flex items-center justify-between text-[11.5px] mb-1.5">
-              <span className="text-[#9ea5b6]">
-                {isZh ? '引导强度 (CFG Scale)' : 'Guidance Scale (CFG)'}
-              </span>
-              <span className="font-mono-tabular text-amber-300 font-medium">
-                {tuning.mode === 'auto'
-                  ? isZh
-                    ? '自动 (1.2–2.4)'
-                    : 'Auto (1.2–2.4)'
-                  : tuning.cfg.toFixed(1)}
-              </span>
-            </div>
-            <input
-              type="range"
+            <InlineSlider
+              label={isZh ? '引导强度 (CFG)' : 'CFG Scale'}
+              aria-label={isZh ? '表现力引导 (CFG)' : 'CFG Guidance Scale'}
               min={0.5}
               max={6.0}
               step={0.1}
               value={tuning.cfg}
-              onChange={(e) =>
+              onValueChange={(v) =>
                 onChange({
                   ...tuning,
                   mode: 'custom',
-                  cfg: Number(e.target.value),
+                  cfg: v,
                 })
               }
-              className="w-full beui-slider"
+              format={(v) =>
+                tuning.mode === 'auto'
+                  ? isZh
+                    ? '自动'
+                    : 'Auto'
+                  : v.toFixed(1)
+              }
+              showTicks={false}
+              className={tuning.mode === 'auto' ? 'opacity-65' : ''}
             />
-            <div className="flex justify-between font-mono-tabular text-[10px] text-[#606778]">
-              <span>0.5</span>
-              <span>1.6</span>
-              <span>6.0</span>
+            <div className="relative h-4 mt-1 font-mono-tabular text-[11px] text-ink-muted">
+              <span className="absolute left-0">0.5</span>
+              <span className="absolute left-[20%] -translate-x-1/2 text-amber-400">1.6</span>
+              <span className="absolute right-0">6.0</span>
             </div>
           </div>
 
@@ -327,15 +326,15 @@ export function BreezeTunePopover({
                       <span>{dst}</span>
                       <button
                         type="button"
-                        aria-label={`Remove ${src}`}
+                        aria-label={isZh ? `移除规则 ${src}` : `Remove ${src}`}
                         onClick={() => {
                           const next = { ...polyRules }
                           delete next[src]
                           onChange({ ...tuning, polyphoneRules: next })
                         }}
-                        className="text-[#6d7588] hover:text-rose-300 cursor-pointer"
+                        className="w-5 h-5 -mr-1 inline-flex items-center justify-center rounded-full text-ink-muted hover:text-rose-300 hover:bg-white/[0.08] cursor-pointer"
                       >
-                        <X className="w-2.5 h-2.5" />
+                        <X className="w-3 h-3" />
                       </button>
                     </span>
                   ))}
@@ -343,21 +342,56 @@ export function BreezeTunePopover({
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
+                    aria-label={isZh ? '多音字原词' : 'Source word'}
                     value={newSrc}
                     onChange={(e) => setNewSrc(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        const s = newSrc.trim()
+                        const d = newDst.trim()
+                        if (!s || !d || s === d) return
+                        playUiSound('tick', soundEnabled)
+                        onChange({
+                          ...tuning,
+                          polyphoneFixEnabled: true,
+                          polyphoneRules: { ...polyRules, [s]: d },
+                        })
+                        setNewSrc('')
+                        setNewDst('')
+                      }
+                    }}
                     placeholder={isZh ? '原词(如:重录)' : 'Word'}
-                    className="w-24 h-7 px-2 rounded-full bg-[#141720] border border-white/[0.08] text-[11px] text-[#f4f5f8] placeholder:text-[#555e72] focus:outline-none focus:border-amber-400/45"
+                    className="flex-1 min-w-0 h-7 px-2.5 rounded-full bg-surface-inner border border-border-subtle text-[11.5px] text-ink-primary placeholder:text-ink-muted focus:border-amber-400/45"
                   />
-                  <span className="text-[11px] text-[#757e92]">→</span>
+                  <span className="text-[11px] text-ink-muted shrink-0">→</span>
                   <input
                     type="text"
+                    aria-label={isZh ? '多音字替音' : 'Pronunciation'}
                     value={newDst}
                     onChange={(e) => setNewDst(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        const s = newSrc.trim()
+                        const d = newDst.trim()
+                        if (!s || !d || s === d) return
+                        playUiSound('tick', soundEnabled)
+                        onChange({
+                          ...tuning,
+                          polyphoneFixEnabled: true,
+                          polyphoneRules: { ...polyRules, [s]: d },
+                        })
+                        setNewSrc('')
+                        setNewDst('')
+                      }
+                    }}
                     placeholder={isZh ? '替音(崇录)' : 'Sound'}
-                    className="w-24 h-7 px-2 rounded-full bg-[#141720] border border-white/[0.08] text-[11px] text-[#f4f5f8] placeholder:text-[#555e72] focus:outline-none focus:border-amber-400/45"
+                    className="flex-1 min-w-0 h-7 px-2.5 rounded-full bg-surface-inner border border-border-subtle text-[11.5px] text-ink-primary placeholder:text-ink-muted focus:border-amber-400/45"
                   />
                   <button
                     type="button"
+                    disabled={!newSrc.trim() || !newDst.trim() || newSrc.trim() === newDst.trim()}
                     aria-label={isZh ? '添加多音字规则' : 'Add polyphone rule'}
                     onClick={() => {
                       const s = newSrc.trim()
@@ -372,7 +406,7 @@ export function BreezeTunePopover({
                       setNewSrc('')
                       setNewDst('')
                     }}
-                    className="h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-full bg-amber-500/18 border border-amber-400/35 text-amber-200 hover:bg-amber-500/28 cursor-pointer"
+                    className="h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-full bg-amber-500/18 border border-amber-400/35 text-amber-200 hover:bg-amber-500/28 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                   </button>

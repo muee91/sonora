@@ -1,6 +1,10 @@
 const MAX_WAVEFORM_CACHE = 80
+const MAX_ENVELOPE_CACHE = 12
+const ENVELOPE_BINS_PER_SEC = 20
 const waveformCache = new Map<string, number[]>()
 const waveformPending = new Map<string, Promise<number[]>>()
+const envelopeCache = new Map<string, { duration: number; binsPerSec: number; peaks: Float32Array }>()
+const envelopePending = new Map<string, Promise<{ duration: number; binsPerSec: number; peaks: Float32Array } | null>>()
 
 let decodeCtx: AudioContext | null = null
 
@@ -68,10 +72,10 @@ function setCachedWaveform(key: string, peaks: number[]): void {
   waveformCache.set(key, peaks)
 }
 
-export function getCachedWaveform(url: string | null | undefined): number[] | null {
+export function getCachedWaveform(url: string | null | undefined, bars = 48): number[] | null {
   const norm = normalizeAudioUrl(url)
   if (!norm) return null
-  return waveformCache.get(norm) ?? null
+  return waveformCache.get(`${norm}::${bars}`) ?? null
 }
 
 /**
@@ -85,10 +89,11 @@ export async function decodeWaveformPeaks(
   const norm = normalizeAudioUrl(url)
   if (!norm) return makeFallbackWaveform('empty', bars)
 
-  const cached = waveformCache.get(norm)
+  const cacheKey = `${norm}::${bars}`
+  const cached = waveformCache.get(cacheKey)
   if (cached && cached.length === bars) return cached
 
-  const pendingKey = `${norm}::${bars}`
+  const pendingKey = cacheKey
   const existing = waveformPending.get(pendingKey)
   if (existing) return existing
 
@@ -121,7 +126,7 @@ export async function decodeWaveformPeaks(
       const normalized = raw.map((p) =>
         Number(Math.max(0.12, Math.min(1, Math.pow(p / maxPeak, 0.72))).toFixed(2)),
       )
-      setCachedWaveform(norm, normalized)
+      setCachedWaveform(cacheKey, normalized)
       return normalized
     } catch {
       return makeFallbackWaveform(norm, bars)
@@ -134,12 +139,105 @@ export async function decodeWaveformPeaks(
   return promise
 }
 
+async function decodeWaveformEnvelope(
+  url: string,
+): Promise<{ duration: number; binsPerSec: number; peaks: Float32Array } | null> {
+  const norm = normalizeAudioUrl(url)
+  if (!norm) return null
+  const cached = envelopeCache.get(norm)
+  if (cached) return cached
+  const existing = envelopePending.get(norm)
+  if (existing) return existing
+
+  const promise = (async () => {
+    try {
+      const ctx = getDecodeContext()
+      if (!ctx) return null
+      const res = await fetch(norm)
+      if (!res.ok) return null
+      const buf = await res.arrayBuffer()
+      const audioBuf = await ctx.decodeAudioData(buf.slice(0))
+      const channel = audioBuf.getChannelData(0)
+      const dur = Math.max(0.1, audioBuf.duration)
+      const totalBins = Math.max(16, Math.ceil(dur * ENVELOPE_BINS_PER_SEC))
+      const blockSize = Math.max(1, channel.length / totalBins)
+      const peaks = new Float32Array(totalBins)
+      for (let i = 0; i < totalBins; i++) {
+        const start = Math.floor(i * blockSize)
+        const end = Math.min(channel.length, Math.max(start + 1, Math.floor((i + 1) * blockSize)))
+        const stride = Math.max(1, Math.floor((end - start) / 64))
+        let peak = 0
+        for (let j = start; j < end; j += stride) {
+          const v = Math.abs(channel[j])
+          if (v > peak) peak = v
+        }
+        peaks[i] = peak
+      }
+      const entry = { duration: dur, binsPerSec: ENVELOPE_BINS_PER_SEC, peaks }
+      if (envelopeCache.size >= MAX_ENVELOPE_CACHE) {
+        const oldest = envelopeCache.keys().next().value
+        if (oldest !== undefined) envelopeCache.delete(oldest)
+      }
+      envelopeCache.set(norm, entry)
+      return entry
+    } catch {
+      return null
+    } finally {
+      envelopePending.delete(norm)
+    }
+  })()
+
+  envelopePending.set(norm, promise)
+  return promise
+}
+
+/**
+ * Slices real decoded audio peaks for a zoomed `[windowStartSec, windowEndSec]` window.
+ * Backed by a compact 20-bins/sec Float32Array envelope cache so switching lyric lines is instant.
+ */
+export async function decodeWaveformWindowPeaks(
+  url: string | null | undefined,
+  windowStartSec: number,
+  windowEndSec: number,
+  bars = 56,
+): Promise<number[]> {
+  const norm = normalizeAudioUrl(url)
+  if (!norm) return makeFallbackWaveform('empty', bars)
+  const env = await decodeWaveformEnvelope(norm)
+  if (!env || env.peaks.length === 0) {
+    return makeFallbackWaveform(`${norm}:${windowStartSec.toFixed(1)}:${windowEndSec.toFixed(1)}`, bars)
+  }
+  const safeStart = Math.max(0, Math.min(env.duration, windowStartSec))
+  const safeEnd = Math.max(safeStart + 0.1, Math.min(env.duration, windowEndSec))
+  const startBin = Math.floor(safeStart * env.binsPerSec)
+  const endBin = Math.min(env.peaks.length, Math.max(startBin + 1, Math.ceil(safeEnd * env.binsPerSec)))
+  const spanBins = Math.max(1, endBin - startBin)
+  const raw: number[] = []
+  let maxPeak = 0.001
+  for (let i = 0; i < bars; i++) {
+    const b0 = startBin + Math.floor((i / bars) * spanBins)
+    const b1 = Math.min(endBin, Math.max(b0 + 1, startBin + Math.ceil(((i + 1) / bars) * spanBins)))
+    let peak = 0
+    for (let j = b0; j < b1; j++) {
+      if (env.peaks[j] > peak) peak = env.peaks[j]
+    }
+    raw.push(peak)
+    if (peak > maxPeak) maxPeak = peak
+  }
+  return raw.map((p) => Number(Math.max(0.12, Math.min(1, Math.pow(p / maxPeak, 0.72))).toFixed(2)))
+}
+
 export function formatTimecode(sec: number): string {
   const safe = Math.max(0, Number.isFinite(sec) ? sec : 0)
   const m = Math.floor(safe / 60)
   const s = Math.floor(safe % 60)
   const tenths = Math.floor((safe - Math.floor(safe)) * 10)
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${tenths}`
+}
+
+/** Strip inline {同音字} pronunciation hints so UI displays clean Chinese lyrics. */
+export function stripLyricPronunciationHints(lyrics: string): string {
+  return (lyrics || '').replace(/\{[\u4e00-\u9fff]{1,4}\}/g, '')
 }
 
 /** Auto-derive a concise, evocative song title from explicit title, chorus/verse lyrics, or style prompt. */
@@ -151,7 +249,7 @@ export function deriveSongTitle(
 ): string {
   const explicit = (explicitTitle || '').trim()
   if (explicit) return explicit
-  const cleanRaw = (lyrics || '').trim()
+  const cleanRaw = stripLyricPronunciationHints(lyrics).trim()
   if (cleanRaw && cleanRaw !== '[Instrumental]') {
     const lines = cleanRaw
       .split('\n')

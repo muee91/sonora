@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from download_mirrors import resolve_download_urls
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
@@ -39,6 +40,10 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
         "label_en": "Stable Audio 3 Medium · All-in-One",
         "desc_zh": "拟音、配乐 BGM 与乐器分轨全精通，音质与结构感最佳（推荐 16GB+ 内存）",
         "desc_en": "All-in-one foley, BGM & instrument loops with top fidelity (16GB+ RAM recommended)",
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区限额商用",
+        "license_label_en": "Community (<$1M)",
+        "license_note": "Stability AI Community License — free commercial use under $1M annual revenue",
     },
     {
         "id": "small-sfx",
@@ -55,6 +60,10 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
         "label_en": "Stable Audio 3 Small-SFX · Fast Foley",
         "desc_zh": "轻量快速，专注环境拟音与短音效",
         "desc_en": "Lightweight and fast, focused on foley & short sound effects",
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区限额商用",
+        "license_label_en": "Community (<$1M)",
+        "license_note": "Stability AI Community License — free commercial use under $1M annual revenue",
     },
     {
         "id": "small-music",
@@ -71,6 +80,10 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
         "label_en": "Stable Audio 3 Small-Music · Fast BGM",
         "desc_zh": "轻量快速，专注背景配乐与乐器循环",
         "desc_en": "Lightweight and fast, focused on BGM & instrument loops",
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区限额商用",
+        "license_label_en": "Community (<$1M)",
+        "license_note": "Stability AI Community License — free commercial use under $1M annual revenue",
     },
 ]
 SFX_MODEL_MAP: Dict[str, Dict[str, Any]] = {spec["id"]: spec for spec in SFX_MODEL_CATALOG}
@@ -176,24 +189,25 @@ def _is_executable_file(path: Path) -> bool:
     return os.access(path, os.X_OK)
 
 
-def find_sfx_python(base_dir: Path) -> Optional[Path]:
+def find_sfx_python(base_dir: Path, models_dir: Optional[Path] = None) -> Optional[Path]:
     """Locate the isolated SFX venv python binary (Windows Scripts/python.exe or POSIX bin/python)."""
+    models_root = Path(models_dir) if models_dir is not None else (base_dir / "models")
     env_py = os.environ.get("SFX_MLX_PYTHON", "").strip() or os.environ.get("SFX_PYTHON", "").strip()
     if env_py:
         p = Path(env_py)
         if _is_executable_file(p):
             return p
     if IS_WINDOWS:
-        cand = base_dir / "models" / "sfx" / ".venv" / "Scripts" / "python.exe"
+        cand = models_root / "sfx" / ".venv" / "Scripts" / "python.exe"
     else:
-        cand = base_dir / "models" / "sfx" / ".venv" / "bin" / "python"
+        cand = models_root / "sfx" / ".venv" / "bin" / "python"
     if _is_executable_file(cand):
         return cand
     return None
 
 
-def check_sfx_env_ready(base_dir: Path) -> bool:
-    py = find_sfx_python(base_dir)
+def check_sfx_env_ready(base_dir: Path, models_dir: Optional[Path] = None) -> bool:
+    py = find_sfx_python(base_dir, models_dir=models_dir)
     if py is None:
         return False
     # Fast filesystem check for backend package in site-packages to avoid slow subprocess on every status poll
@@ -391,10 +405,14 @@ class SfxEngineManager:
         work_dir: Path,
         bundle_dir: Optional[Path] = None,
         addon_manager: Optional[Any] = None,
+        models_dir: Optional[Path] = None,
+        sfx_out_dir: Optional[Path] = None,
     ) -> None:
         self.base_dir = base_dir
+        self.models_root = Path(models_dir).resolve() if models_dir is not None else (base_dir / "models")
         self.bundle_dir = bundle_dir or base_dir
         self.work_dir = work_dir
+        self.sfx_out_dir = Path(sfx_out_dir).resolve() if sfx_out_dir is not None else (self.work_dir.parent / "sfx")
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.addon_manager = addon_manager
         self._lock = threading.RLock()
@@ -428,7 +446,7 @@ class SfxEngineManager:
 
     def gguf_model_path(self, model_key: str) -> Path:
         spec = SFX_MODEL_MAP.get(model_key) or SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]
-        return self.base_dir / "models" / "sfx" / "gguf" / str(spec["gguf_filename"])
+        return self.models_root / "sfx" / "gguf" / str(spec["gguf_filename"])
 
     def _scan_gguf_model(self, model_key: str) -> Tuple[Optional[Path], float, float]:
         p = self.gguf_model_path(model_key)
@@ -652,10 +670,10 @@ class SfxEngineManager:
 
         apple_si = is_apple_silicon()
         if apple_si:
-            env_ready = check_sfx_env_ready(self.base_dir)
+            env_ready = check_sfx_env_ready(self.base_dir, models_dir=self.models_root)
         else:
             from breeze_engine import AUDIOCPP_VERSION, find_audiocpp_binary, is_binary_at_least, probe_binary_version
-            _bin = find_audiocpp_binary(self.base_dir)
+            _bin = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             env_ready = bool(_bin is not None and is_binary_at_least(probe_binary_version(_bin), AUDIOCPP_VERSION))
         active_mid = self.get_active_model_id()
         active_repo = self.get_active_repo_id()
@@ -695,6 +713,10 @@ class SfxEngineManager:
                 "size_mb": sz_mb,
                 "recommended": spec["recommended"],
                 "capabilities": list(spec["capabilities"]),
+                "license_tier": spec["license_tier"],
+                "license_label_zh": spec["license_label_zh"],
+                "license_label_en": spec["license_label_en"],
+                "license_note": spec["license_note"],
             })
 
         active_model_ready = active_snap is not None
@@ -742,6 +764,10 @@ class SfxEngineManager:
             "backend": backend_name,
             "device_name": detect_apple_chip_name(),
             "install": inst_copy,
+            "license_tier": "community_commercial",
+            "license_label_zh": "社区限额商用",
+            "license_label_en": "Community (<$1M)",
+            "license_note": "Stability AI Community License — free commercial use under $1M annual revenue",
         }
         self._status_cache = (now, dict(res))
         return res
@@ -759,8 +785,8 @@ class SfxEngineManager:
                 health = None
 
             if health is None:
-                py = find_sfx_python(self.base_dir)
-                if py is None or not check_sfx_env_ready(self.base_dir):
+                py = find_sfx_python(self.base_dir, models_dir=self.models_root)
+                if py is None or not check_sfx_env_ready(self.base_dir, models_dir=self.models_root):
                     raise RuntimeError("本地音效环境尚未安装，请先前往「引擎与设置」点击下载安装。")
                 snap, _ = find_sfx_model_snapshot(active_repo)
                 if snap is None:
@@ -777,7 +803,7 @@ class SfxEngineManager:
                 self._truncate_log_if_large(log_file)
                 env = os.environ.copy()
                 env["PYTHONUNBUFFERED"] = "1"
-                sfx_out_dir = self.base_dir / "workspace_audio" / "sfx"
+                sfx_out_dir = self.sfx_out_dir
                 sfx_out_dir.mkdir(parents=True, exist_ok=True)
                 log_fh = open(log_file, "a", encoding="utf-8")
                 try:
@@ -1077,51 +1103,61 @@ class SfxEngineManager:
     def _download_gguf_with_resume(self, url: str, dest: Path, expected_bytes: int, label: str, mid: str) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_suffix(dest.suffix + ".part")
-        existing = part.stat().st_size if part.is_file() else 0
-        if expected_bytes > 0 and existing == expected_bytes:
-            os.replace(part, dest)
-            return
-        headers = {"User-Agent": "Sonora/2.0"}
-        if existing > 0:
-            headers["Range"] = f"bytes={existing}-"
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            status = int(getattr(resp, "status", 200) or 200)
-            content_len = int(resp.headers.get("Content-Length") or 0)
-            if status == 206 and existing > 0:
-                mode = "ab"
-                downloaded = existing
-                total_bytes = max(expected_bytes, existing + content_len)
-            else:
-                mode = "wb"
-                downloaded = 0
-                total_bytes = content_len or expected_bytes
-            samples: Deque[Tuple[float, int]] = deque([(time.monotonic(), downloaded)])
-            last_update = 0.0
-            with open(part, mode) as fh:
-                while True:
-                    chunk = resp.read(1024 * 256)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    downloaded += len(chunk)
-                    now = time.monotonic()
-                    if (now - last_update) < 0.15 and (total_bytes <= 0 or downloaded < total_bytes):
-                        continue
-                    last_update = now
-                    prog = _compute_download_progress(downloaded, total_bytes, samples, now, min_pct=10, max_pct=98)
-                    self._set_install(
-                        "running",
-                        "weights",
-                        prog["percent"],
-                        _format_download_message(label, prog["downloaded_mb"], prog["total_mb"], prog["speed_mbps"]),
-                        mid,
-                        downloaded_mb=prog["downloaded_mb"],
-                        total_mb=prog["total_mb"],
-                        speed_mbps=prog["speed_mbps"],
-                        error="",
-                    )
-        os.replace(part, dest)
+        candidates = resolve_download_urls(url) or [url]
+        last_err: Optional[Exception] = None
+        for cand_url in candidates:
+            existing = part.stat().st_size if part.is_file() else 0
+            if expected_bytes > 0 and existing == expected_bytes:
+                os.replace(part, dest)
+                return
+            headers = {"User-Agent": "Sonora/2.0"}
+            if existing > 0:
+                headers["Range"] = f"bytes={existing}-"
+            req = urllib.request.Request(cand_url, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    status = int(getattr(resp, "status", 200) or 200)
+                    content_len = int(resp.headers.get("Content-Length") or 0)
+                    if status == 206 and existing > 0:
+                        mode = "ab"
+                        downloaded = existing
+                        total_bytes = max(expected_bytes, existing + content_len)
+                    else:
+                        mode = "wb"
+                        downloaded = 0
+                        total_bytes = content_len or expected_bytes
+                    samples: Deque[Tuple[float, int]] = deque([(time.monotonic(), downloaded)])
+                    last_update = 0.0
+                    with open(part, mode) as fh:
+                        while True:
+                            chunk = resp.read(1024 * 256)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            downloaded += len(chunk)
+                            now = time.monotonic()
+                            if (now - last_update) < 0.15 and (total_bytes <= 0 or downloaded < total_bytes):
+                                continue
+                            last_update = now
+                            prog = _compute_download_progress(downloaded, total_bytes, samples, now, min_pct=10, max_pct=98)
+                            self._set_install(
+                                "running",
+                                "weights",
+                                prog["percent"],
+                                _format_download_message(label, prog["downloaded_mb"], prog["total_mb"], prog["speed_mbps"]),
+                                mid,
+                                downloaded_mb=prog["downloaded_mb"],
+                                total_mb=prog["total_mb"],
+                                speed_mbps=prog["speed_mbps"],
+                                error="",
+                            )
+                os.replace(part, dest)
+                return
+            except Exception as exc:
+                last_err = exc
+                continue
+        if last_err is not None:
+            raise last_err
 
     def _install_worker(self, target_model_key: Optional[str] = None) -> None:
         mid = (target_model_key or self.get_active_model_id()).strip()
@@ -1132,7 +1168,7 @@ class SfxEngineManager:
             if not is_apple_silicon():
                 # Windows / Linux: use official audio.cpp v0.9.8 Stable Audio 3 GGUF (380s Medium / 120s Small)
                 from breeze_engine import AUDIOCPP_VERSION, find_audiocpp_binary, is_binary_at_least, probe_binary_version
-                existing_bin = find_audiocpp_binary(self.base_dir)
+                existing_bin = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
                 if existing_bin is None or not is_binary_at_least(probe_binary_version(existing_bin), AUDIOCPP_VERSION):
                     breeze_mgr = getattr(self.addon_manager, "breeze_manager", None) if self.addon_manager else None
                     if breeze_mgr is not None:
@@ -1167,12 +1203,12 @@ class SfxEngineManager:
                 )
                 raise RuntimeError(f"未检测到 uv，请先安装 uv ({hint})。")
 
-            venv_dir = self.base_dir / "models" / "sfx" / ".venv"
+            venv_dir = self.models_root / "sfx" / ".venv"
             py_bin = venv_dir / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
             repo_id = active_sfx_model_id(mid)
             label = SFX_MODEL_MAP[mid]["label_zh"]
 
-            if not check_sfx_env_ready(self.base_dir):
+            if not check_sfx_env_ready(self.base_dir, models_dir=self.models_root):
                 self._set_install("running", "venv", 15, "正在创建独立 Python 3.12 音效与配乐环境…", mid)
                 venv_dir.parent.mkdir(parents=True, exist_ok=True)
                 self._run_install_cmd([uv_bin, "venv", "--python", "3.12", str(venv_dir)], "创建 Python 3.12 虚拟环境")

@@ -1,17 +1,23 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  Check,
   ChevronDown,
   Dices,
   Disc3,
   Download,
-  FastForward,
+  FileMusic,
   Loader2,
+  Maximize2,
   Mic2,
+  Minimize2,
+  MoreHorizontal,
   Music2,
   Paintbrush,
+  Pause,
+  PenLine,
   Play,
+  Plus,
   RefreshCw,
   Repeat2,
   SlidersHorizontal,
@@ -24,19 +30,82 @@ import {
   X,
 } from 'lucide-react'
 import {
+  AdaptiveStepper,
+  AdaptiveStepperDecrement,
+  AdaptiveStepperIncrement,
+  AdaptiveStepperValue,
+} from '@/components/motion/adaptive-stepper'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu'
+import { Drawer } from '@/components/motion/drawer'
+import {
+  MorphPopover,
+  MorphPopoverContent,
+  MorphPopoverTrigger,
+} from '@/components/motion/popover-morph'
+import { InlineSlider } from '@/components/motion/range-slider-inline'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/motion/select'
+import { StatusIcon } from '@/components/motion/status-icon'
+import { Switch } from '@/components/motion/switch'
+import { TextShimmer } from '@/components/motion/text-shimmer'
+import {
+  BEUI_SPRING_SHEET,
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
   ConcentricCard,
   PillButton,
+  SlidingTabs,
   WaveformPlayer,
   WaveformRangeSelector,
   playUiSound,
 } from '../components/beui'
-import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
-import { deriveSongTitle, normalizeAudioUrl } from '../lib/audio'
+import { apiPost, apiPostForm, downloadAudioFile, exportSongWithMetadata } from '../lib/api'
+import {
+  deriveSongTitle,
+  formatTimecode,
+  normalizeAudioUrl,
+  stripLyricPronunciationHints,
+} from '../lib/audio'
 import { CASTING_POOL } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import type { SharedViewProps, SongHistoryItem } from '../types'
+
+interface MusicAgentPlan {
+  ok: boolean
+  action:
+    | 'generate_song'
+    | 'revoice_instrumental'
+    | 'extract_stems'
+    | 'transcribe_score'
+    | 'repaint_section'
+    | 'extend_song'
+    | 'fix_lyric'
+    | 'ai_cover'
+    | 'clarify'
+  target_song_id: string | null
+  target_song_title: string
+  params: Record<string, unknown>
+  ready: boolean
+  missing_model: string
+  recommended_engine: string
+  needs_song_upload: boolean
+  summary_zh: string
+  summary_en: string
+  planner: 'llm' | 'rule'
+}
+
+const HEAVY_AGENT_ACTIONS = new Set(['generate_song', 'revoice_instrumental'])
 
 const STYLE_CHIPS = [
   {
@@ -83,11 +152,32 @@ const STRUCTURE_TAGS: { tag: string; zh: string; en: string }[] = [
   { tag: '[fade out]', zh: '渐弱', en: 'Fade Out' },
 ]
 
-type SongRoute = 'text2music' | 'complete' | 'cover' | 'repaint'
+type SongRoute = 'text2music' | 'cover' | 'repaint' | 'extend'
+type ExtendGoal = 'auto' | 'section' | 'full' | 'outro'
+
+function formatDurationChip(sec: number, isZh: boolean): string {
+  if (sec === -1) return isZh ? '自动' : 'Auto'
+  if (sec >= 60 && sec % 60 === 0) return `${sec / 60}${isZh ? '分' : 'm'}`
+  return `${sec}s`
+}
+
+function countSungLines(txt: string): number {
+  return (txt || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/^\[[^\]]+\]$/.test(l)).length
+}
 type RepaintMode = 'balanced' | 'conservative' | 'aggressive'
 type ComposerMode = 'simple' | 'custom'
 
-const SIMPLE_IDEAS = [
+interface SimpleIdeaItem {
+  labelZh: string
+  labelEn: string
+  ideaZh: string
+  ideaEn: string
+}
+
+const SIMPLE_VOCAL_IDEAS: SimpleIdeaItem[] = [
   {
     labelZh: '深夜听雨民谣',
     labelEn: 'Rainy Night Folk',
@@ -112,7 +202,191 @@ const SIMPLE_IDEAS = [
     ideaZh: '奔赴远方与突破迷雾的热血独立摇滚，失真电吉他与充满张力的副歌爆发',
     ideaEn: 'Uplifting energetic indie rock anthem with soaring electric guitars and punchy drums',
   },
+  {
+    labelZh: '微醺复古 R&B',
+    labelEn: 'Late-Night R&B',
+    ideaZh: '凌晨两点卧室台灯下的丝滑 Neo-Soul R&B，电钢琴和弦、慵懒律动与气声转音',
+    ideaEn: 'Silky midnight Neo-Soul R&B with warm Rhodes chords, laid-back pocket and airy vocal runs',
+  },
+  {
+    labelZh: '港风粤语情歌',
+    labelEn: '90s Cantopop',
+    ideaZh: '90 年代香港街头霓虹下的怀旧粤语抒情金曲，宽阔弦乐铺底与深情磁性男声',
+    ideaEn: 'Nostalgic 90s Hong Kong Cantopop ballad with lush strings and soulful warm male vocal',
+  },
+  {
+    labelZh: '都会爵士微醺',
+    labelEn: 'Velvet Jazz Vocal',
+    ideaZh: '雨夜地下爵士酒吧里的低音提琴与萨克斯，优雅松弛的女声浅吟低唱',
+    ideaEn: 'Smoky basement jazz ballad with upright bass, brushed snare, sax and velvety female vocal',
+  },
+  {
+    labelZh: '夏日汽水流行',
+    labelEn: 'Fizzy Summer Pop',
+    ideaZh: '阳光海滩与冰汽水气泡感的明快流行曲，清脆合成器与朗朗上口的元气合唱',
+    ideaEn: 'Bright sparkling summer pop with crisp synths, bouncy claps and catchy uplifting chorus',
+  },
+  {
+    labelZh: '公路自由民摇',
+    labelEn: 'Open-Road Rock',
+    ideaZh: '摇下车窗驰骋在西部旷野上的公路摇滚，原声扫弦与沙哑真诚的男声合唱',
+    ideaEn: 'Driving open-road heartland rock with jangly guitars, steady kick and gritty anthemic vocal',
+  },
+  {
+    labelZh: '情绪暗夜说唱',
+    labelEn: 'Moody Melodic Rap',
+    ideaZh: '都市地铁夜景里的旋律说唱，低沉 808 鼓点、稀疏钢琴采样与克制自白',
+    ideaEn: 'Introspective melodic hip-hop with deep 808s, sparse piano loop and candid vocal delivery',
+  },
+  {
+    labelZh: '咖啡馆 Bossa',
+    labelEn: 'Cafe Bossa Nova',
+    ideaZh: '午后转角咖啡馆的慵懒 Bossa Nova，尼龙弦吉他切分节奏与甜美轻声吟唱',
+    ideaEn: 'Sunny afternoon cafe Bossa Nova with nylon-string guitar and soft smiling vocal',
+  },
+  {
+    labelZh: '冬日壁炉情歌',
+    labelEn: 'Fireside Ballad',
+    ideaZh: '窗外飘雪的冬夜慢情歌，极简毛毡钢琴与大提琴轻衬，贴耳温暖的叙事唱腔',
+    ideaEn: 'Intimate snowy-night ballad with soft felt piano, subtle cello and close-mic vocal',
+  },
+  {
+    labelZh: '赛博霓虹电音',
+    labelEn: 'Synthwave Pop',
+    ideaZh: '霓虹高架桥夜飙的复古 Synthwave 流行，脉冲模拟贝斯、清亮女声与宽广混响',
+    ideaEn: 'Driving neon Synthwave pop with pulsing analog bass, crisp arps and soaring reverb vocal',
+  },
+  {
+    labelZh: '日系透明青春',
+    labelEn: 'J-Pop Coming-of-Age',
+    ideaZh: '傍晚天台风吹校服裙摆的日系清新乐队曲，明亮双吉他交织与清澈坚定女声',
+    ideaEn: 'Fresh coming-of-age J-Rock pop with shimmering twin guitars and earnest bright vocal',
+  },
+  {
+    labelZh: '山野民歌新唱',
+    labelEn: 'Nu-Folk Storytelling',
+    ideaZh: '融汇西南山歌旋律与现代原声编曲的新民谣，手鼓、马头琴点缀与辽阔人声',
+    ideaEn: 'Modern earthy folk-pop blending mountain melodies, frame drum and wide evocative vocal',
+  },
+  {
+    labelZh: '心碎慢板钢琴',
+    labelEn: 'Heartbreak Piano',
+    ideaZh: '散场后的空房间里自弹自唱的失恋钢琴曲，从低声克制慢慢推向副歌哽咽爆发',
+    ideaEn: 'Raw heartbreak piano ballad building from whispered verses into an aching soaring chorus',
+  },
+  {
+    labelZh: '复古迪斯科放克',
+    labelEn: 'Nu-Disco Funk',
+    ideaZh: '闪耀舞池里的现代 Nu-Disco 放克舞曲，弹性切分吉他、明亮铜管与抓耳律动男声',
+    ideaEn: 'Groovy Nu-Disco funk track with slap bass, crisp wah guitar, brass stabs and joyful vocal',
+  },
+  {
+    labelZh: '温柔梦核卧室',
+    labelEn: 'Dream Pop Haze',
+    ideaZh: '黄昏半梦半醒间的雾感 Dream Pop，混响吉他音墙、轻柔合成器与呢喃女声',
+    ideaEn: 'Hazy twilight Dream Pop with drenched chorus guitars, warm pads and floating soft vocal',
+  },
+  {
+    labelZh: '江湖豪气古风',
+    labelEn: 'Wuxia Anthem',
+    ideaZh: '快意恩仇大漠孤烟的燃系古风，厚重大鼓、琵琶轮指与苍凉豪迈的侠气歌声',
+    ideaEn: 'Heroic cinematic Wuxia anthem with booming taiko, rapid pipa and commanding bold vocal',
+  },
+  {
+    labelZh: '清晨起床轻流行',
+    labelEn: 'Morning Indie Pop',
+    ideaZh: '拉开窗帘迎接阳光的轻快清晨流行，尤克里里与木贝斯轻弹、温柔轻松男声',
+    ideaEn: 'Warm breezy morning indie pop with ukulele, upright bass, finger snaps and easygoing vocal',
+  },
 ]
+
+const SIMPLE_INSTRUMENTAL_IDEAS: SimpleIdeaItem[] = [
+  {
+    labelZh: '雨夜独奏钢琴',
+    labelEn: 'Rainy Solo Piano',
+    ideaZh: '安静绵长的大钢琴独奏纯音乐，温柔克制的触键与温暖音乐厅混响',
+    ideaEn: 'Quiet expressive solo grand piano instrumental with warm concert hall decay, no vocals',
+  },
+  {
+    labelZh: '深夜 Lo-Fi 节拍',
+    labelEn: 'Midnight Lo-Fi Beat',
+    ideaZh: '适合学习与深夜放空的复古磁带 Lo-Fi 纯音乐，爵士电钢和弦与慵懒碎拍',
+    ideaEn: 'Warm dusty Lo-Fi hip-hop instrumental with mellow Rhodes chords and vinyl crackle, no vocals',
+  },
+  {
+    labelZh: '竹笛古筝山水',
+    labelEn: 'Bamboo Flute & Guzheng',
+    ideaZh: '空灵悠远的国风器乐合奏，竹笛领奏、古筝轻拨与远山般宽广的弦乐铺底',
+    ideaEn: 'Serene Chinese instrumental featuring expressive bamboo flute, guzheng and airy strings, no vocals',
+  },
+  {
+    labelZh: '电影感史诗弦乐',
+    labelEn: 'Cinematic Strings',
+    ideaZh: '宏大克制逐步推进的电影原声纯音乐，大提琴低音起势、圆号与全编制弦乐爆发',
+    ideaEn: 'Expansive cinematic orchestral instrumental rising from solo cello into soaring strings and brass',
+  },
+  {
+    labelZh: '午后木吉他指弹',
+    labelEn: 'Acoustic Fingerstyle',
+    ideaZh: '阳光洒进窗台的清澈木吉他指弹独奏，自然呼吸感与细腻泛音细节',
+    ideaEn: 'Intimate acoustic fingerstyle guitar solo with crisp natural harmonics and warm room air',
+  },
+  {
+    labelZh: '爵士三重奏夜曲',
+    labelEn: 'Jazz Trio Nocturne',
+    ideaZh: '微醺安静的爵士三重奏纯音乐，钢琴即兴、低音提琴行走与柔和刷鼓',
+    ideaEn: 'Elegant late-night jazz trio instrumental with lyrical piano, walking upright bass and brushed drums',
+  },
+  {
+    labelZh: '复古合成器夜航',
+    labelEn: 'Analog Synthwave',
+    ideaZh: '霓虹都市夜驾的复古模拟合成器纯音乐，厚实琶音律动与宽银幕氛围铺底',
+    ideaEn: 'Retro analog synthwave instrumental with pulsing arpeggios, lush Juno pads and punchy drums',
+  },
+  {
+    labelZh: '北欧极简室内乐',
+    labelEn: 'Nordic Chamber',
+    ideaZh: '凛冽清澈的北欧极简室内乐，毛毡钢琴循环乐句与孤寂悠长的小提琴泛音',
+    ideaEn: 'Minimalist Nordic chamber instrumental with delicate felt piano ostinato and soaring solo violin',
+  },
+  {
+    labelZh: '海边 Bossa 吉他',
+    labelEn: 'Sunset Bossa Guitar',
+    ideaZh: '微风拂面的日落海边 Bossa Nova 纯器乐，尼龙弦吉他与轻柔萨克斯点缀',
+    ideaEn: 'Breezy coastal Bossa Nova instrumental with warm nylon guitar and subtle mellow saxophone',
+  },
+  {
+    labelZh: '放克贝斯律动',
+    labelEn: 'Funky Groove Jam',
+    ideaZh: '活力十足的复古放克即兴器乐，弹性贝斯律动、切分电吉他与明亮电风琴',
+    ideaEn: 'Upbeat vintage funk instrumental jam with tight slap bass, wah guitar and bright Hammond organ',
+  },
+  {
+    labelZh: '太空漂浮氛围音',
+    labelEn: 'Deep Ambient Drift',
+    ideaZh: '适合深度专注的空灵环境氛围纯音乐，缓慢呼吸的合成器长音与水晶泛音',
+    ideaEn: 'Spacious ambient instrumental with slowly evolving analog drones and crystalline shimmer textures',
+  },
+  {
+    labelZh: '凯尔特竖琴晨曲',
+    labelEn: 'Celtic Harp Dawn',
+    ideaZh: '晨雾草原上的清新凯尔特纯器乐，竖琴分解和弦、木笛旋律与轻柔手鼓',
+    ideaEn: 'Pastoral Celtic instrumental with flowing harp arpeggios, tin whistle melody and soft bodhran',
+  },
+]
+
+const IDEA_BATCH_SIZE = 4
+
+function pickIdeaBatch(pool: SimpleIdeaItem[], batchIndex: number): SimpleIdeaItem[] {
+  if (pool.length <= IDEA_BATCH_SIZE) return pool
+  const totalBatches = Math.ceil(pool.length / IDEA_BATCH_SIZE)
+  const start = ((batchIndex % totalBatches) * IDEA_BATCH_SIZE) % pool.length
+  const out: SimpleIdeaItem[] = []
+  for (let i = 0; i < IDEA_BATCH_SIZE; i += 1) {
+    out.push(pool[(start + i) % pool.length])
+  }
+  return out
+}
 
 const STYLE_TAG_GROUPS: {
   id: string
@@ -212,12 +486,8 @@ const STYLE_TAG_GROUPS: {
   },
 ]
 
-const TAG_POPOVER_W = 432
-const TAG_POPOVER_H = 472
-
-const ACE_DURATION_OPTIONS = [-1, 45, 60, 120, 180, 240]
-const HEART_DURATION_OPTIONS = [60, 120, 180, 240]
-const HEART_INFINITE_DURATION_OPTIONS = [60, 120, 180, 240, 300]
+const ACE_DURATION_OPTIONS = [-1, 45, 60, 120, 180, 240, 300, 360]
+const ACE_MUSIC_DURATION_OPTIONS = [-1, 30, 60, 120, 240, 360, 600]
 
 const TIME_SIG_OPTIONS = [
   { value: '', labelZh: '自动', labelEn: 'Auto' },
@@ -236,7 +506,7 @@ function formatTimeSig(ts?: string): string {
 
 /** Format song generation time with clear day label (今天/昨天/MM-DD + HH:MM) so newest-first order is unmistakable. */
 function formatSongTimestamp(item: SongHistoryItem, isZh: boolean): string {
-  const m = /^song-(\d{12,})$/.exec(item.id || '')
+  const m = /^(?:song[-_]|song_fix_|imp[-_])(\d{12,})$/.exec(item.id || '')
   if (m) {
     const ms = Number(m[1])
     if (Number.isFinite(ms) && ms > 1_000_000_000_000) {
@@ -283,9 +553,75 @@ Every quiet story lingers right before the dawn
 Hold on through the midnight air, let the melody carry on
 Every spark inside the dark is turning into song`
 
-const POPOVER_W = 440
-const POPOVER_H_ACE = 620
-const POPOVER_H_HEART = 410
+const TIMBRE_SWAP_PRESETS = [
+  {
+    id: 'piano',
+    zh: '钢琴独奏',
+    en: 'Solo Piano',
+    prompt: 'solo grand piano, expressive acoustic piano arrangement, warm concert hall reverb, instrumental, no vocals',
+    mulaTags: 'genre:[classical]; instrument:[piano]; mood:[warm]; instrumental',
+  },
+  {
+    id: 'violin',
+    zh: '小提琴',
+    en: 'Violin',
+    prompt: 'solo violin with soft acoustic strings, lyrical melody, warm chamber reverb, instrumental, no vocals',
+    mulaTags: 'genre:[classical]; instrument:[violin]; mood:[lyrical]; instrumental',
+  },
+  {
+    id: 'cello',
+    zh: '大提琴',
+    en: 'Cello',
+    prompt: 'solo cello, deep expressive legato tone, gentle piano accompaniment, warm acoustic studio, instrumental, no vocals',
+    mulaTags: 'genre:[classical]; instrument:[cello]; mood:[warm]; instrumental',
+  },
+  {
+    id: 'guzheng',
+    zh: '古筝竹笛',
+    en: 'Guzheng & Flute',
+    prompt: 'traditional Chinese guzheng and bamboo flute, serene pentatonic melody, airy acoustic texture, instrumental, no vocals',
+    mulaTags: 'genre:[chinese traditional]; instrument:[guzheng]; mood:[peaceful]; instrumental',
+  },
+  {
+    id: 'jazz',
+    zh: '爵士三重奏',
+    en: 'Jazz Trio',
+    prompt: 'intimate acoustic jazz trio, warm grand piano, upright bass, brushed drums, relaxed swing, instrumental, no vocals',
+    mulaTags: 'genre:[jazz]; instrument:[piano]; mood:[relaxed]; instrumental',
+  },
+  {
+    id: 'chiptune',
+    zh: '8-bit 合成器',
+    en: '8-bit Synth',
+    prompt: 'retro 8-bit chiptune synthesizer, crisp square wave melody, nostalgic arcade arrangement, instrumental, no vocals',
+    mulaTags: 'genre:[electronic]; instrument:[synthesizer]; mood:[nostalgic]; instrumental',
+  },
+] as const
+
+type SongEngineId =
+  | 'ace_step'
+  | 'ace_step_q8'
+  | 'ace_music'
+  | 'ace_music_q4'
+
+export interface SongStudioViewProps extends SharedViewProps {
+  onAlignSongLyrics?: (
+    opts: {
+      id: string
+      url: string
+      lyrics: string
+      language?: string
+      duration?: number
+    },
+    force?: boolean,
+  ) => Promise<void>
+  onOpenScore?: (target: {
+    songId?: string
+    title: string
+    audioUrl?: string
+    initialAbc?: string
+  }) => void
+}
 
 export function SongStudioView({
   locale,
@@ -300,13 +636,53 @@ export function SongStudioView({
   confirmDialog,
   onOpenSettings,
   onSendSongToCover,
+  onSendSongToLyricFix,
+  onOpenScore,
   refreshHealth,
-}: SharedViewProps) {
+  onAlignSongLyrics,
+}: SongStudioViewProps) {
   const isZh = locale === 'zh'
   const soundEnabled = state.uiSound
   const lyricsRef = useRef<HTMLTextAreaElement>(null)
   const sourceFileInputRef = useRef<HTMLInputElement>(null)
+  const libraryImportInputRef = useRef<HTMLInputElement>(null)
+  const pendingImportActionRef = useRef<'none' | 'attach' | 'revoice' | 'instrumental' | 'instrumental6' | 'score'>('none')
+  const pendingRevoiceItemRef = useRef<{
+    item: SongHistoryItem
+    stylePrompt?: string
+    targetEngine: SongEngineId
+  } | null>(null)
+  const pendingRouteLoadRef = useRef<{
+    item: SongHistoryItem
+    route: SongRoute
+    targetEngine: SongEngineId
+  } | null>(null)
+  const pendingRevoiceAutoRunRef = useRef<{
+    stylePrompt: string
+    targetEngine: SongEngineId
+    route: SongRoute
+    instrumental: boolean
+  } | null>(null)
+  const loadSongForRouteRef = useRef<((item: SongHistoryItem, targetRoute: SongRoute) => void) | null>(null)
+  const handleGenerateSongRef = useRef<
+    ((override?: {
+      title?: string
+      stylePrompt?: string
+      lyrics?: string
+      bpm?: string
+      keyscale?: string
+      timesignature?: string
+      durationSec?: number
+      route?: SongRoute
+      instrumental?: boolean
+    }) => Promise<void>) | null
+  >(null)
   const songListRef = useRef<HTMLDivElement>(null)
+  const [importingSong, setImportingSong] = useState(false)
+  const [attachedSongId, setAttachedSongId] = useState<string | null>(null)
+  const [draggingComposer, setDraggingComposer] = useState(false)
+  const [agentPlanning, setAgentPlanning] = useState(false)
+  const [agentPlan, setAgentPlan] = useState<MusicAgentPlan | null>(null)
 
   const hasLlm = (() => {
     const provider = state.llm?.provider || 'gemini'
@@ -327,6 +703,7 @@ export function SongStudioView({
   const [composerMode, setComposerMode] = useState<ComposerMode>(() => (hasLlm ? 'simple' : 'custom'))
   const [simpleIdea, setSimpleIdea] = useState<string>('')
   const [instrumental, setInstrumental] = useState<boolean>(false)
+  const [ideaBatchIdx, setIdeaBatchIdx] = useState<number>(0)
   const [aiComposing, setAiComposing] = useState<boolean>(false)
 
   useEffect(() => {
@@ -357,12 +734,10 @@ export function SongStudioView({
 
   // Portal Style Tag Picker state
   const [tagPickerOpen, setTagPickerOpen] = useState(false)
-  const [tagPopCoords, setTagPopCoords] = useState({ top: 0, left: 0, maxHeight: 472, flipped: false })
-  const tagBtnRef = useRef<HTMLButtonElement>(null)
-  const tagDialogRef = useRef<HTMLDivElement>(null)
 
   // ACE-Step 1.5 routes: text2music | cover | repaint
   const [route, setRoute] = useState<SongRoute>('text2music')
+  const [sourceSongId, setSourceSongId] = useState<string>('')
   const [sourceSongUrl, setSourceSongUrl] = useState<string>('')
   const [sourceSongName, setSourceSongName] = useState<string>('')
   const [sourceSongDuration, setSourceSongDuration] = useState<number>(0)
@@ -371,11 +746,89 @@ export function SongStudioView({
   const [coverStrength, setCoverStrength] = useState<number>(0.85)
   const [repaintStart, setRepaintStart] = useState<number>(0)
   const [repaintEnd, setRepaintEnd] = useState<number>(20)
-  const [repaintMode, setRepaintMode] = useState<RepaintMode>('balanced')
-  const [repaintStrength] = useState<number>(0.8)
+  const [repaintMode, setRepaintMode] = useState<RepaintMode>('aggressive')
+  const [repaintStrength, setRepaintStrength] = useState<number>(0.85)
+  const [repaintManualRange, setRepaintManualRange] = useState(false)
+  const [extendGoal, setExtendGoal] = useState<ExtendGoal>('auto')
+  const [extendManualOffset, setExtendManualOffset] = useState<number>(0)
+  const [sourceOrigLyrics, setSourceOrigLyrics] = useState<string>('')
+  const [extendingLyrics, setExtendingLyrics] = useState<boolean>(false)
+  const [separatingIds, setSeparatingIds] = useState<Record<string, boolean>>({})
+  const [generateScore, setGenerateScore] = useState(false)
+  const [loopDepth, setLoopDepth] = useState<1 | 2 | 3>(2)
+  const [aceMusicSampler, setAceMusicSampler] = useState<'ab3' | 'euler'>('ab3')
+  const [aceMusicSteps, setAceMusicSteps] = useState(15)
 
-  // Arrangement tuning inside Portal Popover (ACE-Step & HeartMuLa gated)
+  const handleSeparateSong = async (item: SongHistoryItem, mode: '2stem' | '6stem' | 'auto' = '2stem') => {
+    if (separatingIds[item.id]) return
+    setSeparatingIds((prev) => ({ ...prev, [item.id]: true }))
+    playUiSound('spark', soundEnabled)
+    try {
+      const res = await apiPost<{
+        ok: boolean
+        vocals_url: string
+        instrumental_url: string
+        mode?: string
+        stems?: { id: string; label_zh: string; label_en: string; url: string }[]
+        elapsed_sec?: number
+      }>('/api/music/song/separate', { audio_url: item.audioUrl, mode })
+      setState((prev) => ({
+        ...prev,
+        songHistory: prev.songHistory.map((s) =>
+          s.id === item.id
+            ? {
+                ...s,
+                vocalsUrl: res.vocals_url,
+                instrumentalUrl: res.instrumental_url,
+                stems: res.stems,
+              }
+            : s,
+        ),
+      }))
+      playUiSound('success', soundEnabled)
+      const stemCount = res.stems?.length || 2
+      onNotify(
+        isZh
+          ? mode === '2stem'
+            ? `已提取纯伴奏与人声（${res.elapsed_sec ?? '—'}s）`
+            : `分轨完成（${res.elapsed_sec ?? '—'}s）：已拆出 ${stemCount} 条独立音轨`
+          : mode === '2stem'
+            ? `Extracted pure instrumental & vocals (${res.elapsed_sec ?? '—'}s)`
+            : `Stems separated (${res.elapsed_sec ?? '—'}s): ${stemCount} stems`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSeparatingIds((prev) => ({ ...prev, [item.id]: false }))
+    }
+  }
+
+  // Arrangement tuning inside Portal Popover (ACE-Step & ACE Music gated)
   const [bpm, setBpm] = useState<string>('')
+
+  const extendTargetSec = useMemo(() => {
+    const seam = Math.max(0, repaintStart)
+    const origDur = sourceSongDuration || 120
+    let base = seam + 90
+    if (extendGoal === 'outro') {
+      base = seam + 36
+    } else if (extendGoal === 'section') {
+      base = seam + 68
+    } else if (extendGoal === 'full') {
+      base = Math.max(seam + 90, 248)
+    } else {
+      const addedLines = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
+      if (addedLines > 0) {
+        const bpmNum = Math.max(68, Math.min(155, Number(bpm) || 100))
+        base = seam + Math.round(addedLines * 3.8 * (100 / bpmNum) + 14)
+      } else {
+        base = seam + (origDur < 150 ? 112 : 76)
+      }
+    }
+    const minTarget = Math.min(360, Math.round(seam + 20))
+    return Math.max(minTarget, Math.min(360, Math.round(base + extendManualOffset)))
+  }, [extendGoal, extendManualOffset, repaintStart, sourceSongDuration, lyrics, sourceOrigLyrics, bpm])
   const [keyscale, setKeyscale] = useState<string>('')
   const [timesignature, setTimesignature] = useState<string>('')
   const [negativePrompt, setNegativePrompt] = useState<string>('')
@@ -391,20 +844,26 @@ export function SongStudioView({
   const [aceShift, setAceShift] = useState<number>(1.0)
   const [retakeVariance, setRetakeVariance] = useState<number>(0.0)
   const [coverNoiseStrength, setCoverNoiseStrength] = useState<number>(0.0)
-  // HeartMuLa 3B native sampling controls
-  const [infiniteMode, setInfiniteMode] = useState<boolean>(false)
-  const [temperature, setTemperature] = useState<number>(1.0)
-  const [heartGuidance, setHeartGuidance] = useState<number>(1.5)
-  const [heartSteps, setHeartSteps] = useState<number>(10)
-  const [heartTopK, setHeartTopK] = useState<number>(50)
   const [seed, setSeed] = useState<string>('')
   const [tuneOpen, setTuneOpen] = useState(false)
-  const [popCoords, setPopCoords] = useState({ top: 0, left: 0, maxHeight: 620, flipped: false })
   const tuneBtnRef = useRef<HTMLButtonElement>(null)
-  const tuneDialogRef = useRef<HTMLDivElement>(null)
 
   // Generation state
   const [generating, setGenerating] = useState(false)
+  const [lyricsExpanded, setLyricsExpanded] = useState(false)
+  const [styleExpanded, setStyleExpanded] = useState(false)
+
+  useEffect(() => {
+    if (!lyricsExpanded) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+        setLyricsExpanded(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [lyricsExpanded])
   const [switchingEngine, setSwitchingEngine] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [aiDraftTitle, setAiDraftTitle] = useState('')
@@ -416,39 +875,63 @@ export function SongStudioView({
   const aceReady = Boolean(
     backend.addons?.addons?.find((a) => a.id === 'ace_step')?.ready,
   )
-  const heartReady = Boolean(
-    backend.addons?.addons?.find((a) => a.id === 'heartmula')?.ready,
+  const aceQ8Ready = Boolean(
+    backend.addons?.addons?.find((a) => a.id === 'ace_step_q8')?.ready,
   )
-  const effectiveSongModel: 'ace_step' | 'heartmula' =
-    preferredSongModel === 'ace_step'
-      ? aceReady
-        ? 'ace_step'
-        : heartReady
-          ? 'heartmula'
-          : 'ace_step'
-      : heartReady
-        ? 'heartmula'
-        : aceReady
-          ? 'ace_step'
-          : 'heartmula'
-  const isAceStep = effectiveSongModel === 'ace_step'
-  const bothSongEnginesReady = aceReady && heartReady
+  const aceMusicReady = Boolean(
+    backend.addons?.addons?.find((a) => a.id === 'ace_music')?.ready,
+  )
+  const aceMusicQ4Ready = Boolean(
+    backend.addons?.addons?.find((a) => a.id === 'ace_music_q4')?.ready,
+  )
+  const songModelReadyMap: Record<SongEngineId, boolean> = {
+    ace_step: aceReady,
+    ace_step_q8: aceQ8Ready,
+    ace_music: aceMusicReady,
+    ace_music_q4: aceMusicQ4Ready,
+  }
+  const effectiveSongModel: SongEngineId =
+    songModelReadyMap[preferredSongModel as SongEngineId]
+      ? (preferredSongModel as SongEngineId)
+      : (['ace_step', 'ace_step_q8', 'ace_music', 'ace_music_q4'] as const).find(
+          (id) => songModelReadyMap[id],
+        ) || 'ace_step'
+  const isAceStep = effectiveSongModel === 'ace_step' || effectiveSongModel === 'ace_step_q8'
+  const isAceMusic = effectiveSongModel === 'ace_music' || effectiveSongModel === 'ace_music_q4'
+  const supportsInstrumental = isAceStep || isAceMusic
+  const visibleSimpleIdeas = useMemo(() => {
+    const pool =
+      instrumental && supportsInstrumental
+        ? SIMPLE_INSTRUMENTAL_IDEAS
+        : SIMPLE_VOCAL_IDEAS
+    return pickIdeaBatch(pool, ideaBatchIdx)
+  }, [instrumental, supportsInstrumental, ideaBatchIdx])
+  const bothSongEnginesReady = [aceReady, aceQ8Ready, aceMusicReady, aceMusicQ4Ready].filter(Boolean).length >= 2
   const handleSwitchSongEngine = useCallback(
-    async (target: 'ace_step' | 'heartmula') => {
-      if (switchingEngine || generating || target === effectiveSongModel) return
+    async (target: SongEngineId): Promise<boolean> => {
+      if (target === effectiveSongModel) return true
+      if (switchingEngine || generating) return false
       setSwitchingEngine(true)
       playUiSound('switch', soundEnabled)
       try {
         await apiPost('/api/local/addons/select-song-model', { model_id: target })
         await refreshHealth()
+        const label =
+          target === 'ace_step'
+            ? 'ACE-Step 1.5'
+            : target === 'ace_step_q8'
+              ? 'ACE-Step 1.5 Q8'
+              : target === 'ace_music'
+                ? 'ACE Music V1 Flash'
+                : 'ACE Music V1 Flash Q4'
         onNotify(
-          isZh
-            ? `已切换写歌引擎为 ${target === 'ace_step' ? 'ACE-Step 1.5' : 'HeartMuLa 3B'}`
-            : `Switched song engine to ${target === 'ace_step' ? 'ACE-Step 1.5' : 'HeartMuLa 3B'}`,
+          isZh ? `已切换写歌引擎为 ${label}` : `Switched song engine to ${label}`,
           'success',
         )
+        return true
       } catch (err) {
         onNotify(err instanceof Error ? err.message : String(err), 'error')
+        return false
       } finally {
         setSwitchingEngine(false)
       }
@@ -456,25 +939,471 @@ export function SongStudioView({
     [switchingEngine, generating, effectiveSongModel, soundEnabled, refreshHealth, isZh, onNotify],
   )
   const effectiveRoute: SongRoute = isAceStep ? route : 'text2music'
-  const songReady = Boolean(backend.song_ready || aceReady || heartReady)
-  const durationOptions = isAceStep
-    ? ACE_DURATION_OPTIONS
-    : infiniteMode
-      ? HEART_INFINITE_DURATION_OPTIONS
-      : HEART_DURATION_OPTIONS
+  const songReady = Boolean(
+    aceReady || aceQ8Ready || aceMusicReady || aceMusicQ4Ready,
+  )
+  const maxDurationSec = isAceMusic ? 600 : 360
+  const durationOptions = isAceStep ? ACE_DURATION_OPTIONS : ACE_MUSIC_DURATION_OPTIONS
 
-  // Rule #8: Reset ACE-Step-only route, instrumental flag & clamp duration when switching to HeartMuLa
+  // Apply queued FlowMusic-style re-voice action once target ACE-Step engine becomes active
+  useEffect(() => {
+    const pending = pendingRevoiceItemRef.current
+    if (!pending) return
+    if (!isAceStep || effectiveSongModel !== pending.targetEngine) return
+    pendingRevoiceItemRef.current = null
+    const { item, stylePrompt: customStyle } = pending
+    const title = (item.title || '').trim() || deriveSongTitle(item.lyrics, item.stylePrompt, isZh)
+    const nextStyle = (customStyle || '').trim() || TIMBRE_SWAP_PRESETS[0].prompt
+    userPickedModeRef.current = true
+    setComposerMode('custom')
+    setLyricsExpanded(false)
+    setSourceSongId(item.id)
+    setSourceSongUrl(normalizeAudioUrl(item.audioUrl))
+    setSourceSongName(title)
+    setSourceSongDuration(item.duration || 0)
+    setSourceOrigLyrics('')
+    setBpm('')
+    setKeyscale('')
+    setTimesignature('')
+    setNegativePrompt('')
+    setRefVoiceId('')
+    setAiDraftTitle('')
+    setInstrumental(true)
+    setRoute('cover')
+    setStylePrompt(nextStyle)
+    onNotify(
+      isZh
+        ? `已载入《${title}》进入换音色模式`
+        : `Loaded "${title}" in Re-voice mode`,
+      'success',
+    )
+  }, [isAceStep, effectiveSongModel, isZh, onNotify])
+
+  const handleStartRevoice = useCallback(
+    async (item: SongHistoryItem, customStyle?: string) => {
+      const targetEngine: SongEngineId | null = isAceStep
+        ? effectiveSongModel
+        : aceReady
+          ? 'ace_step'
+          : aceQ8Ready
+            ? 'ace_step_q8'
+            : null
+      if (!targetEngine) {
+        onNotify(
+          isZh
+            ? '换音色重奏需要 ACE-Step 1.5，请先在「引擎与设置」下载'
+            : 'Re-voicing requires ACE-Step 1.5 — download in Settings first',
+          'warning',
+        )
+        return
+      }
+      playUiSound('switch', soundEnabled)
+      if (targetEngine !== effectiveSongModel) {
+        pendingRevoiceItemRef.current = { item, stylePrompt: customStyle, targetEngine }
+        const ok = await handleSwitchSongEngine(targetEngine)
+        if (!ok) {
+          pendingRevoiceItemRef.current = null
+        }
+      } else {
+        const title =
+          (item.title || '').trim() ||
+          deriveSongTitle(item.lyrics, item.stylePrompt, isZh)
+        const nextStyle = (customStyle || '').trim() || TIMBRE_SWAP_PRESETS[0].prompt
+        userPickedModeRef.current = true
+        setComposerMode('custom')
+        setLyricsExpanded(false)
+        setSourceSongId(item.id)
+        setSourceSongUrl(normalizeAudioUrl(item.audioUrl))
+        setSourceSongName(title)
+        setSourceSongDuration(item.duration || 0)
+        setSourceOrigLyrics('')
+        setBpm('')
+        setKeyscale('')
+        setTimesignature('')
+        setNegativePrompt('')
+        setRefVoiceId('')
+        setAiDraftTitle('')
+        setInstrumental(true)
+        setRoute('cover')
+        setStylePrompt(nextStyle)
+        onNotify(
+          isZh
+            ? `已载入《${title}》进入换音色模式，选一个乐器预设直接生成`
+            : `Loaded "${title}" in Re-voice mode — pick an instrument preset & generate`,
+          'success',
+        )
+      }
+    },
+    [
+      isAceStep,
+      effectiveSongModel,
+      aceReady,
+      aceQ8Ready,
+      soundEnabled,
+      isZh,
+      onNotify,
+      handleSwitchSongEngine,
+    ],
+  )
+
+  const handleImportLibrarySong = useCallback(
+    async (file: File, action: 'none' | 'attach' | 'revoice' | 'instrumental' | 'instrumental6' | 'score' = 'none') => {
+      if (importingSong) return
+      setImportingSong(true)
+      playUiSound('pop', soundEnabled)
+      try {
+        const fd = new FormData()
+        fd.append('audio', file, file.name)
+        const res = await apiPostForm<{
+          ok: boolean
+          audio_url: string
+          duration?: number
+          title?: string
+        }>('/api/music/song/upload', fd)
+        const url = normalizeAudioUrl(res.audio_url)
+        const dur = Number(res.duration ?? 0) || 0
+        const title = (res.title || file.name.replace(/\.[^.]+$/, '')).trim() || (isZh ? '导入歌曲' : 'Imported Track')
+        const item: SongHistoryItem = {
+          id: `imp-${Date.now()}`,
+          title,
+          audioUrl: url,
+          stylePrompt: '',
+          lyrics: '',
+          modelId: 'imported',
+          language: 'auto',
+          duration: dur,
+          route: 'text2music',
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        }
+        setState((prev) => ({
+          ...prev,
+          songHistory: [item, ...prev.songHistory].slice(0, 30),
+        }))
+        requestAnimationFrame(() => {
+          songListRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+        })
+        playUiSound('success', soundEnabled)
+        if (action === 'attach') {
+          setAttachedSongId(item.id)
+          setAgentPlan(null)
+          onNotify(
+            isZh
+              ? `已附加《${title}》，直接输入想怎么改它（如：改成大提琴独奏 / 提取纯伴奏 / 扒谱）`
+              : `Attached "${title}" — describe how to transform it`,
+            'success',
+          )
+        } else if (action === 'revoice') {
+          await handleStartRevoice(item)
+        } else if (action === 'instrumental' || action === 'instrumental6') {
+          const stemMode = action === 'instrumental6' ? '6stem' : '2stem'
+          onNotify(
+            isZh
+              ? stemMode === '6stem'
+                ? `已导入《${title}》，正在拆 6 轨分轨…`
+                : `已导入《${title}》，正在提取纯伴奏…`
+              : `Imported "${title}", separating stems…`,
+          )
+          void handleSeparateSong(item, stemMode)
+        } else if (action === 'score') {
+          onOpenScore?.({
+            songId: item.id,
+            title,
+            audioUrl: url,
+            initialAbc: '',
+          })
+        } else {
+          if (composerMode === 'simple') {
+            setAttachedSongId(item.id)
+            setAgentPlan(null)
+          }
+          onNotify(
+            isZh
+              ? composerMode === 'simple'
+                ? `已导入并附加《${title}》，直接输入想怎么改它`
+                : `已导入《${title}》，可直接点「纯伴奏 / 换音色 / 乐谱」`
+              : `Imported "${title}"`,
+            'success',
+          )
+        }
+      } catch (err) {
+        onNotify(
+          isZh
+            ? `导入音频失败：${err instanceof Error ? err.message : String(err)}`
+            : `Import failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        )
+      } finally {
+        setImportingSong(false)
+      }
+    },
+    [importingSong, soundEnabled, isZh, composerMode, setState, onNotify, handleStartRevoice, handleSeparateSong, onOpenScore],
+  )
+
+  const triggerLibraryImport = useCallback((action: 'none' | 'attach' | 'revoice' | 'instrumental' | 'instrumental6' | 'score') => {
+    pendingImportActionRef.current = action
+    libraryImportInputRef.current?.click()
+  }, [])
+
+  const attachedSong = useMemo(() => {
+    if (!attachedSongId) return null
+    return state.songHistory.find((s) => s.id === attachedSongId) || null
+  }, [attachedSongId, state.songHistory])
+
+  const attachedSongTitle = attachedSong
+    ? (attachedSong.title || '').trim() ||
+      deriveSongTitle(attachedSong.lyrics, attachedSong.stylePrompt, isZh)
+    : ''
+
+  const handlePlanUnifiedCommand = useCallback(
+    async (overrideCmd?: string) => {
+      const clean = (overrideCmd ?? simpleIdea).trim()
+      if (!clean || agentPlanning) return
+      setAgentPlanning(true)
+      playUiSound('spark', soundEnabled)
+      try {
+        const res = await apiPost<MusicAgentPlan>('/api/music/agent/plan', {
+          command: clean,
+          active_song_id: attachedSong?.id || null,
+          songs: state.songHistory.slice(0, 20).map((s) => ({
+            id: s.id,
+            title: (s.title || '').trim() || deriveSongTitle(s.lyrics, s.stylePrompt, isZh),
+            duration: s.duration || 0,
+            instrumental: Boolean(s.instrumental),
+            has_abc: Boolean(s.abcScore?.trim()),
+          })),
+          llm_provider: state.llm.provider,
+          llm_model: state.llm.model,
+          llm_base_url: state.llm.base_url,
+          llm_api_key: state.llm.api_key || '',
+          llm: state.llm,
+        })
+        setAgentPlan(res)
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      } finally {
+        setAgentPlanning(false)
+      }
+    },
+    [simpleIdea, agentPlanning, soundEnabled, attachedSong, state.songHistory, state.llm, isZh, onNotify],
+  )
+
+  const handleExecuteAgentPlan = useCallback(
+    async (plan: MusicAgentPlan, mode: 'run' | 'load') => {
+      const target =
+        (plan.target_song_id
+          ? state.songHistory.find((s) => s.id === plan.target_song_id)
+          : undefined) ||
+        state.songHistory[0] ||
+        null
+
+      if (plan.action === 'extract_stems') {
+        const stemMode = plan.params.mode === '6stem' ? '6stem' : '2stem'
+        if (!target) {
+          triggerLibraryImport(stemMode === '6stem' ? 'instrumental6' : 'instrumental')
+          return
+        }
+        void handleSeparateSong(target, stemMode)
+        return
+      }
+      if (plan.action === 'transcribe_score') {
+        if (!target) {
+          triggerLibraryImport('score')
+          return
+        }
+        const t = (target.title || '').trim() || deriveSongTitle(target.lyrics, target.stylePrompt, isZh)
+        onOpenScore?.({
+          songId: target.id,
+          title: t,
+          audioUrl: target.audioUrl,
+          initialAbc: target.abcScore || '',
+        })
+        return
+      }
+      if (plan.action === 'fix_lyric') {
+        if (!target || !onSendSongToLyricFix) {
+          onNotify(isZh ? '请先在右侧选中或导入一首歌曲' : 'Select or import a song first', 'warning')
+          return
+        }
+        const rawLine = plan.params.line_index
+        onSendSongToLyricFix({
+          id: target.id,
+          audioUrl: target.audioUrl,
+          title: deriveSongTitle(target.lyrics, target.stylePrompt, isZh, target.title),
+          lyrics: target.lyrics,
+          stylePrompt: target.stylePrompt,
+          language: target.language,
+          duration: target.duration,
+          bpm: target.bpm ?? undefined,
+          keyscale: target.keyscale,
+          timesignature: target.timesignature,
+          lyricTimings: target.lyricTimings,
+          lyricTimingMode: target.lyricTimingMode,
+          initialLineIndex: typeof rawLine === 'number' && rawLine >= 0 ? rawLine : undefined,
+        })
+        return
+      }
+      if (plan.action === 'ai_cover') {
+        if (!target || !onSendSongToCover) {
+          onNotify(isZh ? '请先在右侧选中或导入一首歌曲' : 'Select or import a song first', 'warning')
+          return
+        }
+        onSendSongToCover(
+          target.audioUrl,
+          deriveSongTitle(target.lyrics, target.stylePrompt, isZh, target.title),
+          target.duration,
+        )
+        return
+      }
+      if ((plan.action === 'repaint_section' || plan.action === 'extend_song') && target) {
+        const nextRoute: SongRoute = plan.action === 'repaint_section' ? 'repaint' : 'extend'
+        const targetEngine: SongEngineId | null = isAceStep
+          ? effectiveSongModel
+          : aceReady
+            ? 'ace_step'
+            : aceQ8Ready
+              ? 'ace_step_q8'
+              : null
+        if (!targetEngine) {
+          onNotify(
+            isZh
+              ? '局部重绘 / 续写加长需要 ACE-Step 1.5，请先在「引擎与设置」下载'
+              : 'Repaint/Extend requires ACE-Step 1.5 — download in Settings first',
+            'warning',
+          )
+          return
+        }
+        if (targetEngine !== effectiveSongModel) {
+          pendingRouteLoadRef.current = { item: target, route: nextRoute, targetEngine }
+          const ok = await handleSwitchSongEngine(targetEngine)
+          if (!ok) pendingRouteLoadRef.current = null
+        } else {
+          loadSongForRouteRef.current?.(target, nextRoute)
+        }
+        return
+      }
+      if (plan.action === 'revoice_instrumental') {
+        if (!target) {
+          triggerLibraryImport('revoice')
+          return
+        }
+        const nextStyle = String(plan.params.style_prompt || TIMBRE_SWAP_PRESETS[0].prompt).trim()
+        const targetEngine = (
+          plan.recommended_engine && ['ace_step', 'ace_step_q8'].includes(plan.recommended_engine)
+            ? plan.recommended_engine
+            : isAceStep
+              ? effectiveSongModel
+              : aceReady
+                ? 'ace_step'
+                : aceQ8Ready
+                  ? 'ace_step_q8'
+                  : effectiveSongModel
+        ) as SongEngineId
+        if (targetEngine !== effectiveSongModel) {
+          pendingRevoiceItemRef.current = { item: target, stylePrompt: nextStyle, targetEngine }
+          if (mode === 'run') {
+            pendingRevoiceAutoRunRef.current = {
+              stylePrompt: nextStyle,
+              targetEngine,
+              route: 'cover',
+              instrumental: true,
+            }
+          }
+          const ok = await handleSwitchSongEngine(targetEngine)
+          if (!ok) {
+            pendingRevoiceItemRef.current = null
+            pendingRevoiceAutoRunRef.current = null
+          }
+          return
+        }
+        userPickedModeRef.current = true
+        setComposerMode('custom')
+        setLyricsExpanded(false)
+        setSourceSongId(target.id)
+        setSourceSongUrl(normalizeAudioUrl(target.audioUrl))
+        setSourceSongName(
+          (target.title || '').trim() || deriveSongTitle(target.lyrics, target.stylePrompt, isZh),
+        )
+        setSourceSongDuration(target.duration || 0)
+        setSourceOrigLyrics('')
+        setBpm('')
+        setKeyscale('')
+        setTimesignature('')
+        setNegativePrompt('')
+        setRefVoiceId('')
+        setAiDraftTitle('')
+        setInstrumental(true)
+        setRoute('cover')
+        setStylePrompt(nextStyle)
+        if (mode === 'run') {
+          pendingRevoiceAutoRunRef.current = {
+            stylePrompt: nextStyle,
+            targetEngine,
+            route: 'cover',
+            instrumental: true,
+          }
+        }
+        return
+      }
+      if (plan.action === 'generate_song') {
+        const nextStyle = String(plan.params.style_prompt || '').trim()
+        const nextInst = Boolean(plan.params.instrumental)
+        const rawDur = Number(plan.params.duration_sec)
+        const nextDur =
+          Number.isFinite(rawDur) && rawDur >= 10
+            ? Math.round(Math.max(10, Math.min(maxDurationSec, rawDur)) * 10) / 10
+            : undefined
+        const nextLyrics =
+          typeof plan.params.lyrics === 'string' && plan.params.lyrics.trim()
+            ? plan.params.lyrics.trim()
+            : undefined
+        if (nextStyle) setStylePrompt(nextStyle)
+        setInstrumental(nextInst)
+        if (nextDur !== undefined) setDurationSec(nextDur)
+        if (nextLyrics) {
+          userPickedModeRef.current = true
+          setComposerMode('custom')
+          setLyrics(nextLyrics)
+        }
+        if (mode === 'run' && nextStyle) {
+          void handleGenerateSongRef.current?.({
+            stylePrompt: nextStyle,
+            lyrics: nextInst ? '' : nextLyrics,
+            instrumental: nextInst,
+            durationSec: nextDur,
+            route: 'text2music',
+          })
+        }
+      }
+    },
+    [
+      state.songHistory,
+      isZh,
+      isAceStep,
+      aceReady,
+      aceQ8Ready,
+      maxDurationSec,
+      onOpenScore,
+      onSendSongToLyricFix,
+      onSendSongToCover,
+      onNotify,
+      triggerLibraryImport,
+      handleSeparateSong,
+      effectiveSongModel,
+      handleSwitchSongEngine,
+    ],
+  )
+
+  // Rule #8: Reset unsupported route/instrumental & clamp duration on model switch
   useEffect(() => {
     if (!isAceStep) {
       setRoute('text2music')
-      setInstrumental(false)
-      setDurationSec((cur) => {
-        if (cur === -1) return 60
-        if (!infiniteMode && cur > 240) return 240
-        return cur
-      })
     }
-  }, [isAceStep, infiniteMode])
+    if (!supportsInstrumental) {
+      setInstrumental(false)
+    } else if (durationSec > maxDurationSec) {
+      setDurationSec(maxDurationSec)
+    }
+  }, [isAceStep, supportsInstrumental, maxDurationSec, durationSec])
 
   const localRefVoices = useMemo(() => {
     const mine = state.localBreezeVoices
@@ -498,102 +1427,6 @@ export function SongStudioView({
       if (timerRef.current) window.clearInterval(timerRef.current)
     }
   }, [])
-
-  // Portal popover positioning (clamped strictly inside viewport)
-  const updatePopPos = useCallback(() => {
-    const btn = tuneBtnRef.current
-    if (!btn) return
-    const rect = btn.getBoundingClientRect()
-    const pad = 14
-    const measuredH = tuneDialogRef.current?.scrollHeight || (isAceStep ? POPOVER_H_ACE : POPOVER_H_HEART)
-    const popH = Math.min(measuredH, window.innerHeight - pad * 2)
-    const left = Math.max(pad, Math.min(window.innerWidth - POPOVER_W - pad, rect.right - POPOVER_W))
-    const spaceBelow = window.innerHeight - rect.bottom - pad
-    const flipped = spaceBelow < popH && rect.top > spaceBelow
-    const rawTop = flipped ? rect.top - popH - 8 : rect.bottom + 8
-    const top = Math.max(pad, Math.min(window.innerHeight - popH - pad, rawTop))
-    const maxHeight = Math.max(240, window.innerHeight - top - pad)
-    setPopCoords({ top, left, maxHeight, flipped })
-  }, [isAceStep])
-
-  useLayoutEffect(() => {
-    if (!tuneOpen) return
-    updatePopPos()
-    const raf = requestAnimationFrame(() => updatePopPos())
-    window.addEventListener('resize', updatePopPos)
-    window.addEventListener('scroll', updatePopPos, true)
-    return () => {
-      cancelAnimationFrame(raf)
-      window.removeEventListener('resize', updatePopPos)
-      window.removeEventListener('scroll', updatePopPos, true)
-    }
-  }, [tuneOpen, updatePopPos])
-
-  useEffect(() => {
-    if (!tuneOpen) return
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node | null
-      if (tuneBtnRef.current?.contains(target) || tuneDialogRef.current?.contains(target)) return
-      setTuneOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTuneOpen(false)
-    }
-    window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [tuneOpen])
-
-  // Portal Style Tag Picker positioning (clamped strictly inside viewport)
-  const updateTagPopPos = useCallback(() => {
-    const btn = tagBtnRef.current
-    if (!btn) return
-    const rect = btn.getBoundingClientRect()
-    const pad = 14
-    const measuredH = tagDialogRef.current?.scrollHeight || TAG_POPOVER_H
-    const popH = Math.min(measuredH, window.innerHeight - pad * 2)
-    const left = Math.max(pad, Math.min(window.innerWidth - TAG_POPOVER_W - pad, rect.right - TAG_POPOVER_W))
-    const spaceBelow = window.innerHeight - rect.bottom - pad
-    const flipped = spaceBelow < popH && rect.top > spaceBelow
-    const rawTop = flipped ? rect.top - popH - 8 : rect.bottom + 8
-    const top = Math.max(pad, Math.min(window.innerHeight - popH - pad, rawTop))
-    const maxHeight = Math.max(240, window.innerHeight - top - pad)
-    setTagPopCoords({ top, left, maxHeight, flipped })
-  }, [])
-
-  useLayoutEffect(() => {
-    if (!tagPickerOpen) return
-    updateTagPopPos()
-    const raf = requestAnimationFrame(() => updateTagPopPos())
-    window.addEventListener('resize', updateTagPopPos)
-    window.addEventListener('scroll', updateTagPopPos, true)
-    return () => {
-      cancelAnimationFrame(raf)
-      window.removeEventListener('resize', updateTagPopPos)
-      window.removeEventListener('scroll', updateTagPopPos, true)
-    }
-  }, [tagPickerOpen, updateTagPopPos])
-
-  useEffect(() => {
-    if (!tagPickerOpen) return
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node | null
-      if (tagBtnRef.current?.contains(target) || tagDialogRef.current?.contains(target)) return
-      setTagPickerOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTagPickerOpen(false)
-    }
-    window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [tagPickerOpen])
 
   const toggleStyleTag = (tagLabel: string) => {
     playUiSound('tick', soundEnabled)
@@ -646,9 +1479,12 @@ export function SongStudioView({
         }>('/api/music/song/upload-source', fd)
         const url = normalizeAudioUrl(res.audio_url)
         const dur = Number(res.duration ?? 0) || 0
+        setSourceSongId('')
         setSourceSongUrl(url)
         setSourceSongName(file.name)
         setSourceSongDuration(dur)
+        setSourceOrigLyrics('')
+        setRepaintManualRange(false)
         if (dur > 0) {
           setRepaintStart(0)
           setRepaintEnd(Math.max(5, Math.min(20, Math.round(dur))))
@@ -708,8 +1544,8 @@ export function SongStudioView({
           duration_sec?: number | null
         }>('/api/music/song/ai-compose', {
           idea: cleanIdea,
-          language: isAceStep ? (language === 'auto' ? (isZh ? 'zh' : 'en') : language) : isZh ? 'zh' : 'en',
-          instrumental: isAceStep && instrumental,
+          language: isAceStep || isAceMusic ? (language === 'auto' ? (isZh ? 'zh' : 'en') : language) : isZh ? 'zh' : 'en',
+          instrumental: (isAceStep || isAceMusic) && instrumental,
           model_id: effectiveSongModel,
           llm_provider: state.llm.provider,
           llm_model: state.llm.model,
@@ -727,7 +1563,7 @@ export function SongStudioView({
         if (res.duration_sec != null && Number.isFinite(Number(res.duration_sec))) {
           const d = Number(res.duration_sec)
           if (d > 0) {
-            setDurationSec(Math.round(Math.max(10, Math.min(360, d)) * 10) / 10)
+            setDurationSec(Math.round(Math.max(10, Math.min(maxDurationSec, d)) * 10) / 10)
           }
         }
         if (switchToCustom) {
@@ -751,11 +1587,12 @@ export function SongStudioView({
       aiComposing,
       hasLlm,
       isAceStep,
+      isAceMusic,
+      maxDurationSec,
       language,
       instrumental,
       effectiveSongModel,
       state.llm,
-      durationOptions,
       soundEnabled,
       isZh,
       onNotify,
@@ -772,6 +1609,7 @@ export function SongStudioView({
       timesignature?: string
       durationSec?: number
       route?: SongRoute
+      instrumental?: boolean
     }) => {
       if (generating) {
         onNotify(
@@ -783,15 +1621,15 @@ export function SongStudioView({
       if (!songReady) {
         onNotify(
           isZh
-            ? '请先在「引擎与设置 → 本地模型管理」下载 AI 写歌引擎 (ACE-Step 1.5 或 HeartMuLa)'
-            : 'Install ACE-Step 1.5 or HeartMuLa in Settings first',
+            ? '请先在「引擎与模型」下载 AI 写歌引擎（ACE Music V1 Flash 或 ACE-Step 1.5）'
+            : 'Install ACE Music V1 Flash or ACE-Step 1.5 in Settings first',
           'warning',
         )
         return
       }
       const useStyle = (override?.stylePrompt ?? stylePrompt).trim()
       const useLyrics = (override?.lyrics ?? lyrics).trim()
-      const useInstrumental = isAceStep && instrumental
+      const useInstrumental = supportsInstrumental && (override?.instrumental ?? instrumental)
       const useDur = override?.durationSec ?? durationSec
       const useBpmStr = override?.bpm ?? bpm
       const useKey = override?.keyscale ?? keyscale
@@ -808,13 +1646,13 @@ export function SongStudioView({
       }
       if (
         isAceStep &&
-        (runRoute === 'cover' || runRoute === 'repaint' || runRoute === 'complete') &&
+        (runRoute === 'cover' || runRoute === 'repaint' || runRoute === 'extend') &&
         !sourceSongUrl
       ) {
         onNotify(
           isZh
-            ? `请先选择或拖入一段原曲，或点击右侧歌曲卡片的「重绘 / 续写 / 换风」`
-            : 'Please upload a source track first (or click Repaint/Extend/Cover on an existing song)',
+            ? `请先选择或拖入一段原曲，或点击右侧歌曲卡片的「换音色重奏 / 风格重编」`
+            : 'Please upload a source track first',
           'warning',
         )
         return
@@ -850,12 +1688,20 @@ export function SongStudioView({
           : null
 
       try {
+        const dMeta = state.defaultSongMetadata
+        const draftTitle = (override?.title || aiDraftTitle || '').trim()
         const payload: Record<string, unknown> = {
           lyrics: useInstrumental ? '' : useLyrics,
           style_prompt: useStyle,
-          model_id: 'auto',
-          duration_sec: useDur,
+          model_id: effectiveSongModel,
+          duration_sec: runRoute === 'extend' ? extendTargetSec : useDur,
           seed: validSeed,
+          title: draftTitle || deriveSongTitle(useInstrumental ? '[Instrumental]' : useLyrics, useStyle, isZh),
+          meta_artist: dMeta?.artist?.trim() || '',
+          meta_album: dMeta?.album?.trim() || '',
+          meta_year: dMeta?.year?.trim() || '',
+          meta_genre: dMeta?.genre?.trim() || '',
+          meta_comment: dMeta?.comment?.trim() || '',
         }
         if (isAceStep) {
           payload.language = language !== 'auto' ? language : ''
@@ -878,7 +1724,7 @@ export function SongStudioView({
             payload.retake_variance = retakeVariance
           }
           if (
-            (runRoute === 'cover' || runRoute === 'repaint' || runRoute === 'complete') &&
+            (runRoute === 'cover' || runRoute === 'repaint' || runRoute === 'extend') &&
             sourceSongUrl
           ) {
             payload.source_song_url = sourceSongUrl
@@ -887,23 +1733,27 @@ export function SongStudioView({
             payload.audio_cover_strength = coverStrength
             payload.cover_noise_strength = coverNoiseStrength
           }
-          if (runRoute === 'repaint') {
+          if (runRoute === 'repaint' || runRoute === 'extend') {
             payload.repainting_start = repaintStart
-            payload.repainting_end = repaintEnd
+            if (runRoute === 'repaint') {
+              payload.repainting_end = repaintEnd
+            }
             payload.repaint_mode = repaintMode
             payload.repaint_strength = repaintStrength
           }
-        } else {
-          payload.infinite_mode = infiniteMode
-          payload.temperature = temperature
-          payload.guidance_scale = heartGuidance
-          payload.num_inference_steps = heartSteps
-          payload.top_k = heartTopK
+        } else if (isAceMusic) {
+          payload.language = language !== 'auto' ? language : 'auto'
+          payload.instrumental = useInstrumental
+          payload.generate_score = generateScore
+          payload.loop_depth = loopDepth
+          payload.sampler_mode = aceMusicSampler
+          payload.num_inference_steps = aceMusicSteps
         }
 
         const res = await apiPost<{
           ok: boolean
           audio_url: string
+          abc_score?: string
           model_id: string
           duration: number
           sample_rate?: number
@@ -911,7 +1761,8 @@ export function SongStudioView({
         }>('/api/music/song', payload, { signal: ctrl.signal })
 
         const usedModelId = res.model_id || effectiveSongModel
-        const usedAce = usedModelId === 'ace_step'
+        const usedAce = usedModelId === 'ace_step' || usedModelId === 'ace_step_q8'
+        const usedAceMusic = usedModelId === 'ace_music' || usedModelId === 'ace_music_q4'
         const finalLyrics = useInstrumental ? '[Instrumental]' : useLyrics
         const resolvedTitle =
           (override?.title || aiDraftTitle || '').trim() ||
@@ -919,20 +1770,25 @@ export function SongStudioView({
         const item: SongHistoryItem = {
           id: `song-${Date.now()}`,
           title: resolvedTitle,
+          artist: dMeta?.artist?.trim() || undefined,
+          album: dMeta?.album?.trim() || undefined,
+          year: dMeta?.year?.trim() || undefined,
+          genre: dMeta?.genre?.trim() || undefined,
+          comment: dMeta?.comment?.trim() || undefined,
+          coverUrl: dMeta?.coverUrl || undefined,
           audioUrl: res.audio_url,
           stylePrompt: useStyle,
           lyrics: finalLyrics,
+          abcScore: res.abc_score || undefined,
           modelId: usedModelId,
-          language: usedAce ? language : 'auto',
+          language: usedAce || usedAceMusic ? language : 'auto',
           duration: res.duration || (useDur > 0 ? useDur : 60),
-          route: usedAce ? effectiveRoute : 'text2music',
-          instrumental: usedAce ? useInstrumental : undefined,
+          route: usedAce ? runRoute : 'text2music',
+          instrumental: usedAce || usedAceMusic ? useInstrumental : undefined,
           bpm: usedAce && parsedBpm != null && Number.isFinite(parsedBpm) ? parsedBpm : null,
           keyscale: usedAce ? useKey || undefined : undefined,
           timesignature: usedAce ? useTimeSig || undefined : undefined,
           negativePrompt: usedAce ? negativePrompt.trim() || undefined : undefined,
-          infiniteMode: !usedAce ? infiniteMode : undefined,
-          temperature: !usedAce ? temperature : undefined,
           seed: validSeed,
           targetVoiceName: usedAce ? pickedRef?.name : undefined,
           elapsedSec: res.elapsed_sec,
@@ -951,7 +1807,13 @@ export function SongStudioView({
           id: item.id,
           url: item.audioUrl,
           title: item.title || deriveSongTitle(item.lyrics, item.stylePrompt, isZh),
-          subtitle: item.stylePrompt.slice(0, 56),
+          subtitle: [item.artist, item.album].filter(Boolean).join(' · ') || item.stylePrompt.slice(0, 56),
+          artist: item.artist,
+          album: item.album,
+          year: item.year,
+          genre: item.genre,
+          comment: item.comment,
+          coverUrl: item.coverUrl,
           prompt: item.stylePrompt,
           duration: item.duration,
           source: 'song',
@@ -960,19 +1822,28 @@ export function SongStudioView({
           lyricTimings: item.lyricTimings,
           lyricTimingMode: item.lyricTimingMode,
         })
+        if (!useInstrumental && finalLyrics && finalLyrics !== '[Instrumental]') {
+          void onAlignSongLyrics?.({
+            id: item.id,
+            url: item.audioUrl,
+            lyrics: finalLyrics,
+            language: item.language,
+            duration: item.duration,
+          })
+        }
         setAiDraftTitle('')
         onNotify(
           isZh
             ? `${
-                effectiveRoute === 'cover'
+                runRoute === 'cover'
                   ? '换风翻唱'
-                  : effectiveRoute === 'repaint'
-                    ? '局部重绘'
-                    : effectiveRoute === 'complete'
-                      ? '续写延长'
+                  : runRoute === 'extend'
+                    ? '续写加长'
+                    : runRoute === 'repaint'
+                      ? '局部重绘'
                       : useInstrumental
-                        ? '纯音乐'
-                        : '完整歌曲'
+                      ? '纯音乐'
+                      : '完整歌曲'
               }生成完成（${(res.elapsed_sec ?? (performance.now() - t0) / 1000).toFixed(1)}s）`
             : 'Song generated successfully',
           'success',
@@ -1022,11 +1893,6 @@ export function SongStudioView({
       aceShift,
       retakeVariance,
       coverNoiseStrength,
-      infiniteMode,
-      temperature,
-      heartGuidance,
-      heartSteps,
-      heartTopK,
       seed,
       refVoiceId,
       localRefVoices,
@@ -1036,9 +1902,27 @@ export function SongStudioView({
       isZh,
       setState,
       onPlayTrack,
+      onAlignSongLyrics,
       onNotify,
     ],
   )
+
+  // Fire deferred Agent generation only AFTER React commits the switched engine & source state
+  handleGenerateSongRef.current = handleGenerateSong
+  useEffect(() => {
+    const job = pendingRevoiceAutoRunRef.current
+    if (!job) return
+    if (pendingRevoiceItemRef.current) return
+    if (effectiveSongModel !== job.targetEngine) return
+    if (job.route === 'cover' && (effectiveRoute !== 'cover' || !sourceSongUrl)) return
+    pendingRevoiceAutoRunRef.current = null
+    void handleGenerateSong({
+      stylePrompt: job.stylePrompt,
+      route: job.route,
+      instrumental: job.instrumental,
+      lyrics: job.instrumental ? '' : undefined,
+    })
+  }, [effectiveSongModel, sourceSongUrl, effectiveRoute, handleGenerateSong])
 
   const handleSimpleDirectGenerate = useCallback(async () => {
     const idea = simpleIdea.trim()
@@ -1121,6 +2005,13 @@ export function SongStudioView({
     })
     if (!ok) return
     setState((prev) => ({ ...prev, songHistory: [] }))
+    setAttachedSongId(null)
+    setAgentPlan(null)
+    setSourceSongId('')
+    setSourceSongUrl('')
+    setSourceSongName('')
+    setSourceSongDuration(0)
+    setSourceOrigLyrics('')
     onNotify(isZh ? '已清空歌曲记录' : 'Cleared song history')
   }
 
@@ -1140,37 +2031,26 @@ export function SongStudioView({
           samplerMode !== 'euler' ||
           aceSteps !== 8 ||
           Math.abs(aceShift - 1.0) > 0.05 ||
-          retakeVariance > 0.001,
+          retakeVariance > 0.001 ||
+          coverNoiseStrength > 0.001,
       )
     : Boolean(
-        infiniteMode ||
-          Math.abs(temperature - 1.0) > 0.01 ||
-          Math.abs(heartGuidance - 1.5) > 0.01 ||
-          heartSteps !== 10 ||
-          heartTopK !== 50 ||
+        generateScore ||
+          loopDepth !== 2 ||
+          aceMusicSampler !== 'ab3' ||
+          aceMusicSteps !== 15 ||
           seed.trim(),
       )
 
   const tuningPopover = (
-    <AnimatePresence>
-      {tuneOpen && (
-        <motion.div
-          ref={tuneDialogRef}
-          role="dialog"
-          aria-label={isZh ? '编曲微调' : 'Arrangement Tuning'}
-          initial={{ opacity: 0, y: popCoords.flipped ? -6 : 6, scale: 0.97 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: popCoords.flipped ? -4 : 4, scale: 0.97 }}
-          transition={BEUI_SPRING_SNAPPY}
-          style={{
-            position: 'fixed',
-            top: popCoords.top,
-            left: popCoords.left,
-            width: POPOVER_W,
-            maxHeight: popCoords.maxHeight,
-          }}
-          className="z-[80] overflow-y-auto subtle-scroll rounded-3xl bg-[#13161f]/98 backdrop-blur-2xl border border-white/[0.11] p-3.5 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.88),inset_0_1px_0_0_rgba(255,255,255,0.08)] no-drag space-y-2.5"
-        >
+    <Drawer
+      open={tuneOpen}
+      onOpenChange={setTuneOpen}
+      side="right"
+      ariaLabel={isZh ? '编曲微调' : 'Arrangement Tuning'}
+      className="w-[400px] max-w-[92vw] bg-surface-card border-l border-border-strong p-5 flex flex-col gap-3 overflow-y-auto subtle-scroll"
+    >
+      <div className="space-y-2.5 flex-1">
           <div className="flex items-center justify-between">
             <div>
               <div className="text-[13px] font-semibold text-[#f4f5f8]">
@@ -1182,8 +2062,8 @@ export function SongStudioView({
                     ? 'BPM、调性、拍号、负向词、音色参考与种子'
                     : 'BPM, key, time sig, negative prompt, ref & seed'
                   : isZh
-                    ? 'HeartMuLa 超长曲模式、采样温度与种子'
-                    : 'HeartMuLa infinite mode, temperature & seed'}
+                    ? 'ABC 先谱曲、思考循环深度、采样器与步数'
+                    : 'ABC score, loop depth, sampler & steps'}
               </div>
             </div>
             {hasCustomTuning && (
@@ -1208,11 +2088,10 @@ export function SongStudioView({
                     setRetakeVariance(0.0)
                     setCoverNoiseStrength(0.0)
                   } else {
-                    setInfiniteMode(false)
-                    setTemperature(1.0)
-                    setHeartGuidance(1.5)
-                    setHeartSteps(10)
-                    setHeartTopK(50)
+                    setGenerateScore(false)
+                    setLoopDepth(2)
+                    setAceMusicSampler('ab3')
+                    setAceMusicSteps(15)
                   }
                   setSeed('')
                 }}
@@ -1225,54 +2104,78 @@ export function SongStudioView({
 
           {isAceStep ? (
             <>
-              <div className="grid grid-cols-3 gap-2">
-                <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-2">
-                  <label className="block text-[10.5px] text-[#8d95a7] mb-1">BPM</label>
-                  <input
-                    type="number"
+              <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-2.5 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-medium text-[#cfd5e2]">BPM</div>
+                  <div className="text-[10.5px] text-[#7f8798]">
+                    {bpm ? `${bpm} BPM` : isZh ? '当前：自动' : 'Current: Auto'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <AdaptiveStepper
+                    size="sm"
                     min={60}
                     max={180}
-                    value={bpm}
-                    onChange={(e) => setBpm(e.target.value)}
-                    placeholder={isZh ? '自动' : 'Auto'}
-                    className="w-full h-8 px-2.5 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
-                  />
+                    step={2}
+                    value={bpm ? Math.min(180, Math.max(60, Number(bpm) || 120)) : 120}
+                    onValueChange={(v) => setBpm(String(v))}
+                    aria-label="BPM"
+                  >
+                    <AdaptiveStepperDecrement />
+                    <AdaptiveStepperValue>{bpm ? Number(bpm) : isZh ? '自动' : 'Auto'}</AdaptiveStepperValue>
+                    <AdaptiveStepperIncrement />
+                  </AdaptiveStepper>
+                  {bpm && (
+                    <button
+                      type="button"
+                      onClick={() => setBpm('')}
+                      className="h-7 px-2.5 rounded-full text-[10.5px] text-[#8d95a7] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                    >
+                      {isZh ? '自动' : 'Auto'}
+                    </button>
+                  )}
                 </div>
+              </div>
 
+              <div className="grid grid-cols-2 gap-2">
                 <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-2">
                   <label className="block text-[10.5px] text-[#8d95a7] mb-1">
                     {isZh ? '调性 Key' : 'Key'}
                   </label>
-                  <select
-                    value={keyscale}
-                    onChange={(e) => setKeyscale(e.target.value)}
-                    className="w-full h-8 px-2 rounded-full bg-[#141720] border border-white/[0.08] text-[11.5px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
-                  >
-                    <option value="">{isZh ? '自动' : 'Auto'}</option>
-                    {KEY_OPTIONS.filter(Boolean).map((k) => (
-                      <option key={k} value={k}>
-                        {k}
-                      </option>
-                    ))}
-                  </select>
+                  <Select value={keyscale} onValueChange={setKeyscale}>
+                    <SelectTrigger className="h-8 px-2.5 bg-[#141720] border-white/[0.08] text-[11.5px]">
+                      <SelectValue placeholder={isZh ? '自动' : 'Auto'} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="">{isZh ? '自动' : 'Auto'}</SelectItem>
+                      {KEY_OPTIONS.filter(Boolean).map((k) => (
+                        <SelectItem key={k} value={k}>
+                          {k}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-2">
                   <label className="block text-[10.5px] text-[#8d95a7] mb-1">
                     {isZh ? '拍号' : 'Time Sig'}
                   </label>
-                  <select
-                    aria-label={isZh ? '拍号' : 'Time Signature'}
-                    value={timesignature}
-                    onChange={(e) => setTimesignature(e.target.value)}
-                    className="w-full h-8 px-2 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[11.5px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
-                  >
-                    {TIME_SIG_OPTIONS.map((opt) => (
-                      <option key={opt.value || 'auto'} value={opt.value}>
-                        {isZh ? opt.labelZh : opt.labelEn}
-                      </option>
-                    ))}
-                  </select>
+                  <Select value={timesignature} onValueChange={setTimesignature}>
+                    <SelectTrigger
+                      aria-label={isZh ? '拍号' : 'Time Signature'}
+                      className="h-8 px-2.5 bg-[#141720] border-white/[0.08] font-mono-tabular text-[11.5px]"
+                    >
+                      <SelectValue placeholder={isZh ? '自动' : 'Auto'} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TIME_SIG_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value || 'auto'} value={opt.value}>
+                          {isZh ? opt.labelZh : opt.labelEn}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
@@ -1286,7 +2189,7 @@ export function SongStudioView({
                     value={negativePrompt}
                     onChange={(e) => setNegativePrompt(e.target.value)}
                     placeholder={isZh ? 'noisy, distorted' : 'e.g. noisy, off-key'}
-                    className="w-full h-8 px-2.5 rounded-full bg-[#141720] border border-white/[0.08] text-[11.5px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                    className="w-full h-8 px-3.5 rounded-full bg-[#141720] border border-white/[0.08] text-[11.5px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
                   />
                 </div>
 
@@ -1294,18 +2197,19 @@ export function SongStudioView({
                   <label className="block text-[10.5px] text-[#8d95a7] mb-1">
                     {isZh ? '参考音色声优' : 'Timbre Reference'}
                   </label>
-                  <select
-                    value={refVoiceId}
-                    onChange={(e) => setRefVoiceId(e.target.value)}
-                    className="w-full h-8 px-2.5 rounded-full bg-[#141720] border border-white/[0.08] text-[11.5px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
-                  >
-                    <option value="">{isZh ? '不指定（风格驱动）' : 'None (style-driven)'}</option>
-                    {localRefVoices.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name}
-                      </option>
-                    ))}
-                  </select>
+                  <Select value={refVoiceId} onValueChange={setRefVoiceId}>
+                    <SelectTrigger className="h-8 px-2.5 bg-[#141720] border-white/[0.08] text-[11.5px]">
+                      <SelectValue placeholder={isZh ? '不指定' : 'None'} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="">{isZh ? '不指定（风格驱动）' : 'None (style-driven)'}</SelectItem>
+                      {localRefVoices.map((v) => (
+                        <SelectItem key={v.id} value={v.id}>
+                          {v.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
@@ -1315,84 +2219,62 @@ export function SongStudioView({
                   <span className="text-[11px] font-medium text-[#cfd5e2]">
                     {isZh ? '5Hz LM 编曲规划器' : '5Hz LM Planner'}
                   </span>
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[#9ea5b6] cursor-pointer">
-                    <input
-                      type="checkbox"
+                  <div className="inline-flex items-center gap-2">
+                    <span className="text-[11px] text-[#9ea5b6]">
+                      {isZh ? '开启思考' : 'Thinking'}
+                    </span>
+                    <Switch
+                      size="sm"
                       checked={enableThinking}
-                      onChange={(e) => {
+                      ariaLabel={isZh ? '开启思考 (enable_thinking)' : 'Enable thinking'}
+                      onCheckedChange={(v) => {
                         playUiSound('switch', soundEnabled)
-                        setEnableThinking(e.target.checked)
+                        setEnableThinking(v)
                       }}
-                      className="accent-amber-400 w-3.5 h-3.5 rounded cursor-pointer"
                     />
-                    <span>{isZh ? '开启思考 (enable_thinking)' : 'Thinking'}</span>
-                  </label>
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5 pt-0.5">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-[#8d95a7]">{isZh ? '旋律创意度' : 'LM Temp'}</span>
-                      <span className="font-mono-tabular text-amber-300">{lmTemperature.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.3}
-                      max={1.5}
-                      step={0.05}
-                      value={lmTemperature}
-                      onChange={(e) => setLmTemperature(Number(e.target.value))}
-                      onDoubleClick={() => setLmTemperature(0.85)}
-                      className="w-full beui-slider"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-[#8d95a7]">{isZh ? '词曲遵循度' : 'LM Guidance'}</span>
-                      <span className="font-mono-tabular text-amber-300">{lmGuidanceScale.toFixed(1)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={1.0}
-                      max={4.0}
-                      step={0.1}
-                      value={lmGuidanceScale}
-                      onChange={(e) => setLmGuidanceScale(Number(e.target.value))}
-                      onDoubleClick={() => setLmGuidanceScale(2.0)}
-                      className="w-full beui-slider"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-[#8d95a7]">{isZh ? '核采样 Top-P' : 'LM Top-P'}</span>
-                      <span className="font-mono-tabular text-amber-300">{lmTopP.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.1}
-                      max={1.0}
-                      step={0.05}
-                      value={lmTopP}
-                      onChange={(e) => setLmTopP(Number(e.target.value))}
-                      onDoubleClick={() => setLmTopP(0.9)}
-                      className="w-full beui-slider"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-[#8d95a7]">{isZh ? '重复惩罚' : 'Repetition'}</span>
-                      <span className="font-mono-tabular text-amber-300">{lmRepetitionPenalty.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.8}
-                      max={1.5}
-                      step={0.05}
-                      value={lmRepetitionPenalty}
-                      onChange={(e) => setLmRepetitionPenalty(Number(e.target.value))}
-                      onDoubleClick={() => setLmRepetitionPenalty(1.0)}
-                      className="w-full beui-slider"
-                    />
-                  </div>
+                <div className="grid grid-cols-1 gap-2 pt-0.5">
+                  <InlineSlider
+                    label={isZh ? '旋律创意度' : 'LM Temp'}
+                    min={0.3}
+                    max={1.5}
+                    step={0.05}
+                    value={lmTemperature}
+                    onValueChange={setLmTemperature}
+                    format={(v) => v.toFixed(2)}
+                    showTicks={false}
+                  />
+                  <InlineSlider
+                    label={isZh ? '词曲遵循度' : 'LM Guidance'}
+                    min={1.0}
+                    max={4.0}
+                    step={0.1}
+                    value={lmGuidanceScale}
+                    onValueChange={setLmGuidanceScale}
+                    format={(v) => v.toFixed(1)}
+                    showTicks={false}
+                  />
+                  <InlineSlider
+                    label={isZh ? '核采样 Top-P' : 'LM Top-P'}
+                    min={0.1}
+                    max={1.0}
+                    step={0.05}
+                    value={lmTopP}
+                    onValueChange={setLmTopP}
+                    format={(v) => v.toFixed(2)}
+                    showTicks={false}
+                  />
+                  <InlineSlider
+                    label={isZh ? '重复惩罚' : 'Repetition'}
+                    min={0.8}
+                    max={1.5}
+                    step={0.05}
+                    value={lmRepetitionPenalty}
+                    onValueChange={setLmRepetitionPenalty}
+                    format={(v) => v.toFixed(2)}
+                    showTicks={false}
+                  />
                 </div>
               </div>
 
@@ -1402,208 +2284,139 @@ export function SongStudioView({
                   <span className="text-[11px] font-medium text-[#cfd5e2]">
                     {isZh ? 'DiT 采样器' : 'DiT Sampler'}
                   </span>
-                  <div className="inline-flex items-center rounded-full bg-[#141720] p-0.5 border border-white/[0.08]">
-                    {(['euler', 'heun'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => {
-                          playUiSound('switch', soundEnabled)
-                          setSamplerMode(m)
-                        }}
-                        className={`h-6 px-2.5 rounded-full font-mono-tabular text-[10.5px] uppercase transition-colors cursor-pointer ${
-                          samplerMode === m
-                            ? 'bg-[#252a39] text-amber-200 border border-white/[0.1]'
-                            : 'text-[#7c8497] hover:text-white border border-transparent'
-                        }`}
-                      >
-                        {m}
-                      </button>
-                    ))}
-                  </div>
+                  <SlidingTabs<'euler' | 'heun'>
+                    layoutId="song-dit-sampler"
+                    size="xs"
+                    soundEnabled={soundEnabled}
+                    value={samplerMode}
+                    onChange={setSamplerMode}
+                    activeTextClassName="text-amber-300"
+                    options={[
+                      { value: 'euler', label: 'EULER' },
+                      { value: 'heun', label: 'HEUN' },
+                    ]}
+                  />
                 </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-[#8d95a7]">{isZh ? '步数 (Turbo≤8)' : 'Steps (≤8)'}</span>
-                      <span className="font-mono-tabular text-amber-300">{aceSteps}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={4}
-                      max={8}
-                      step={1}
-                      value={aceSteps}
-                      onChange={(e) => setAceSteps(Number(e.target.value))}
-                      onDoubleClick={() => setAceSteps(8)}
-                      className="w-full beui-slider"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-[#8d95a7]">{isZh ? '时间步偏移 Shift' : 'Shift'}</span>
-                      <span className="font-mono-tabular text-amber-300">{aceShift.toFixed(1)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={1.0}
-                      max={5.0}
-                      step={0.1}
-                      value={aceShift}
-                      onChange={(e) => setAceShift(Number(e.target.value))}
-                      onDoubleClick={() => setAceShift(1.0)}
-                      className="w-full beui-slider"
-                    />
-                  </div>
-                </div>
-                <div className="space-y-1 pt-0.5">
-                  <div className="flex items-center justify-between text-[10.5px]">
-                    <span className="text-[#8d95a7]">
-                      {isZh ? '同 Seed 变体微调 (Retake Variance)' : 'Retake Variance'}
-                    </span>
-                    <span className="font-mono-tabular text-amber-300">{retakeVariance.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
+                <div className="grid grid-cols-1 gap-2">
+                  <InlineSlider
+                    label={isZh ? '步数 (Turbo≤8)' : 'Steps (≤8)'}
+                    min={4}
+                    max={8}
+                    step={1}
+                    value={aceSteps}
+                    onValueChange={setAceSteps}
+                    format={(v) => String(Math.round(v))}
+                    showTicks={false}
+                  />
+                  <InlineSlider
+                    label={isZh ? '时间步偏移 Shift' : 'Shift'}
+                    min={1.0}
+                    max={5.0}
+                    step={0.1}
+                    value={aceShift}
+                    onValueChange={setAceShift}
+                    format={(v) => v.toFixed(1)}
+                    showTicks={false}
+                  />
+                  <InlineSlider
+                    label={isZh ? '同 Seed 变体微调' : 'Retake Variance'}
                     min={0}
                     max={1}
                     step={0.05}
                     value={retakeVariance}
-                    onChange={(e) => setRetakeVariance(Number(e.target.value))}
-                    onDoubleClick={() => setRetakeVariance(0)}
-                    className="w-full beui-slider"
+                    onValueChange={setRetakeVariance}
+                    format={(v) => v.toFixed(2)}
+                    showTicks={false}
                   />
-                </div>
-                {effectiveRoute === 'cover' && (
-                  <div className="space-y-1 pt-0.5">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-[#8d95a7]">
-                        {isZh ? '换风噪声强度 (Cover Noise)' : 'Cover Noise Strength'}
-                      </span>
-                      <span className="font-mono-tabular text-amber-300">
-                        {coverNoiseStrength.toFixed(2)}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
+                  {effectiveRoute === 'cover' && (
+                    <InlineSlider
+                      label={isZh ? '换风噪声强度' : 'Cover Noise'}
                       min={0}
                       max={1}
                       step={0.05}
                       value={coverNoiseStrength}
-                      onChange={(e) => setCoverNoiseStrength(Number(e.target.value))}
-                      onDoubleClick={() => setCoverNoiseStrength(0.2)}
-                      className="w-full beui-slider"
+                      onValueChange={setCoverNoiseStrength}
+                      format={(v) => v.toFixed(2)}
+                      showTicks={false}
                     />
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </>
           ) : (
-            <>
-              <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 flex items-center justify-between gap-3">
+            <div className="space-y-3 rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3">
+              <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-[#e7eaf2]">
-                    {isZh ? '超长曲模式 (300s+)' : 'Infinite Length Mode (300s+)'}
+                  <div className="text-[12px] font-medium text-[#f4f5f8]">
+                    {isZh ? '内部 ABC 乐谱规划（可选）' : 'Internal ABC Score Planning'}
                   </div>
-                  <div className="text-[10.5px] text-[#757e92]">
-                    {isZh ? '解锁 300s 完整长曲连续生成' : 'Unlocks 300s extended continuous generation'}
+                  <div className="text-[10.5px] text-[#7f8798] leading-snug">
+                    {isZh
+                      ? '生成前先内部规划曲式与和弦（当前 audio.cpp 暂不回传谱面文本，查看五线谱请用「乐谱 → 一键扒谱」）'
+                      : 'Plans chords internally before synthesis (audio.cpp does not return ABC text yet; use SheetSage2 to inspect notation)'}
                   </div>
                 </div>
-                <label className="inline-flex items-center cursor-pointer shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={infiniteMode}
-                    onChange={(e) => {
-                      playUiSound('switch', soundEnabled)
-                      setInfiniteMode(e.target.checked)
-                    }}
-                    className="accent-amber-400 w-4 h-4 rounded cursor-pointer"
-                  />
-                </label>
-              </div>
-
-              <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-[11.5px]">
-                  <span className="text-[#8d95a7]">
-                    {isZh ? '采样温度 (Temperature)' : 'Temperature'}
-                  </span>
-                  <span className="font-mono-tabular font-semibold text-amber-300">
-                    {temperature.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={1.5}
-                  step={0.05}
-                  value={temperature}
-                  aria-label={isZh ? '采样温度' : 'Temperature'}
-                  onChange={(e) => setTemperature(Number(e.target.value))}
-                  onDoubleClick={() => {
-                    playUiSound('tick', soundEnabled)
-                    setTemperature(1.0)
+                <Switch
+                  size="sm"
+                  checked={generateScore}
+                  ariaLabel={isZh ? '内部 ABC 乐谱规划' : 'Internal ABC Score Planning'}
+                  onCheckedChange={(v) => {
+                    playUiSound('switch', soundEnabled)
+                    setGenerateScore(v)
                   }}
-                  className="w-full beui-slider"
                 />
-                <div className="flex items-center justify-between text-[10.5px] text-[#6d7588]">
-                  <span>{isZh ? '0.5 稳定保守 · 1.5 灵动自由' : '0.5 Steady · 1.5 Expressive'}</span>
-                  <span>{isZh ? '双击重置 1.0' : 'Dbl-click 1.0'}</span>
-                </div>
               </div>
 
-              <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-2.5 space-y-2">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-[#8d95a7]">{isZh ? '引导强度 CFG' : 'Guidance'}</span>
-                      <span className="font-mono-tabular text-amber-300">{heartGuidance.toFixed(1)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={1.0}
-                      max={4.0}
-                      step={0.1}
-                      value={heartGuidance}
-                      onChange={(e) => setHeartGuidance(Number(e.target.value))}
-                      onDoubleClick={() => setHeartGuidance(1.5)}
-                      className="w-full beui-slider"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="text-[#8d95a7]">{isZh ? '推理步数' : 'Steps'}</span>
-                      <span className="font-mono-tabular text-amber-300">{heartSteps}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={4}
-                      max={24}
-                      step={1}
-                      value={heartSteps}
-                      onChange={(e) => setHeartSteps(Number(e.target.value))}
-                      onDoubleClick={() => setHeartSteps(10)}
-                      className="w-full beui-slider"
-                    />
-                  </div>
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-[#8d95a7]">
+                  {isZh ? '思考循环深度 (Loop Depth)' : 'Loop Depth'}
                 </div>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[10.5px]">
-                    <span className="text-[#8d95a7]">Top-K</span>
-                    <span className="font-mono-tabular text-amber-300">{heartTopK}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={10}
-                    max={100}
-                    step={5}
-                    value={heartTopK}
-                    onChange={(e) => setHeartTopK(Number(e.target.value))}
-                    onDoubleClick={() => setHeartTopK(50)}
-                    className="w-full beui-slider"
-                  />
-                </div>
+                <SlidingTabs<'1' | '2' | '3'>
+                  layoutId="acemusic-loop-depth"
+                  size="xs"
+                  soundEnabled={soundEnabled}
+                  value={String(loopDepth) as '1' | '2' | '3'}
+                  onChange={(v) => setLoopDepth(Number(v) as 1 | 2 | 3)}
+                  activeTextClassName="text-amber-300"
+                  className="w-full grid grid-cols-3"
+                  options={[
+                    { value: '1', label: isZh ? '1 · 极速' : '1 · Fast' },
+                    { value: '2', label: isZh ? '2 · 均衡' : '2 · Balanced' },
+                    { value: '3', label: isZh ? '3 · 精雕' : '3 · Deep' },
+                  ]}
+                />
               </div>
-            </>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-[#8d95a7]">
+                  {isZh ? '采样器 (Sampler)' : 'Sampler'}
+                </div>
+                <SlidingTabs<'ab3' | 'euler'>
+                  layoutId="acemusic-sampler"
+                  size="xs"
+                  soundEnabled={soundEnabled}
+                  value={aceMusicSampler}
+                  onChange={setAceMusicSampler}
+                  activeTextClassName="text-amber-300"
+                  className="w-full grid grid-cols-2"
+                  options={[
+                    { value: 'ab3', label: isZh ? 'AB3（推荐）' : 'AB3 (Default)' },
+                    { value: 'euler', label: 'Euler' },
+                  ]}
+                />
+              </div>
+
+              <InlineSlider
+                label={isZh ? '推理步数' : 'Inference Steps'}
+                min={4}
+                max={40}
+                step={1}
+                value={aceMusicSteps}
+                onValueChange={setAceMusicSteps}
+                format={(v) => String(Math.round(v))}
+                showTicks={false}
+              />
+            </div>
           )}
 
           <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-2.5">
@@ -1616,7 +2429,7 @@ export function SongStudioView({
                 value={seed}
                 onChange={(e) => setSeed(e.target.value)}
                 placeholder={isZh ? '留空为每次随机' : 'Random each run'}
-                className="flex-1 h-8 px-3 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
               />
               <button
                 type="button"
@@ -1631,102 +2444,92 @@ export function SongStudioView({
               </button>
             </div>
           </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
-  )
-
-  const tagPickerPopover = (
-    <AnimatePresence>
-      {tagPickerOpen && (
-        <motion.div
-          ref={tagDialogRef}
-          role="dialog"
-          aria-label={isZh ? '分类风格标签' : 'Style Tag Picker'}
-          initial={{ opacity: 0, y: tagPopCoords.flipped ? -6 : 6, scale: 0.97 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: tagPopCoords.flipped ? -4 : 4, scale: 0.97 }}
-          transition={BEUI_SPRING_SNAPPY}
-          style={{
-            position: 'fixed',
-            top: tagPopCoords.top,
-            left: tagPopCoords.left,
-            width: TAG_POPOVER_W,
-            maxHeight: tagPopCoords.maxHeight,
-          }}
-          className="z-[80] overflow-y-auto subtle-scroll rounded-3xl bg-[#13161f]/98 backdrop-blur-2xl border border-white/[0.11] p-4 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.88),inset_0_1px_0_0_rgba(255,255,255,0.08)] no-drag space-y-3"
-        >
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="text-[13px] font-semibold text-[#f4f5f8]">
-                {isZh ? '分类风格标签' : 'Categorized Style Tags'}
-              </div>
-              <div className="text-[11px] text-[#7f8798]">
-                {isZh ? '点击即拼入风格提示词，再点移除' : 'Click to toggle tags in your style prompt'}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setTagPickerOpen(false)}
-              className="w-7 h-7 rounded-full flex items-center justify-center text-[#8d95a7] hover:text-white hover:bg-white/[0.08] cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {STYLE_TAG_GROUPS.map((grp) => (
-            <div key={grp.id} className="space-y-1.5">
-              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#6f778a]">
-                {isZh ? grp.labelZh : grp.labelEn}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {grp.tags.map((t) => {
-                  const lbl = isZh ? t.zh : t.en
-                  const active = stylePrompt.toLowerCase().includes(lbl.toLowerCase())
-                  return (
-                    <button
-                      key={t.en}
-                      type="button"
-                      onClick={() => toggleStyleTag(lbl)}
-                      className={`h-6.5 px-2.5 rounded-full text-[11px] border transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-amber-500/18 border-amber-400/45 text-amber-200'
-                          : 'bg-[#0b0d12] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-white/[0.16]'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          ))}
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+      <div className="pt-3 border-t border-border-subtle flex justify-end shrink-0">
+        <PillButton variant="primary" size="sm" soundEnabled={soundEnabled} onClick={() => setTuneOpen(false)}>
+          {isZh ? '完成' : 'Done'}
+        </PillButton>
+      </div>
+    </Drawer>
   )
 
   const loadSongForRoute = (item: SongHistoryItem, targetRoute: SongRoute) => {
     playUiSound('switch', soundEnabled)
     userPickedModeRef.current = true
     setComposerMode('custom')
+    setLyricsExpanded(false)
+    setSourceSongId(item.id)
     setSourceSongUrl(normalizeAudioUrl(item.audioUrl))
     setSourceSongName(item.stylePrompt.slice(0, 24) || (isZh ? '已生成歌曲' : 'Generated Song'))
     setSourceSongDuration(item.duration || 0)
+    setSourceOrigLyrics('')
+    setBpm('')
+    setKeyscale('')
+    setTimesignature('')
+    setNegativePrompt('')
+    setRefVoiceId('')
     setAiDraftTitle('')
     setInstrumental(Boolean(item.instrumental))
     setStylePrompt(item.stylePrompt)
     setLyrics(item.lyrics && item.lyrics !== '[Instrumental]' ? item.lyrics : '')
     setRoute(targetRoute)
     if (targetRoute === 'repaint') {
+      setSourceOrigLyrics(item.lyrics && item.lyrics !== '[Instrumental]' ? item.lyrics : '')
+      setBpm(item.bpm != null ? String(item.bpm) : '')
+      setKeyscale(item.keyscale || '')
+      setTimesignature(item.timesignature || '')
+      setRepaintMode('aggressive')
+      setRepaintManualRange(false)
       setRepaintStart(0)
       setRepaintEnd(Math.max(5, Math.min(20, Math.round(item.duration || 20))))
+      if (
+        item.lyrics &&
+        item.lyrics !== '[Instrumental]' &&
+        (item.lyricTimingMode !== 'asr' || !item.lyricTimings?.some((t) => typeof t.matched === 'boolean'))
+      ) {
+        void onAlignSongLyrics?.({
+          id: item.id,
+          url: item.audioUrl,
+          lyrics: item.lyrics,
+          language: item.language,
+          duration: item.duration,
+        })
+      }
+    }
+    if (targetRoute === 'extend') {
+      const orig = Math.round(item.duration || 120)
+      setSourceOrigLyrics(item.lyrics && item.lyrics !== '[Instrumental]' ? item.lyrics : '')
+      setExtendGoal('auto')
+      setExtendManualOffset(0)
+      const matchedTimings = (item.lyricTimings || []).filter(
+        (t) => t.matched !== false && Number.isFinite(t.end),
+      )
+      if (matchedTimings.length > 0) {
+        const lastEnd = matchedTimings[matchedTimings.length - 1].end
+        const clamped = Math.max(orig * 0.5, Math.min(lastEnd, Math.max(0, orig - 2)))
+        setRepaintStart(Number(clamped.toFixed(1)))
+      } else {
+        setRepaintStart(Math.max(0, Number((orig - 6).toFixed(1))))
+      }
+      if (
+        item.lyrics &&
+        item.lyrics !== '[Instrumental]' &&
+        (item.lyricTimingMode !== 'asr' || !item.lyricTimings?.some((t) => typeof t.matched === 'boolean'))
+      ) {
+        void onAlignSongLyrics?.({
+          id: item.id,
+          url: item.audioUrl,
+          lyrics: item.lyrics,
+          language: item.language,
+          duration: item.duration,
+        })
+      }
     }
     const labelMap: Record<SongRoute, { zh: string; en: string }> = {
       text2music: { zh: '写歌', en: 'Compose' },
-      complete: { zh: '续写延长', en: 'Extend' },
       cover: { zh: '换风翻唱', en: 'Style Cover' },
       repaint: { zh: '局部重绘', en: 'Repaint' },
+      extend: { zh: '续写加长', en: 'Extend Song' },
     }
     onNotify(
       isZh
@@ -1735,6 +2538,141 @@ export function SongStudioView({
       'success',
     )
   }
+  loadSongForRouteRef.current = loadSongForRoute
+
+  // Apply queued repaint/extend load once ACE-Step switch commits
+  useEffect(() => {
+    const pending = pendingRouteLoadRef.current
+    if (!pending) return
+    if (!isAceStep || effectiveSongModel !== pending.targetEngine) return
+    pendingRouteLoadRef.current = null
+    loadSongForRoute(pending.item, pending.route)
+  }, [isAceStep, effectiveSongModel])
+
+  const sourceSongItem = useMemo(
+    () => state.songHistory.find((s) => s.id === sourceSongId) ?? null,
+    [state.songHistory, sourceSongId],
+  )
+
+  const changedLyricSpan = useMemo(() => {
+    if (route !== 'repaint' || !sourceSongItem?.lyricTimings?.length || !sourceOrigLyrics.trim()) {
+      return null
+    }
+    const stripTags = (txt: string) =>
+      txt
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !/^\[[^\]]+\]$/.test(l))
+    const origLines = stripTags(sourceOrigLyrics)
+    const currLines = stripTags(lyrics)
+    const timings = sourceSongItem.lyricTimings
+    const changedIndices: number[] = []
+    const maxLen = Math.max(origLines.length, currLines.length)
+    for (let i = 0; i < maxLen; i += 1) {
+      if ((origLines[i] || '') !== (currLines[i] || '')) {
+        changedIndices.push(i)
+      }
+    }
+    if (changedIndices.length === 0) return null
+    const matched = changedIndices
+      .map((idx) => ({ idx, timing: timings[idx] }))
+      .filter((x) => x.timing && Number.isFinite(x.timing.start) && Number.isFinite(x.timing.end))
+    if (matched.length === 0) return null
+    const totalDur = Math.max(sourceSongItem.duration || sourceSongDuration || 0, 1)
+    const minStart = Math.min(...matched.map((m) => m.timing.start))
+    const maxEnd = Math.max(...matched.map((m) => m.timing.end))
+    return {
+      firstLine: matched[0].idx + 1,
+      lastLine: matched[matched.length - 1].idx + 1,
+      start: Math.max(0, Number((minStart - 1.2).toFixed(1))),
+      end: Math.min(totalDur, Number((maxEnd + 1.2).toFixed(1))),
+    }
+  }, [route, sourceSongItem, sourceOrigLyrics, lyrics, sourceSongDuration])
+
+  useEffect(() => {
+    if (route !== 'repaint' || !changedLyricSpan || repaintManualRange) return
+    setRepaintStart(changedLyricSpan.start)
+    setRepaintEnd(changedLyricSpan.end)
+  }, [route, changedLyricSpan, repaintManualRange])
+
+  const repaintSections = useMemo(() => {
+    if (!sourceSongItem || sourceSongItem.lyricTimingMode !== 'asr' || !sourceSongItem.lyricTimings?.length) {
+      return [] as Array<{ id: string; label: string; start: number; end: number }>
+    }
+    const timings = sourceSongItem.lyricTimings
+    const hasPartial = timings.some((t) => t.matched === true) && timings.some((t) => t.matched === false)
+    const totalDur = Math.max(sourceSongItem.duration || sourceSongDuration || 0, 1)
+    const tagMapZh: Record<string, string> = {
+      INTRO: '前奏',
+      VERSE: '主歌',
+      'PRE-CHORUS': '预副歌',
+      CHORUS: '副歌',
+      BRIDGE: '桥段',
+      'GUITAR SOLO': '吉他独奏',
+      INSTRUMENTAL: '间奏',
+      OUTRO: '尾声',
+      'FADE OUT': '渐弱',
+    }
+    const rawGroups: Array<{ baseLabel: string; isOutro: boolean; start: number; end: number }> = []
+    let curLabel = isZh ? '主歌' : 'Verse'
+    let curIsOutro = false
+    let lineIdx = 0
+    for (const rawLine of (sourceSongItem.lyrics || '').split('\n')) {
+      const ln = rawLine.trim()
+      if (!ln) continue
+      if (/^\[[^\]]+\]$/.test(ln)) {
+        const upper = ln.slice(1, -1).trim().toUpperCase()
+        curLabel = isZh ? tagMapZh[upper] || upper : upper
+        curIsOutro = upper === 'OUTRO' || upper === 'FADE OUT'
+        continue
+      }
+      const t = timings[lineIdx]
+      lineIdx += 1
+      if (!t || (hasPartial && t.matched === false)) continue
+      const last = rawGroups[rawGroups.length - 1]
+      if (last && last.baseLabel === curLabel) {
+        last.end = Math.max(last.end, t.end)
+      } else {
+        rawGroups.push({ baseLabel: curLabel, isOutro: curIsOutro, start: t.start, end: t.end })
+      }
+    }
+    if (!rawGroups.length) return []
+
+    const counts: Record<string, number> = {}
+    for (const g of rawGroups) counts[g.baseLabel] = (counts[g.baseLabel] || 0) + 1
+    const seen: Record<string, number> = {}
+    const out: Array<{ id: string; label: string; start: number; end: number }> = []
+
+    if (rawGroups[0].start >= 3.0) {
+      out.push({
+        id: 'sec-intro',
+        label: isZh ? '前奏' : 'Intro',
+        start: 0,
+        end: Math.max(1.5, Number((rawGroups[0].start - 0.3).toFixed(1))),
+      })
+    }
+    for (let i = 0; i < rawGroups.length; i += 1) {
+      const g = rawGroups[i]
+      seen[g.baseLabel] = (seen[g.baseLabel] || 0) + 1
+      const label = counts[g.baseLabel] > 1 ? `${g.baseLabel} ${seen[g.baseLabel]}` : g.baseLabel
+      const s = Math.max(0, Number((g.start - 0.4).toFixed(1)))
+      const rawEnd = g.isOutro && i === rawGroups.length - 1 && totalDur - g.end >= 2.0 ? totalDur : g.end + 0.4
+      const e = Math.min(totalDur, Number(rawEnd.toFixed(1)))
+      if (e > s + 0.5) {
+        out.push({ id: `sec-${i}`, label, start: s, end: e })
+      }
+    }
+    const lastGrp = rawGroups[rawGroups.length - 1]
+    if (!lastGrp.isOutro && totalDur - lastGrp.end >= 4.0) {
+      out.push({
+        id: 'sec-outro',
+        label: isZh ? '尾声' : 'Outro',
+        start: Math.max(0, Number((lastGrp.end + 0.2).toFixed(1))),
+        end: Number(totalDur.toFixed(1)),
+      })
+    }
+    return out
+  }, [sourceSongItem, sourceSongDuration, isZh])
 
   const isRepaintSourceActive = Boolean(sourceSongUrl && player.track?.id === 'song-repaint-preview')
 
@@ -1745,8 +2683,8 @@ export function SongStudioView({
           <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
             <span>
               {isZh
-                ? '需要安装 AI 写歌模型（ACE-Step 1.5 或 HeartMuLa）'
-                : 'AI Song engine required (ACE-Step 1.5 or HeartMuLa)'}
+                ? '需要安装 AI 写歌模型（ACE Music V1 Flash 或 ACE-Step 1.5）'
+                : 'AI Song engine required (ACE Music V1 Flash or ACE-Step 1.5)'}
             </span>
             <PillButton
               size="xs"
@@ -1761,71 +2699,65 @@ export function SongStudioView({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
           {/* ==================== LEFT COLUMN: FLUSH FULL-HEIGHT SONG COMPOSER ==================== */}
-          <div className="lg:col-span-7 flex flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto scrollbar-hidden">
+          <div className="lg:col-span-7 flex flex-col lg:h-full lg:min-h-0 lg:overflow-y-auto subtle-scroll pr-0.5">
             {composerMode === 'simple' ? (
               /* SIMPLE MODE: 灵感写歌 (1-sentence Suno-like flow, flush full-height) */
+              <div
+                key="song-mode-simple"
+                className="flex flex-col lg:flex-1 lg:min-h-0"
+              >
               <ConcentricCard
                 level="outer"
                 padding="none"
                 className="lg:flex-1 lg:min-h-0 flex flex-col p-4 sm:p-5 gap-3.5"
               >
-                <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
-                  <div
-                    role="tablist"
-                    aria-label={isZh ? '写歌模式' : 'Composer Mode'}
-                    className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.08]"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected
-                      onClick={() => {
-                        playUiSound('switch', soundEnabled)
-                        userPickedModeRef.current = true
-                        setComposerMode('simple')
-                      }}
-                      className="h-7 px-3 rounded-full text-[11.5px] font-medium bg-[#1e222e] text-amber-200 border border-white/[0.1] cursor-pointer"
-                    >
-                      {isZh ? '灵感写歌' : 'Simple'}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={false}
-                      onClick={() => {
-                        playUiSound('switch', soundEnabled)
-                        userPickedModeRef.current = true
-                        setComposerMode('custom')
-                      }}
-                      className="h-7 px-3 rounded-full text-[11.5px] font-medium text-[#848c9f] hover:text-white border border-transparent cursor-pointer"
-                    >
-                      {isZh ? '专业模式' : 'Custom'}
-                    </button>
-                  </div>
+                <div className="shrink-0 flex items-center justify-between gap-1.5 flex-wrap xl:flex-nowrap">
+                  <SlidingTabs<'simple' | 'custom'>
+                    layoutId="song-composer-mode"
+                    size="xs"
+                    soundEnabled={soundEnabled}
+                    value={composerMode}
+                    onChange={(next) => {
+                      userPickedModeRef.current = true
+                      if (next === 'simple') setLyricsExpanded(false)
+                      setComposerMode(next)
+                    }}
+                    activeTextClassName="text-amber-200"
+                    className="shrink-0"
+                    options={[
+                      { value: 'simple', label: isZh ? '灵感写歌' : 'Simple' },
+                      { value: 'custom', label: isZh ? '专业模式' : 'Custom' },
+                    ]}
+                  />
 
-                  {isAceStep && (
-                    <label
-                      className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full text-[11.5px] border transition-colors cursor-pointer select-none ${
-                        instrumental
-                          ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
-                          : 'bg-white/[0.03] border-white/[0.08] text-[#9ea5b6] hover:text-white'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={instrumental}
-                        onChange={(e) => {
-                          playUiSound('switch', soundEnabled)
-                          setInstrumental(e.target.checked)
-                        }}
-                        className="accent-amber-400 w-3.5 h-3.5 rounded cursor-pointer"
-                      />
-                      <span>{isZh ? '纯音乐' : 'Instrumental'}</span>
-                    </label>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!attachedSong && supportsInstrumental && (
+                      <div
+                        title={
+                          isZh
+                            ? '完整曲式纯器乐 · 支持原曲换音色；如需视频垫乐/循环素材请去「音效与配乐」'
+                            : 'Full-structure instrumental · supports re-voicing; use SFX & Scoring for beds/loops'
+                        }
+                        className="shrink-0"
+                      >
+                        <SlidingTabs<'vocal' | 'instrumental'>
+                          layoutId="song-track-type"
+                                size="xs"
+                          soundEnabled={soundEnabled}
+                          value={instrumental ? 'instrumental' : 'vocal'}
+                          onChange={(v) => setInstrumental(v === 'instrumental')}
+                          activeTextClassName="text-amber-200"
+                          options={[
+                            { value: 'vocal', label: isZh ? '人声' : 'Vocal' },
+                            { value: 'instrumental', label: isZh ? '纯音乐' : 'Inst.' },
+                          ]}
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {backend.checked && !hasLlm && (
+                {backend.checked && !hasLlm && !attachedSong && (
                   <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] text-[11.5px] text-[#9ea5b6]">
                     <span className="truncate">
                       {isZh
@@ -1842,56 +2774,337 @@ export function SongStudioView({
                   </div>
                 )}
 
-                <div className="lg:flex-1 lg:min-h-[120px] flex flex-col rounded-2xl bg-[#0b0d12] border border-white/[0.08] focus-within:border-amber-400/45 transition-colors p-4">
-                  <label className="text-[12px] font-medium text-[#9aa1b2] mb-2">
-                    {isZh ? '一句话灵感描述' : 'Describe Your Song Idea'}
-                  </label>
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    setDraggingComposer(true)
+                  }}
+                  onDragLeave={() => setDraggingComposer(false)}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    setDraggingComposer(false)
+                    const songId = e.dataTransfer.getData('application/x-sonora-song-id')
+                    if (songId) {
+                      playUiSound('success', soundEnabled)
+                      setAttachedSongId(songId)
+                      setAgentPlan(null)
+                      return
+                    }
+                    const file = e.dataTransfer.files?.[0]
+                    if (file) void handleImportLibrarySong(file, 'attach')
+                  }}
+                  className={`lg:flex-1 lg:min-h-[160px] flex flex-col rounded-2xl border transition-colors p-4 ${
+                    draggingComposer
+                      ? 'bg-amber-500/10 border-amber-400/55 border-dashed'
+                      : 'bg-[#0b0d12] border-white/[0.08] focus-within:border-amber-400/45'
+                  }`}
+                >
+                  <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    {attachedSong ? (
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-1.5 h-6.5 pl-2.5 pr-1 rounded-full bg-amber-500/15 border border-amber-400/35 text-[11.5px] font-medium text-amber-200 max-w-[280px]">
+                          <Music2 className="w-3 h-3 text-amber-400 shrink-0" />
+                          <span className="truncate">{attachedSongTitle}</span>
+                          {attachedSong.duration > 0 && (
+                            <span className="font-mono-tabular text-[10.5px] opacity-75 shrink-0">
+                              {Math.round(attachedSong.duration)}s
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={isZh ? '移除附加歌曲' : 'Detach song'}
+                            onClick={() => {
+                              playUiSound('tap', soundEnabled)
+                              setAttachedSongId(null)
+                              setAgentPlan(null)
+                            }}
+                            className="w-4.5 h-4.5 rounded-full inline-flex items-center justify-center text-amber-200/70 hover:text-amber-100 hover:bg-amber-400/20 cursor-pointer shrink-0"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                        <span className="text-[11px] text-[#7c8497] hidden sm:inline">
+                          {isZh ? '直接说想怎么改这首歌' : 'Tell me how to transform it'}
+                        </span>
+                      </div>
+                    ) : (
+                      <label className="text-[12px] font-medium text-[#9aa1b2]">
+                        {isZh ? '一句话写歌，或拖入/附加已有歌曲改编' : 'Describe a song, or attach a track to remix'}
+                      </label>
+                    )}
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <DropdownMenu sound={soundEnabled}>
+                        <DropdownMenuTrigger>
+                          <button
+                            type="button"
+                            disabled={importingSong}
+                            className="inline-flex items-center gap-1 h-6.5 px-2.5 rounded-full bg-white/[0.04] hover:bg-amber-500/14 border border-white/[0.08] hover:border-amber-400/35 text-[11px] font-medium text-[#d7dce8] hover:text-amber-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            {importingSong ? (
+                              <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
+                            ) : (
+                              <Music2 className="w-3 h-3 text-amber-400" />
+                            )}
+                            <span>{attachedSong ? (isZh ? '换一首' : 'Swap') : isZh ? '附加歌曲' : 'Attach Song'}</span>
+                            <ChevronDown className="w-3 h-3 opacity-70" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align="end"
+                          className="w-64 max-h-72 overflow-y-auto subtle-scroll bg-popover border border-border-strong shadow-2xl"
+                        >
+                          <DropdownMenuItem onSelect={() => triggerLibraryImport('attach')}>
+                            <Upload className="w-3.5 h-3.5 mr-2 text-amber-400 shrink-0" />
+                            <span>{isZh ? '从电脑上传音频…' : 'Upload local audio…'}</span>
+                          </DropdownMenuItem>
+                          {state.songHistory.length > 0 && (
+                            <>
+                              <DropdownMenuSeparator />
+                              {state.songHistory.map((s) => {
+                                const st =
+                                  (s.title || '').trim() ||
+                                  deriveSongTitle(s.lyrics, s.stylePrompt, isZh)
+                                const isSel = attachedSongId === s.id
+                                return (
+                                  <DropdownMenuItem
+                                    key={s.id}
+                                    onSelect={() => {
+                                      playUiSound('switch', soundEnabled)
+                                      setAttachedSongId(s.id)
+                                      setAgentPlan(null)
+                                    }}
+                                  >
+                                    <Music2
+                                      className={`w-3.5 h-3.5 mr-2 shrink-0 ${
+                                        isSel ? 'text-amber-400' : 'text-ink-muted'
+                                      }`}
+                                    />
+                                    <span className={`truncate flex-1 ${isSel ? 'text-status-amber-ink font-medium' : ''}`}>
+                                      {st}
+                                    </span>
+                                    {s.duration > 0 && (
+                                      <span className="ml-2 font-mono-tabular text-[10.5px] text-ink-muted shrink-0">
+                                        {Math.round(s.duration)}s
+                                      </span>
+                                    )}
+                                  </DropdownMenuItem>
+                                )
+                              })}
+                            </>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </div>
+
                   <textarea
                     rows={5}
                     value={simpleIdea}
-                    onChange={(e) => setSimpleIdea(e.target.value)}
+                    onChange={(e) => {
+                      setSimpleIdea(e.target.value)
+                      if (agentPlan) setAgentPlan(null)
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                        e.preventDefault()
+                        if (attachedSong) void handlePlanUnifiedCommand()
+                        else void handleSimpleDirectGenerate()
+                      }
+                    }}
                     placeholder={
-                      isZh
-                        ? '一句话描述你想写的歌，如：深夜加班回家路上听雨的温柔民谣...'
-                        : 'Describe the song in one sentence, e.g. a gentle late-night folk ballad in the rain...'
+                      attachedSong
+                        ? isZh
+                          ? '说想怎么改这首歌，如：改成大提琴独奏纯音乐 / 提取纯伴奏 / 扒谱 / 把第 3 句改成晴天…'
+                          : 'How should we transform this track? e.g. solo cello instrumental, extract backing track, transcribe score…'
+                        : isZh
+                          ? '一句话描述你想写的歌，如：深夜加班回家路上听雨的温柔民谣…'
+                          : 'Describe the song in one sentence, e.g. a gentle late-night folk ballad in the rain…'
                     }
                     className="w-full lg:flex-1 bg-transparent text-[15px] leading-relaxed text-[#f4f5f8] placeholder:text-[#575f71] focus:outline-none resize-none"
                   />
+
                   <div className="flex flex-wrap gap-1.5 pt-2.5 border-t border-white/[0.06]">
-                    {SIMPLE_IDEAS.map((st) => (
-                      <button
-                        key={st.labelEn}
-                        type="button"
-                        onClick={() => {
-                          playUiSound('tick', soundEnabled)
-                          setSimpleIdea(isZh ? st.ideaZh : st.ideaEn)
-                        }}
-                        className="h-6.5 px-2.5 rounded-full text-[11px] bg-white/[0.04] hover:bg-amber-400/14 border border-white/[0.07] hover:border-amber-400/35 text-[#9ea5b6] hover:text-amber-200 transition-colors cursor-pointer"
-                      >
-                        {isZh ? st.labelZh : st.labelEn}
-                      </button>
-                    ))}
+                    {attachedSong ? (
+                      (
+                        [
+                          { cmd: '改成钢琴独奏纯音乐', zh: '钢琴独奏', en: 'Solo Piano' },
+                          { cmd: '改成大提琴独奏纯音乐', zh: '大提琴', en: 'Solo Cello' },
+                          { cmd: '提取纯伴奏', zh: '提取纯伴奏', en: 'Instrumental' },
+                          { cmd: '扒谱', zh: '扒成五线谱', en: 'Transcribe Score' },
+                          { cmd: '改词', zh: '改词纠音', en: 'Fix Lyrics' },
+                        ] as const
+                      ).map((chip) => (
+                        <button
+                          key={chip.cmd}
+                          type="button"
+                          onClick={() => {
+                            playUiSound('tick', soundEnabled)
+                            setSimpleIdea(chip.cmd)
+                            void handlePlanUnifiedCommand(chip.cmd)
+                          }}
+                          className="h-6.5 px-2.5 rounded-full text-[11px] bg-white/[0.04] hover:bg-amber-400/14 border border-white/[0.07] hover:border-amber-400/35 text-[#9ea5b6] hover:text-amber-200 transition-colors cursor-pointer"
+                        >
+                          {isZh ? chip.zh : chip.en}
+                        </button>
+                      ))
+                    ) : (
+                      <>
+                        {visibleSimpleIdeas.map((st) => (
+                          <button
+                            key={st.labelEn}
+                            type="button"
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setSimpleIdea(isZh ? st.ideaZh : st.ideaEn)
+                            }}
+                            className="h-6.5 px-3 rounded-full text-[11px] bg-white/[0.04] hover:bg-amber-400/14 border border-white/[0.07] hover:border-amber-400/35 text-[#9ea5b6] hover:text-amber-200 transition-colors cursor-pointer"
+                          >
+                            {isZh ? st.labelZh : st.labelEn}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          title={
+                            isZh
+                              ? `换一批灵感（${instrumental && supportsInstrumental ? SIMPLE_INSTRUMENTAL_IDEAS.length : SIMPLE_VOCAL_IDEAS.length} 条精选）`
+                              : `Shuffle ideas (${instrumental && supportsInstrumental ? SIMPLE_INSTRUMENTAL_IDEAS.length : SIMPLE_VOCAL_IDEAS.length} presets)`
+                          }
+                          onClick={() => {
+                            playUiSound('switch', soundEnabled)
+                            setIdeaBatchIdx((n) => n + 1)
+                          }}
+                          className="inline-flex items-center gap-1 h-6.5 px-2.5 rounded-full text-[11px] bg-transparent hover:bg-white/[0.06] border border-dashed border-white/[0.12] hover:border-amber-400/40 text-[#848c9f] hover:text-amber-200 transition-colors cursor-pointer shrink-0"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>{isZh ? '换一批' : 'More'}</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
+                {/* In-place confirmation card when a track is attached & routed */}
+                <AnimatePresence initial={false}>
+                  {agentPlan && (
+                    <motion.div
+                      key="unified-agent-plan-card"
+                      initial={{ opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={BEUI_SPRING_SNAPPY}
+                      className={`shrink-0 px-3.5 py-2.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 text-[12px] ${
+                        agentPlan.action === 'clarify' || !agentPlan.ready
+                          ? 'bg-status-amber-bg border-status-amber-border'
+                          : 'bg-surface-inner border-amber-400/35'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span className="text-ink-primary">
+                          {isZh ? agentPlan.summary_zh : agentPlan.summary_en}
+                          {!agentPlan.ready && agentPlan.missing_model && (
+                            <span className="text-status-amber-ink ml-1">
+                              （{isZh ? `缺少 ${agentPlan.missing_model}` : `Missing ${agentPlan.missing_model}`}）
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[10.5px] font-mono-tabular text-ink-muted shrink-0 px-1.5 py-0.5 rounded-md bg-surface-inner border border-border-subtle">
+                          {agentPlan.planner === 'llm' ? 'AI' : isZh ? '规则' : 'Rule'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                        {!agentPlan.ready ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAgentPlan(null)
+                              onOpenSettings(false)
+                            }}
+                            className="h-7 px-3 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] text-[11.5px] font-semibold cursor-pointer transition-colors"
+                          >
+                            {isZh ? '去安装模型' : 'Install'}
+                          </button>
+                        ) : agentPlan.action !== 'clarify' ? (
+                          <>
+                            {HEAVY_AGENT_ACTIONS.has(agentPlan.action) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const p = agentPlan
+                                  setAgentPlan(null)
+                                  setSimpleIdea('')
+                                  void handleExecuteAgentPlan(p, 'load')
+                                }}
+                                className="h-7 px-2.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[11.5px] font-medium text-ink-primary cursor-pointer transition-colors"
+                              >
+                                {isZh ? '载入编辑' : 'Load'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const p = agentPlan
+                                setAgentPlan(null)
+                                setSimpleIdea('')
+                                void handleExecuteAgentPlan(p, 'run')
+                              }}
+                              className="h-7 px-3 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] text-[11.5px] font-semibold cursor-pointer transition-colors"
+                            >
+                              {HEAVY_AGENT_ACTIONS.has(agentPlan.action)
+                                ? isZh ? '直接生成' : 'Generate'
+                                : isZh ? '立即执行' : 'Run'}
+                            </button>
+                          </>
+                        ) : null}
+                        <button
+                          type="button"
+                          aria-label={isZh ? '关闭指令预览' : 'Dismiss'}
+                          onClick={() => setAgentPlan(null)}
+                          className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer transition-colors"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {!attachedSong && (
                 <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
-                    {isAceStep && (
-                      <select
-                        aria-label={isZh ? '歌曲语言' : 'Song Language'}
+                    {(isAceStep || isAceMusic) && (
+                      <Select
+                       
                         value={language}
-                        onChange={(e) =>
-                          setLanguage(e.target.value as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto')
+                        onValueChange={(v) =>
+                          setLanguage(v as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto')
                         }
-                        className="h-8 px-2.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[11.5px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45 cursor-pointer"
+                        className="w-[90px] shrink-0"
                       >
-                        <option value="zh">{isZh ? '普通话' : 'Mandarin'}</option>
-                        <option value="yue">{isZh ? '粤语' : 'Cantonese'}</option>
-                        <option value="en">English</option>
-                        <option value="ja">日本語</option>
-                        <option value="ko">{isZh ? '韩语' : 'Korean'}</option>
-                        <option value="auto">{isZh ? '自动语种' : 'Auto'}</option>
-                      </select>
+                        <SelectTrigger
+                          aria-label={isZh ? '歌曲语言' : 'Song Language'}
+                          className="h-8 px-3 gap-1 bg-[#0b0d12] border-white/[0.08] text-[11.5px] text-[#e7eaf2]"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="min-w-[132px]">
+                          <SelectItem value="zh">{isZh ? '普通话' : 'Mandarin'}</SelectItem>
+                          <SelectItem value="yue">{isZh ? '粤语' : 'Cantonese'}</SelectItem>
+                          <SelectItem value="en">English</SelectItem>
+                          <SelectItem value="ja">日本語</SelectItem>
+                          <SelectItem value="ko">{isZh ? '韩语' : 'Korean'}</SelectItem>
+                          <SelectItem value="auto">
+                            {isAceMusic
+                              ? isZh
+                                ? '自动 (30 语种)'
+                                : 'Auto (30 langs)'
+                              : isZh
+                                ? '自动语种'
+                                : 'Auto'}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
                     )}
 
                     <div
@@ -1912,37 +3125,45 @@ export function SongStudioView({
                               playUiSound('switch', soundEnabled)
                               setDurationSec(sec)
                             }}
-                            className={`h-7 px-2 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer ${
+                            className={`relative h-7 px-2 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer ${
                               selected
-                                ? 'bg-[#1e222e] text-amber-200 border border-white/[0.1]'
-                                : 'text-[#848c9f] hover:text-white border border-transparent'
+                                ? 'text-amber-200'
+                                : 'text-[#848c9f] hover:text-white'
                             }`}
                           >
-                            {sec === -1 ? (isZh ? '自动' : 'Auto') : `${sec}s`}
+                            {selected && (
+                              <motion.span
+                                layoutId="song-simple-duration-active"
+                                transition={BEUI_SPRING_SNAPPY}
+                                className="absolute inset-0 rounded-full bg-[#1e222e] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]"
+                              />
+                            )}
+                            <span className="relative z-10">{formatDurationChip(sec, isZh)}</span>
                           </button>
                         )
                       })}
+                      <span aria-hidden="true" className="w-px h-3.5 bg-white/[0.12] mx-1 shrink-0" />
                       <input
                         type="number"
                         min={10}
-                        max={360}
+                        max={maxDurationSec}
                         step={1}
                         aria-label={isZh ? '自定义时长秒数' : 'Custom duration seconds'}
                         value={durationSec > 0 ? durationSec : ''}
                         onChange={(e) => {
                           const v = e.target.value.trim()
                           if (!v) {
-                            if (isAceStep) setDurationSec(-1)
+                            if (isAceStep || isAceMusic) setDurationSec(-1)
                             return
                           }
                           const n = Number(v)
                           if (Number.isFinite(n)) {
-                            setDurationSec(Math.round(Math.max(10, Math.min(360, n)) * 10) / 10)
+                            setDurationSec(Math.round(Math.max(10, Math.min(maxDurationSec, n)) * 10) / 10)
                           }
                         }}
                         placeholder={isZh ? '秒' : 'sec'}
-                        title={isZh ? '输入 10–360 任意秒数（支持小数）' : 'Enter any duration 10–360s'}
-                        className="w-12 h-7 px-1.5 rounded-full bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#5b6273] focus:outline-none focus:bg-[#141720]"
+                        title={isZh ? `输入 10–${maxDurationSec} 任意秒数（支持小数）` : `Enter any duration 10–${maxDurationSec}s`}
+                        className="w-9 h-7 pr-2 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                       />
                     </div>
                   </div>
@@ -1957,7 +3178,7 @@ export function SongStudioView({
                         playUiSound('tap', soundEnabled)
                         setTuneOpen((v) => !v)
                       }}
-                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer ${
                         tuneOpen || hasCustomTuning
                           ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
                           : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.07] hover:text-white'
@@ -1965,42 +3186,80 @@ export function SongStudioView({
                     >
                       <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400/90" />
                       <span>{isZh ? '编曲微调' : 'Arrangement'}</span>
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 text-[#7f8798] transition-transform ${
-                          tuneOpen ? 'rotate-180' : ''
-                        }`}
-                      />
                     </button>
                   </div>
                 </div>
+                )}
 
-                <div className="shrink-0 pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
-                  <PillButton
-                    variant="secondary"
-                    size="md"
-                    disabled={aiComposing || generating}
-                    soundEnabled={soundEnabled}
-                    onClick={() => handleAiCompose(simpleIdea, true)}
-                  >
-                    {aiComposing ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                <div className="shrink-0 pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {bothSongEnginesReady ? (
+                      <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
+                        layoutId="song-engine-tabs"
+                        size="lg"
+                        soundEnabled={soundEnabled}
+                        value={effectiveSongModel as 'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'}
+                        onChange={(eng) => handleSwitchSongEngine(eng)}
+                        activeTextClassName="text-amber-200"
+                        className="font-mono-tabular"
+                        options={[
+                          ...(aceReady ? [{ value: 'ace_step' as const, label: 'ACE-Step 1.5', disabled: switchingEngine || generating }] : []),
+                          ...(aceQ8Ready ? [{ value: 'ace_step_q8' as const, label: 'ACE-Step Q8', disabled: switchingEngine || generating }] : []),
+                          ...(aceMusicReady ? [{ value: 'ace_music' as const, label: 'ACE Music Q8', disabled: switchingEngine || generating }] : []),
+                          ...(aceMusicQ4Ready ? [{ value: 'ace_music_q4' as const, label: 'ACE Music Q4', disabled: switchingEngine || generating }] : []),
+                        ]}
+                      />
+                    ) : attachedSong ? (
+                      <span className="text-[11.5px] text-[#7c8497]">
+                        {isZh
+                          ? '移除附加歌曲即可切回「写新歌」'
+                          : 'Detach song to write a brand-new track'}
+                      </span>
                     ) : (
-                      <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+                      <span className="font-mono-tabular text-[11.5px] text-[#7c8497]">
+                        {effectiveSongModel === 'ace_step_q8'
+                          ? 'ACE-Step 1.5 · Q8'
+                          : effectiveSongModel === 'ace_music'
+                            ? 'ACE Music V1 Flash · Q8'
+                            : effectiveSongModel === 'ace_music_q4'
+                              ? 'ACE Music V1 Flash · Q4'
+                              : 'ACE-Step 1.5 Turbo'}
+                      </span>
                     )}
-                    <span>{isZh ? 'AI 写词与编曲' : 'AI Draft Lyrics'}</span>
-                  </PillButton>
+                  </div>
+
+                  <div className="flex items-center gap-2 ml-auto shrink-0">
+                    {!attachedSong && !generating && (
+                      <PillButton
+                        variant="secondary"
+                        size="lg"
+                        disabled={aiComposing || generating}
+                        soundEnabled={soundEnabled}
+                        onClick={() => handleAiCompose(simpleIdea, true)}
+                        className="px-3.5 xl:px-4 text-[13px]"
+                      >
+                        {aiComposing ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                        ) : (
+                          <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+                        )}
+                        <span>{isZh ? 'AI 写词与编曲' : 'AI Draft Lyrics'}</span>
+                      </PillButton>
+                    )}
 
                   {generating ? (
-                    <div className="flex items-center gap-2.5 h-11 pl-3.5 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35 max-w-full">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                    <div className="flex items-center gap-2.5 h-11 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
+                      <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                       <div className="flex flex-col min-w-[132px] pr-1">
-                        <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-amber-200 leading-tight">
+                        <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight">
                           <span className="truncate max-w-[168px]">
-                            {songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
+                            <TextShimmer className="text-[11px]">
+                              {songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
+                            </TextShimmer>
                           </span>
                           <span className="shrink-0">{elapsed.toFixed(1)}s</span>
                         </div>
-                        <div className="w-full h-1 mt-1 rounded-full bg-white/[0.08] overflow-hidden">
+                        <div className="w-full h-1 mt-1 rounded-full bg-black/10 dark:bg-white/[0.08] overflow-hidden">
                           <div
                             className="h-full rounded-full bg-amber-400 transition-all duration-300"
                             style={{
@@ -2013,11 +3272,41 @@ export function SongStudioView({
                         size="xs"
                         variant="danger"
                         soundEnabled={soundEnabled}
-                        onClick={() => abortRef.current?.abort()}
+                        onClick={() => {
+                          abortRef.current?.abort()
+                          void apiPost('/api/local/addons/task-cancel', {}).catch((err) => {
+                            onNotify(
+                              isZh
+                                ? `停止后台任务失败：${err instanceof Error ? err.message : String(err)}`
+                                : `Cancel failed: ${err instanceof Error ? err.message : String(err)}`,
+                              'warning',
+                            )
+                          })
+                        }}
                       >
                         {isZh ? '取消' : 'Cancel'}
                       </PillButton>
                     </div>
+                  ) : attachedSong ? (
+                    <PillButton
+                      variant="primary"
+                      size="lg"
+                      disabled={agentPlanning || !simpleIdea.trim()}
+                      sound="spark"
+                      soundEnabled={soundEnabled}
+                      onClick={() => void handlePlanUnifiedCommand()}
+                      className="min-w-[168px]"
+                    >
+                      {agentPlanning ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-4 h-4" />
+                      )}
+                      <span>{isZh ? '解析指令' : 'Run Command'}</span>
+                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-lg bg-black/18 text-[#0b0d12]/80">
+                        ⌘↵
+                      </kbd>
+                    </PillButton>
                   ) : (
                     <PillButton
                       variant="primary"
@@ -2026,7 +3315,7 @@ export function SongStudioView({
                       sound="spark"
                       soundEnabled={soundEnabled}
                       onClick={handleSimpleDirectGenerate}
-                      className="min-w-[178px]"
+                      className="min-w-[158px] xl:min-w-[172px] text-[13.5px]"
                     >
                       <Sparkles className="w-4 h-4" />
                       <span>
@@ -2038,89 +3327,76 @@ export function SongStudioView({
                             ? '一键生成歌曲'
                             : 'Generate Song'}
                       </span>
-                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full bg-black/18 text-[#0b0d12]/80">
+                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-lg bg-black/18 text-[#0b0d12]/80">
                         ⌘↵
                       </kbd>
                     </PillButton>
                   )}
+                  </div>
                 </div>
               </ConcentricCard>
+              </div>
             ) : (
-              <>
-            {/* CARD 1: STYLE & ARRANGEMENT (Custom Mode) */}
-            <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5 space-y-2.5">
+              <div
+                key="song-mode-custom"
+                className="flex flex-col lg:flex-1 lg:min-h-0"
+              >
+            {/* CARD 1: STYLE & ARRANGEMENT (Custom Mode, smoothly collapses when Lyrics is expanded) */}
+            <AnimatePresence initial={false}>
+            {!lyricsExpanded && (
+            <motion.div
+              key="song-style-card"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={BEUI_SPRING_SHEET}
+              className="shrink-0 overflow-hidden"
+            >
+            <div className="pb-2.5 xl:pb-4">
+            <ConcentricCard level="outer" padding="none" className="shrink-0 p-3.5 xl:p-5 space-y-2 xl:space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <div
-                    role="tablist"
-                    aria-label={isZh ? '写歌模式' : 'Composer Mode'}
-                    className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.08]"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={false}
-                      onClick={() => {
-                        playUiSound('switch', soundEnabled)
-                        userPickedModeRef.current = true
-                        setComposerMode('simple')
-                      }}
-                      className="h-7 px-2.5 rounded-full text-[11.5px] font-medium text-[#848c9f] hover:text-white border border-transparent cursor-pointer"
-                    >
-                      {isZh ? '灵感写歌' : 'Simple'}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected
-                      onClick={() => {
-                        playUiSound('switch', soundEnabled)
-                        userPickedModeRef.current = true
-                        setComposerMode('custom')
-                      }}
-                      className="h-7 px-2.5 rounded-full text-[11.5px] font-medium bg-[#1e222e] text-amber-200 border border-white/[0.1] cursor-pointer"
-                    >
-                      {isZh ? '专业模式' : 'Custom'}
-                    </button>
-                  </div>
+                  <SlidingTabs<'simple' | 'custom'>
+                    layoutId="song-composer-mode"
+                    size="xs"
+                    soundEnabled={soundEnabled}
+                    value={composerMode}
+                    onChange={(next) => {
+                      userPickedModeRef.current = true
+                      if (next === 'simple') setLyricsExpanded(false)
+                      setComposerMode(next)
+                    }}
+                    activeTextClassName="text-amber-200"
+                    className="shrink-0"
+                    options={[
+                      { value: 'simple', label: isZh ? '灵感写歌' : 'Simple' },
+                      { value: 'custom', label: isZh ? '专业模式' : 'Custom' },
+                    ]}
+                  />
                 </div>
 
                 {isAceStep ? (
-                  <div
-                    role="tablist"
-                    aria-label={isZh ? 'ACE-Step 生成模式' : 'ACE-Step Mode'}
-                    className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.08]"
-                  >
-                    {(
-                      [
-                        { id: 'text2music', zh: '写歌', en: 'Write' },
-                        { id: 'complete', zh: '续写', en: 'Extend' },
-                        { id: 'cover', zh: '换风', en: 'Cover' },
-                        { id: 'repaint', zh: '重绘', en: 'Repaint' },
-                      ] as const
-                    ).map((opt) => {
-                      const active = effectiveRoute === opt.id
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => {
-                            playUiSound('switch', soundEnabled)
-                            setRoute(opt.id)
-                          }}
-                          className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-[#1e222e] text-amber-200 border border-white/[0.1]'
-                              : 'text-[#848c9f] hover:text-white border border-transparent'
-                          }`}
-                        >
-                          {isZh ? opt.zh : opt.en}
-                        </button>
-                      )
-                    })}
-                  </div>
+                  <SlidingTabs<SongRoute>
+                    layoutId="song-route-tabs"
+                    size="xs"
+                    soundEnabled={soundEnabled}
+                    value={effectiveRoute}
+                    onChange={(nextRoute) => {
+                      if (nextRoute === 'repaint' && repaintStart >= repaintEnd) {
+                        const maxDur = Math.max(5, Math.round(sourceSongDuration || 20))
+                        setRepaintStart(0)
+                        setRepaintEnd(Math.min(20, maxDur))
+                      }
+                      setRoute(nextRoute)
+                    }}
+                    activeTextClassName="text-amber-200"
+                    options={[
+                      { value: 'text2music', label: isZh ? '写歌' : 'Write' },
+                      { value: 'cover', label: isZh ? '换风' : 'Cover' },
+                      { value: 'repaint', label: isZh ? '重绘' : 'Repaint' },
+                      { value: 'extend', label: isZh ? '续写' : 'Extend' },
+                    ]}
+                  />
                 ) : (
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {STYLE_CHIPS.slice(0, 4).map((chip) => {
@@ -2154,43 +3430,140 @@ export function SongStudioView({
                   <span className="text-[11.5px] font-medium text-[#9aa1b2]">
                     {isZh ? '风格与编曲描述' : 'Style & Arrangement'}
                   </span>
-                  <button
-                    ref={tagBtnRef}
-                    type="button"
-                    aria-haspopup="dialog"
-                    aria-expanded={tagPickerOpen}
-                    onClick={() => {
-                      playUiSound('tap', soundEnabled)
-                      setTagPickerOpen((v) => !v)
-                    }}
-                    className={`shrink-0 inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
-                      tagPickerOpen
-                        ? 'bg-amber-500/15 text-amber-200 border-amber-400/40'
-                        : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.08] hover:text-white'
-                    }`}
-                  >
-                    <Tags className="w-3 h-3 text-amber-400/90" />
-                    <span>{isZh ? '分类风格标签' : 'Style Tags'}</span>
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <MorphPopover open={tagPickerOpen} onOpenChange={setTagPickerOpen}>
+                      <MorphPopoverTrigger>
+                        <button
+                          type="button"
+                          onClick={() => playUiSound('tap', soundEnabled)}
+                          className={`shrink-0 inline-flex items-center gap-1.5 h-7 px-3 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                            tagPickerOpen
+                              ? 'bg-amber-500/15 text-amber-200 border-amber-400/40'
+                              : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.08] hover:text-white'
+                          }`}
+                        >
+                          <Tags className="w-3 h-3 text-amber-400/90" />
+                          <span>{isZh ? '分类风格标签' : 'Style Tags'}</span>
+                        </button>
+                      </MorphPopoverTrigger>
+                      <MorphPopoverContent
+                        side="bottom"
+                        align="end"
+                        sideOffset={8}
+                        radius={20}
+                        clampToMain
+                        className="w-[432px] max-w-[calc(100vw-264px)] subtle-scroll bg-[#13161f]/98 backdrop-blur-2xl border-white/[0.11] p-4 space-y-3"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <div className="text-[13px] font-semibold text-[#f4f5f8]">
+                              {isZh ? '分类风格标签' : 'Categorized Style Tags'}
+                            </div>
+                            <div className="text-[11px] text-[#7f8798]">
+                              {isZh ? '点击即拼入风格提示词，再点移除' : 'Click to toggle tags in your style prompt'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setTagPickerOpen(false)}
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-[#8d95a7] hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {STYLE_TAG_GROUPS.map((grp) => (
+                          <div key={grp.id} className="space-y-1.5">
+                            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#6f778a]">
+                              {isZh ? grp.labelZh : grp.labelEn}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {grp.tags.map((t) => {
+                                const lbl = isZh ? t.zh : t.en
+                                const active = stylePrompt.toLowerCase().includes(lbl.toLowerCase())
+                                return (
+                                  <button
+                                    key={t.en}
+                                    type="button"
+                                    onClick={() => toggleStyleTag(lbl)}
+                                    className={`h-6.5 px-2.5 rounded-full text-[11px] border transition-colors cursor-pointer ${
+                                      active
+                                        ? 'bg-amber-500/18 border-amber-400/45 text-amber-200'
+                                        : 'bg-[#0b0d12] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-white/[0.16]'
+                                    }`}
+                                  >
+                                    {lbl}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </MorphPopoverContent>
+                    </MorphPopover>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.94 }}
+                      transition={BEUI_SPRING_TACTILE}
+                      aria-label={styleExpanded ? (isZh ? '收起风格描述' : 'Restore style') : (isZh ? '放大风格描述' : 'Expand style')}
+                      title={styleExpanded ? (isZh ? '收起风格描述' : 'Restore style') : (isZh ? '放大风格描述' : 'Expand style')}
+                      onClick={() => {
+                        playUiSound('tap', soundEnabled)
+                        setStyleExpanded((v) => !v)
+                      }}
+                      className={`inline-flex items-center gap-1 h-7 px-3 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                        styleExpanded
+                          ? 'bg-amber-500/15 text-amber-200 border-amber-400/40'
+                          : 'bg-white/[0.04] text-[#9ea5b6] border-white/[0.08] hover:bg-white/[0.08] hover:text-white'
+                      }`}
+                    >
+                      {styleExpanded ? (
+                        <>
+                          <Minimize2 className="w-3 h-3" />
+                          <span>{isZh ? '收起' : 'Restore'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Maximize2 className="w-3 h-3" />
+                          <span>{isZh ? '放大' : 'Expand'}</span>
+                        </>
+                      )}
+                    </motion.button>
+                  </div>
                 </div>
-                <textarea
-                  rows={2}
-                  value={stylePrompt}
-                  onChange={(e) => {
-                    setAiDraftTitle('')
-                    setStylePrompt(e.target.value)
-                  }}
-                  placeholder={
-                    isZh
-                      ? '风格与编曲描述：如温暖治愈的中文流行民谣，清澈女声，木吉他与柔和弦乐…'
-                      : 'Style & arrangement: e.g. Warm acoustic pop ballad, clear female vocal, guitar…'
-                  }
-                  className="w-full px-3.5 py-2 rounded-2xl bg-[#0b0d12] border border-white/[0.09] text-[12.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45 resize-none subtle-scroll"
-                />
+                <motion.div
+                  initial={false}
+                  animate={{ height: styleExpanded ? 148 : 56 }}
+                  transition={BEUI_SPRING_SHEET}
+                  className="overflow-hidden rounded-2xl bg-[#0b0d12] border border-white/[0.09] focus-within:border-amber-400/45 transition-colors"
+                >
+                  <textarea
+                    value={stylePrompt}
+                    onChange={(e) => {
+                      setAiDraftTitle('')
+                      setStylePrompt(e.target.value)
+                    }}
+                    placeholder={
+                      isZh
+                        ? '风格与编曲描述：如温暖治愈的中文流行民谣，清澈女声，木吉他与柔和弦乐…'
+                        : 'Style & arrangement: e.g. Warm acoustic pop ballad, clear female vocal, guitar…'
+                    }
+                    className="w-full h-full px-3.5 py-2 bg-transparent text-[12.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none resize-none subtle-scroll"
+                  />
+                </motion.div>
               </div>
 
-              {/* Compact Source Song Bar + Interactive Draggable Waveform Selector for Repaint (ACE-Step ONLY) */}
+              {/* Compact Source Song Bar + Interactive Draggable Waveform Selector (ACE-Step cover/repaint/extend) */}
+              <AnimatePresence initial={false}>
               {isAceStep && effectiveRoute !== 'text2music' && (
+                <motion.div
+                  key="song-source-panel"
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={BEUI_SPRING_SHEET}
+                  className="overflow-hidden"
+                >
                 <div
                   onDragOver={(e) => {
                     e.preventDefault()
@@ -2203,7 +3576,7 @@ export function SongStudioView({
                     const file = e.dataTransfer.files?.[0]
                     if (file) handleUploadSourceSong(file)
                   }}
-                  className={`px-3 py-2 rounded-2xl border transition-colors space-y-2 ${
+                  className={`px-3.5 py-2.5 rounded-2xl border transition-colors space-y-2.5 ${
                     draggingSource
                       ? 'bg-amber-500/10 border-amber-400/50 border-dashed'
                       : 'bg-[#0b0d12] border-white/[0.08]'
@@ -2253,9 +3626,12 @@ export function SongStudioView({
                             aria-label={isZh ? '清除原曲' : 'Clear source track'}
                             onClick={() => {
                               playUiSound('tap', soundEnabled)
+                              setSourceSongId('')
                               setSourceSongUrl('')
                               setSourceSongName('')
                               setSourceSongDuration(0)
+                              setSourceOrigLyrics('')
+                              setRepaintManualRange(false)
                             }}
                             className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[#7c8497] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer shrink-0"
                           >
@@ -2274,140 +3650,439 @@ export function SongStudioView({
                       )}
                     </div>
 
-                    {effectiveRoute === 'cover' ? (
-                      <div
-                        className="flex items-center gap-2 shrink-0"
-                        title={isZh ? '保真强度（双击重置 0.85）' : 'Cover fidelity (dbl-click 0.85)'}
-                      >
-                        <span className="text-[11px] text-[#8d95a7]">{isZh ? '保真强度' : 'Fidelity'}</span>
-                        <input
-                          type="range"
+                    {effectiveRoute === 'extend' ? (
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        {(
+                          [
+                            { id: 'auto', zh: '按词自动', en: 'Auto' },
+                            { id: 'section', zh: '续写一段', en: 'Add Section' },
+                            { id: 'full', zh: '扩成完整版', en: 'Full (~4m)' },
+                            { id: 'outro', zh: '自然收尾', en: 'Outro' },
+                          ] as const
+                        ).map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setExtendGoal(g.id)
+                              setExtendManualOffset(0)
+                            }}
+                            className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                              extendGoal === g.id
+                                ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                                : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white'
+                            }`}
+                          >
+                            {isZh ? g.zh : g.en}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          disabled={extendingLyrics || instrumental || !lyrics.trim()}
+                          onClick={async () => {
+                            if (extendingLyrics || instrumental || !lyrics.trim()) return
+                            setExtendingLyrics(true)
+                            playUiSound('tap', soundEnabled)
+                            try {
+                              const res = await apiPost<{ ok: boolean; extended_lyrics: string }>(
+                                '/api/music/song/extend-lyrics',
+                                {
+                                  lyrics,
+                                  style_prompt: stylePrompt,
+                                  orig_duration: sourceSongDuration || 120,
+                                  target_duration: extendTargetSec,
+                                  language: language || 'zh',
+                                  goal: extendGoal,
+                                  llm_provider: state.llm.provider,
+                                  llm_model: state.llm.model,
+                                  llm_base_url: state.llm.base_url,
+                                  llm_api_key: state.llm.api_key || '',
+                                  llm: state.llm,
+                                },
+                              )
+                              if (res.extended_lyrics) {
+                                setLyrics(res.extended_lyrics)
+                                playUiSound('success', soundEnabled)
+                                onNotify(isZh ? '已 AI 续写后半段歌词' : 'Lyrics extended by AI', 'success')
+                              }
+                            } catch (err) {
+                              onNotify(err instanceof Error ? err.message : String(err), 'error')
+                            } finally {
+                              setExtendingLyrics(false)
+                            }
+                          }}
+                          className="h-6 px-3 rounded-full bg-status-amber-bg hover:brightness-110 border border-status-amber-border text-[11px] font-medium text-status-amber-ink transition-colors cursor-pointer disabled:opacity-45"
+                        >
+                          {extendingLyrics ? (isZh ? '续词中…' : 'Extending…') : isZh ? 'AI 续词' : 'AI Extend Lyrics'}
+                        </button>
+                      </div>
+                    ) : effectiveRoute === 'cover' ? (
+                      <div className="shrink-0 w-44">
+                        <InlineSlider
+                          label={isZh ? '保真强度' : 'Fidelity'}
                           min={0}
                           max={1}
                           step={0.05}
                           value={coverStrength}
-                          aria-label={isZh ? '保真强度' : 'Cover Fidelity'}
-                          onChange={(e) => setCoverStrength(Number(e.target.value))}
-                          onDoubleClick={() => {
-                            playUiSound('tick', soundEnabled)
-                            setCoverStrength(0.85)
-                          }}
-                          className="w-20 beui-slider"
+                          onValueChange={setCoverStrength}
+                          format={(v) => v.toFixed(2)}
+                          showTicks={false}
                         />
-                        <span className="font-mono-tabular text-[11px] text-amber-300 w-7 text-right">
-                          {coverStrength.toFixed(2)}
-                        </span>
                       </div>
-                    ) : effectiveRoute === 'complete' ? (
-                      <span className="text-[11px] text-[#7c8497] shrink-0">
-                        {isZh ? '接续原曲自然延长至目标时长' : 'Extends source track to target duration'}
-                      </span>
                     ) : (
                       <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                         <span className="text-[11px] text-[#8d95a7]">{isZh ? '起点' : 'Start'}</span>
-                        <input
-                          type="number"
+                        <AdaptiveStepper
+                          size="sm"
                           min={0}
                           max={360}
-                          step={0.5}
+                          step={1}
                           value={repaintStart}
+                          onValueChange={(v) => {
+                            setRepaintManualRange(true)
+                            setRepaintStart(v)
+                          }}
                           aria-label={isZh ? '重绘起点秒' : 'Repaint start sec'}
-                          onChange={(e) => setRepaintStart(Math.max(0, Number(e.target.value) || 0))}
-                          className="w-12 h-7 px-1.5 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[11px] text-[#f4f5f8] text-center focus:outline-none focus:border-amber-400/45"
-                        />
+                        >
+                          <AdaptiveStepperDecrement />
+                          <AdaptiveStepperValue>{`${repaintStart}s`}</AdaptiveStepperValue>
+                          <AdaptiveStepperIncrement />
+                        </AdaptiveStepper>
                         <span className="text-[11px] text-[#8d95a7]">{isZh ? '终点' : 'End'}</span>
-                        <input
-                          type="number"
+                        <AdaptiveStepper
+                          size="sm"
                           min={1}
                           max={360}
-                          step={0.5}
+                          step={1}
                           value={repaintEnd}
+                          onValueChange={(v) => {
+                            setRepaintManualRange(true)
+                            setRepaintEnd(v)
+                          }}
                           aria-label={isZh ? '重绘终点秒' : 'Repaint end sec'}
-                          onChange={(e) => setRepaintEnd(Math.max(1, Number(e.target.value) || 1))}
-                          className="w-12 h-7 px-1.5 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[11px] text-[#f4f5f8] text-center focus:outline-none focus:border-amber-400/45"
-                        />
-                        <span className="font-mono-tabular text-[10.5px] text-[#6d7588]">s</span>
-                        <select
-                          aria-label={isZh ? '重绘模式' : 'Repaint Mode'}
-                          value={repaintMode}
-                          onChange={(e) => setRepaintMode(e.target.value as RepaintMode)}
-                          className="h-7 px-2 rounded-full bg-[#141720] border border-white/[0.08] text-[11px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45 cursor-pointer"
                         >
-                          <option value="balanced">{isZh ? '平衡' : 'Balanced'}</option>
-                          <option value="conservative">{isZh ? '保守' : 'Conservative'}</option>
-                          <option value="aggressive">{isZh ? '激进' : 'Aggressive'}</option>
-                        </select>
+                          <AdaptiveStepperDecrement />
+                          <AdaptiveStepperValue>{`${repaintEnd}s`}</AdaptiveStepperValue>
+                          <AdaptiveStepperIncrement />
+                        </AdaptiveStepper>
+                        <Select
+                         
+                          value={repaintMode}
+                          onValueChange={(v) => setRepaintMode(v as RepaintMode)}
+                          className="w-[92px]"
+                        >
+                          <SelectTrigger
+                            aria-label={isZh ? '重绘模式' : 'Repaint Mode'}
+                            className="h-8 px-2.5 bg-[#141720] border-white/[0.08] text-[11px] text-[#e7eaf2]"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent className="min-w-[110px]">
+                            <SelectItem value="balanced">{isZh ? '平衡' : 'Balanced'}</SelectItem>
+                            <SelectItem value="conservative">{isZh ? '保守' : 'Conservative'}</SelectItem>
+                            <SelectItem value="aggressive">{isZh ? '激进' : 'Aggressive'}</SelectItem>
+                          </SelectContent>
+                        </Select>
                       </div>
                     )}
                   </div>
 
+                  {/* Quick Instrumental Timbre-Swap Presets (Cover) */}
+                  {effectiveRoute === 'cover' && (
+                    <div className="pt-1.5 border-t border-white/[0.06] flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] text-[#7c8497] shrink-0 mr-0.5">
+                        {isZh ? '换音色纯音乐：' : 'Re-voice Inst.:'}
+                      </span>
+                      {TIMBRE_SWAP_PRESETS.map((preset) => {
+                        const targetTxt = preset.prompt
+                        const active = instrumental && stylePrompt.trim() === targetTxt
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setInstrumental(true)
+                              setStylePrompt(targetTxt)
+                              setAiDraftTitle('')
+                            }}
+                            className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-amber-500/18 border-amber-400/45 text-amber-200'
+                                : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-white/[0.16]'
+                            }`}
+                          >
+                            {isZh ? preset.zh : preset.en}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {/* Suno/Udio-style Waveform Seam Selector when source song loaded in extend mode */}
+                  {effectiveRoute === 'extend' && sourceSongUrl && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full bg-emerald-500/14 border border-emerald-400/30 font-mono-tabular text-[11px] text-emerald-200">
+                            {isZh ? `从 ${formatTimecode(repaintStart)} 开始续写` : `Extend from ${formatTimecode(repaintStart)}`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playUiSound('tap', soundEnabled)
+                              const previewStart = Math.max(0, repaintStart - 4)
+                              onPlayTrack(
+                                {
+                                  id: 'song-repaint-preview',
+                                  url: sourceSongUrl,
+                                  title: sourceSongName || (isZh ? '续写衔接试听' : 'Seam Preview'),
+                                  subtitle: isZh ? '衔接点试听' : 'Seam preview',
+                                  duration: sourceSongDuration || Math.max(repaintStart + 2, 30),
+                                  source: 'song',
+                                  startTime: previewStart,
+                                  stopAt: Math.min(sourceSongDuration || repaintStart + 1, repaintStart + 0.8),
+                                },
+                                previewStart,
+                              )
+                            }}
+                            className="h-6 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-[11px] text-[#d7dce8] transition-colors cursor-pointer"
+                          >
+                            {isZh ? '试听衔接' : 'Preview Seam'}
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono-tabular text-[11px] text-[#8d95a7]">
+                            {isZh ? `预计总长 ${formatTimecode(extendTargetSec)}` : `Est. ${formatTimecode(extendTargetSec)}`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setExtendManualOffset((v) => v - 15)
+                            }}
+                            className="h-5 px-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] font-mono-tabular text-[10px] text-[#9ea5b6] cursor-pointer"
+                          >
+                            -15s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setExtendManualOffset((v) => v + 15)
+                            }}
+                            className="h-5 px-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] font-mono-tabular text-[10px] text-[#9ea5b6] cursor-pointer"
+                          >
+                            +15s
+                          </button>
+                        </div>
+                      </div>
+                      {repaintSections.length > 0 && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] text-[#8d95a7] shrink-0">
+                            {isZh ? '从段落结尾续写' : 'Snap to section end'}
+                          </span>
+                          {repaintSections.map((sec) => {
+                            const snapEnd = Number(sec.end.toFixed(1))
+                            const active = Math.abs(repaintStart - snapEnd) <= 0.3
+                            return (
+                              <button
+                                key={sec.id}
+                                type="button"
+                                onClick={() => {
+                                  playUiSound('tick', soundEnabled)
+                                  setRepaintStart(snapEnd)
+                                }}
+                                className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                                    : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-emerald-400/35'
+                                }`}
+                              >
+                                {`${sec.label}${isZh ? '结束' : ' end'} · ${formatTimecode(snapEnd)}`}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                      <WaveformRangeSelector
+                        isZh={isZh}
+                        accent="emerald"
+                        singleHandle
+                        startHandleLabel={isZh ? '续写衔接点' : 'Extend seam'}
+                        playTitle={isZh ? '从衔接点前试听' : 'Preview seam'}
+                        audioUrl={sourceSongUrl}
+                        duration={sourceSongDuration || Math.max(repaintStart + 10, 60)}
+                        startSec={repaintStart}
+                        endSec={sourceSongDuration || Math.max(repaintStart + 10, 60)}
+                        onChangeRange={(s) =>
+                          setRepaintStart(
+                            Math.max(0, Math.min(Number(s.toFixed(1)), Math.max(0, (sourceSongDuration || 60) - 2))),
+                          )
+                        }
+                        isPlaying={isRepaintSourceActive && player.isPlaying}
+                        currentTime={isRepaintSourceActive ? player.currentTime : repaintStart}
+                        onTogglePlay={onTogglePlay}
+                        onPlayAt={(sec) => {
+                          onPlayTrack(
+                            {
+                              id: 'song-repaint-preview',
+                              url: sourceSongUrl,
+                              title: sourceSongName || (isZh ? '原曲续写选区' : 'Extend Source'),
+                              subtitle: isZh ? '原曲续写' : 'Extend source',
+                              duration: sourceSongDuration || Math.max(repaintStart + 10, 60),
+                              source: 'song',
+                              startTime: sec,
+                            },
+                            sec,
+                          )
+                        }}
+                      />
+                    </div>
+                  )}
+
                   {/* Interactive Draggable Waveform Range Selector when source song loaded in repaint mode */}
                   {effectiveRoute === 'repaint' && sourceSongUrl && (
-                    <WaveformRangeSelector
-                      audioUrl={sourceSongUrl}
-                      duration={sourceSongDuration || Math.max(repaintEnd, 30)}
-                      startSec={repaintStart}
-                      endSec={repaintEnd}
-                      onChangeRange={(s, e) => {
-                        setRepaintStart(s)
-                        setRepaintEnd(e)
-                      }}
-                      isPlaying={isRepaintSourceActive && player.isPlaying}
-                      currentTime={isRepaintSourceActive ? player.currentTime : repaintStart}
-                      onTogglePlay={onTogglePlay}
-                      onPlayAt={(sec) => {
-                        onPlayTrack(
-                          {
-                            id: 'song-repaint-preview',
-                            url: sourceSongUrl,
-                            title: sourceSongName || (isZh ? '原曲重绘选区' : 'Repaint Source'),
-                            subtitle: `${repaintStart.toFixed(1)}s – ${repaintEnd.toFixed(1)}s`,
-                            duration: sourceSongDuration || Math.max(repaintEnd, 30),
-                            source: 'song',
-                            startTime: sec,
-                            stopAt: sec >= repaintStart && sec < repaintEnd ? repaintEnd : undefined,
-                          },
-                          sec,
-                        )
-                      }}
-                      isZh={isZh}
-                      accent="purple"
-                      startHandleLabel={isZh ? '拖动调整重绘起点' : 'Drag repaint start'}
-                      endHandleLabel={isZh ? '拖动调整重绘终点' : 'Drag repaint end'}
-                    />
+                    <>
+                      {changedLyricSpan && (
+                        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-status-amber-bg border border-status-amber-border text-[11.5px] text-status-amber-ink">
+                          <span className="truncate">
+                            {isZh
+                              ? `已定位第 ${changedLyricSpan.firstLine}${changedLyricSpan.lastLine > changedLyricSpan.firstLine ? `–${changedLyricSpan.lastLine}` : ''} 句改词区间（${formatTimecode(changedLyricSpan.start)}–${formatTimecode(changedLyricSpan.end)}）· 强改词`
+                              : `Locked edited line ${changedLyricSpan.firstLine} (${formatTimecode(changedLyricSpan.start)}–${formatTimecode(changedLyricSpan.end)}) · Aggressive`}
+                          </span>
+                          {repaintManualRange && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                playUiSound('tick', soundEnabled)
+                                setRepaintManualRange(false)
+                                setRepaintStart(changedLyricSpan.start)
+                                setRepaintEnd(changedLyricSpan.end)
+                              }}
+                              className="shrink-0 underline font-medium cursor-pointer"
+                            >
+                              {isZh ? '重新定位' : 'Re-lock'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {repaintSections.length > 0 && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] text-[#8d95a7] shrink-0">
+                            {isZh ? '快速选段' : 'Sections'}
+                          </span>
+                          {repaintSections.map((sec) => {
+                            const active =
+                              Math.abs(repaintStart - sec.start) <= 0.3 &&
+                              Math.abs(repaintEnd - sec.end) <= 0.3
+                            return (
+                              <button
+                                key={sec.id}
+                                type="button"
+                                title={`${sec.label} · ${formatTimecode(sec.start)}–${formatTimecode(sec.end)}`}
+                                onClick={() => {
+                                  playUiSound('tick', soundEnabled)
+                                  setRepaintManualRange(true)
+                                  setRepaintStart(sec.start)
+                                  setRepaintEnd(sec.end)
+                                }}
+                                className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                                    : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-purple-400/35'
+                                }`}
+                              >
+                                {sec.label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                      <WaveformRangeSelector
+                        audioUrl={sourceSongUrl}
+                        duration={sourceSongDuration || Math.max(repaintEnd, 30)}
+                        startSec={repaintStart}
+                        endSec={repaintEnd}
+                        onChangeRange={(s, e) => {
+                          setRepaintManualRange(true)
+                          setRepaintStart(s)
+                          setRepaintEnd(e)
+                        }}
+                        isPlaying={isRepaintSourceActive && player.isPlaying}
+                        currentTime={isRepaintSourceActive ? player.currentTime : repaintStart}
+                        onTogglePlay={onTogglePlay}
+                        onPlayAt={(sec) => {
+                          onPlayTrack(
+                            {
+                              id: 'song-repaint-preview',
+                              url: sourceSongUrl,
+                              title: sourceSongName || (isZh ? '原曲重绘选区' : 'Repaint Source'),
+                              subtitle: `${repaintStart.toFixed(1)}s – ${repaintEnd.toFixed(1)}s`,
+                              duration: sourceSongDuration || Math.max(repaintEnd, 30),
+                              source: 'song',
+                              startTime: sec,
+                              stopAt: sec >= repaintStart && sec < repaintEnd ? repaintEnd : undefined,
+                            },
+                            sec,
+                          )
+                        }}
+                        isZh={isZh}
+                        accent="purple"
+                        startHandleLabel={isZh ? '拖动调整重绘起点' : 'Drag repaint start'}
+                        endHandleLabel={isZh ? '拖动调整重绘终点' : 'Drag repaint end'}
+                      />
+                      <p className="text-[11px] text-[#7c8497] leading-snug">
+                        {isZh
+                          ? '选区外原样保留 · 改词保留整首歌词 · 多音字写「柏{百}」'
+                          : 'Outside stays intact · Keep full lyrics when editing · Polyphone: 柏{百}'}
+                      </p>
+                    </>
                   )}
                 </div>
+                </motion.div>
               )}
+              </AnimatePresence>
 
               {/* Compact 1-row controls: Language + Duration + Instrumental (ACE-Step ONLY) + Portal Arrangement Tuning */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {isAceStep && (
-                    <select
-                      aria-label={isZh ? '歌曲语言' : 'Song Language'}
+              <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap xl:flex-nowrap min-w-0">
+                  {(isAceStep || isAceMusic) && (
+                    <Select
+                     
                       value={language}
-                      onChange={(e) =>
-                        setLanguage(e.target.value as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto')
+                      onValueChange={(v) =>
+                        setLanguage(v as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto')
                       }
-                      className="h-8 px-2.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[11.5px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45 cursor-pointer"
+                      className="w-[88px] shrink-0"
                     >
-                      <option value="zh">{isZh ? '普通话' : 'Mandarin'}</option>
-                      <option value="yue">{isZh ? '粤语' : 'Cantonese'}</option>
-                      <option value="en">English</option>
-                      <option value="ja">日本語</option>
-                      <option value="ko">{isZh ? '韩语' : 'Korean'}</option>
-                      <option value="auto">{isZh ? '自动语种' : 'Auto'}</option>
-                    </select>
+                      <SelectTrigger
+                        aria-label={isZh ? '歌曲语言' : 'Song Language'}
+                        className="h-8 px-3 gap-1 bg-[#0b0d12] border-white/[0.08] text-[11.5px] text-[#e7eaf2]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="min-w-[120px]">
+                        <SelectItem value="zh">{isZh ? '普通话' : 'Mandarin'}</SelectItem>
+                        <SelectItem value="yue">{isZh ? '粤语' : 'Cantonese'}</SelectItem>
+                        <SelectItem value="en">English</SelectItem>
+                        <SelectItem value="ja">日本語</SelectItem>
+                        <SelectItem value="ko">{isZh ? '韩语' : 'Korean'}</SelectItem>
+                        <SelectItem value="auto">{isZh ? '自动语种' : 'Auto'}</SelectItem>
+                      </SelectContent>
+                    </Select>
                   )}
 
-                  <div
-                    title={
-                      isZh
-                        ? '带歌词人声建议 ≥45s（留出前奏与主副歌展开空间）；过短容易只哼唱'
-                        : 'Vocal songs work best at ≥45s so intro & chorus unfold cleanly'
-                    }
-                    className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]"
-                  >
+                  {(!isAceStep || effectiveRoute === 'text2music') && (
+                    <div
+                      title={
+                        isZh
+                          ? '带歌词人声建议 ≥45s（留出前奏与主副歌展开空间）；过短容易只哼唱'
+                          : 'Vocal songs work best at ≥45s so intro & chorus unfold cleanly'
+                      }
+                      className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07] shrink-0"
+                    >
                       {durationOptions.map((sec) => {
                         const selected = durationSec === sec
                         return (
@@ -2418,59 +4093,71 @@ export function SongStudioView({
                               playUiSound('switch', soundEnabled)
                               setDurationSec(sec)
                             }}
-                            className={`h-7 px-2 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer ${
+                            className={`relative h-7 px-1.5 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
                               selected
-                                ? 'bg-[#1e222e] text-amber-200 border border-white/[0.1]'
-                                : 'text-[#848c9f] hover:text-white border border-transparent'
+                                ? 'text-amber-200'
+                                : 'text-[#848c9f] hover:text-white'
                             }`}
                           >
-                            {sec === -1 ? (isZh ? '自动' : 'Auto') : `${sec}s`}
+                            {selected && (
+                              <motion.span
+                                layoutId="song-custom-duration-active"
+                                transition={BEUI_SPRING_SNAPPY}
+                                className="absolute inset-0 rounded-full bg-[#1e222e] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]"
+                              />
+                            )}
+                            <span className="relative z-10">{formatDurationChip(sec, isZh)}</span>
                           </button>
                         )
                       })}
+                      <span aria-hidden="true" className="w-px h-3.5 bg-white/[0.12] mx-1 shrink-0" />
                       <input
                         type="number"
                         min={10}
-                        max={360}
+                        max={maxDurationSec}
                         step={1}
                         aria-label={isZh ? '自定义时长秒数' : 'Custom duration seconds'}
                         value={durationSec > 0 ? durationSec : ''}
                         onChange={(e) => {
                           const v = e.target.value.trim()
                           if (!v) {
-                            if (isAceStep) setDurationSec(-1)
+                            if (isAceStep || isAceMusic) setDurationSec(-1)
                             return
                           }
                           const n = Number(v)
                           if (Number.isFinite(n)) {
-                            setDurationSec(Math.round(Math.max(10, Math.min(360, n)) * 10) / 10)
+                            setDurationSec(Math.round(Math.max(10, Math.min(maxDurationSec, n)) * 10) / 10)
                           }
                         }}
                         placeholder={isZh ? '秒' : 'sec'}
-                        title={isZh ? '输入 10–360 任意秒数（支持小数）' : 'Enter any duration 10–360s'}
-                        className="w-12 h-7 px-1.5 rounded-full bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#5b6273] focus:outline-none focus:bg-[#141720]"
+                        title={isZh ? `输入 10–${maxDurationSec} 任意秒数（支持小数）` : `Enter any duration 10–${maxDurationSec}s`}
+                        className="w-8 h-7 pr-1.5 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                       />
                     </div>
+                  )}
 
-                  {isAceStep && (
-                    <label
-                      className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-[11.5px] border transition-colors cursor-pointer select-none ${
+                  {supportsInstrumental && (
+                    <button
+                      type="button"
+                      aria-pressed={instrumental}
+                      onClick={() => {
+                        playUiSound('switch', soundEnabled)
+                        setInstrumental((v) => !v)
+                      }}
+                      title={
+                        isZh
+                          ? '完整曲式纯器乐 · 支持原曲换音色；如需视频垫乐/循环素材请去「音效与配乐」'
+                          : 'Full-structure instrumental · supports re-voicing; use SFX & Scoring for beds/loops'
+                      }
+                      className={`inline-flex items-center gap-1 h-8 px-3 rounded-full text-[11px] font-medium border transition-colors cursor-pointer select-none whitespace-nowrap shrink-0 ${
                         instrumental
-                          ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
-                          : 'bg-[#0b0d12] border-white/[0.08] text-[#9aa1b2] hover:text-white'
+                          ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                          : 'bg-[#0b0d12] border-white/[0.08] text-[#9aa1b2] hover:text-white hover:border-white/[0.16]'
                       }`}
                     >
-                      <input
-                        type="checkbox"
-                        checked={instrumental}
-                        onChange={(e) => {
-                          playUiSound('switch', soundEnabled)
-                          setInstrumental(e.target.checked)
-                        }}
-                        className="accent-amber-400 w-3.5 h-3.5 rounded cursor-pointer"
-                      />
-                      <span>{isZh ? '纯音乐' : 'Instrumental'}</span>
-                    </label>
+                      <Music2 className="w-3 h-3 shrink-0" />
+                      <span>{isZh ? '纯音乐' : 'Inst.'}</span>
+                    </button>
                   )}
                 </div>
 
@@ -2483,7 +4170,7 @@ export function SongStudioView({
                     playUiSound('tap', soundEnabled)
                     setTuneOpen((v) => !v)
                   }}
-                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     tuneOpen || hasCustomTuning
                       ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
                       : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.07] hover:text-white'
@@ -2496,25 +4183,19 @@ export function SongStudioView({
                       {bpm}BPM
                     </span>
                   )}
-                  {!isAceStep && infiniteMode && (
-                    <span className="font-mono-tabular text-[10.5px] text-amber-300">
-                      300s+
-                    </span>
-                  )}
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 text-[#7f8798] transition-transform ${
-                      tuneOpen ? 'rotate-180' : ''
-                    }`}
-                  />
                 </button>
               </div>
             </ConcentricCard>
+            </div>
+            </motion.div>
+            )}
+            </AnimatePresence>
 
             {/* CARD 2: LYRICS COMPOSER (expands flush to bottom edge) */}
             <ConcentricCard
               level="outer"
               padding="none"
-              className="lg:flex-1 lg:min-h-0 flex flex-col p-4 sm:p-5"
+              className="lg:flex-1 lg:min-h-0 flex flex-col p-3.5 xl:p-5"
             >
               <div className="shrink-0 flex items-center justify-between gap-2 mb-2">
                 <div className="flex items-center gap-2">
@@ -2536,18 +4217,48 @@ export function SongStudioView({
                     <span>{isZh ? 'AI 写词' : 'AI Lyrics'}</span>
                   </PillButton>
                 </div>
-                <span
-                  title={
-                    isZh
-                      ? '实际演唱歌词字数（不含 [verse] 等结构标记）'
-                      : 'Singable lyrics count (excluding section tags)'
-                  }
-                  className="font-mono-tabular text-[11.5px] text-[#757e92]"
-                >
-                  {isAceStep && instrumental
-                    ? 'BGM'
-                    : `${lyrics.replace(/\[[^\]]+\]/g, '').replace(/\s+/g, '').length} ${isZh ? '字' : 'chars'}`}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    title={
+                      isZh
+                        ? '实际演唱歌词字数（不含 [verse] 等结构标记）'
+                        : 'Singable lyrics count (excluding section tags)'
+                    }
+                    className="font-mono-tabular text-[11.5px] text-[#757e92]"
+                  >
+                    {supportsInstrumental && instrumental
+                      ? isZh ? '纯器乐' : 'Inst.'
+                      : `${stripLyricPronunciationHints(lyrics).replace(/\[[^\]]+\]/g, '').replace(/\s+/g, '').length} ${isZh ? '字' : 'chars'}`}
+                  </span>
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.94 }}
+                    transition={BEUI_SPRING_TACTILE}
+                    aria-label={lyricsExpanded ? (isZh ? '收起歌词框' : 'Restore lyrics') : (isZh ? '放大歌词框' : 'Expand lyrics')}
+                    title={lyricsExpanded ? (isZh ? '还原视图 (Esc)' : 'Restore view (Esc)') : (isZh ? '放大编辑歌词' : 'Expand lyrics editor')}
+                    onClick={() => {
+                      playUiSound('tap', soundEnabled)
+                      setLyricsExpanded((v) => !v)
+                    }}
+                    className={`inline-flex items-center gap-1 h-7 px-3 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                      lyricsExpanded
+                        ? 'bg-amber-500/15 text-amber-200 border-amber-400/40'
+                        : 'bg-white/[0.04] text-[#9ea5b6] border-white/[0.08] hover:bg-white/[0.08] hover:text-white'
+                    }`}
+                  >
+                    {lyricsExpanded ? (
+                      <>
+                        <Minimize2 className="w-3 h-3" />
+                        <span>{isZh ? '收起' : 'Restore'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="w-3 h-3" />
+                        <span>{isZh ? '放大' : 'Expand'}</span>
+                      </>
+                    )}
+                  </motion.button>
+                </div>
               </div>
               <div className="shrink-0 flex items-center gap-1.5 flex-wrap mb-2.5">
                 {STRUCTURE_TAGS.map((item) => (
@@ -2556,7 +4267,7 @@ export function SongStudioView({
                     type="button"
                     whileTap={{ scale: 0.94 }}
                     transition={BEUI_SPRING_TACTILE}
-                    disabled={isAceStep && instrumental}
+                    disabled={supportsInstrumental && instrumental}
                     title={isZh ? `插入 ${item.tag}` : `Insert ${item.tag}`}
                     onClick={() => insertStructureTag(item.tag)}
                     className="h-6 px-2.5 rounded-full bg-white/[0.04] hover:bg-amber-400/14 hover:text-amber-200 border border-white/[0.07] hover:border-amber-400/30 text-[11px] text-[#9ea5b6] transition-colors cursor-pointer disabled:opacity-40"
@@ -2566,8 +4277,8 @@ export function SongStudioView({
                 ))}
               </div>
 
-              <div className="lg:flex-1 lg:min-h-[110px] flex flex-col rounded-2xl bg-[#0b0d12] border border-white/[0.08] focus-within:border-amber-400/45 transition-colors p-3.5 mb-3">
-                {isAceStep && instrumental ? (
+              <div className="lg:flex-1 lg:min-h-[96px] xl:min-h-[156px] flex flex-col rounded-2xl bg-[#0b0d12] border border-white/[0.08] focus-within:border-amber-400/45 transition-colors p-3 xl:p-3.5 mb-2.5 xl:mb-3">
+                {supportsInstrumental && instrumental ? (
                   <div className="flex-1 flex flex-col items-center justify-center text-center py-6 text-[#7c8497] space-y-1.5">
                     <Music2 className="w-6 h-6 text-amber-400/60" />
                     <div className="text-[13px] font-medium text-[#cfd5e2]">
@@ -2575,21 +4286,21 @@ export function SongStudioView({
                     </div>
                     <p className="text-[11.5px] text-[#6d7588]">
                       {isZh
-                        ? '已自动发送 [Instrumental] 标记，直接按风格与编曲生成纯器乐成品'
-                        : 'Sends [Instrumental] automatically based on your style & arrangement'}
+                        ? '完整曲式纯器乐（已发 [Instrumental]）· 视频垫底或无缝循环请前往「音效与配乐」'
+                        : 'Full-structure instrumental ([Instrumental]) · use SFX & Scoring for video beds or loops'}
                     </p>
                   </div>
                 ) : (
                   <textarea
                     ref={lyricsRef}
-                    rows={5}
+                    rows={4}
                     value={lyrics}
                     onChange={(e) => {
                       setAiDraftTitle('')
                       setLyrics(e.target.value)
                     }}
                     placeholder={isZh ? DEFAULT_LYRICS_ZH : DEFAULT_LYRICS_EN}
-                    className="w-full lg:flex-1 lg:min-h-[88px] bg-transparent text-[14.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#575f71] focus:outline-none resize-none"
+                    className="w-full lg:flex-1 lg:min-h-[82px] xl:min-h-[132px] bg-transparent text-[14px] xl:text-[14.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#575f71] focus:outline-none resize-none"
                   />
                 )}
               </div>
@@ -2597,56 +4308,61 @@ export function SongStudioView({
               <div className="shrink-0 pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 flex-wrap">
                   {bothSongEnginesReady ? (
-                    <div
-                      role="tablist"
-                      aria-label={isZh ? '切换写歌引擎' : 'Switch Song Engine'}
-                      className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.08]"
-                    >
-                      {(
-                        [
-                          { id: 'ace_step', label: 'ACE-Step 1.5' },
-                          { id: 'heartmula', label: 'HeartMuLa 3B' },
-                        ] as const
-                      ).map((eng) => {
-                        const active = effectiveSongModel === eng.id
-                        return (
-                          <button
-                            key={eng.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            disabled={switchingEngine || generating}
-                            onClick={() => handleSwitchSongEngine(eng.id)}
-                            className={`h-6.5 px-2.5 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer disabled:opacity-50 ${
-                              active
-                                ? 'bg-[#1e222e] text-amber-200 border border-white/[0.1]'
-                                : 'text-[#7c8497] hover:text-white border border-transparent'
-                            }`}
-                          >
-                            {eng.label}
-                          </button>
-                        )
-                      })}
-                    </div>
+                    <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
+                      layoutId="song-engine-tabs"
+                      size="lg"
+                      soundEnabled={soundEnabled}
+                      value={effectiveSongModel as 'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'}
+                      onChange={(eng) => handleSwitchSongEngine(eng)}
+                      activeTextClassName="text-amber-200"
+                      className="font-mono-tabular"
+                      options={[
+                        ...(aceReady ? [{ value: 'ace_step' as const, label: 'ACE-Step 1.5', disabled: switchingEngine || generating }] : []),
+                        ...(aceQ8Ready ? [{ value: 'ace_step_q8' as const, label: 'ACE-Step Q8', disabled: switchingEngine || generating }] : []),
+                        ...(aceMusicReady ? [{ value: 'ace_music' as const, label: 'ACE Music Q8', disabled: switchingEngine || generating }] : []),
+                        ...(aceMusicQ4Ready ? [{ value: 'ace_music_q4' as const, label: 'ACE Music Q4', disabled: switchingEngine || generating }] : []),
+                      ]}
+                    />
                   ) : (
                     <span className="font-mono-tabular text-[11.5px] text-[#7c8497]">
-                      {effectiveSongModel === 'heartmula' ? 'HeartMuLa 3B' : 'ACE-Step 1.5 Turbo'} · 48kHz Stereo
-                      {!(isAceStep && instrumental) && (isZh ? ' · 带唱建议 ≥45s' : ' · Vocals ≥45s')}
+                      {effectiveSongModel === 'ace_step_q8'
+                        ? 'ACE-Step 1.5 · Q8'
+                        : effectiveSongModel === 'ace_music'
+                          ? 'ACE Music V1 Flash · Q8'
+                          : effectiveSongModel === 'ace_music_q4'
+                            ? 'ACE Music V1 Flash · Q4'
+                            : 'ACE-Step 1.5 Turbo'} · 48kHz Stereo
+                      {!(supportsInstrumental && instrumental) && (isZh ? ' · 带唱建议 ≥45s' : ' · Vocals ≥45s')}
+                      {isAceMusic && (
+                        <>
+                          {' · '}
+                          <a
+                            href="https://acemusic.ai"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-amber-400 hover:underline"
+                          >
+                            ACE Music
+                          </a>
+                        </>
+                      )}
                     </span>
                   )}
                 </div>
 
                 {generating ? (
-                  <div className="flex items-center gap-2.5 h-11 pl-3.5 pr-2 rounded-full bg-amber-500/12 border border-amber-400/35 max-w-full">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                  <div className="flex items-center gap-2.5 h-11 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
+                    <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                     <div className="flex flex-col min-w-[132px] pr-1">
-                      <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-amber-200 leading-tight">
+                      <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight">
                         <span className="truncate max-w-[168px]">
-                          {songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
+                          <TextShimmer className="text-[11px]">
+                            {songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
+                          </TextShimmer>
                         </span>
                         <span className="shrink-0">{elapsed.toFixed(1)}s</span>
                       </div>
-                      <div className="w-full h-1 mt-1 rounded-full bg-white/[0.08] overflow-hidden">
+                      <div className="w-full h-1 mt-1 rounded-full bg-black/10 dark:bg-white/[0.08] overflow-hidden">
                         <div
                           className="h-full rounded-full bg-amber-400 transition-all duration-300"
                           style={{
@@ -2659,7 +4375,17 @@ export function SongStudioView({
                       size="xs"
                       variant="danger"
                       soundEnabled={soundEnabled}
-                      onClick={() => abortRef.current?.abort()}
+                      onClick={() => {
+                        abortRef.current?.abort()
+                        void apiPost('/api/local/addons/task-cancel', {}).catch((err) => {
+                          onNotify(
+                            isZh
+                              ? `停止后台任务失败：${err instanceof Error ? err.message : String(err)}`
+                              : `Cancel failed: ${err instanceof Error ? err.message : String(err)}`,
+                            'warning',
+                          )
+                        })
+                      }}
                     >
                       {isZh ? '取消' : 'Cancel'}
                     </PillButton>
@@ -2676,33 +4402,37 @@ export function SongStudioView({
                     <Music2 className="w-4 h-4" />
                     <span>
                       {effectiveRoute === 'cover'
-                        ? isZh
-                          ? '生成换风翻唱'
-                          : 'Generate Cover'
-                        : effectiveRoute === 'repaint'
+                        ? supportsInstrumental && instrumental
                           ? isZh
-                            ? '执行局部重绘'
-                            : 'Run Repaint'
-                          : effectiveRoute === 'complete'
+                            ? '换音色纯音乐重奏'
+                            : 'Re-voice Instrumental'
+                          : isZh
+                            ? '生成换风翻唱'
+                            : 'Generate Cover'
+                        : effectiveRoute === 'extend'
+                          ? isZh
+                            ? '执行续写加长'
+                            : 'Extend Song'
+                          : effectiveRoute === 'repaint'
                             ? isZh
-                              ? '续写延长歌曲'
-                              : 'Extend Song'
-                            : isAceStep && instrumental
+                              ? '执行局部重绘'
+                              : 'Run Repaint'
+                            : supportsInstrumental && instrumental
                               ? isZh
                                 ? '生成纯音乐'
                                 : 'Generate Instrumental'
-                              : isZh
-                                ? '生成完整歌曲'
-                                : 'Generate Song'}
+                                : isZh
+                                  ? '生成完整歌曲'
+                                  : 'Generate Song'}
                     </span>
-                    <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-full bg-black/18 text-[#0b0d12]/80">
+                    <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-lg bg-black/18 text-[#0b0d12]/80">
                       ⌘↵
                     </kbd>
                   </PillButton>
                 )}
               </div>
             </ConcentricCard>
-              </>
+              </div>
             )}
           </div>
 
@@ -2718,21 +4448,50 @@ export function SongStudioView({
                   <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                     {isZh ? '歌曲试听' : 'Generated Songs'}
                   </h2>
-                  <span className="font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#a5acc0] border border-white/[0.07]">
+                  <span className="font-mono-tabular text-[11.5px] text-ink-muted">
                     {state.songHistory.length}
                   </span>
                 </div>
-                {state.songHistory.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={libraryImportInputRef}
+                    type="file"
+                    accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg"
+                    hidden
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      const act = pendingImportActionRef.current
+                      pendingImportActionRef.current = 'none'
+                      if (file) void handleImportLibrarySong(file, act)
+                      e.target.value = ''
+                    }}
+                  />
                   <PillButton
-                    variant="ghost"
+                    variant="secondary"
                     size="xs"
+                    disabled={importingSong}
                     soundEnabled={soundEnabled}
-                    onClick={handleClearHistory}
+                    onClick={() => triggerLibraryImport('none')}
                   >
-                    <Trash2 className="w-3 h-3" />
-                    <span>{isZh ? '清空' : 'Clear'}</span>
+                    {importingSong ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
+                    ) : (
+                      <Upload className="w-3 h-3 text-amber-400" />
+                    )}
+                    <span>{isZh ? '导入音频' : 'Import'}</span>
                   </PillButton>
-                )}
+                  {state.songHistory.length > 0 && (
+                    <PillButton
+                      variant="ghost"
+                      size="xs"
+                      soundEnabled={soundEnabled}
+                      onClick={handleClearHistory}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{isZh ? '清空' : 'Clear'}</span>
+                    </PillButton>
+                  )}
+                </div>
               </div>
 
               <div
@@ -2758,7 +4517,7 @@ export function SongStudioView({
                       const displayTitle =
                         (item.title || '').trim() ||
                         deriveSongTitle(item.lyrics, item.stylePrompt, isZh)
-                      const previewLyrics = item.lyrics
+                      const previewLyrics = stripLyricPronunciationHints(item.lyrics)
                         .replace(/\[[^\]]+\]/g, ' ')
                         .replace(/\s+/g, ' ')
                         .trim()
@@ -2770,52 +4529,69 @@ export function SongStudioView({
                           animate={{ opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, scale: 0.96 }}
                           transition={BEUI_SPRING_SNAPPY}
-                          className={`p-4 rounded-2xl border transition-colors ${
+                          className={`rounded-2xl border transition-colors ${
                             isThisActive
                               ? 'bg-[#171b26] border-amber-400/35 ring-1 ring-amber-400/15'
                               : 'bg-[#141720] border-white/[0.07] hover:border-white/[0.12]'
                           }`}
                         >
+                          <div
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData('application/x-sonora-song-id', item.id)
+                              e.dataTransfer.effectAllowed = 'copy'
+                            }}
+                            className="p-4"
+                          >
                           <div className="flex items-start justify-between gap-2 mb-2.5">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-[13.5px] font-semibold text-[#f4f5f8] truncate">
+                                <span className="text-[13.5px] font-semibold text-ink-primary truncate">
                                   {displayTitle}
                                 </span>
-                                {idx === 0 && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/18 text-amber-300 border border-amber-400/35 font-medium shrink-0">
-                                    {isZh ? '最新' : 'LATEST'}
-                                  </span>
-                                )}
-                                {item.route === 'cover' && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-sky-500/12 text-sky-300 border border-sky-400/25 shrink-0">
-                                    {isZh ? '换风翻唱' : 'Cover'}
-                                  </span>
-                                )}
-                                {item.route === 'repaint' && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-purple-500/12 text-purple-300 border border-purple-400/25 shrink-0">
-                                    {isZh ? '局部重绘' : 'Repaint'}
-                                  </span>
-                                )}
-                                {item.route === 'complete' && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-400/25 shrink-0">
-                                    {isZh ? '续写延长' : 'Extend'}
-                                  </span>
-                                )}
                                 {item.instrumental && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/[0.06] text-[#cfd5e2] border border-white/[0.09] shrink-0">
+                                  <span className="text-[10.5px] px-1.5 py-0.5 rounded-lg bg-surface-inner text-ink-secondary border border-border-subtle shrink-0">
                                     {isZh ? '纯音乐' : 'Instrumental'}
                                   </span>
                                 )}
+                                {item.route === 'repaint' && (
+                                  <span className="text-[10.5px] px-1.5 py-0.5 rounded-lg bg-status-amber-bg text-status-amber-ink border border-status-amber-border shrink-0">
+                                    {isZh ? '重绘' : 'Repaint'}
+                                  </span>
+                                )}
                               </div>
-                              <div className="flex items-center gap-1.5 flex-wrap mt-1 font-mono-tabular text-[10.5px] text-[#7c8497]">
-                                <span>{item.modelId === 'heartmula' ? 'HeartMuLa' : 'ACE-Step'}</span>
-                                <span>· {item.duration.toFixed(0)}s</span>
-                                {item.bpm != null && <span>· {item.bpm} BPM</span>}
-                                {item.keyscale && <span>· {item.keyscale}</span>}
-                                {item.timesignature && <span>· {formatTimeSig(item.timesignature)}</span>}
-                                {item.infiniteMode && <span>· {isZh ? '超长曲' : 'Infinite'}</span>}
-                                {item.targetVoiceName && <span>· {item.targetVoiceName}</span>}
+                              <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap mt-1 font-mono-tabular text-[11px] text-ink-muted">
+                                {[
+                                  item.modelId === 'imported'
+                                    ? isZh
+                                      ? '已导入'
+                                      : 'Imported'
+                                    : item.modelId === 'heartmula'
+                                      ? 'HeartMuLa'
+                                      : item.modelId === 'ace_step_q8'
+                                        ? 'ACE-Step Q8'
+                                        : item.modelId === 'ace_music'
+                                          ? 'ACE Music'
+                                          : item.modelId === 'ace_music_q4'
+                                            ? 'ACE Music Q4'
+                                            : item.modelId === 'yue2'
+                                              ? 'YuE2 3B'
+                                              : item.modelId === 'mulacover'
+                                                ? 'MuLaCover'
+                                                : item.modelId === 'yingmusic_singer_plus'
+                                                  ? 'YingMusic+'
+                                                  : 'ACE-Step',
+                                  `${item.duration.toFixed(0)}s`,
+                                  item.bpm != null ? `${item.bpm} BPM` : '',
+                                  item.keyscale || '',
+                                ]
+                                  .filter(Boolean)
+                                  .map((seg, idx, arr) => (
+                                    <span key={`${seg}-${idx}`} className="whitespace-nowrap">
+                                      {seg}
+                                      {idx < arr.length - 1 ? ' ·' : ''}
+                                    </span>
+                                  ))}
                               </div>
                               {item.stylePrompt && (
                                 <p
@@ -2829,7 +4605,13 @@ export function SongStudioView({
                               <div className="mt-1.5 flex items-end justify-between gap-2">
                                 <p className="text-[12px] text-[#9ea5b6] line-clamp-2 leading-relaxed flex-1 min-w-0">
                                   {previewLyrics ||
-                                    (isZh ? '纯音乐作品（点右侧「播放器」沉浸聆听）' : 'Instrumental track')}
+                                    (item.modelId === 'imported'
+                                      ? isZh
+                                        ? '已导入音频（可点下方「换音色 / 纯伴奏 / 乐谱」）'
+                                        : 'Imported audio (ready for Re-voice / Inst. / Score)'
+                                      : isZh
+                                        ? '纯音乐作品（点右侧「播放器」沉浸聆听）'
+                                        : 'Instrumental track')}
                                 </p>
                                 <button
                                   type="button"
@@ -2841,7 +4623,32 @@ export function SongStudioView({
                                         id: item.id,
                                         url: item.audioUrl,
                                         title: displayTitle,
-                                        subtitle: item.stylePrompt.slice(0, 56),
+                                        subtitle:
+                                          [item.artist?.trim(), item.album?.trim()]
+                                            .filter(Boolean)
+                                            .join(' · ') || item.stylePrompt.slice(0, 56),
+                                        meta: [
+                                          item.modelId === 'imported'
+                                            ? isZh
+                                              ? '已导入'
+                                              : 'Imported'
+                                            : item.modelId === 'heartmula'
+                                              ? 'HeartMuLa 3B'
+                                              : item.modelId === 'ace_music' || item.modelId === 'ace_music_q4'
+                                                ? 'ACE Music V1 Flash'
+                                                : item.modelId === 'yue2'
+                                                  ? 'YuE2 3B'
+                                                  : item.modelId === 'mulacover'
+                                                    ? 'MuLaCover'
+                                                    : 'ACE-Step 1.5',
+                                          item.bpm ? `${item.bpm} BPM` : '',
+                                          item.keyscale || '',
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · '),
+                                        artist: item.artist,
+                                        album: item.album,
+                                        coverUrl: item.coverUrl,
                                         prompt: item.stylePrompt,
                                         duration: item.duration,
                                         source: 'song',
@@ -2854,7 +4661,7 @@ export function SongStudioView({
                                       isThisActive ? player.currentTime : undefined,
                                     )
                                   }}
-                                  className="shrink-0 inline-flex items-center gap-1 h-6 px-2 rounded-full bg-amber-400/10 hover:bg-amber-400/18 border border-amber-400/25 text-[11px] font-medium text-amber-300 transition-colors cursor-pointer"
+                                  className="hidden xl:inline-flex shrink-0 items-center gap-1 h-6 px-2.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[11px] font-medium text-ink-secondary hover:text-amber-300 transition-colors cursor-pointer"
                                 >
                                   <Disc3 className="w-3 h-3" />
                                   <span>{isZh ? '播放器' : 'Player'}</span>
@@ -2917,133 +4724,447 @@ export function SongStudioView({
                             }
                           />
 
-                          <div className="flex items-center justify-between gap-1.5 flex-wrap mt-3 pt-2.5 border-t border-white/[0.06]">
-                            <div className="flex items-center gap-1 flex-wrap">
-                              {isAceStep && (
-                                <>
-                                  <PillButton
-                                    size="xs"
-                                    variant="ghost"
-                                    soundEnabled={soundEnabled}
-                                    onClick={() => loadSongForRoute(item, 'repaint')}
-                                    className="px-2 text-[11px] whitespace-nowrap"
-                                  >
-                                    <Paintbrush className="w-3 h-3 text-purple-300" />
-                                    <span>{isZh ? '重绘' : 'Repaint'}</span>
-                                  </PillButton>
-                                  <PillButton
-                                    size="xs"
-                                    variant="ghost"
-                                    soundEnabled={soundEnabled}
-                                    onClick={() => loadSongForRoute(item, 'complete')}
-                                    className="px-2 text-[11px] whitespace-nowrap"
-                                  >
-                                    <FastForward className="w-3 h-3 text-emerald-300" />
-                                    <span>{isZh ? '续写' : 'Extend'}</span>
-                                  </PillButton>
-                                  <PillButton
-                                    size="xs"
-                                    variant="ghost"
-                                    soundEnabled={soundEnabled}
-                                    onClick={() => loadSongForRoute(item, 'cover')}
-                                    className="px-2 text-[11px] whitespace-nowrap"
-                                  >
-                                    <Repeat2 className="w-3 h-3 text-sky-300" />
-                                    <span>{isZh ? '换风' : 'Cover'}</span>
-                                  </PillButton>
-                                </>
+                          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-1.5 mt-3 pt-2.5 border-t border-border-subtle">
+                            <div className="flex items-center justify-between xl:justify-start gap-0 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playUiSound('switch', soundEnabled)
+                                  if (attachedSongId === item.id) {
+                                    setAttachedSongId(null)
+                                    setAgentPlan(null)
+                                  } else {
+                                    userPickedModeRef.current = true
+                                    setLyricsExpanded(false)
+                                    setComposerMode('simple')
+                                    setAttachedSongId(item.id)
+                                    setAgentPlan(null)
+                                  }
+                                }}
+                                title={
+                                  attachedSongId === item.id
+                                    ? isZh
+                                      ? '点击取消附加'
+                                      : 'Click to detach'
+                                    : isZh
+                                      ? '附加到左侧灵感框，用自然语言改编'
+                                      : 'Attach to composer box'
+                                }
+                                className={`inline-flex items-center justify-center gap-0.5 xl:gap-1 h-7 rounded-full px-0.5 xl:px-2 text-[10.5px] xl:text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer border ${
+                                  attachedSongId === item.id
+                                    ? 'bg-status-amber-bg text-status-amber-ink border-status-amber-border'
+                                    : 'bg-transparent border-transparent text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
+                                }`}
+                              >
+                                {attachedSongId === item.id ? (
+                                  <Check className="w-3 h-3 shrink-0" />
+                                ) : (
+                                  <Plus className="w-3 h-3 text-amber-400 shrink-0" />
+                                )}
+                                <span>
+                                  {attachedSongId === item.id
+                                    ? isZh
+                                      ? '已附加'
+                                      : 'Attached'
+                                    : isZh
+                                      ? '附加'
+                                      : 'Attach'}
+                                </span>
+                              </button>
+                              <PillButton
+                                size="xs"
+                                variant="ghost"
+                                soundEnabled={soundEnabled}
+                                onClick={() => void handleStartRevoice(item)}
+                                title={isZh ? '自动切换支持改编的模型并换乐器重奏' : 'Auto-switch engine & re-voice with new instrument'}
+                                className="px-0.5 xl:px-2 text-[10.5px] xl:text-[11px] whitespace-nowrap gap-0.5 xl:gap-1"
+                              >
+                                <Music2 className="w-3 h-3 text-amber-400 shrink-0" />
+                                <span>
+                                  {isZh ? (
+                                    <>
+                                      <span className="hidden xl:inline">换</span>音色
+                                    </>
+                                  ) : (
+                                    'Re-voice'
+                                  )}
+                                </span>
+                              </PillButton>
+                              {!item.instrumental && (
+                                <PillButton
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={Boolean(separatingIds[item.id])}
+                                  soundEnabled={soundEnabled}
+                                  onClick={() => handleSeparateSong(item, '2stem')}
+                                  title={isZh ? '提取纯伴奏与人声 (BS-RoFormer 2 轨)' : 'Extract pure backing track (2-stem)'}
+                                  className="px-0.5 xl:px-2 text-[10.5px] xl:text-[11px] whitespace-nowrap gap-0.5 xl:gap-1"
+                                >
+                                  {separatingIds[item.id] ? (
+                                    <Loader2 className="w-3 h-3 animate-spin text-emerald-400 shrink-0" />
+                                  ) : (
+                                    <Disc3 className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  )}
+                                  <span>
+                                    {isZh ? (
+                                      <>
+                                        <span className="hidden xl:inline">纯</span>伴奏
+                                      </>
+                                    ) : (
+                                      'Inst.'
+                                    )}
+                                  </span>
+                                </PillButton>
                               )}
-                              {onSendSongToCover && (
+                              {onOpenScore && (
                                 <PillButton
                                   size="xs"
                                   variant="ghost"
                                   soundEnabled={soundEnabled}
-                                  onClick={() => {
-                                    playUiSound('switch', soundEnabled)
-                                    onSendSongToCover(
-                                      item.audioUrl,
-                                      item.stylePrompt.slice(0, 28) || (isZh ? '已生成歌曲' : 'Generated Song'),
-                                      item.duration,
-                                    )
-                                  }}
-                                  className="px-2 text-[11px] whitespace-nowrap"
+                                  onClick={() =>
+                                    onOpenScore({
+                                      songId: item.id,
+                                      title: displayTitle,
+                                      audioUrl: item.audioUrl,
+                                      initialAbc: item.abcScore || '',
+                                    })
+                                  }
+                                  title={isZh ? '查看 / 扒谱 (ABC 五线谱)' : 'View / transcribe ABC score'}
+                                  className="px-0.5 xl:px-2 text-[10.5px] xl:text-[11px] whitespace-nowrap gap-0.5 xl:gap-1"
                                 >
-                                  <Mic2 className="w-3 h-3 text-amber-300" />
-                                  <span>{isZh ? 'AI 翻唱' : 'AI Cover'}</span>
+                                  <FileMusic className="w-3 h-3 text-sky-400 shrink-0" />
+                                  <span>{isZh ? '乐谱' : 'Score'}</span>
                                 </PillButton>
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1 ml-auto shrink-0">
-                              <PillButton
-                                size="xs"
-                                variant="ghost"
-                                soundEnabled={soundEnabled}
-                                onClick={() => {
-                                  playUiSound('switch', soundEnabled)
-                                  userPickedModeRef.current = true
-                                  setComposerMode('custom')
-                                  setRoute('text2music')
-                                  setAiDraftTitle('')
-                                  setStylePrompt(item.stylePrompt)
-                                  setLyrics(item.lyrics === '[Instrumental]' ? '' : item.lyrics)
-                                  if (isAceStep) {
-                                    setInstrumental(Boolean(item.instrumental))
-                                    const validLangs = ['zh', 'yue', 'en', 'ja', 'ko', 'auto'] as const
-                                    const itemLang = (item.language || 'zh') as (typeof validLangs)[number]
-                                    setLanguage(validLangs.includes(itemLang) ? itemLang : 'zh')
-                                  }
-                                  if (item.duration && item.duration > 0) {
-                                    setDurationSec(
-                                      Math.round(Math.max(10, Math.min(360, item.duration)) * 10) / 10,
-                                    )
-                                  }
-                                  setBpm(item.bpm != null ? String(item.bpm) : '')
-                                  setKeyscale(item.keyscale || '')
-                                  setTimesignature(item.timesignature || '')
-                                  setNegativePrompt(item.negativePrompt || '')
-                                  setSeed(item.seed != null ? String(item.seed) : '')
-                                  if (item.infiniteMode !== undefined) setInfiniteMode(item.infiniteMode)
-                                  if (item.temperature !== undefined) setTemperature(item.temperature)
-                                  onNotify(
-                                    isZh ? '已复用本首歌曲的风格与歌词，可直接点击生成' : 'Reused style & lyrics — ready to generate',
-                                  )
-                                }}
-                                className="px-2 text-[11px] whitespace-nowrap"
-                              >
-                                <RefreshCw className="w-3 h-3" />
-                                <span>{isZh ? '复用' : 'Reuse'}</span>
-                              </PillButton>
-                              <PillButton
-                                size="xs"
-                                variant="ghost"
-                                soundEnabled={soundEnabled}
-                                onClick={() =>
-                                  downloadAudioFile(item.audioUrl, `sonora_song_${item.id}.wav`).catch(
-                                    (err) =>
-                                      onNotify(err instanceof Error ? err.message : String(err), 'error'),
-                                  )
-                                }
-                                className="px-2 text-[11px] whitespace-nowrap"
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>WAV</span>
-                              </PillButton>
+                            <div className="flex items-center justify-between xl:justify-end gap-2 xl:ml-auto shrink-0 pl-1">
                               <button
                                 type="button"
+                                title={isZh ? '用沉浸式播放器收听并查看提示词与同步歌词' : 'Open immersive music player, prompt & lyrics'}
                                 onClick={() => {
-                                  playUiSound('tap', soundEnabled)
-                                  setState((prev) => ({
-                                    ...prev,
-                                    songHistory: prev.songHistory.filter((it) => it.id !== item.id),
-                                  }))
+                                  playUiSound('switch', soundEnabled)
+                                  onPlayTrack(
+                                    {
+                                      id: item.id,
+                                      url: item.audioUrl,
+                                      title: displayTitle,
+                                      subtitle:
+                                        [item.artist?.trim(), item.album?.trim()]
+                                          .filter(Boolean)
+                                          .join(' · ') || item.stylePrompt.slice(0, 56),
+                                      meta: [
+                                        item.modelId === 'imported'
+                                          ? isZh
+                                            ? '已导入'
+                                            : 'Imported'
+                                          : item.modelId === 'heartmula'
+                                            ? 'HeartMuLa 3B'
+                                            : item.modelId === 'ace_music' || item.modelId === 'ace_music_q4'
+                                              ? 'ACE Music V1 Flash'
+                                              : item.modelId === 'yue2'
+                                                ? 'YuE2 3B'
+                                                : item.modelId === 'mulacover'
+                                                  ? 'MuLaCover'
+                                                  : item.modelId === 'yingmusic_singer_plus'
+                                                    ? 'YingMusic-Singer+'
+                                                    : 'ACE-Step 1.5',
+                                        item.bpm ? `${item.bpm} BPM` : '',
+                                        item.keyscale || '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · '),
+                                      artist: item.artist,
+                                      album: item.album,
+                                      coverUrl: item.coverUrl,
+                                      prompt: item.stylePrompt,
+                                      duration: item.duration,
+                                      source: 'song',
+                                      lyrics: item.lyrics,
+                                      language: item.language,
+                                      lyricTimings: item.lyricTimings,
+                                      lyricTimingMode: item.lyricTimingMode,
+                                      lyricsOpenNonce: Date.now(),
+                                    },
+                                    isThisActive ? player.currentTime : undefined,
+                                  )
                                 }}
-                                aria-label="Delete song"
-                                className="w-7 h-7 rounded-full flex items-center justify-center text-[#687082] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                                className="inline-flex xl:hidden items-center gap-1 h-6.5 px-2.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[11px] font-medium text-ink-secondary hover:text-amber-300 transition-colors cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Disc3 className="w-3 h-3" />
+                                <span>{isZh ? '播放器' : 'Player'}</span>
                               </button>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                              <DropdownMenu sound={soundEnabled}>
+                                <DropdownMenuTrigger>
+                                  <PillButton
+                                    size="xs"
+                                    variant="ghost"
+                                    soundEnabled={soundEnabled}
+                                    aria-label={isZh ? '导出音频' : 'Export audio'}
+                                    title={isZh ? '导出 WAV / MP3 / FLAC' : 'Export WAV / MP3 / FLAC'}
+                                    className="w-7 px-0 xl:w-auto xl:px-2 text-[11px] whitespace-nowrap"
+                                  >
+                                    <Download className="w-3 h-3 shrink-0" />
+                                    <span className="hidden xl:inline">{isZh ? '导出' : 'Export'}</span>
+                                  </PillButton>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                                  {(
+                                    [
+                                      { fmt: 'wav' as const, zh: 'WAV（无损 · 文字标签）', en: 'WAV (lossless · tags)' },
+                                      { fmt: 'mp3' as const, zh: 'MP3 320k（含封面）', en: 'MP3 320k (cover)' },
+                                      { fmt: 'flac' as const, zh: 'FLAC（无损 · 含封面）', en: 'FLAC (lossless · cover)' },
+                                    ]
+                                  ).map((opt) => (
+                                    <DropdownMenuItem
+                                      key={opt.fmt}
+                                      onSelect={() => {
+                                        playUiSound('tap', soundEnabled)
+                                        exportSongWithMetadata({
+                                          audioUrl: item.audioUrl,
+                                          format: opt.fmt,
+                                          title: displayTitle,
+                                          artist: item.artist,
+                                          album: item.album,
+                                          year: item.year,
+                                          genre: item.genre,
+                                          comment: item.comment,
+                                          coverUrl: item.coverUrl,
+                                          fallbackStem: `sonora_song_${item.id}`,
+                                        })
+                                          .then((res) =>
+                                            onNotify(
+                                              res.savedPath
+                                                ? isZh
+                                                  ? `已保存至 ${res.filename || res.savedPath}`
+                                                  : `Saved ${res.filename || res.savedPath}`
+                                                : isZh
+                                                  ? `已导出 ${opt.fmt.toUpperCase()}`
+                                                  : `Exported ${opt.fmt.toUpperCase()}`,
+                                              'success',
+                                            ),
+                                          )
+                                          .catch((err) =>
+                                            onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                          )
+                                      }}
+                                    >
+                                      <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                                      <span>{isZh ? opt.zh : opt.en}</span>
+                                    </DropdownMenuItem>
+                                  ))}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                              <DropdownMenu sound={soundEnabled}>
+                                <DropdownMenuTrigger>
+                                  <button
+                                    type="button"
+                                    aria-label={isZh ? '更多歌曲操作' : 'More song actions'}
+                                    className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer transition-colors"
+                                  >
+                                    <MoreHorizontal className="w-4 h-4" />
+                                  </button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-52 bg-surface-card border border-border-strong">
+                                  {onSendSongToCover && (
+                                    <DropdownMenuItem
+                                      onSelect={() => {
+                                        playUiSound('switch', soundEnabled)
+                                        onSendSongToCover(
+                                          item.audioUrl,
+                                          displayTitle,
+                                          item.duration,
+                                        )
+                                      }}
+                                    >
+                                      <Mic2 className="w-3.5 h-3.5 mr-2 text-amber-400" />
+                                      {isZh ? 'AI 声音翻唱' : 'AI Vocal Cover'}
+                                    </DropdownMenuItem>
+                                  )}
+                                  {!item.instrumental && onSendSongToLyricFix && (
+                                    <DropdownMenuItem
+                                      onSelect={() =>
+                                        onSendSongToLyricFix({
+                                          id: item.id,
+                                          audioUrl: item.audioUrl,
+                                          title: deriveSongTitle(item.lyrics, item.stylePrompt, isZh, item.title),
+                                          lyrics: item.lyrics,
+                                          stylePrompt: item.stylePrompt,
+                                          language: item.language,
+                                          duration: item.duration,
+                                          bpm: item.bpm ?? undefined,
+                                          keyscale: item.keyscale,
+                                          timesignature: item.timesignature,
+                                          lyricTimings: item.lyricTimings,
+                                          lyricTimingMode: item.lyricTimingMode,
+                                        })
+                                      }
+                                    >
+                                      <PenLine className="w-3.5 h-3.5 mr-2 text-amber-400" />
+                                      {isZh ? '改词 / 纠音' : 'Fix Lyrics'}
+                                    </DropdownMenuItem>
+                                  )}
+                                  {isAceStep && (
+                                    <>
+                                      <DropdownMenuItem onSelect={() => loadSongForRoute(item, 'repaint')}>
+                                        <Paintbrush className="w-3.5 h-3.5 mr-2 text-purple-400" />
+                                        {isZh ? '局部重绘 (编曲)' : 'Repaint Section'}
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem onSelect={() => loadSongForRoute(item, 'extend')}>
+                                        <Sparkles className="w-3.5 h-3.5 mr-2 text-emerald-400" />
+                                        {isZh ? '续写延长' : 'Extend Song'}
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem onSelect={() => loadSongForRoute(item, 'cover')}>
+                                        <Repeat2 className="w-3.5 h-3.5 mr-2 text-sky-400" />
+                                        {isZh ? '风格重编' : 'Style Remix'}
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
+                                  {!item.instrumental && Boolean(backend.stems_6_ready) && (
+                                    <DropdownMenuItem
+                                      disabled={Boolean(separatingIds[item.id])}
+                                      onSelect={() => handleSeparateSong(item, '6stem')}
+                                    >
+                                      <Sparkles className="w-3.5 h-3.5 mr-2 text-emerald-400" />
+                                      {isZh ? '拆 6 轨分轨' : 'Split 6 Stems'}
+                                    </DropdownMenuItem>
+                                  )}
+                                  <DropdownMenuItem
+                                    onSelect={() => {
+                                      userPickedModeRef.current = true
+                                      setComposerMode('custom')
+                                      setRoute('text2music')
+                                      setAiDraftTitle('')
+                                      setStylePrompt(item.stylePrompt)
+                                      setLyrics(item.lyrics === '[Instrumental]' ? '' : item.lyrics)
+                                      if (isAceStep) {
+                                        setInstrumental(Boolean(item.instrumental))
+                                      }
+                                      if (item.duration && item.duration > 0) {
+                                        setDurationSec(Math.round(Math.max(10, Math.min(maxDurationSec, item.duration)) * 10) / 10)
+                                      }
+                                      setBpm(item.bpm != null ? String(item.bpm) : '')
+                                      setKeyscale(item.keyscale || '')
+                                      setTimesignature(item.timesignature || '')
+                                      setNegativePrompt(item.negativePrompt || '')
+                                      setSeed(item.seed != null ? String(item.seed) : '')
+                                      onNotify(isZh ? '已复用本首歌曲的风格与歌词' : 'Reused style & lyrics')
+                                    }}
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5 mr-2" />
+                                    {isZh ? '复用参数' : 'Reuse Params'}
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    tone="destructive"
+                                    onSelect={() => {
+                                      setState((prev) => ({
+                                        ...prev,
+                                        songHistory: prev.songHistory.filter((it) => it.id !== item.id),
+                                      }))
+                                      if (attachedSongId === item.id) {
+                                        setAttachedSongId(null)
+                                        setAgentPlan(null)
+                                      } else if (agentPlan?.target_song_id === item.id) {
+                                        setAgentPlan(null)
+                                      }
+                                      if (sourceSongId === item.id) {
+                                        setSourceSongId('')
+                                        setSourceSongUrl('')
+                                        setSourceSongName('')
+                                        setSourceSongDuration(0)
+                                        setSourceOrigLyrics('')
+                                      }
+                                    }}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 mr-2" />
+                                    {isZh ? '删除歌曲' : 'Delete Song'}
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                              </div>
                             </div>
+                          </div>
+
+                          {((item.stems && item.stems.length > 0) || (item.vocalsUrl && item.instrumentalUrl)) && (
+                            <div className="mt-2 pt-2 border-t border-border-subtle flex flex-wrap items-center gap-2 text-[11px]">
+                              <span className="text-ink-muted font-medium">
+                                {isZh ? '分轨：' : 'Stems:'}
+                              </span>
+                              {(item.stems && item.stems.length > 0
+                                ? item.stems.map((st) => ({
+                                    key: st.id,
+                                    label: isZh ? st.label_zh : st.label_en,
+                                    url: st.url,
+                                    fname: `sonora_${item.id}_${st.id}.wav`,
+                                  }))
+                                : [
+                                    {
+                                      key: 'vocals',
+                                      label: isZh ? '人声干声' : 'Vocals',
+                                      url: item.vocalsUrl || '',
+                                      fname: `sonora_${item.id}_vocals.wav`,
+                                    },
+                                    {
+                                      key: 'inst',
+                                      label: isZh ? '纯伴奏' : 'Instrumental',
+                                      url: item.instrumentalUrl || '',
+                                      fname: `sonora_${item.id}_instrumental.wav`,
+                                    },
+                                  ]
+                              ).map((st) => {
+                                const stId = `song-stem-${item.id}-${st.key}`
+                                const stPlaying = player.track?.id === stId && player.isPlaying
+                                return (
+                                  <div
+                                    key={st.key}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-recessed border border-border-subtle"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (player.track?.id === stId) {
+                                          onTogglePlay()
+                                        } else {
+                                          onPlayTrack({
+                                            id: stId,
+                                            url: st.url,
+                                            title: `${deriveSongTitle(item.lyrics, item.stylePrompt, isZh, item.title)} · ${st.label}`,
+                                            subtitle: st.label,
+                                            duration: item.duration,
+                                            source: 'song',
+                                          })
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 text-ink-primary hover:text-amber-300 cursor-pointer"
+                                    >
+                                      {stPlaying ? (
+                                        <Pause className="w-3 h-3 fill-current text-amber-400" />
+                                      ) : (
+                                        <Play className="w-3 h-3 fill-current text-amber-400" />
+                                      )}
+                                      <span>{st.label}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        downloadAudioFile(st.url, st.fname).catch((err) =>
+                                          onNotify(
+                                            err instanceof Error ? err.message : String(err),
+                                            'error',
+                                          ),
+                                        )
+                                      }
+                                      title={isZh ? `下载 ${st.label} WAV` : `Download ${st.label}`}
+                                      className="p-0.5 text-ink-muted hover:text-ink-primary cursor-pointer"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )}
                           </div>
                         </motion.div>
                       )
@@ -3056,8 +5177,7 @@ export function SongStudioView({
         </div>
       </div>
 
-      {typeof document !== 'undefined' ? createPortal(tuningPopover, document.body) : tuningPopover}
-      {typeof document !== 'undefined' ? createPortal(tagPickerPopover, document.body) : tagPickerPopover}
+      {tuningPopover}
     </div>
   )
 }
