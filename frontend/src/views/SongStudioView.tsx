@@ -624,6 +624,10 @@ export interface SongStudioViewProps extends SharedViewProps {
     audioUrl?: string
     initialAbc?: string
   }) => void
+  /** False when kept mounted via hidden while user browses another tab. */
+  isActiveView?: boolean
+  onGeneratingChange?: (busy: boolean) => void
+  onSongCreated?: () => void
 }
 
 export function SongStudioView({
@@ -643,7 +647,12 @@ export function SongStudioView({
   onOpenScore,
   refreshHealth,
   onAlignSongLyrics,
+  isActiveView = true,
+  onGeneratingChange,
+  onSongCreated,
 }: SongStudioViewProps) {
+  const isActiveViewRef = useRef(isActiveView)
+  isActiveViewRef.current = isActiveView
   const isZh = locale === 'zh'
   const soundEnabled = state.uiSound
   const lyricsRef = useRef<HTMLTextAreaElement>(null)
@@ -859,11 +868,14 @@ export function SongStudioView({
 
   // Generation state
   const [generating, setGenerating] = useState(false)
+  useEffect(() => {
+    onGeneratingChange?.(generating)
+  }, [generating, onGeneratingChange])
   const [lyricsExpanded, setLyricsExpanded] = useState(false)
   const [styleExpanded, setStyleExpanded] = useState(false)
 
   useEffect(() => {
-    if (!lyricsExpanded) return
+    if (!lyricsExpanded || !isActiveView) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
@@ -872,7 +884,7 @@ export function SongStudioView({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [lyricsExpanded])
+  }, [lyricsExpanded, isActiveView])
   const [switchingEngine, setSwitchingEngine] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [aiDraftTitle, setAiDraftTitle] = useState('')
@@ -1804,28 +1816,33 @@ export function SongStudioView({
           songHistory: [item, ...prev.songHistory].slice(0, 30),
         }))
         requestAnimationFrame(() => {
-          songListRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+          if (isActiveViewRef.current) {
+            songListRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+          }
         })
         playUiSound('success', soundEnabled)
-        onPlayTrack({
-          id: item.id,
-          url: item.audioUrl,
-          title: item.title || deriveSongTitle(item.lyrics, item.stylePrompt, isZh),
-          subtitle: [item.artist, item.album].filter(Boolean).join(' · ') || item.stylePrompt.slice(0, 56),
-          artist: item.artist,
-          album: item.album,
-          year: item.year,
-          genre: item.genre,
-          comment: item.comment,
-          coverUrl: item.coverUrl,
-          prompt: item.stylePrompt,
-          duration: item.duration,
-          source: 'song',
-          lyrics: item.lyrics,
-          language: item.language,
-          lyricTimings: item.lyricTimings,
-          lyricTimingMode: item.lyricTimingMode,
-        })
+        onSongCreated?.()
+        if (isActiveViewRef.current) {
+          onPlayTrack({
+            id: item.id,
+            url: item.audioUrl,
+            title: item.title || deriveSongTitle(item.lyrics, item.stylePrompt, isZh),
+            subtitle: [item.artist, item.album].filter(Boolean).join(' · ') || item.stylePrompt.slice(0, 56),
+            artist: item.artist,
+            album: item.album,
+            year: item.year,
+            genre: item.genre,
+            comment: item.comment,
+            coverUrl: item.coverUrl,
+            prompt: item.stylePrompt,
+            duration: item.duration,
+            source: 'song',
+            lyrics: item.lyrics,
+            language: item.language,
+            lyricTimings: item.lyricTimings,
+            lyricTimingMode: item.lyricTimingMode,
+          })
+        }
         if (!useInstrumental && finalLyrics && finalLyrics !== '[Instrumental]') {
           void onAlignSongLyrics?.({
             id: item.id,
@@ -1986,8 +2003,9 @@ export function SongStudioView({
     onNotify,
   ])
 
-  // Global ⌘↵ trigger when on Song Studio view (guarded against open modals/popovers)
+  // Global ⌘↵ trigger when on Song Studio view (guarded against hidden keep-alive & open modals)
   useEffect(() => {
+    if (!isActiveView) return
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
@@ -2001,7 +2019,7 @@ export function SongStudioView({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [composerMode, handleSimpleDirectGenerate, handleGenerateSong])
+  }, [isActiveView, composerMode, handleSimpleDirectGenerate, handleGenerateSong])
 
   const handleClearHistory = async () => {
     const ok = await confirmDialog({

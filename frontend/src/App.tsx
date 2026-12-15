@@ -263,6 +263,51 @@ export function App() {
   const [audioSpace, setAudioSpace] = useState<AudioSpaceMode>('studio')
   const audioSpaceRef = useRef<AudioSpaceMode>('studio')
   audioSpaceRef.current = audioSpace
+  // Keep SongStudioView alive across tab switches so in-flight generations & drafts never drop.
+  const [songEverMounted, setSongEverMounted] = useState(
+    () => state.activeTab === 'song' && state.songSubMode === 'song',
+  )
+  const [songGenerating, setSongGenerating] = useState(false)
+  const [backendSongActive, setBackendSongActive] = useState(false)
+  const [songUnreadDone, setSongUnreadDone] = useState(false)
+  const songIsActiveView = state.activeTab === 'song' && state.songSubMode === 'song'
+  const songIsActiveViewRef = useRef(songIsActiveView)
+  songIsActiveViewRef.current = songIsActiveView
+
+  useEffect(() => {
+    if (songIsActiveView) {
+      setSongEverMounted(true)
+      setSongUnreadDone(false)
+    }
+  }, [songIsActiveView])
+
+  // Detect an already-running backend song generation (e.g., after a window reload).
+  useEffect(() => {
+    let alive = true
+    const probe = async () => {
+      try {
+        const res = await apiGet<{ active?: boolean; task_type?: string }>('/api/local/addons/task-status')
+        if (!alive) return
+        setBackendSongActive(Boolean(res?.active && res.task_type === 'song'))
+      } catch {
+        // ignore transient errors
+      }
+    }
+    void probe()
+    const id = window.setInterval(() => {
+      if (songGenerating || backendSongActive) void probe()
+    }, 2500)
+    return () => {
+      alive = false
+      window.clearInterval(id)
+    }
+  }, [songGenerating, backendSongActive])
+
+  const handleSongCreated = useCallback(() => {
+    if (!songIsActiveViewRef.current) {
+      setSongUnreadDone(true)
+    }
+  }, [])
   const [playerVisuals, setPlayerVisuals] = useState<{
     sections: SongSectionBand[]
     accentRgb?: string
@@ -2334,19 +2379,44 @@ export function App() {
 
           {navPrimary.map((item) => {
             const active = state.activeTab === item.id
+            const isSongBusy = item.id === 'song' && (songGenerating || backendSongActive)
+            const isSongDone = item.id === 'song' && !isSongBusy && songUnreadDone && !active
             return (
-              <button
+              <motion.button
                 key={item.id}
                 type="button"
-                title={isZh ? item.labelZh : item.labelEn}
+                title={
+                  isSongBusy
+                    ? isZh
+                      ? `${item.labelZh}（后台生成中…）`
+                      : `${item.labelEn} (generating…)`
+                    : isSongDone
+                      ? isZh
+                        ? `${item.labelZh}（新歌曲已就绪）`
+                        : `${item.labelEn} (new song ready)`
+                      : isZh
+                        ? item.labelZh
+                        : item.labelEn
+                }
+                animate={isSongDone ? { scale: [1, 1.035, 1] } : { scale: 1 }}
+                transition={isSongDone ? { duration: 0.48, ease: [0.22, 1, 0.36, 1] } : { duration: 0.15 }}
                 onClick={() => {
                   if (!active || playerViewOpen) playUiSound('switch', soundEnabled)
                   setPlayerViewOpen(false)
+                  if (item.id === 'song') setSongUnreadDone(false)
                   setState((prev) => ({ ...prev, activeTab: item.id }))
                 }}
-                className={`relative w-full h-10 rounded-full flex items-center gap-3 px-3 transition-colors cursor-pointer select-none ${
+                className={`relative w-full h-10 rounded-full flex items-center justify-between px-3 overflow-hidden transition-colors cursor-pointer select-none ${
                   effectiveCompact ? 'justify-center px-0' : ''
-                } ${active ? 'text-[#f8f9fb]' : 'text-[#8c93a4] hover:text-[#dfe3ec]'}`}
+                } ${
+                  active
+                    ? 'text-[#f8f9fb]'
+                    : isSongDone
+                      ? 'text-amber-200 bg-amber-400/14 ring-1 ring-amber-400/45 shadow-[0_0_20px_-6px_rgba(245,158,11,0.55)]'
+                      : isSongBusy
+                        ? 'text-amber-100 ring-1 ring-amber-400/35 bg-amber-400/[0.06]'
+                        : 'text-[#8c93a4] hover:text-[#dfe3ec]'
+                }`}
               >
                 {active && (
                   <motion.span
@@ -2355,15 +2425,42 @@ export function App() {
                     className="absolute inset-0 rounded-full bg-white/[0.08] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.07)]"
                   />
                 )}
-                <span className={`relative z-10 ${active ? 'text-amber-400' : ''}`}>
-                  {item.icon}
-                </span>
-                {!effectiveCompact && (
-                  <span className="relative z-10 text-[13.5px] font-medium truncate">
-                    {isZh ? item.labelZh : item.labelEn}
-                  </span>
+                {isSongBusy && (
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-amber-400/20 to-transparent sonora-nav-shimmer"
+                  />
                 )}
-              </button>
+                <span className="relative z-10 flex items-center gap-3 min-w-0">
+                  <span
+                    className={`relative shrink-0 ${
+                      active || isSongBusy || isSongDone ? 'text-amber-400' : ''
+                    } ${isSongBusy ? 'animate-pulse' : ''}`}
+                  >
+                    {item.icon}
+                    {effectiveCompact && (isSongBusy || isSongDone) && (
+                      <span
+                        className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[#0e1017] ${
+                          isSongBusy ? 'bg-amber-400 animate-ping' : 'bg-amber-400'
+                        }`}
+                      />
+                    )}
+                  </span>
+                  {!effectiveCompact && (
+                    <span className="text-[13.5px] font-medium truncate">
+                      {isZh ? item.labelZh : item.labelEn}
+                    </span>
+                  )}
+                </span>
+                {!effectiveCompact && (isSongBusy || isSongDone) && (
+                  <span
+                    aria-hidden
+                    className={`relative z-10 w-2 h-2 rounded-full shrink-0 ${
+                      isSongBusy ? 'bg-amber-400 animate-pulse' : 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]'
+                    }`}
+                  />
+                )}
+              </motion.button>
             )
           })}
 
@@ -2883,7 +2980,20 @@ export function App() {
               </div>
             }
           >
-          {state.activeTab === 'studio' && state.studioMode === 'quick' ? (
+          {/* Keep SongStudioView mounted once opened so background song generation & drafts survive tab switches. */}
+          {songEverMounted && (
+            <div key="view-song-keepalive" className={songIsActiveView ? 'h-full' : 'hidden'}>
+              <SongStudioView
+                {...sharedProps}
+                isActiveView={songIsActiveView}
+                onGeneratingChange={setSongGenerating}
+                onSongCreated={handleSongCreated}
+                onAlignSongLyrics={requestSongAlignment}
+                onOpenScore={(target) => setScoreDrawerTarget(target)}
+              />
+            </div>
+          )}
+          {songIsActiveView ? null : state.activeTab === 'studio' && state.studioMode === 'quick' ? (
               <div key="view-quick" className="h-full">
                 <QuickStudioView
                   {...sharedProps}
@@ -2928,14 +3038,6 @@ export function App() {
                   {...sharedProps}
                   onUseInQuickStudio={handleUseInQuickStudio}
                   onAddToLongform={handleAddToLongform}
-                />
-              </div>
-            ) : state.activeTab === 'song' && state.songSubMode === 'song' ? (
-              <div key="view-song" className="h-full">
-                <SongStudioView
-                  {...sharedProps}
-                  onAlignSongLyrics={requestSongAlignment}
-                  onOpenScore={(target) => setScoreDrawerTarget(target)}
                 />
               </div>
             ) : state.activeTab === 'song' && state.songSubMode === 'cover' ? (

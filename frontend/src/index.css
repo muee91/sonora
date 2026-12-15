@@ -1073,3 +1073,16 @@ html[data-theme='light'] [class*='text-amber-500/'] {
   animation-timing-function: linear;
   animation-fill-mode: forwards;
 }
+
+/* Subtle amber shimmer sweep inside the left-sidebar nav item during background song generation */
+@keyframes sonora-nav-shimmer {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(120%);
+  }
+}
+.sonora-nav-shimmer {
+  animation: sonora-nav-shimmer 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
