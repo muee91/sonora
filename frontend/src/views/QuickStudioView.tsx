@@ -180,6 +180,11 @@ export function QuickStudioView({
 
   // Synthesis state with real AbortController + elapsed timer
   const [isSynthesizing, setIsSynthesizing] = useState(false)
+  const [expandedTakeId, setExpandedTakeId] = useState<string | null>(null)
+  const newestQuickId = state.quickHistory[0]?.id ?? null
+  useEffect(() => {
+    setExpandedTakeId(null)
+  }, [newestQuickId])
   const [synthElapsed, setSynthElapsed] = useState(0)
   const synthAbortRef = useRef<AbortController | null>(null)
   const synthTimerRef = useRef<number | null>(null)
@@ -2086,10 +2091,77 @@ export function QuickStudioView({
                   </p>
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-2">
                   <AnimatePresence initial={false}>
                     {state.quickHistory.map((take, idx) => {
                       const isThisActive = player.track?.id === take.id
+                      const isExpanded =
+                        isThisActive || (expandedTakeId ? expandedTakeId === take.id : idx === 0)
+                      if (!isExpanded) {
+                        const snippet = (take.text || '').replace(/\s+/g, ' ').trim()
+                        return (
+                          <motion.div
+                            key={take.id}
+                            layout
+                            initial={{ opacity: 0, y: -8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.98 }}
+                            transition={BEUI_SPRING_SNAPPY}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setExpandedTakeId(take.id)
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                setExpandedTakeId(take.id)
+                              }
+                            }}
+                            className="group flex items-center gap-3 px-3 py-2.5 rounded-xl bg-white/[0.025] hover:bg-white/[0.05] border border-transparent hover:border-white/[0.08] transition-colors cursor-pointer"
+                          >
+                            <button
+                              type="button"
+                              aria-label={txt(COPY.a11y.play, isZh)}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onPlayTrack({
+                                  id: take.id,
+                                  url: take.audioUrl,
+                                  title: take.voiceName,
+                                  subtitle: take.text.slice(0, 48),
+                                  duration: take.duration,
+                                  source: 'quick',
+                                })
+                              }}
+                              className="w-8 h-8 shrink-0 rounded-full bg-white/[0.06] hover:bg-amber-500 text-ink-secondary hover:text-[#090b10] flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5 fill-current translate-x-[0.5px]" />
+                            </button>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-[12.5px] font-medium text-ink-primary truncate">
+                                  {take.voiceName}
+                                </span>
+                                {take.createdAt && take.createdAt !== '历史' && (
+                                  <span className="font-mono-tabular text-[10.5px] text-ink-muted shrink-0">
+                                    {take.createdAt}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11.5px] text-ink-muted truncate mt-0.5">
+                                {snippet}
+                              </p>
+                            </div>
+                            <span className="font-mono-tabular text-[11px] text-ink-muted shrink-0">
+                              {Number.isFinite(take.duration)
+                                ? `${take.duration.toFixed(take.duration < 10 ? 1 : 0)}s`
+                                : ''}
+                            </span>
+                          </motion.div>
+                        )
+                      }
                       return (
                         <motion.div
                           key={take.id}

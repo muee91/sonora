@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   ArrowRight,
+  AudioLines,
   Check,
   ChevronDown,
-  Download,
   FolderSearch,
   Globe,
   Loader2,
   Radar,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react'
 import { apiGet, apiPost } from '../lib/api'
@@ -262,77 +263,110 @@ export function OnboardingModal({
             />
 
             <div className="relative px-7 pt-6 pb-2 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <BrandMark variant="glyph" className="w-6 h-6" />
-                <span className="text-[12px] font-medium tracking-wide text-ink-muted">
-                  Sonora · 声澜
-                </span>
-              </div>
+              <BrandMark variant="glyph" className="w-7 h-7" />
               <button
                 type="button"
                 onClick={() => finish(false)}
-                className="text-[12px] text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
+                className="text-[12.5px] text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
               >
-                {txt(COPY.onboarding.skip, isZh)}
+                {isZh ? '稍后设置' : txt(COPY.onboarding.skip, isZh)}
               </button>
             </div>
 
-            <div className="relative px-7 pt-4 pb-6 space-y-5">
+            <div className="relative px-7 pt-5 pb-7 space-y-5">
               <div className="space-y-1.5">
-                <h2 className="font-display text-[22px] font-semibold tracking-tight text-ink-primary">
-                  {txt(COPY.onboarding.title, isZh)}
+                <h2 className="font-display text-[23px] font-semibold tracking-tight text-ink-primary">
+                  {isZh ? '欢迎使用 Sonora' : 'Welcome to Sonora'}
                 </h2>
                 <p className="text-[13px] text-ink-muted leading-relaxed">
-                  {txt(COPY.onboarding.intro, isZh)}
+                  {speechReady
+                    ? isZh
+                      ? '本地配音引擎已就绪，可以直接开始创作旁白、歌曲与音效。'
+                      : txt(COPY.onboarding.ready, isZh)
+                    : isZh
+                      ? '先安装配音模型，之后就能在本地离线完成配音。也可以先浏览工作区。'
+                      : 'Install the speech model once to voice scripts locally offline, or explore the studio first.'}
                 </p>
               </div>
 
               <div
-                className={`rounded-2xl border px-4 py-3.5 flex items-start gap-3 ${
+                className={`rounded-2xl border px-4 py-3.5 flex items-center justify-between gap-3 ${
                   speechReady
-                    ? 'bg-emerald-500/[0.07] border-emerald-400/25'
-                    : 'bg-status-amber-bg border-status-amber-border'
+                    ? 'bg-emerald-500/[0.06] border-emerald-400/25'
+                    : 'bg-surface-inner/80 border-border-default'
                 }`}
               >
-                <span
-                  className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
-                    speechReady ? 'bg-emerald-400' : 'bg-amber-400'
-                  }`}
-                />
-                <div className="min-w-0 space-y-2">
-                  <div className="text-[13px] text-ink-primary leading-relaxed">
-                    {speechReady
-                      ? txt(COPY.onboarding.ready, isZh)
-                      : txt(COPY.onboarding.missing, isZh)}
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      speechReady
+                        ? 'bg-emerald-500/12 text-emerald-400'
+                        : 'bg-white/[0.05] text-ink-secondary'
+                    }`}
+                  >
+                    {speechReady ? (
+                      <Check className="w-4 h-4 stroke-[2.4]" />
+                    ) : (
+                      <AudioLines className="w-4 h-4" />
+                    )}
                   </div>
-                  {!speechReady && (
-                    <PillButton
-                      size="xs"
-                      variant="secondary"
-                      soundEnabled={soundEnabled}
-                      onClick={() => finish(true)}
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>{txt(COPY.onboarding.getModel, isZh)}</span>
-                    </PillButton>
-                  )}
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-ink-primary truncate">
+                      Breeze-TTS-2
+                    </div>
+                    <div className="text-[12px] text-ink-muted truncate mt-0.5">
+                      {speechReady
+                        ? isZh
+                          ? '已就绪 · 本地离线'
+                          : 'Ready · Local offline'
+                        : isZh
+                          ? '本地离线 · 仅非商研究'
+                          : 'Local offline · Non-commercial'}
+                    </div>
+                  </div>
                 </div>
+                <span className="font-mono-tabular text-[12px] text-ink-muted shrink-0">
+                  {speechReady ? (isZh ? '已安装' : 'Installed') : '5.1 GB'}
+                </span>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  playUiSound('tick', soundEnabled)
-                  setShowAdvanced((v) => !v)
-                }}
-                aria-expanded={showAdvanced}
-                className="inline-flex items-center gap-1 text-[12px] text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
-              >
-                <span>{txt(COPY.onboarding.advancedToggle, isZh)}</span>
-                <ChevronDown
-                  className={`w-3.5 h-3.5 transition-transform duration-200 ${showAdvanced ? 'rotate-180' : ''}`}
-                />
-              </button>
+              <div className="space-y-2.5 pt-0.5">
+                <PillButton
+                  ref={primaryRef}
+                  size="lg"
+                  variant="primary"
+                  soundEnabled={soundEnabled}
+                  onClick={() => finish(!speechReady)}
+                  className="w-full justify-center h-11 text-[13.5px]"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                  <span>
+                    {speechReady
+                      ? txt(COPY.onboarding.primaryCta, isZh)
+                      : isZh
+                        ? '前往安装配音模型'
+                        : 'Install Speech Model'}
+                  </span>
+                </PillButton>
+
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiSound('tick', soundEnabled)
+                      setShowAdvanced((v) => !v)
+                    }}
+                    aria-expanded={showAdvanced}
+                    className="inline-flex items-center gap-1.5 py-1 text-[12px] text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>{isZh ? '保存位置与下载线路' : 'Save locations & download source'}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform duration-200 ${showAdvanced ? 'rotate-180' : ''}`}
+                    />
+                  </button>
+                </div>
+              </div>
 
               <AnimatePresence initial={false}>
                 {showAdvanced && (
@@ -475,29 +509,6 @@ export function OnboardingModal({
                   </motion.div>
                 )}
               </AnimatePresence>
-            </div>
-
-            <div className="relative px-7 pb-6 pt-1 flex items-center justify-end gap-3">
-              {!speechReady && (
-                <button
-                  type="button"
-                  onClick={() => finish(true)}
-                  className="text-[12.5px] text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
-                >
-                  {txt(COPY.onboarding.openModelSettings, isZh)}
-                </button>
-              )}
-              <PillButton
-                ref={primaryRef}
-                size="sm"
-                variant="primary"
-                soundEnabled={soundEnabled}
-                onClick={() => finish(false)}
-                className="px-5"
-              >
-                <span>{txt(COPY.onboarding.primaryCta, isZh)}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </PillButton>
             </div>
           </motion.div>
         </motion.div>

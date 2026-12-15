@@ -696,6 +696,11 @@ export function SongStudioView({
     }) => Promise<void>) | null
   >(null)
   const songListRef = useRef<HTMLDivElement>(null)
+  const [expandedSongId, setExpandedSongId] = useState<string | null>(null)
+  const newestSongId = state.songHistory[0]?.id ?? null
+  useEffect(() => {
+    setExpandedSongId(null)
+  }, [newestSongId])
   const [importingSong, setImportingSong] = useState(false)
   const [attachedSongId, setAttachedSongId] = useState<string | null>(null)
   const [draggingComposer, setDraggingComposer] = useState(false)
@@ -4662,13 +4667,106 @@ export function SongStudioView({
                   <AnimatePresence initial={false}>
                     {state.songHistory.map((item, idx) => {
                       const isThisActive = player.track?.id === item.id
+                      const isExpanded =
+                        isThisActive || (expandedSongId ? expandedSongId === item.id : idx === 0)
                       const displayTitle =
                         (item.title || '').trim() ||
                         deriveSongTitle(item.lyrics, item.stylePrompt, isZh)
+                      const coverThumb = item.coverUrl || state.defaultSongMetadata?.coverUrl
                       const previewLyrics = stripLyricPronunciationHints(item.lyrics)
                         .replace(/\[[^\]]+\]/g, ' ')
                         .replace(/\s+/g, ' ')
                         .trim()
+                      if (!isExpanded) {
+                        const modelShort =
+                          item.modelId === 'imported'
+                            ? isZh ? '已导入' : 'Imported'
+                            : item.modelId === 'ace_music' || item.modelId === 'ace_music_q4'
+                              ? 'ACE Music'
+                              : item.modelId === 'heartmula'
+                                ? 'HeartMuLa'
+                                : 'ACE-Step'
+                        const metaLine = [
+                          modelShort,
+                          item.bpm != null ? `${item.bpm} BPM` : '',
+                          `${item.duration.toFixed(0)}s`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                        return (
+                          <motion.div
+                            key={item.id}
+                            layout
+                            initial={{ opacity: 0, y: -8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.98 }}
+                            transition={BEUI_SPRING_SNAPPY}
+                            draggable
+                            onDragStart={(e) => {
+                              const dt = (e as unknown as React.DragEvent).dataTransfer
+                              dt?.setData('application/x-sonora-song-id', item.id)
+                              if (dt) dt.effectAllowed = 'copy'
+                            }}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setExpandedSongId(item.id)
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                setExpandedSongId(item.id)
+                              }
+                            }}
+                            className="group flex items-center gap-3 px-2.5 py-2 rounded-xl bg-white/[0.025] hover:bg-white/[0.05] border border-transparent hover:border-white/[0.08] transition-colors cursor-pointer"
+                          >
+                            {coverThumb ? (
+                              <img
+                                src={coverThumb}
+                                alt=""
+                                className="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/[0.08]"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-ink-muted shrink-0">
+                                <Music2 className="w-4 h-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[13px] font-medium text-ink-primary truncate">
+                                {displayTitle}
+                              </div>
+                              <div className="font-mono-tabular text-[11px] text-ink-muted truncate mt-0.5">
+                                {metaLine}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={isZh ? '播放' : 'Play'}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onPlayTrack({
+                                  id: item.id,
+                                  url: item.audioUrl,
+                                  title: displayTitle,
+                                  subtitle: item.stylePrompt.slice(0, 56),
+                                  coverUrl: coverThumb,
+                                  prompt: item.stylePrompt,
+                                  duration: item.duration,
+                                  source: 'song',
+                                  lyrics: item.lyrics,
+                                  language: item.language,
+                                  lyricTimings: item.lyricTimings,
+                                  lyricTimingMode: item.lyricTimingMode,
+                                })
+                              }}
+                              className="w-8 h-8 shrink-0 rounded-full bg-white/[0.06] hover:bg-amber-500 text-ink-secondary hover:text-[#090b10] flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5 fill-current translate-x-[0.5px]" />
+                            </button>
+                          </motion.div>
+                        )
+                      }
                       return (
                         <motion.div
                           key={item.id}
@@ -4691,7 +4789,14 @@ export function SongStudioView({
                             }}
                             className="p-4"
                           >
-                          <div className="flex items-start justify-between gap-2 mb-2.5">
+                          <div className="flex items-start justify-between gap-2.5 mb-2.5">
+                            {coverThumb && (
+                              <img
+                                src={coverThumb}
+                                alt=""
+                                className="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/[0.08] mt-0.5"
+                              />
+                            )}
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <span className="text-[13.5px] font-semibold text-ink-primary truncate">
@@ -4786,6 +4891,7 @@ export function SongStudioView({
                                     url: item.audioUrl,
                                     title: displayTitle,
                                     subtitle: item.stylePrompt.slice(0, 56),
+                                    coverUrl: coverThumb,
                                     prompt: item.stylePrompt,
                                     duration: item.duration,
                                     source: 'song',
@@ -4804,6 +4910,7 @@ export function SongStudioView({
                                       url: item.audioUrl,
                                       title: displayTitle,
                                       subtitle: item.stylePrompt.slice(0, 56),
+                                      coverUrl: coverThumb,
                                       prompt: item.stylePrompt,
                                       duration: item.duration,
                                       source: 'song',

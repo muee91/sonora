@@ -164,7 +164,14 @@ export function LongformView({
   const [batchPasteOpen, setBatchPasteOpen] = useState(false)
   const [batchPasteText, setBatchPasteText] = useState('')
   const [inspectorWidth, setInspectorWidth] = useState(320)
+  const [focusedSegId, setFocusedSegId] = useState<string | null>(() => project.segments[0]?.id ?? null)
   const [actingSegId, setActingSegId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!project.segments.some((s) => s.id === focusedSegId)) {
+      setFocusedSegId(project.segments[0]?.id ?? null)
+    }
+  }, [project.segments, focusedSegId])
   const [convertingSegId, setConvertingSegId] = useState<string | null>(null)
   const [micElapsedSec, setMicElapsedSec] = useState(0)
   const micRecorderRef = useRef<MediaRecorder | null>(null)
@@ -676,6 +683,7 @@ export function LongformView({
       takes: [],
     }
     onUpdateProject({ ...project, segments: [...project.segments, nextSeg] })
+    setFocusedSegId(nextSeg.id)
   }
 
   const handleApplyBatchPaste = () => {
@@ -1032,29 +1040,127 @@ export function LongformView({
             </ConcentricCard>
           )}
 
-          {/* Script Segment Cards */}
-          <div className="space-y-3.5">
-            {project.segments.map((seg, index) => {
-              const role = roleMap.get(seg.roleId) ?? project.cast[0]
-              const activeTake = seg.takes[seg.selectedTake] ?? seg.takes[0]
-              const trackId = `${seg.id}-${seg.selectedTake}`
-              const isPlayingThis = Boolean(activeTake && player.track?.id === trackId)
-              const isRendering = renderingSegIds.has(seg.id)
-              const isDirty = Boolean(
-                activeTake &&
-                  activeTake.synthText != null &&
-                  (activeTake.synthText !== seg.text ||
-                    (activeTake.synthStyle || '') !== (seg.style || '') ||
-                    activeTake.synthRoleId !== seg.roleId),
-              )
+          {/* Editorial Script Surface — only the focused/active line expands full controls */}
+          <div className="space-y-1.5">
+            {(() => {
+              let runningTimeSec = 0
+              return project.segments.map((seg, index) => {
+                const role = roleMap.get(seg.roleId) ?? project.cast[0]
+                const activeTake = seg.takes[seg.selectedTake] ?? seg.takes[0]
+                const trackId = `${seg.id}-${seg.selectedTake}`
+                const isPlayingThis = Boolean(activeTake && player.track?.id === trackId)
+                const isRendering = renderingSegIds.has(seg.id)
+                const isDirty = Boolean(
+                  activeTake &&
+                    activeTake.synthText != null &&
+                    (activeTake.synthText !== seg.text ||
+                      (activeTake.synthStyle || '') !== (seg.style || '') ||
+                      activeTake.synthRoleId !== seg.roleId),
+                )
+                const segStartSec = runningTimeSec
+                const estDur = activeTake?.dur ?? Math.max(1.5, seg.text.trim().length * 0.22)
+                runningTimeSec += estDur + (seg.pauseAfter ?? state.defaultGapSec)
+                const isFocused =
+                  seg.id === focusedSegId ||
+                  isPlayingThis ||
+                  isRendering ||
+                  actingSegId === seg.id ||
+                  convertingSegId === seg.id
+                const roleLabel = role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title
+                const roleDot = ROLE_COLORS[project.cast.findIndex((c) => c.roleId === seg.roleId) % ROLE_COLORS.length] || '#f59e0b'
+                const mm = Math.floor(segStartSec / 60)
+                const ss = (segStartSec % 60).toFixed(1).padStart(4, '0')
+                const timeStamp = `${String(mm).padStart(2, '0')}:${ss}`
 
-              return (
-                <ConcentricCard
-                  key={seg.id}
-                  level="outer"
-                  accent={isPlayingThis ? 'amber' : 'none'}
-                  padding="md"
-                >
+                if (!isFocused) {
+                  return (
+                    <div
+                      key={seg.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setFocusedSegId(seg.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setFocusedSegId(seg.id)
+                        }
+                      }}
+                      className="group relative pl-5 pr-4 py-3.5 rounded-2xl border border-transparent hover:bg-surface-hover/50 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400/70"
+                    >
+                      <span
+                        aria-hidden
+                        className="absolute left-1.5 top-4 bottom-4 w-[2px] rounded-full bg-transparent group-hover:bg-amber-400/50 transition-colors"
+                      />
+                      <div className="flex items-center justify-between gap-3 mb-1">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-mono-tabular text-[11px] text-ink-muted w-5 shrink-0">
+                            {String(index + 1).padStart(2, '0')}
+                          </span>
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: roleDot }}
+                          />
+                          <span className="text-[12px] font-medium text-ink-secondary shrink-0">
+                            {roleLabel}
+                          </span>
+                          {seg.style && (
+                            <span className="text-[11.5px] text-ink-muted truncate">
+                              {seg.style}
+                            </span>
+                          )}
+                          {isDirty && (
+                            <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0">
+                              {isZh ? '待重生成' : 'Edited'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          {activeTake?.audio && (
+                            <button
+                              type="button"
+                              aria-label={isZh ? `试听第 ${index + 1} 句` : `Play line ${index + 1}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setFocusedSegId(seg.id)
+                                onPlayTrack({
+                                  id: trackId,
+                                  url: activeTake.audio,
+                                  title: `${roleLabel} · ${activeTake.label}`,
+                                  subtitle: seg.text.slice(0, 48),
+                                  duration: activeTake.dur,
+                                  source: 'longform',
+                                })
+                              }}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-full flex items-center justify-center text-ink-muted hover:text-amber-400 hover:bg-surface-inner transition-all cursor-pointer"
+                            >
+                              <Play className="w-3 h-3 fill-current translate-x-[0.5px]" />
+                            </button>
+                          )}
+                          <span className="font-mono-tabular text-[11px] text-ink-muted">
+                            {timeStamp}
+                          </span>
+                        </div>
+                      </div>
+                      <p
+                        className={`pl-[30px] text-[14.5px] leading-relaxed whitespace-pre-wrap ${
+                          seg.text.trim() ? 'text-ink-primary/90' : 'text-ink-muted italic'
+                        }`}
+                      >
+                        {seg.text.trim() || (isZh ? '点击输入本句台词…' : 'Click to write dialogue…')}
+                      </p>
+                    </div>
+                  )
+                }
+
+                return (
+                  <ConcentricCard
+                    key={seg.id}
+                    level="outer"
+                    accent={isPlayingThis ? 'amber' : 'none'}
+                    padding="md"
+                    onClick={() => setFocusedSegId(seg.id)}
+                    className="my-2 ring-1 ring-amber-400/20"
+                  >
                   <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
                     <div className="flex items-center gap-2.5 flex-wrap">
                       <span className="font-mono-tabular text-[11px] text-[#6d7588] w-5">
@@ -1438,8 +1544,9 @@ export function LongformView({
                     </div>
                   </div>
                 </ConcentricCard>
-              )
-            })}
+                )
+              })
+            })()}
           </div>
 
           <div className="flex justify-center pt-1">

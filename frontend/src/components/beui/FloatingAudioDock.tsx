@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Disc3, Pause, Play, X } from 'lucide-react'
+import { Disc3, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react'
 import { MuteToggle } from '@/components/motion/mute-toggle'
 import {
   decodeWaveformPeaks,
@@ -33,6 +33,10 @@ export interface FloatingAudioDockProps {
   onSeek: (time: number) => void
   onCycleRate: () => void
   onDismiss: () => void
+  onPrevSong?: () => void
+  onNextSong?: () => void
+  canStepSongs?: boolean
+  defaultCoverUrl?: string
   playerViewOpen?: boolean
   onTogglePlayerView?: () => void
   minimalMode?: boolean
@@ -78,6 +82,10 @@ export function FloatingAudioDock({
   onSeek,
   onCycleRate,
   onDismiss,
+  onPrevSong,
+  onNextSong,
+  canStepSongs = false,
+  defaultCoverUrl,
   playerViewOpen = false,
   onTogglePlayerView,
   minimalMode = false,
@@ -87,7 +95,7 @@ export function FloatingAudioDock({
 }: FloatingAudioDockProps) {
   const track = player.track
   const isZh = locale === 'zh'
-  const [peaks, setPeaks] = useState<number[]>(() => makeFallbackWaveform('dock', 64))
+  const [peaks, setPeaks] = useState<number[]>(() => makeFallbackWaveform('dock', 96))
   const [scrubRatio, setScrubRatio] = useState<number | null>(null)
   const [hoverRatio, setHoverRatio] = useState<number | null>(null)
   const [volDragging, setVolDragging] = useState(false)
@@ -107,13 +115,13 @@ export function FloatingAudioDock({
   useEffect(() => {
     if (!track?.url) return
     const cached = getCachedWaveform(track.url)
-    if (cached && cached.length >= 48) {
+    if (cached && cached.length >= 88) {
       setPeaks(cached)
       return
     }
-    setPeaks(makeFallbackWaveform(track.url, 64))
+    setPeaks(makeFallbackWaveform(track.url, 96))
     let cancelled = false
-    decodeWaveformPeaks(track.url, 64).then((res) => {
+    decodeWaveformPeaks(track.url, 96).then((res) => {
       if (!cancelled) setPeaks(res)
     })
     return () => {
@@ -240,35 +248,86 @@ export function FloatingAudioDock({
           >
             {!minimalMode && (
               <>
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.92 }}
-                  transition={BEUI_SPRING_TACTILE}
-                  onClick={() => {
-                    playUiSound('pop', soundEnabled)
-                    dispatchTogglePlay()
-                  }}
-                  aria-label={txt(effectivePlaying ? COPY.a11y.pause : COPY.a11y.play, isZh)}
-                  className="w-10 h-10 shrink-0 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] flex items-center justify-center cursor-pointer transition-colors"
-                >
-                  {effectivePlaying ? (
-                    <Pause className="w-4 h-4 fill-current" />
-                  ) : (
-                    <Play className="w-4 h-4 fill-current translate-x-[0.5px]" />
-                  )}
-                </motion.button>
+                <div className="flex items-center gap-2.5 min-w-0 w-[132px] lg:w-[168px] xl:w-[216px] shrink-0">
+                  {(() => {
+                    const thumbUrl =
+                      track.coverUrl ||
+                      (track.source === 'song' || track.source === 'cover' ? defaultCoverUrl : undefined)
+                    if (thumbUrl) {
+                      return (
+                        <img
+                          src={thumbUrl}
+                          alt=""
+                          className="w-9 h-9 rounded-lg object-cover shrink-0 border border-border-subtle"
+                        />
+                      )
+                    }
+                    return (
+                      <div className="w-9 h-9 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-muted shrink-0">
+                        <Disc3 className={`w-4 h-4 ${effectivePlaying ? 'text-amber-400 animate-spin' : ''}`} style={{ animationDuration: '6s' }} />
+                      </div>
+                    )
+                  })()}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-semibold text-ink-primary leading-tight truncate">
+                      {track.title}
+                    </div>
+                    <div className="text-[11px] text-ink-muted leading-tight truncate mt-0.5 tabular-nums">
+                      {player.error ? (
+                        <span className="text-rose-500 dark:text-rose-400">{player.error}</span>
+                      ) : (
+                        track.subtitle
+                      )}
+                    </div>
+                  </div>
+                </div>
 
-                <div className="min-w-0 w-[116px] lg:w-[144px] xl:w-[224px] shrink-0">
-                  <div className="text-[12.5px] font-semibold text-ink-primary leading-tight truncate">
-                    {track.title}
-                  </div>
-                  <div className="text-[11px] text-ink-muted leading-tight truncate mt-0.5 tabular-nums">
-                    {player.error ? (
-                      <span className="text-rose-500 dark:text-rose-400">{player.error}</span>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {onPrevSong && (
+                    <button
+                      type="button"
+                      disabled={!canStepSongs}
+                      onClick={() => {
+                        playUiSound('tap', soundEnabled)
+                        onPrevSong()
+                      }}
+                      aria-label={isZh ? '上一首' : 'Previous'}
+                      className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                    >
+                      <SkipBack className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.92 }}
+                    transition={BEUI_SPRING_TACTILE}
+                    onClick={() => {
+                      playUiSound('pop', soundEnabled)
+                      dispatchTogglePlay()
+                    }}
+                    aria-label={txt(effectivePlaying ? COPY.a11y.pause : COPY.a11y.play, isZh)}
+                    className="w-9 h-9 shrink-0 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    {effectivePlaying ? (
+                      <Pause className="w-4 h-4 fill-current" />
                     ) : (
-                      track.subtitle
+                      <Play className="w-4 h-4 fill-current translate-x-[0.5px]" />
                     )}
-                  </div>
+                  </motion.button>
+                  {onNextSong && (
+                    <button
+                      type="button"
+                      disabled={!canStepSongs}
+                      onClick={() => {
+                        playUiSound('tap', soundEnabled)
+                        onNextSong()
+                      }}
+                      aria-label={isZh ? '下一首' : 'Next'}
+                      className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                    >
+                      <SkipForward className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </>
             )}
@@ -370,7 +429,7 @@ export function FloatingAudioDock({
                       dispatchSeek(Math.max(0, effectiveCurrentTime - step))
                     }
                   }}
-                  className={`w-full shrink-0 flex items-center gap-[1px] xl:gap-[2px] ${
+                  className={`w-full shrink-0 flex items-center gap-[1.5px] ${
                     hasSections ? 'h-7' : 'h-9'
                   } px-0.5 select-none cursor-ew-resize touch-none no-drag overflow-hidden`}
                 >
@@ -388,7 +447,7 @@ export function FloatingAudioDock({
                             height: `${Math.max(16, Math.round(amp * 100))}%`,
                             ...(played && playedBarStyle ? playedBarStyle : {}),
                           }}
-                          className={`w-full max-w-[3px] rounded-full transition-colors ${
+                          className={`w-full max-w-[2.5px] rounded-full transition-colors ${
                             played
                               ? playedBarStyle
                                 ? ''

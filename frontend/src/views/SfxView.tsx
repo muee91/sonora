@@ -6,6 +6,8 @@ import {
   ChevronDown,
   Dices,
   Download,
+  Pause,
+  Play,
   Repeat,
   RotateCcw,
   Settings,
@@ -388,6 +390,11 @@ export function SfxView({
   const [calcBpm, setCalcBpm] = useState<number>(120)
   const [calcBars, setCalcBars] = useState<number | null>(null)
   const [loopingById, setLoopingById] = useState<Record<string, boolean>>({})
+  const [expandedSfxId, setExpandedSfxId] = useState<string | null>(null)
+  const newestSfxId = filteredTakes[0]?.id ?? null
+  useEffect(() => {
+    setExpandedSfxId(null)
+  }, [newestSfxId, trackType])
   const [isGenerating, setIsGenerating] = useState(false)
   const [switchingFallback, setSwitchingFallback] = useState(false)
   const [elapsedSec, setElapsedSec] = useState(0)
@@ -1545,12 +1552,71 @@ export function SfxView({
                     </p>
                   </ConcentricCard>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-2">
                     <AnimatePresence initial={false}>
-                      {filteredTakes.map((take) => {
+                      {filteredTakes.map((take, idx) => {
                         const trackId = `sfx-track-${take.id}`
                         const isActive = player.track?.id === trackId
                         const isPlaying = isActive && player.isPlaying
+                        const isExpanded =
+                          isActive || (expandedSfxId ? expandedSfxId === take.id : idx === 0)
+
+                        if (!isExpanded) {
+                          return (
+                            <motion.div
+                              key={take.id}
+                              layout
+                              initial={{ opacity: 0, y: -8 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={{ opacity: 0, scale: 0.98 }}
+                              transition={BEUI_SPRING_TACTILE}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => {
+                                playUiSound('tick', soundEnabled)
+                                setExpandedSfxId(take.id)
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  setExpandedSfxId(take.id)
+                                }
+                              }}
+                              className="group flex items-center gap-3 px-3 py-2.5 rounded-xl bg-white/[0.025] hover:bg-white/[0.05] border border-transparent hover:border-white/[0.08] transition-colors cursor-pointer"
+                            >
+                              <button
+                                type="button"
+                                aria-label={isPlaying ? (isZh ? '暂停' : 'Pause') : isZh ? '播放' : 'Play'}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handlePlayTake(take)
+                                }}
+                                className="w-8 h-8 shrink-0 rounded-full bg-white/[0.06] hover:bg-amber-500 text-ink-secondary hover:text-[#090b10] flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                {isPlaying ? (
+                                  <Pause className="w-3.5 h-3.5 fill-current" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5 fill-current translate-x-[0.5px]" />
+                                )}
+                              </button>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[12.5px] font-medium text-ink-primary truncate">
+                                  {take.prompt}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 font-mono-tabular text-[11px] text-ink-muted">
+                                {take.loopCrossfade && (
+                                  <span className="text-amber-400/90 text-[10px]">Loop</span>
+                                )}
+                                <span>
+                                  {take.duration >= 120
+                                    ? formatDurationMinutes(take.duration)
+                                    : `${take.duration.toFixed(1)}s`}
+                                </span>
+                              </div>
+                            </motion.div>
+                          )
+                        }
 
                         return (
                           <motion.div

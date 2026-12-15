@@ -312,9 +312,33 @@ export function SystemSetupPanel({
             setUserToggledBundles(true)
             setBundlesExpanded((v) => !v)
           }}
-          className="inline-flex items-center gap-1.5 h-7 px-2 rounded-lg text-[12px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
+          className="inline-flex items-center gap-2 h-7 px-2 rounded-lg text-[12px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
         >
           <span>{isZh ? '场景化推荐套装' : 'Starter Bundles'}</span>
+          {!bundlesExpanded && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-ink-muted">
+              {bundles.map((b) => {
+                const ready = b.targets.filter((t) => isTargetInstalled(t)).length
+                const short =
+                  b.id === 'podcast'
+                    ? isZh
+                      ? '口播'
+                      : 'Voice'
+                    : b.id === 'cinema'
+                      ? isZh
+                        ? '剧本'
+                        : 'Script'
+                      : isZh
+                        ? '音乐'
+                        : 'Music'
+                return (
+                  <span key={b.id} className="whitespace-nowrap">
+                    {short} {ready}/{b.targets.length}
+                  </span>
+                )
+              })}
+            </span>
+          )}
           {bundlesExpanded ? (
             <ChevronUp className="w-3.5 h-3.5 text-ink-muted" />
           ) : (

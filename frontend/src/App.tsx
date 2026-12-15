@@ -2505,6 +2505,156 @@ export function App() {
             data-drag-region
             data-tauri-drag-region
           />
+
+          {/* Recent Items: quick return to latest project / song / sfx */}
+          {(() => {
+            const recentItems: Array<{
+              key: string
+              label: string
+              kind: 'project' | 'song' | 'sfx'
+              coverUrl?: string
+              active: boolean
+              onSelect: () => void
+            }> = []
+            if (state.songHistory[0]) {
+              const s = state.songHistory[0]
+              const title = deriveSongTitle(s.lyrics, s.stylePrompt, isZh, s.title)
+              recentItems.push({
+                key: `rec-song-${s.id}`,
+                label: title,
+                kind: 'song',
+                coverUrl: s.coverUrl || state.defaultSongMetadata?.coverUrl,
+                active: state.activeTab === 'song' && player.track?.id === s.id,
+                onSelect: () => {
+                  playUiSound('switch', soundEnabled)
+                  setPlayerViewOpen(false)
+                  setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
+                  onPlayTrack(buildSongTrack(s))
+                },
+              })
+            }
+            if (activeProject) {
+              recentItems.push({
+                key: `rec-proj-${activeProject.id}`,
+                label: isZh ? activeProject.nameZh : activeProject.nameEn,
+                kind: 'project',
+                active:
+                  state.activeTab === 'studio' && state.studioMode === 'longform',
+                onSelect: () => {
+                  playUiSound('switch', soundEnabled)
+                  setPlayerViewOpen(false)
+                  setState((prev) => ({
+                    ...prev,
+                    activeTab: 'studio',
+                    studioMode: 'longform',
+                    activeProjectId: activeProject.id,
+                  }))
+                },
+              })
+            }
+            if (state.sfxHistory[0]) {
+              const x = state.sfxHistory[0]
+              recentItems.push({
+                key: `rec-sfx-${x.id}`,
+                label: (x.prompt || '').trim().slice(0, 22) || (isZh ? '最近音效' : 'Recent SFX'),
+                kind: 'sfx',
+                active: state.activeTab === 'sfx',
+                onSelect: () => {
+                  playUiSound('switch', soundEnabled)
+                  setPlayerViewOpen(false)
+                  setState((prev) => ({
+                    ...prev,
+                    activeTab: 'sfx',
+                    sfx: { ...prev.sfx, trackType: x.trackType || prev.sfx.trackType },
+                  }))
+                },
+              })
+            } else if (state.songHistory[1]) {
+              const s = state.songHistory[1]
+              const title = deriveSongTitle(s.lyrics, s.stylePrompt, isZh, s.title)
+              recentItems.push({
+                key: `rec-song-${s.id}`,
+                label: title,
+                kind: 'song',
+                coverUrl: s.coverUrl || state.defaultSongMetadata?.coverUrl,
+                active: state.activeTab === 'song' && player.track?.id === s.id,
+                onSelect: () => {
+                  playUiSound('switch', soundEnabled)
+                  setPlayerViewOpen(false)
+                  setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
+                  onPlayTrack(buildSongTrack(s))
+                },
+              })
+            }
+            const visibleRecent = recentItems.slice(0, 3)
+            if (!visibleRecent.length) return null
+            return (
+              <div className="pt-2 pb-1">
+                {!effectiveCompact && (
+                  <div className="px-3 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#8a93a6]">
+                    {isZh ? '最近使用' : 'Recent'}
+                  </div>
+                )}
+                <div className={effectiveCompact ? 'flex flex-col items-center gap-1.5' : 'space-y-0.5'}>
+                  {visibleRecent.map((it) => {
+                    const thumb = it.coverUrl ? (
+                      <img
+                        src={it.coverUrl}
+                        alt=""
+                        className={`${effectiveCompact ? 'w-8 h-8 rounded-lg' : 'w-6 h-6 rounded-md'} object-cover shrink-0 border border-white/[0.08]`}
+                      />
+                    ) : (
+                      <span
+                        className={`${effectiveCompact ? 'w-8 h-8 rounded-lg' : 'w-6 h-6 rounded-md'} shrink-0 flex items-center justify-center bg-white/[0.05] border border-white/[0.08] text-ink-muted`}
+                      >
+                        {it.kind === 'song' ? (
+                          <Music2 className="w-3.5 h-3.5" />
+                        ) : it.kind === 'sfx' ? (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        ) : (
+                          <AudioLines className="w-3.5 h-3.5" />
+                        )}
+                      </span>
+                    )
+                    if (effectiveCompact) {
+                      return (
+                        <button
+                          key={it.key}
+                          type="button"
+                          title={it.label}
+                          aria-label={it.label}
+                          onClick={it.onSelect}
+                          className={`p-0.5 rounded-xl transition-all cursor-pointer ${
+                            it.active
+                              ? 'ring-1 ring-amber-400/60'
+                              : 'opacity-80 hover:opacity-100'
+                          }`}
+                        >
+                          {thumb}
+                        </button>
+                      )
+                    }
+                    return (
+                      <button
+                        key={it.key}
+                        type="button"
+                        title={it.label}
+                        onClick={it.onSelect}
+                        className={`w-full h-9 rounded-xl px-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                          it.active
+                            ? 'bg-white/[0.07] text-[#f8f9fb]'
+                            : 'text-[#8c93a4] hover:text-[#dfe3ec] hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        {thumb}
+                        <span className="text-[12.5px] font-medium truncate">{it.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })()}
         </nav>
 
         {/* Bottom Dock: Single Source of Truth Engine & Settings Entry */}
@@ -2721,6 +2871,7 @@ export function App() {
             {state.activeTab === 'studio' && (
               <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
                 <SlidingTabs<StudioSubMode>
+                  variant="underline"
                   layoutId="topbar-studio-mode"
                   size="sm"
                   soundEnabled={soundEnabled}
@@ -2743,6 +2894,7 @@ export function App() {
             {state.activeTab === 'song' && (
               <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
                 <SlidingTabs<SongSubMode>
+                  variant="underline"
                   layoutId="topbar-song-mode"
                   size="sm"
                   soundEnabled={soundEnabled}
@@ -2764,6 +2916,7 @@ export function App() {
             {state.activeTab === 'sfx' && (
               <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
                 <SlidingTabs<SfxTrackType>
+                  variant="underline"
                   layoutId="topbar-sfx-type"
                   size="sm"
                   soundEnabled={soundEnabled}
@@ -2808,6 +2961,7 @@ export function App() {
             {state.activeTab === 'voices' && (
               <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
                 <SlidingTabs<'mine' | 'builtin'>
+                  variant="underline"
                   layoutId="topbar-voices-tab"
                   size="sm"
                   soundEnabled={soundEnabled}
@@ -2836,6 +2990,7 @@ export function App() {
             {state.activeTab === 'settings' && (
               <div className="topbar-context flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
                 <SlidingTabs<SettingsTab>
+                  variant="underline"
                   layoutId="topbar-settings-tab"
                   size="sm"
                   soundEnabled={soundEnabled}
@@ -3206,7 +3361,11 @@ export function App() {
           minimalMode={isImmersive}
           sections={isImmersive ? playerVisuals.sections : []}
           accentRgb={isImmersive ? playerVisuals.accentRgb : undefined}
+          defaultCoverUrl={state.defaultSongMetadata?.coverUrl}
           externalTransport={isImmersive ? mixerTransport : null}
+          canStepSongs={Boolean(player.track?.source === 'song' && state.songHistory.length > 1)}
+          onPrevSong={player.track?.source === 'song' ? () => handleStepSong(-1) : undefined}
+          onNextSong={player.track?.source === 'song' ? () => handleStepSong(1) : undefined}
           onTogglePlayerView={() => setPlayerViewOpen((v) => !v)}
           onVolumeChange={handleVolumeChange}
           onToggleMute={handleToggleMute}

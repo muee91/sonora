@@ -19,7 +19,7 @@ export interface SlidingTabsProps<T extends string> {
   /** Accessible name for the tablist (screen readers announce it before the tabs). */
   ariaLabel?: string
   size?: 'xs' | 'sm' | 'md' | 'lg'
-  variant?: 'pill' | 'segmented'
+  variant?: 'pill' | 'segmented' | 'underline'
   soundEnabled?: boolean
   className?: string
   activeTextClassName?: string
@@ -37,8 +37,12 @@ export function SlidingTabs<T extends string>({
   className = '',
   activeTextClassName = 'text-[#f8f9fb]',
 }: SlidingTabsProps<T>) {
-  const heightCls =
-    size === 'xs'
+  const isUnderline = variant === 'underline'
+  const heightCls = isUnderline
+    ? size === 'xs'
+      ? 'h-8 text-[12px] px-1'
+      : 'h-9 text-[13px] px-1'
+    : size === 'xs'
       ? 'h-7 text-[11.5px] px-2.5'
       : size === 'sm'
         ? 'h-8 text-[12px] px-3'
@@ -48,6 +52,64 @@ export function SlidingTabs<T extends string>({
   const padCls = size === 'lg' ? 'p-1 h-10' : 'p-0.5'
   const outerRadius = variant === 'segmented' ? 'rounded-lg' : 'rounded-full'
   const itemRadius = variant === 'segmented' ? 'rounded-md' : 'rounded-full'
+
+  if (isUnderline) {
+    return (
+      <div
+        role="tablist"
+        aria-label={ariaLabel}
+        className={`inline-flex items-center gap-5 ${className}`.trim()}
+      >
+        {options.map((opt) => {
+          const active = opt.value === value
+          const disabled = Boolean(opt.disabled)
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              disabled={disabled}
+              onClick={() => {
+                if (!active && !disabled) {
+                  playUiSound('switch', soundEnabled)
+                  onChange(opt.value)
+                }
+              }}
+              className={`relative inline-flex items-center justify-center gap-1.5 font-medium transition-colors select-none whitespace-nowrap rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400/80 ${heightCls} ${
+                disabled
+                  ? 'opacity-45 cursor-not-allowed text-ink-muted'
+                  : active
+                    ? 'text-ink-primary cursor-pointer'
+                    : 'text-ink-muted hover:text-ink-primary cursor-pointer'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                {opt.icon}
+                <span>{opt.label}</span>
+                {opt.badge !== undefined && (
+                  <span
+                    className={`font-mono-tabular text-[11px] ${
+                      active ? 'text-amber-500 dark:text-amber-400' : 'text-ink-muted'
+                    }`}
+                  >
+                    {opt.badge}
+                  </span>
+                )}
+              </span>
+              {active && (
+                <motion.span
+                  layoutId={layoutId}
+                  transition={BEUI_SPRING_SNAPPY}
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-amber-500 dark:bg-amber-400"
+                />
+              )}
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
 
   return (
     <div
