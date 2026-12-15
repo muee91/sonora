@@ -25,7 +25,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
-import { InlineSlider } from '@/components/motion/range-slider-inline'
 import {
   Select,
   SelectContent,
@@ -904,18 +903,18 @@ export function LongformView({
             )}
           </AnimatePresence>
 
-          {/* Workspace Toolbar — wraps cleanly when sidebars/inspector narrow the editor column */}
+          {/* Workspace Toolbar — compact single row on desktop, graceful wrap on narrow columns */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-            <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <Select
                 value={project.id}
                 onValueChange={(val) => {
                   playUiSound('tick', soundEnabled)
                   onSelectProject(val)
                 }}
-                className="w-[186px]"
+                className="w-[162px] sm:w-[172px]"
               >
-                <SelectTrigger className="h-7 px-3 text-[12px] bg-[#141720] border-white/[0.08] text-[#e7eaf2]">
+                <SelectTrigger className="h-7 px-2.5 text-[12px] bg-[#141720] border-white/[0.08] text-[#e7eaf2]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -948,7 +947,7 @@ export function LongformView({
                 </button>
               )}
 
-              <span className="hidden lg:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-[#8d95a7] ml-1.5 whitespace-nowrap">
+              <span className="hidden 2xl:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-[#8d95a7] ml-1 whitespace-nowrap">
                 <span>{project.segments.length}{isZh ? '句' : 's'}</span>
                 <span className="text-white/15">·</span>
                 <span>{project.cast.length}{isZh ? '角' : 'r'}</span>
@@ -957,12 +956,13 @@ export function LongformView({
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+            <div className="flex items-center gap-1 flex-wrap min-w-0">
               <PillButton
                 size="xs"
                 variant="ghost"
                 soundEnabled={soundEnabled}
                 onClick={() => setBatchPasteOpen((v) => !v)}
+                className="px-2"
               >
                 <Plus className="w-3 h-3" />
                 <span>{isZh ? '拆句' : 'Split'}</span>
@@ -973,6 +973,7 @@ export function LongformView({
                 active={directorOpen}
                 soundEnabled={soundEnabled}
                 onClick={() => setDirectorOpen(!directorOpen)}
+                className="px-2.5"
               >
                 <Wand2 className="w-3 h-3 text-amber-400" />
                 <span>{isZh ? 'AI 导演' : 'Director'}</span>
@@ -982,6 +983,7 @@ export function LongformView({
                 variant="secondary"
                 soundEnabled={soundEnabled}
                 onClick={() => playMasterFromIndex(0)}
+                className="px-2.5"
               >
                 <Play className="w-3 h-3 fill-current text-amber-400" />
                 <span>{isZh ? '连播' : 'Play'}</span>
@@ -992,6 +994,7 @@ export function LongformView({
                 disabled={batchProgress.active}
                 soundEnabled={soundEnabled}
                 onClick={onBatchRender}
+                className="px-2.5"
               >
                 <Zap className="w-3 h-3" />
                 <span>{isZh ? '全部生成' : 'Render All'}</span>
@@ -1001,21 +1004,28 @@ export function LongformView({
                 variant="secondary"
                 soundEnabled={soundEnabled}
                 onClick={onOpenExport}
+                className="px-2.5"
               >
                 <Download className="w-3 h-3" />
                 <span>{isZh ? '导出' : 'Export'}</span>
               </PillButton>
-              <PillButton
-                size="xs"
-                variant="ghost"
-                active={inspectorOpen}
-                soundEnabled={soundEnabled}
-                onClick={() => setInspectorOpen(!inspectorOpen)}
+              <button
+                type="button"
+                aria-label={isZh ? '声优与润色检查器' : 'Cast & Polish Inspector'}
+                aria-pressed={inspectorOpen}
                 title={isZh ? '声优与润色' : 'Cast & Polish'}
+                onClick={() => {
+                  playUiSound('switch', soundEnabled)
+                  setInspectorOpen(!inspectorOpen)
+                }}
+                className={`w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                  inspectorOpen
+                    ? 'bg-white/[0.08] text-amber-400 border border-white/[0.12]'
+                    : 'text-ink-muted hover:text-ink-primary hover:bg-surface-hover border border-transparent'
+                }`}
               >
-                <SlidersHorizontal className="w-3 h-3" />
-                <span>{isZh ? '角色' : 'Cast'}</span>
-              </PillButton>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
@@ -1159,30 +1169,28 @@ export function LongformView({
                     accent={isPlayingThis ? 'amber' : 'none'}
                     padding="md"
                     onClick={() => setFocusedSegId(seg.id)}
-                    className="my-2 ring-1 ring-amber-400/20"
+                    className="my-2 border-white/[0.11]"
                   >
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <span className="font-mono-tabular text-[11px] text-[#6d7588] w-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      <span className="font-mono-tabular text-[11px] text-ink-muted w-5 shrink-0">
                         {String(index + 1).padStart(2, '0')}
                       </span>
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: roleDot }}
+                      />
 
                       <Select
-                       
                         value={seg.roleId}
                         onValueChange={(v) => {
                           playUiSound('tick', soundEnabled)
                           updateSegment(seg.id, { roleId: v })
                         }}
-                        className="w-[144px]"
+                        className="w-[136px]"
                       >
-                        <SelectTrigger className="h-7 pl-1 pr-2.5 bg-[#171a23] border-white/[0.08] text-[12px] font-medium text-[#f4f5f8]">
-                          <span className="inline-flex items-center gap-2 min-w-0">
-                            <span className="w-5 h-5 rounded-md bg-white/[0.08] border border-white/[0.1] flex items-center justify-center text-[10px] font-semibold text-ink-primary shrink-0">
-                              {(isZh ? role?.roleNameZh : role?.roleNameEn)?.slice(0, 1) ?? 'R'}
-                            </span>
-                            <SelectValue />
-                          </span>
+                        <SelectTrigger className="h-7 pl-2 pr-2.5 bg-[#171a23] border-white/[0.08] text-[12px] font-medium text-[#f4f5f8]">
+                          <SelectValue />
                         </SelectTrigger>
                         <SelectContent className="min-w-[160px]">
                           {project.cast.map((r) => (
@@ -1193,6 +1201,15 @@ export function LongformView({
                         </SelectContent>
                       </Select>
 
+                      <input
+                        type="text"
+                        aria-label={fmt(txt(COPY.a11y.segmentStyle, isZh), { index: index + 1 })}
+                        value={seg.style}
+                        onChange={(e) => updateSegment(seg.id, { style: e.target.value })}
+                        placeholder={isZh ? '本句语气' : 'Delivery cue'}
+                        className="w-24 sm:w-28 h-7 px-2.5 rounded-full bg-white/[0.03] hover:bg-white/[0.05] focus:bg-[#0b0d12] border border-transparent focus:border-amber-400/40 text-[11.5px] text-ink-secondary focus:text-amber-200 focus:outline-none transition-colors"
+                      />
+
                       {isDirty && (
                         <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-400/25">
                           {isZh ? '台词已改 · 待重生成' : 'Edited'}
@@ -1200,15 +1217,7 @@ export function LongformView({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <input
-                        type="text"
-                        aria-label={fmt(txt(COPY.a11y.segmentStyle, isZh), { index: index + 1 })}
-                        value={seg.style}
-                        onChange={(e) => updateSegment(seg.id, { style: e.target.value })}
-                        placeholder={isZh ? '本句语气' : 'Delivery cue'}
-                        className="w-28 sm:w-32 h-7 px-3 rounded-full bg-[#0b0d12] border border-white/[0.07] text-[11.5px] text-amber-200/90 text-center focus:outline-none focus:border-amber-400/40"
-                      />
+                    <div className="flex items-center gap-1 flex-wrap shrink-0">
                       <StylePresetPicker
                         compact
                         engine={state.model}
@@ -1595,8 +1604,9 @@ export function LongformView({
               onPointerDown={handleResizeInspectorStart}
               className="hidden xl:block absolute left-0 top-0 bottom-0 w-1.5 -ml-0.5 cursor-col-resize hover:bg-amber-400/40 active:bg-amber-400/60 transition-colors z-30 touch-none no-drag"
             />
-            <div className="flex items-center justify-between px-4 h-14 border-b border-white/[0.07]">
+            <div className="flex items-center justify-between px-4 h-12 border-b border-border-subtle">
               <SlidingTabs<'cast' | 'polish'>
+                variant="underline"
                 layoutId="longform-inspector-tab"
                 ariaLabel={txt(COPY.a11y.longformInspectorTabs, isZh)}
                 size="sm"
@@ -1607,12 +1617,10 @@ export function LongformView({
                   {
                     value: 'cast',
                     label: isZh ? '本片声优' : 'Cast',
-                    icon: <Users className="w-3.5 h-3.5" />,
                   },
                   {
                     value: 'polish',
                     label: isZh ? '声音润色' : 'Polish',
-                    icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
                   },
                 ]}
               />
@@ -1826,6 +1834,7 @@ export function LongformView({
                       </Select>
                     </div>
 
+                    <div className="divide-y divide-border-subtle pt-1">
                     {[
                       {
                         label: isZh ? '防喷麦高通' : 'De-Pop Highpass',
@@ -1858,11 +1867,11 @@ export function LongformView({
                     ].map((row) => (
                       <div
                         key={row.label}
-                        className="w-full flex items-center justify-between gap-3 text-left p-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.06]"
+                        className="w-full flex items-center justify-between gap-3 text-left py-2.5"
                       >
                         <div>
-                          <div className="text-[12.5px] font-medium text-[#e7eaf2]">{row.label}</div>
-                          <div className="font-mono-tabular text-[11px] text-[#6d7588]">{row.sub}</div>
+                          <div className="text-[12.5px] font-medium text-ink-primary">{row.label}</div>
+                          <div className="font-mono-tabular text-[11px] text-ink-muted">{row.sub}</div>
                         </div>
                         <Switch
                           size="sm"
@@ -1875,41 +1884,56 @@ export function LongformView({
                         />
                       </div>
                     ))}
+                    </div>
                   </ConcentricCard>
 
-                  <ConcentricCard level="inner" padding="sm" className="space-y-2.5">
-                    <InlineSlider
-                      label={isZh ? '胸腔暖度' : 'Warmth'}
-                      aria-label={isZh ? '胸腔暖度 (120Hz)' : 'Chest Warmth (120Hz)'}
-                      min={-4}
-                      max={5}
-                      step={0.5}
-                      value={state.fx.eqLow}
-                      onValueChange={(v) =>
-                        setState((p) => ({
-                          ...p,
-                          fx: { ...p.fx, eqOn: true, eqLow: v },
-                        }))
-                      }
-                      format={(v) => `${v >= 0 ? `+${v.toFixed(1)}` : v.toFixed(1)} dB`}
-                      showTicks={false}
-                    />
-                    <InlineSlider
-                      label={isZh ? '空气感' : 'Air'}
-                      aria-label={isZh ? '空气感 (10kHz)' : 'Air Presence (10kHz)'}
-                      min={-4}
-                      max={5}
-                      step={0.5}
-                      value={state.fx.eqHigh}
-                      onValueChange={(v) =>
-                        setState((p) => ({
-                          ...p,
-                          fx: { ...p.fx, eqOn: true, eqHigh: v },
-                        }))
-                      }
-                      format={(v) => `${v >= 0 ? `+${v.toFixed(1)}` : v.toFixed(1)} dB`}
-                      showTicks={false}
-                    />
+                  <ConcentricCard level="inner" padding="sm" className="space-y-3.5">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="text-ink-secondary">{isZh ? '胸腔暖度' : 'Warmth'}</span>
+                        <span className="font-mono-tabular text-ink-primary">
+                          {state.fx.eqLow >= 0 ? `+${state.fx.eqLow.toFixed(1)}` : state.fx.eqLow.toFixed(1)} dB
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label={isZh ? '胸腔暖度 (120Hz)' : 'Chest Warmth (120Hz)'}
+                        min={-4}
+                        max={5}
+                        step={0.5}
+                        value={state.fx.eqLow}
+                        onChange={(e) =>
+                          setState((p) => ({
+                            ...p,
+                            fx: { ...p.fx, eqOn: true, eqLow: Number(e.target.value) },
+                          }))
+                        }
+                        className="beui-slider w-full"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="text-ink-secondary">{isZh ? '空气感' : 'Air'}</span>
+                        <span className="font-mono-tabular text-ink-primary">
+                          {state.fx.eqHigh >= 0 ? `+${state.fx.eqHigh.toFixed(1)}` : state.fx.eqHigh.toFixed(1)} dB
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label={isZh ? '空气感 (10kHz)' : 'Air Presence (10kHz)'}
+                        min={-4}
+                        max={5}
+                        step={0.5}
+                        value={state.fx.eqHigh}
+                        onChange={(e) =>
+                          setState((p) => ({
+                            ...p,
+                            fx: { ...p.fx, eqOn: true, eqHigh: Number(e.target.value) },
+                          }))
+                        }
+                        className="beui-slider w-full"
+                      />
+                    </div>
 
                     <div className="flex items-center justify-between text-[12px] pt-1">
                       <span className="text-[#9ea5b6]">{isZh ? '目标响度' : 'Target LUFS'}</span>

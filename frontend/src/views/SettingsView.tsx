@@ -582,14 +582,14 @@ function cleanProgressStageLabel(
 
 function formatLoadedLabel(memoryMb: number | undefined, isZh: boolean): string {
   if (memoryMb && memoryMb > 0) {
-    const mem = memoryMb < 1024 ? `${Math.round(memoryMb)}M` : `${(memoryMb / 1024).toFixed(1)}G`
+    const mem = formatCompactSizeMb(memoryMb)
     return isZh ? `运行中 · ${mem}` : `Active · ${mem}`
   }
   return isZh ? '运行中' : 'Active'
 }
 
 const MODEL_ROW_GRID =
-  'grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_132px_138px] items-center gap-2.5 md:gap-4'
+  'grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_160px_138px] items-center gap-2.5 md:gap-4'
 
 const MODEL_BTN_PRIMARY =
   'inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] text-[11.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed'
@@ -2159,284 +2159,197 @@ export function SettingsView({
                 onInstallBundle={handleInstallBundle}
               />
 
-              {/* Section: 默认引擎与密钥 */}
+              {/* Section: 默认引擎 */}
               <section className="space-y-2">
                 <div className="px-0.5 flex items-center justify-between gap-2">
                   <h2 className="font-display text-[13px] font-semibold text-ink-secondary">
-                    {isZh ? '默认引擎与密钥' : 'Default Engines & Keys'}
+                    {isZh ? '默认引擎' : 'Default Engines'}
                   </h2>
-                  <span className="text-[11.5px] text-ink-muted">
-                    {isZh ? '配音、长篇剧本与录音改词同步使用' : 'Shared across Studio, Longform & ADR'}
-                  </span>
+                  <button
+                    type="button"
+                    aria-expanded={geminiKeyOpen || engine === 'gemini-3.8-flash-tts'}
+                    onClick={() => {
+                      playUiSound('switch', soundEnabled)
+                      setGeminiKeyOpen((v) => !v)
+                    }}
+                    className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
+                  >
+                    <KeyRound className="w-3 h-3" />
+                    <span>{isZh ? '管理 API Key' : 'Manage API Key'}</span>
+                    {backend.has_gemini_key && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
+                    )}
+                  </button>
                 </div>
 
-                {/* Card 1 — Active Voice Engine + Integrated Gemini API Key */}
-                <ConcentricCard level="outer" padding="none">
-                  <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                  {/* Option 1: Breeze-TTS-2 Local Metal */}
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.985 }}
-                    transition={BEUI_SPRING_TACTILE}
-                    onClick={() => handleSelectEngine('breeze-tts-2')}
-                    className="relative text-left rounded-xl p-3 bg-surface-inner border border-border-subtle hover:border-border-strong transition-colors cursor-pointer overflow-hidden"
-                  >
-                    {engine === 'breeze-tts-2' && (
-                      <motion.span
-                        layoutId="active-engine-ring"
-                        transition={BEUI_SPRING_SNAPPY}
-                        className="pointer-events-none absolute inset-0 rounded-xl border border-amber-400/65 bg-amber-500/[0.06]"
-                      />
-                    )}
-                    <div className="relative z-10 flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-ink-secondary shrink-0 mt-0.5">
-                          <Cpu className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-display text-[14px] font-semibold text-[#f4f5f8] whitespace-nowrap truncate">
-                            Breeze-TTS-2
-                          </div>
-                          <p className="text-[11.5px] text-[#8d95a7] mt-0.5 truncate">
-                            {isZh ? '本地离线' : 'Local Offline'}
-                          </p>
-                        </div>
-                      </div>
-                      {engine === 'breeze-tts-2' ? (
-                        <span className="w-4.5 h-4.5 rounded-full bg-amber-400 text-[#08090d] flex items-center justify-center shrink-0 mt-0.5">
-                          <Check className="w-2.5 h-2.5 stroke-[3]" />
-                        </span>
-                      ) : (
-                        <span className="w-4.5 h-4.5 rounded-full border border-white/[0.15] shrink-0 mt-0.5" />
-                      )}
-                    </div>
-                  </motion.button>
-
-                  {/* Option 2: CosyVoice3 Local Commercial (Apache-2.0) */}
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.985 }}
-                    transition={BEUI_SPRING_TACTILE}
-                    onClick={() => handleSelectEngine('cosyvoice3-tts')}
-                    className="relative text-left rounded-xl p-3 bg-surface-inner border border-border-subtle hover:border-border-strong transition-colors cursor-pointer overflow-hidden"
-                  >
-                    {engine === 'cosyvoice3-tts' && (
-                      <motion.span
-                        layoutId="active-engine-ring"
-                        transition={BEUI_SPRING_SNAPPY}
-                        className="pointer-events-none absolute inset-0 rounded-xl border border-amber-400/65 bg-amber-500/[0.06]"
-                      />
-                    )}
-                    <div className="relative z-10 flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-ink-secondary shrink-0 mt-0.5">
-                          <Cpu className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-display text-[14px] font-semibold text-[#f4f5f8] whitespace-nowrap truncate">
-                            CosyVoice3
-                          </div>
-                          <p className="text-[11.5px] text-[#8d95a7] mt-0.5 truncate">
-                            {isZh ? '本地可商用 · Apache-2.0' : 'Local · Apache-2.0'}
-                          </p>
-                        </div>
-                      </div>
-                      {engine === 'cosyvoice3-tts' ? (
-                        <span className="w-4.5 h-4.5 rounded-full bg-amber-400 text-[#08090d] flex items-center justify-center shrink-0 mt-0.5">
-                          <Check className="w-2.5 h-2.5 stroke-[3]" />
-                        </span>
-                      ) : (
-                        <span className="w-4.5 h-4.5 rounded-full border border-white/[0.15] shrink-0 mt-0.5" />
-                      )}
-                    </div>
-                  </motion.button>
-
-                  {/* Option 3: Gemini 3.8 Flash Cloud */}
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.985 }}
-                    transition={BEUI_SPRING_TACTILE}
-                    onClick={() => handleSelectEngine('gemini-3.8-flash-tts')}
-                    className="relative text-left rounded-xl p-3 bg-surface-inner border border-border-subtle hover:border-border-strong transition-colors cursor-pointer overflow-hidden"
-                  >
-                    {engine === 'gemini-3.8-flash-tts' && (
-                      <motion.span
-                        layoutId="active-engine-ring"
-                        transition={BEUI_SPRING_SNAPPY}
-                        className="pointer-events-none absolute inset-0 rounded-xl border border-amber-400/65 bg-amber-500/[0.06]"
-                      />
-                    )}
-                    <div className="relative z-10 flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-ink-secondary shrink-0 mt-0.5">
+                {/* Unified 2-row layered Default Engines Card */}
+                <ConcentricCard level="outer" padding="none" className="overflow-hidden">
+                  {/* Row 1: Speech & Script Engine Selector */}
+                  <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-ink-secondary shrink-0">
+                        {engine === 'gemini-3.8-flash-tts' ? (
                           <Cloud className="w-4 h-4" />
+                        ) : (
+                          <Cpu className="w-4 h-4" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-semibold text-ink-primary leading-snug">
+                          {isZh ? '配音与剧本' : 'Speech & Scripts'}
                         </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-nowrap">
-                            <span className="font-display text-[14px] font-semibold text-[#f4f5f8] whitespace-nowrap truncate">
-                              Gemini 3.8 Flash
-                            </span>
-                            {!backend.has_gemini_key && (
-                              <span className="text-[11px] font-medium text-amber-400/90 whitespace-nowrap shrink-0">
-                                {isZh ? '需 Key' : 'Key'}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11.5px] text-[#8d95a7] mt-0.5 truncate">
-                            {isZh ? '云端 · 0 显存占用' : 'Cloud · Zero VRAM'}
-                          </p>
+                        <div className="text-[11.5px] text-ink-muted leading-snug mt-0.5 truncate">
+                          {isZh
+                            ? '用于文字转语音、长篇剧本与录音改词'
+                            : 'Shared across Studio, Longform & ADR'}
                         </div>
                       </div>
-                      {engine === 'gemini-3.8-flash-tts' ? (
-                        <span className="w-4.5 h-4.5 rounded-full bg-amber-400 text-[#08090d] flex items-center justify-center shrink-0 mt-0.5">
-                          <Check className="w-2.5 h-2.5 stroke-[3]" />
-                        </span>
-                      ) : (
-                        <span className="w-4.5 h-4.5 rounded-full border border-white/[0.15] shrink-0 mt-0.5" />
-                      )}
                     </div>
-                  </motion.button>
-                </div>
-
-                {/* Integrated Collapsible Gemini API Key Row (auto-expands for cloud engine or deep link) */}
-                {(() => {
-                  const keyExpanded = geminiKeyOpen || engine === 'gemini-3.8-flash-tts'
-                  return (
-                    <div className="border-t border-white/[0.06] bg-surface-recessed/35">
-                      <button
-                        type="button"
-                        aria-expanded={keyExpanded}
-                        onClick={() => {
-                          playUiSound('switch', soundEnabled)
-                          setGeminiKeyOpen((v) => !v)
-                        }}
-                        className="w-full px-5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
+                    <Select
+                      value={engine}
+                      onValueChange={(val) =>
+                        handleSelectEngine(val as 'breeze-tts-2' | 'cosyvoice3-tts' | 'gemini-3.8-flash-tts')
+                      }
+                      className="w-[220px] shrink-0"
+                    >
+                      <SelectTrigger
+                        aria-label={isZh ? '选择默认配音引擎' : 'Default speech engine'}
+                        className="h-8.5 px-3 rounded-xl bg-surface-inner border-border-default text-[12.5px] font-medium text-ink-primary"
                       >
-                        <div className="flex items-center gap-2 min-w-0">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="min-w-[230px]">
+                        <SelectItem value="breeze-tts-2">
+                          {isZh ? 'Breeze-TTS-2 · 本地离线' : 'Breeze-TTS-2 · Local'}
+                        </SelectItem>
+                        <SelectItem value="cosyvoice3-tts">
+                          {isZh ? 'CosyVoice3 · Apache-2.0' : 'CosyVoice3 · Apache-2.0'}
+                        </SelectItem>
+                        <SelectItem value="gemini-3.8-flash-tts">
+                          {backend.has_gemini_key
+                            ? isZh
+                              ? 'Gemini 3.8 Flash · 云端'
+                              : 'Gemini 3.8 Flash · Cloud'
+                            : isZh
+                              ? 'Gemini 3.8 Flash · 需 Key'
+                              : 'Gemini 3.8 Flash · Key'}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {/* Integrated Collapsible Gemini API Key Drawer (auto-expands for cloud engine or deep link) */}
+                  {(() => {
+                    const keyExpanded = geminiKeyOpen || engine === 'gemini-3.8-flash-tts'
+                    if (!keyExpanded) return null
+                    return (
+                      <div className="border-t border-white/[0.06] bg-surface-recessed/35 px-5 py-3 flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1.5 shrink-0 mr-1">
                           <KeyRound className="w-3.5 h-3.5 text-ink-muted shrink-0" />
-                          <span className="text-[12.5px] font-medium text-ink-primary">
+                          <span className="text-[12px] font-medium text-ink-secondary">
                             Gemini API Key
                           </span>
-                          {backend.has_gemini_key ? (
-                            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-tabular text-ink-muted truncate">
+                          {backend.has_gemini_key && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular text-ink-muted">
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
                               {backend.masked_gemini_key || (isZh ? '已配置' : 'Saved')}
                             </span>
-                          ) : (
-                            <span className="text-[11px] text-ink-muted">
-                              {isZh ? '未配置（仅云端需要）' : 'Not set (cloud only)'}
-                            </span>
                           )}
                         </div>
+                        <PasswordReveal
+                          id="cfg-gemini-key"
+                          value={keyDraft}
+                          onValueChange={setKeyDraft}
+                          visible={showKey}
+                          onVisibleChange={setShowKey}
+                          autoComplete="off"
+                          labels={{
+                            password: 'Gemini API Key',
+                            show: isZh ? '显示 Key' : 'Show API key',
+                            hide: isZh ? '隐藏 Key' : 'Hide API key',
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSaveGeminiKey()
+                          }}
+                          placeholder={
+                            backend.has_gemini_key
+                              ? isZh
+                                ? '输入新 Key 覆盖…'
+                                : 'Enter new key to replace…'
+                              : 'AIzaSy••••••••••••••••••••'
+                          }
+                          className="flex-1 min-w-[200px]"
+                          inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingKey}
+                          onClick={handleSaveGeminiKey}
+                          className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {savingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                          <span>{isZh ? '保存' : 'Save'}</span>
+                        </button>
+                        {backend.has_gemini_key && (
+                          <button
+                            type="button"
+                            disabled={savingKey}
+                            onClick={handleClearGeminiKey}
+                            className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {isZh ? '清除' : 'Clear'}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })()}
+
+                  {/* Row 2 — Integrated Collapsible AI Lyrics, Director & Prompt LLM */}
+                  <div className="border-t border-white/[0.06]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playUiSound('switch', soundEnabled)
+                        setLlmOpen((v) => !v)
+                      }}
+                      className="w-full flex items-center justify-between gap-4 px-5 py-3.5 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-ink-secondary shrink-0">
+                          <SlidersHorizontal className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[13.5px] font-semibold text-ink-primary leading-snug">
+                            {isZh ? 'AI 写词、导演与润色' : 'AI Lyrics, Director & Polish'}
+                          </div>
+                          <div className="text-[11.5px] text-ink-muted leading-snug mt-0.5 truncate">
+                            {isZh ? '用于歌词创作、剧本导演与自动续词' : 'Used for lyrics, director & auto-extend'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="font-mono-tabular text-[11.5px] text-ink-secondary">
+                          {state.llm.provider === 'local_llm'
+                            ? `Qwen3.5-4B · ${
+                                localLlmStatus?.installed || backend.local_llm_ready
+                                  ? isZh
+                                    ? '本地已就绪'
+                                    : 'Local Ready'
+                                  : isZh
+                                    ? '未下载'
+                                    : 'Not Installed'
+                              }`
+                            : state.llm.provider === 'gemini'
+                              ? `Gemini · ${state.llm.model}`
+                              : `OpenAI / Ollama · ${state.llm.model}`}
+                        </span>
                         <ChevronDown
-                          className={`w-3.5 h-3.5 text-ink-muted shrink-0 transition-transform duration-200 ${
-                            keyExpanded ? 'rotate-180' : ''
+                          className={`w-4 h-4 text-ink-muted transition-transform duration-200 ${
+                            llmOpen ? 'rotate-180' : ''
                           }`}
                         />
-                      </button>
-                      <AnimatePresence initial={false}>
-                        {keyExpanded && (
-                          <motion.div
-                            key="gemini-key-body"
-                            initial={{ opacity: 0, height: 0 }}
-                            animate={{ opacity: 1, height: 'auto' }}
-                            exit={{ opacity: 0, height: 0 }}
-                            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                            className="overflow-hidden"
-                          >
-                            <div className="px-5 pb-3 pt-1 flex flex-wrap items-center gap-2">
-                              <PasswordReveal
-                                id="cfg-gemini-key"
-                                value={keyDraft}
-                                onValueChange={setKeyDraft}
-                                visible={showKey}
-                                onVisibleChange={setShowKey}
-                                autoComplete="off"
-                                labels={{
-                                  password: 'Gemini API Key',
-                                  show: isZh ? '显示 Key' : 'Show API key',
-                                  hide: isZh ? '隐藏 Key' : 'Hide API key',
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleSaveGeminiKey()
-                                }}
-                                placeholder={
-                                  backend.has_gemini_key
-                                    ? isZh
-                                      ? '输入新 Key 覆盖…'
-                                      : 'Enter new key to replace…'
-                                    : 'AIzaSy••••••••••••••••••••'
-                                }
-                                className="flex-1 min-w-[200px]"
-                                inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
-                              />
-                              <button
-                                type="button"
-                                disabled={savingKey}
-                                onClick={handleSaveGeminiKey}
-                                className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
-                              >
-                                {savingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                                <span>{isZh ? '保存' : 'Save'}</span>
-                              </button>
-                              {backend.has_gemini_key && (
-                                <button
-                                  type="button"
-                                  disabled={savingKey}
-                                  onClick={handleClearGeminiKey}
-                                  className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
-                                >
-                                  {isZh ? '清除' : 'Clear'}
-                                </button>
-                              )}
-                            </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </div>
-                  )
-                })()}
-              </ConcentricCard>
-
-              {/* Card 2 — Collapsible AI Lyrics, Director & Prompt LLM */}
-              <ConcentricCard level="outer" padding="none">
-                <button
-                  type="button"
-                  onClick={() => {
-                    playUiSound('switch', soundEnabled)
-                    setLlmOpen((v) => !v)
-                  }}
-                  className="w-full flex items-center justify-between gap-3 px-5 py-3.5 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <SlidersHorizontal className="w-4 h-4 text-ink-muted" />
-                    <span className="font-display text-[14px] font-semibold text-ink-primary">
-                      {isZh ? 'AI 写词、导演与润色 LLM' : 'AI Lyrics, Director & Prompt LLM'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono-tabular text-[11.5px] text-ink-muted">
-                      {state.llm.provider === 'local_llm'
-                        ? `Qwen3.5-4B · ${
-                            localLlmStatus?.installed || backend.local_llm_ready
-                              ? isZh
-                                ? '本地已就绪'
-                                : 'Local Ready'
-                              : isZh
-                                ? '未下载'
-                                : 'Not Installed'
-                          }`
-                        : state.llm.provider === 'gemini'
-                          ? `Gemini · ${state.llm.model}`
-                          : `OpenAI / Ollama · ${state.llm.model}`}
-                    </span>
-                    <ChevronDown
-                      className={`w-4 h-4 text-ink-muted transition-transform duration-200 ${
-                        llmOpen ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </div>
-                </button>
+                      </div>
+                    </button>
 
                 <AnimatePresence initial={false}>
                   {llmOpen && (
@@ -3014,6 +2927,7 @@ export function SettingsView({
                     </motion.div>
                   )}
                 </AnimatePresence>
+                  </div>
               </ConcentricCard>
               </section>
 
@@ -3042,16 +2956,14 @@ export function SettingsView({
                   sizeText?: string,
                   labelCls = 'text-ink-muted',
                 ) => (
-                  <div className="flex items-center justify-between gap-2 w-full md:w-[132px]">
-                    <span className={`inline-flex items-center gap-1.5 text-[11.5px] whitespace-nowrap ${labelCls}`}>
+                  <div className="flex items-center justify-between gap-3 w-full md:w-[160px]">
+                    <span className={`inline-flex items-center gap-1.5 text-[11.5px] whitespace-nowrap min-w-0 ${labelCls}`}>
                       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
                       <span>{label}</span>
                     </span>
-                    {sizeText ? (
-                      <span className="font-mono-tabular text-[11.5px] text-ink-secondary tabular-nums whitespace-nowrap">
-                        {sizeText}
-                      </span>
-                    ) : null}
+                    <span className="font-mono-tabular text-[11.5px] text-ink-secondary tabular-nums whitespace-nowrap w-[58px] text-right shrink-0">
+                      {sizeText || ''}
+                    </span>
                   </div>
                 )
 
@@ -3135,7 +3047,7 @@ export function SettingsView({
                       : actLoaded
                         ? 'bg-emerald-400'
                         : actInstalled
-                          ? 'bg-white/35'
+                          ? 'bg-slate-400/60 dark:bg-white/35'
                           : 'bg-amber-400/85'
                   const statusLabel = isActRunning
                     ? `${Math.round(activeInst?.percent ?? 0)}%`
@@ -3152,9 +3064,7 @@ export function SettingsView({
                     ? undefined
                     : actLoaded
                       ? addonMemoryMb && addonMemoryMb > 0
-                        ? addonMemoryMb < 1024
-                          ? `${Math.round(addonMemoryMb)}M`
-                          : `${(addonMemoryMb / 1024).toFixed(1)}G`
+                        ? formatCompactSizeMb(addonMemoryMb)
                         : undefined
                       : actInstalled
                         ? actSizeLabel
@@ -3391,7 +3301,7 @@ export function SettingsView({
                                     : loaded
                                       ? 'bg-emerald-400'
                                       : installed
-                                        ? 'bg-white/35'
+                                        ? 'bg-slate-400/60 dark:bg-white/35'
                                         : 'bg-amber-400/85'
                                 const cStatusLabel = isRunning
                                   ? `${Math.round(inst?.percent ?? 0)}%`
@@ -3723,7 +3633,7 @@ export function SettingsView({
                                     : breezeStatus?.running
                                       ? 'bg-emerald-400'
                                       : breezeStatus?.ready
-                                        ? 'bg-white/35'
+                                        ? 'bg-slate-400/60 dark:bg-white/35'
                                         : 'bg-amber-400/85',
                                   breezeInstalling
                                     ? `${Math.round(breezeStatus?.install?.percent ?? 0)}%`
@@ -3853,7 +3763,7 @@ export function SettingsView({
                                       : sfxStatus?.running
                                         ? 'bg-emerald-400'
                                         : selectedSfxReady
-                                          ? 'bg-white/35'
+                                          ? 'bg-slate-400/60 dark:bg-white/35'
                                           : 'bg-amber-400/85',
                                     sfxInstalling
                                       ? `${Math.round(sfxStatus?.install?.percent ?? 0)}%`
@@ -3998,7 +3908,7 @@ export function SettingsView({
                                                 isRunningHere
                                                   ? 'bg-emerald-400'
                                                   : m.installed
-                                                    ? 'bg-white/35'
+                                                    ? 'bg-slate-400/60 dark:bg-white/35'
                                                     : 'bg-amber-400/85',
                                                 isRunningHere
                                                   ? isZh ? '运行中' : 'Active'
@@ -4186,7 +4096,7 @@ export function SettingsView({
                                           : isLoaded
                                             ? 'bg-emerald-400'
                                             : addon.installed
-                                              ? 'bg-white/35'
+                                              ? 'bg-slate-400/60 dark:bg-white/35'
                                               : 'bg-amber-400/85',
                                       isRunning
                                         ? `${Math.round(inst?.percent ?? 0)}%`
@@ -4203,9 +4113,7 @@ export function SettingsView({
                                         ? undefined
                                         : isLoaded
                                           ? addonMemoryMb && addonMemoryMb > 0
-                                            ? addonMemoryMb < 1024
-                                              ? `${Math.round(addonMemoryMb)}M`
-                                              : `${(addonMemoryMb / 1024).toFixed(1)}G`
+                                            ? formatCompactSizeMb(addonMemoryMb)
                                             : undefined
                                           : addon.installed
                                             ? sizeLabel
@@ -4434,7 +4342,7 @@ export function SettingsView({
                                           : running
                                             ? 'bg-emerald-400'
                                             : installed
-                                              ? 'bg-white/35'
+                                              ? 'bg-slate-400/60 dark:bg-white/35'
                                               : 'bg-amber-400/85',
                                       isRunningDl
                                         ? `${Math.round(inst?.percent ?? 0)}%`
