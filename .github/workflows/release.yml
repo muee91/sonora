@@ -86,7 +86,7 @@ jobs:
           echo "SONORA_FFMPEG_BIN=${FF_DIR}/ffmpeg" >> "${GITHUB_ENV}"
 
       - name: Build Python sidecar & bundle FFmpeg
-        run: python build_sidecar.py --target ${{ matrix.target }} --bundle-ffmpeg
+        run: python scripts/build_sidecar.py --target ${{ matrix.target }} --bundle-ffmpeg
 
       - name: Verify bundled FFmpeg resources
         shell: bash

@@ -60,5 +60,5 @@ Sonora 的视觉色彩围绕「夜间专业混音室（Obsidian Dark）」与「
 * **图标重生成命令**：
   ```bash
   python3 scripts/build_brand_icons.py
-  python3 build_macos_app.py
+  python3 scripts/build_macos_app.py
   ```

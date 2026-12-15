@@ -2419,8 +2419,8 @@ def api_app_update():
         old_head = _run_update_cmd(["git", "rev-parse", "HEAD"], "读取当前版本提交", timeout=10)
         watched_files = (
             BASE_DIR / "requirements.txt",
-            BASE_DIR / "macos_app" / "Main.swift",
-            BASE_DIR / "build_macos_app.py",
+            BASE_DIR / "scripts" / "macos_shell" / "Main.swift",
+            BASE_DIR / "scripts" / "build_macos_app.py",
             BASE_DIR / "VERSION",
             BASE_DIR / "frontend" / "package-lock.json",
         )
@@ -2469,7 +2469,7 @@ def api_app_update():
         app_rebuilt = False
         app_files_changed = any(
             new_hashes[p] != old_hashes[p]
-            for p in (BASE_DIR / "macos_app" / "Main.swift", BASE_DIR / "build_macos_app.py", BASE_DIR / "VERSION")
+            for p in (BASE_DIR / "scripts" / "macos_shell" / "Main.swift", BASE_DIR / "scripts" / "build_macos_app.py", BASE_DIR / "VERSION")
         )
         if app_files_changed and platform.system() == "Darwin" and Path("/Applications/Sonora.app").exists():
             build_py = sys.executable
@@ -2478,7 +2478,7 @@ def api_app_update():
                 if sys_py3:
                     build_py = sys_py3
             _run_update_cmd(
-                [build_py, str(BASE_DIR / "build_macos_app.py")],
+                [build_py, str(BASE_DIR / "scripts" / "build_macos_app.py")],
                 "重建 /Applications/Sonora.app",
                 timeout=120,
             )

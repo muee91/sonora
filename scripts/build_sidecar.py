@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional
 
-PROJECT_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = Path(__file__).resolve().parent.parent
 BINARIES_DIR = PROJECT_DIR / "src-tauri" / "binaries"
 RESOURCES_DIR = PROJECT_DIR / "src-tauri" / "resources"
 

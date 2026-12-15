@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 .env
 .sonora_paths.json
+GEMINI.md
 .DS_Store
 .stitch/
 promo-video/

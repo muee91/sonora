@@ -107,7 +107,7 @@ cd frontend && npm ci && npm run build && cd ..
 uv pip install --python .venv/bin/python -r requirements-dev.txt
 
 # 3. 使用 PyInstaller 构建当前平台的 Sidecar（内置 frontend/dist/，可选 --bundle-ffmpeg 同步打包 ffmpeg）
-.venv/bin/python build_sidecar.py --bundle-ffmpeg
+.venv/bin/python scripts/build_sidecar.py --bundle-ffmpeg
 
 # 4. 安装 Tauri CLI v2 并打包桌面安装包（Windows 输出 .exe/.msi，macOS 输出 .dmg）
 cargo install tauri-cli --version "^2" --locked
@@ -120,7 +120,7 @@ cd src-tauri && cargo tauri build
 SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-> macOS 用户依然可使用轻量 Swift 包装脚本 `build_macos_app.py` 打包 `/Applications/Sonora.app`，或双击 `Launch Studio.command` 直接在本地源码目录运行。
+> macOS 用户依然可使用轻量 Swift 包装脚本 `scripts/build_macos_app.py` 打包 `/Applications/Sonora.app`，或双击 `scripts/Launch Studio.command` 直接在本地源码目录运行。
 
 ### 自动发版（GitHub Actions）
 
@@ -161,8 +161,8 @@ cd frontend && npm run build && cd ..
 .venv/bin/python -m unittest discover -s tests -v
 
 # 后端语法与 Lint 检查
-ruff check --select E4,E7,E9,F server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py build_macos_app.py build_sidecar.py tests/test_server.py
-.venv/bin/python -m py_compile server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py build_macos_app.py build_sidecar.py tests/test_server.py
+ruff check --select E4,E7,E9,F server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
+.venv/bin/python -m py_compile server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
 
 # Rust / Tauri 2 桌面壳编译、静态检查与测试
 cargo check --manifest-path src-tauri/Cargo.toml

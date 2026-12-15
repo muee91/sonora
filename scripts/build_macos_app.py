@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-PROJECT_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = Path(__file__).resolve().parent.parent
 APP_NAME = "Sonora.app"
 DEST_APP = Path("/Applications") / APP_NAME
 BUNDLE_ID = "com.local.sonora"
@@ -85,7 +85,7 @@ def render_app_icon(icns_path: Path) -> None:
 
 
 def build_app() -> None:
-    swift_src = PROJECT_DIR / "macos_app" / "Main.swift"
+    swift_src = PROJECT_DIR / "scripts" / "macos_shell" / "Main.swift"
     with tempfile.TemporaryDirectory() as stage_tmp:
         staged_app = Path(stage_tmp) / APP_NAME
         contents = staged_app / "Contents"
