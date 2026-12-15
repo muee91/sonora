@@ -166,6 +166,33 @@ function formatDurationChip(sec: number, isZh: boolean): string {
   return `${sec}s`
 }
 
+function formatSongModelBadge(modelId: string | undefined, isZh: boolean): string {
+  switch (modelId) {
+    case 'imported':
+      return isZh ? '已导入' : 'Imported'
+    case 'heartmula':
+      return 'HeartMuLa'
+    case 'ace_step_xl_sft_q8dit':
+      return 'ACE-Step XL SFT'
+    case 'ace_step_base_q8':
+      return 'ACE-Step Base'
+    case 'ace_step_q8':
+      return 'ACE-Step Q8'
+    case 'ace_music':
+      return 'ACE Music'
+    case 'ace_music_q4':
+      return 'ACE Music Q4'
+    case 'yue2':
+      return 'YuE2 3B'
+    case 'mulacover':
+      return 'MuLaCover'
+    case 'yingmusic_singer_plus':
+      return 'YingMusic+'
+    default:
+      return 'ACE-Step'
+  }
+}
+
 function countSungLines(txt: string): number {
   return (txt || '')
     .split(/\r?\n/)
@@ -911,6 +938,24 @@ export function SongStudioView({
     const minTarget = Math.min(360, Math.round(seam + 20))
     return Math.max(minTarget, Math.min(360, Math.round(base + extendManualOffset)))
   }, [extendGoal, extendManualOffset, repaintStart, sourceSongDuration, sourceSongId, state.songHistory, lyrics, sourceOrigLyrics, bpm])
+
+  // Goal-driven target duration for AI lyric drafting (never shrunk by a short prior draft)
+  const extendDraftTargetSec = useMemo(() => {
+    const seam = Math.max(0, repaintStart)
+    const parsedBpm = bpm.trim() ? Number(bpm) : NaN
+    const bpmNum = Number.isFinite(parsedBpm)
+      ? Math.max(SONG_BPM_MIN, Math.min(SONG_BPM_MAX, parsedBpm))
+      : null
+    const tempoScale = bpmNum != null ? Math.max(0.65, Math.min(1.45, 100 / bpmNum)) : 1.0
+    const goalAdd =
+      extendGoal === 'outro'
+        ? Math.round(32 * tempoScale)
+        : extendGoal === 'full'
+          ? Math.max(72, Math.min(116, Math.round(96 * tempoScale)))
+          : Math.round(48 * tempoScale)
+    const minTarget = Math.min(360, Math.round(seam + 24))
+    return Math.max(minTarget, Math.min(360, Math.round(seam + goalAdd + extendManualOffset)))
+  }, [extendGoal, extendManualOffset, repaintStart, bpm])
   const [keyscale, setKeyscale] = useState<string>('')
   const [timesignature, setTimesignature] = useState<string>('')
   const [negativePrompt, setNegativePrompt] = useState<string>('')
@@ -1789,7 +1834,7 @@ export function SongStudioView({
                 lyrics: seamBaseLyrics || useLyrics,
                 style_prompt: useStyle,
                 orig_duration: repaintStart > 0 ? repaintStart : sourceSongDuration || 120,
-                target_duration: extendTargetSec,
+                target_duration: extendDraftTargetSec,
                 language: language || 'zh',
                 goal: extendGoal,
                 llm_provider: state.llm.provider,
@@ -1802,6 +1847,7 @@ export function SongStudioView({
             if (extRes.extended_lyrics?.trim()) {
               setLyrics(extRes.extended_lyrics.trim())
               setExtendDraftPending(true)
+              setExtendTuneOpen(false)
               playUiSound('success', soundEnabled)
               onNotify(
                 isZh
@@ -2115,6 +2161,7 @@ export function SongStudioView({
       sourceSongDuration,
       extendGoal,
       extendTargetSec,
+      extendDraftTargetSec,
       hasLlm,
       state.llm,
       state.songHistory,
@@ -4374,7 +4421,7 @@ export function SongStudioView({
                                             lyrics: baseLyrics || rawBase,
                                             style_prompt: stylePrompt,
                                             orig_duration: repaintStart > 0 ? repaintStart : sourceSongDuration || 120,
-                                            target_duration: extendTargetSec,
+                                            target_duration: extendDraftTargetSec,
                                             language: language || 'zh',
                                             goal: extendGoal,
                                             llm_provider: state.llm.provider,
@@ -4387,6 +4434,7 @@ export function SongStudioView({
                                         if (res.extended_lyrics) {
                                           setLyrics(res.extended_lyrics)
                                           setExtendDraftPending(true)
+                                          setExtendTuneOpen(false)
                                           playUiSound('success', soundEnabled)
                                           onNotify(
                                             isZh
@@ -4700,14 +4748,37 @@ export function SongStudioView({
             )}
             </AnimatePresence>
 
-            {/* CARD 2: LYRICS COMPOSER (expands flush to bottom edge; body collapses when Style is expanded) */}
+            {/* CARD 2: LYRICS COMPOSER (expands flush to bottom edge; body collapses when Style or Extend fine-tune is expanded) */}
+            {(() => {
+              const lyricsBodyCollapsed =
+                styleExpanded || (effectiveRoute === 'extend' && extendTuneOpen && !lyricsExpanded)
+              return (
             <ConcentricCard
               level="outer"
               padding="none"
-              className={`flex flex-col p-3.5 xl:p-4 ${styleExpanded ? 'shrink-0 py-2.5 xl:py-3' : 'lg:flex-1 lg:min-h-0'}`}
+              className={`flex flex-col p-3.5 xl:p-4 ${lyricsBodyCollapsed ? 'shrink-0 py-2.5 xl:py-3' : 'lg:flex-1 lg:min-h-0'}`}
             >
+              {effectiveRoute === 'extend' && extendTuneOpen && !styleExpanded && !lyricsExpanded && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playUiSound('tap', soundEnabled)
+                    setExtendTuneOpen(false)
+                  }}
+                  className="mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-surface-inner/80 hover:bg-surface-hover border border-border-subtle text-[11.5px] text-ink-secondary cursor-pointer transition-colors"
+                >
+                  <span className="truncate">
+                    {isZh
+                      ? `歌词编排（已收起避让微调面板）· ${countSungLines(lyrics)} 句`
+                      : `Lyrics collapsed while tuning · ${countSungLines(lyrics)} lines`}
+                  </span>
+                  <span className="shrink-0 text-amber-600 dark:text-amber-300 font-medium">
+                    {isZh ? '收起微调' : 'Done tuning'}
+                  </span>
+                </button>
+              )}
               <AnimatePresence initial={false}>
-              {!styleExpanded && (
+              {!lyricsBodyCollapsed && (
               <motion.div
                 key="song-lyrics-body"
                 initial={{ opacity: 0, height: 0 }}
@@ -4858,7 +4929,7 @@ export function SongStudioView({
               )}
               </AnimatePresence>
 
-              <div className={`shrink-0 flex flex-wrap items-center justify-between gap-3 ${styleExpanded ? 'pt-0 border-t-0' : 'pt-2.5 border-t border-white/[0.06]'}`}>
+              <div className={`shrink-0 flex flex-wrap items-center justify-between gap-3 ${styleExpanded || (effectiveRoute === 'extend' && extendTuneOpen && !lyricsExpanded) ? 'pt-0 border-t-0' : 'pt-2.5 border-t border-white/[0.06]'}`}>
                 <div className="flex items-center gap-2 flex-wrap">
                   {bothSongEnginesReady ? (
                     <SlidingTabs<SongEngineId>
@@ -4998,6 +5069,8 @@ export function SongStudioView({
                 )}
               </div>
             </ConcentricCard>
+              )
+            })()}
               </div>
             )}
           </div>
@@ -5091,14 +5164,7 @@ export function SongStudioView({
                         .replace(/\s+/g, ' ')
                         .trim()
                       if (!isExpanded) {
-                        const modelShort =
-                          item.modelId === 'imported'
-                            ? isZh ? '已导入' : 'Imported'
-                            : item.modelId === 'ace_music' || item.modelId === 'ace_music_q4'
-                              ? 'ACE Music'
-                              : item.modelId === 'heartmula'
-                                ? 'HeartMuLa'
-                                : 'ACE-Step'
+                        const modelShort = formatSongModelBadge(item.modelId, isZh)
                         const metaLine = [
                           modelShort,
                           item.bpm != null ? `${item.bpm} BPM` : '',
@@ -5258,29 +5324,7 @@ export function SongStudioView({
                               </div>
                               <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap mt-1 font-mono-tabular text-[11px] text-ink-muted">
                                 {[
-                                  item.modelId === 'imported'
-                                    ? isZh
-                                      ? '已导入'
-                                      : 'Imported'
-                                    : item.modelId === 'heartmula'
-                                      ? 'HeartMuLa'
-                                      : item.modelId === 'ace_step_xl_sft_q8dit'
-                                        ? 'ACE-Step XL SFT'
-                                        : item.modelId === 'ace_step_base_q8'
-                                          ? 'ACE-Step Base'
-                                          : item.modelId === 'ace_step_q8'
-                                            ? 'ACE-Step Q8'
-                                        : item.modelId === 'ace_music'
-                                          ? 'ACE Music'
-                                          : item.modelId === 'ace_music_q4'
-                                            ? 'ACE Music Q4'
-                                            : item.modelId === 'yue2'
-                                              ? 'YuE2 3B'
-                                              : item.modelId === 'mulacover'
-                                                ? 'MuLaCover'
-                                                : item.modelId === 'yingmusic_singer_plus'
-                                                  ? 'YingMusic+'
-                                                  : 'ACE-Step',
+                                  formatSongModelBadge(item.modelId, isZh),
                                   `${item.duration.toFixed(0)}s`,
                                   item.bpm != null ? `${item.bpm} BPM` : '',
                                   item.keyscale || '',

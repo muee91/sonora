@@ -4552,8 +4552,29 @@ class ServerUnitTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         self.assertIn("[outro]\n日出以后", res.json()["extended_lyrics"])
         self.assertIn("~28 concise lines", captured["sys_prompt"])
-        self.assertIn("never more than 4 lines", captured["sys_prompt"])
+        self.assertIn("brief 2-4 line [outro]", captured["sys_prompt"])
         self.assertIn("FM/DJ/VIP", captured["sys_prompt"])
+
+        # Explicit goal='full' must never be silently downgraded to 2-4 line outro even if added_sec <= 36
+        with patch.object(server, "call_llm_json", side_effect=fake_llm):
+            res_full = client.post(
+                "/api/music/song/extend-lyrics",
+                json={
+                    "lyrics": "[verse]\n第一句",
+                    "style_prompt": "city pop",
+                    "orig_duration": 105.0,
+                    "target_duration": 129.0,
+                    "language": "zh",
+                    "goal": "full",
+                    "llm_provider": "openai_compat",
+                    "llm_base_url": "https://api.deepseek.com/v1",
+                    "llm_model": "deepseek-chat",
+                    "llm_api_key": "sk-test",
+                },
+            )
+        self.assertEqual(res_full.status_code, 200, res_full.text)
+        self.assertNotIn("ONLY one concise [outro]", captured["sys_prompt"])
+        self.assertIn("middle verse/chorus/bridge sections first", captured["sys_prompt"])
 
 
 if __name__ == "__main__":

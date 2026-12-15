@@ -6716,7 +6716,7 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
         if str(req.language or "").lower().startswith("zh")
         else ""
     )
-    if req.goal == "outro" or added_sec <= 36:
+    if req.goal == "outro" or (req.goal == "auto" and added_sec <= 36):
         sys_prompt = (
             "You are a professional songwriter. Keep the user's original sung lines verbatim at the top "
             "(if the original lyrics end with an [outro] tag, rename that mid-song tag to [refrain] so there "
@@ -6745,9 +6745,9 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
             "is only ONE [outro] at the very end). Use lowercase bracketed section tags ([verse], [pre-chorus], "
             "[chorus], [bridge], [outro]). Seamlessly append enough structured sections (e.g. [verse], [pre-chorus], "
             f"[chorus], [bridge], [chorus], [outro]) totaling ~{target_new_lines} concise lines (4-10 syllables each) "
-            f"to fill ~{added_sec} seconds naturally without looping or repeating filler lines. "
-            "End with ONE short [outro] of 2-4 concise lines max (never more than 4 lines). Repeating an established "
-            f"[chorus] once is encouraged for melodic continuity.{zh_rule} "
+            f"to fill ~{added_sec} seconds naturally without looping or repeating filler lines "
+            "(write the middle verse/chorus/bridge sections first, then finish with a brief 2-4 line [outro]). "
+            f"Repeating an established [chorus] once is encouraged for melodic continuity.{zh_rule} "
             f"Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
         )
