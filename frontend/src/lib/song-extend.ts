@@ -82,3 +82,85 @@ export function analyzeMissedLyrics(
   }
   return null
 }
+
+/**
+ * Remove original sung lines whose ASR start time falls after `seamSec` (plus a small grace margin),
+ * plus any dangling empty section headers left at the bottom.
+ *
+ * Prevents ACE-Step extend/repaint from being asked to re-sing discarded post-seam lines (such as
+ * an old [outro]) right in the middle of a newly extended section.
+ */
+export function trimLyricsToSeam(
+  lyrics: string,
+  timings: LyricTimingLine[] | undefined,
+  seamSec: number,
+  graceSec = 0.3,
+): { trimmed: string; removedLines: number } {
+  const raw = (lyrics || '').trim()
+  if (!raw || !Array.isArray(timings) || timings.length === 0 || !Number.isFinite(seamSec) || seamSec <= 0) {
+    return { trimmed: raw, removedLines: 0 }
+  }
+
+  // Build map of sung-line index -> timing start (ordered consistently with server align-lyrics).
+  const lines = raw.split('\n')
+  const isTag = (ln: string) => /^\[[^\]]+\]$/.test(ln.trim())
+
+  let sungIdx = 0
+  let lastKeptIdx = -1
+  let totalSung = 0
+  const keepFlags: boolean[] = []
+
+  for (const ln of lines) {
+    const t = ln.trim()
+    if (!t || isTag(t)) {
+      keepFlags.push(true)
+      continue
+    }
+    const timing = timings[sungIdx]
+    const startsBeforeSeam =
+      !timing || !Number.isFinite(timing.start) || timing.start <= seamSec + graceSec
+    keepFlags.push(startsBeforeSeam)
+    if (startsBeforeSeam) {
+      lastKeptIdx = sungIdx
+    }
+    sungIdx += 1
+    totalSung += 1
+  }
+
+  // Only keep up through the last kept sung line so trailing post-seam sections vanish cleanly.
+  if (lastKeptIdx < 0) {
+    return { trimmed: raw, removedLines: 0 }
+  }
+
+  // Compute removed count strictly among sung lines.
+  const removedLines = totalSung - (lastKeptIdx + 1)
+  if (removedLines <= 0) {
+    return { trimmed: raw, removedLines: 0 }
+  }
+
+  // Rebuild text stopping at the last line whose sung index == lastKeptIdx.
+  let seenSung = 0
+  const outLines: string[] = []
+  for (const ln of lines) {
+    const t = ln.trim()
+    if (!t || isTag(t)) {
+      outLines.push(ln)
+      continue
+    }
+    if (seenSung <= lastKeptIdx) {
+      outLines.push(ln)
+    }
+    seenSung += 1
+    if (seenSung > lastKeptIdx) {
+      break
+    }
+  }
+
+  // Strip any trailing blank lines or orphan section tags left at the bottom.
+  while (outLines.length > 0 && (!outLines[outLines.length - 1].trim() || isTag(outLines[outLines.length - 1]))) {
+    outLines.pop()
+  }
+
+  return { trimmed: outLines.join('\n').trim(), removedLines }
+}
+

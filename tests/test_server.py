@@ -4467,7 +4467,8 @@ class ServerUnitTests(unittest.TestCase):
         )
         normalized = server._normalize_extend_lyrics_tags(raw)
         self.assertIn("[refrain]\n旧尾句", normalized)
-        self.assertIn("[Outro]\n新尾句", normalized)
+        self.assertIn("[bridge]\n新桥段", normalized)
+        self.assertIn("[outro]\n新尾句", normalized)
         self.assertEqual(normalized.lower().count("[outro]"), 1)
         # Single final outro stays intact
         single = "[verse]\n第一句\n\n[outro]\n尾句"
@@ -4517,8 +4518,39 @@ class ServerUnitTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         ext = res.json()["extended_lyrics"]
         self.assertIn("[refrain]\n夏天不说再见", ext)
+        self.assertIn("[bridge]\n星光落肩", ext)
+        self.assertIn("[outro]\n晚风留在这里", ext)
         self.assertEqual(ext.lower().count("[outro]"), 1)
         self.assertIn("6-8 new lines", captured["sys_prompt"])
+
+    def test_song_extend_lyrics_scales_120s_and_guards_chinese_acronyms(self):
+        client = TestClient(server.app)
+        captured = {}
+
+        def fake_llm(user_prompt, sys_prompt, llm_config=None, json_schema=None):
+            captured["sys_prompt"] = sys_prompt
+            return {"extended_lyrics": "[bridge]\n如果夜再长\n\n[Outro]\n日出以后"}
+
+        with patch.object(server, "call_llm_json", side_effect=fake_llm):
+            res = client.post(
+                "/api/music/song/extend-lyrics",
+                json={
+                    "lyrics": "[bridge]\n如果夜再长",
+                    "style_prompt": "city pop",
+                    "orig_duration": 119.9,
+                    "target_duration": 240.0,
+                    "language": "zh",
+                    "goal": "full",
+                    "llm_provider": "openai_compat",
+                    "llm_base_url": "https://api.deepseek.com/v1",
+                    "llm_model": "deepseek-chat",
+                    "llm_api_key": "sk-test",
+                },
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertIn("[outro]\n日出以后", res.json()["extended_lyrics"])
+        self.assertIn("~28 concise lines", captured["sys_prompt"])
+        self.assertIn("FM/DJ/VIP", captured["sys_prompt"])
 
 
 if __name__ == "__main__":

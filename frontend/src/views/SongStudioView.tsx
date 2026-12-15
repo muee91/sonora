@@ -83,7 +83,7 @@ import {
 } from '../lib/audio'
 import { CASTING_POOL } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
-import { analyzeMissedLyrics, analyzeSongVocalGaps } from '../lib/song-extend'
+import { analyzeMissedLyrics, analyzeSongVocalGaps, trimLyricsToSeam } from '../lib/song-extend'
 import type { SharedViewProps, SongHistoryItem } from '../types'
 
 interface MusicAgentPlan {
@@ -1706,10 +1706,18 @@ export function SongStudioView({
           setExtendingLyrics(true)
           playUiSound('tap', soundEnabled)
           try {
+            const srcForTrim = sourceSongId
+              ? state.songHistory.find((s) => s.id === sourceSongId)
+              : undefined
+            const { trimmed: seamBaseLyrics, removedLines } = trimLyricsToSeam(
+              useLyrics,
+              srcForTrim?.lyricTimings,
+              repaintStart,
+            )
             const extRes = await apiPost<{ ok: boolean; extended_lyrics: string }>(
               '/api/music/song/extend-lyrics',
               {
-                lyrics: useLyrics,
+                lyrics: seamBaseLyrics || useLyrics,
                 style_prompt: useStyle,
                 orig_duration: repaintStart > 0 ? repaintStart : sourceSongDuration || 120,
                 target_duration: extendTargetSec,
@@ -1728,8 +1736,12 @@ export function SongStudioView({
               playUiSound('success', soundEnabled)
               onNotify(
                 isZh
-                  ? '已草拟后段歌词，请确认或微调后再点一次「确认续写加长」'
-                  : 'Extended lyrics drafted — review and click Confirm Extend',
+                  ? removedLines > 0
+                    ? `已裁掉衔接点 ${formatTimecode(repaintStart)} 之后的 ${removedLines} 句旧词并草拟新词，请确认后点「确认续写加长」`
+                    : '已草拟后段歌词，请确认或微调后再点一次「确认续写加长」'
+                  : removedLines > 0
+                    ? `Trimmed ${removedLines} post-seam lines and drafted continuation — review & confirm`
+                    : 'Extended lyrics drafted — review and click Confirm Extend',
                 'success',
               )
               window.setTimeout(() => {
@@ -2643,6 +2655,8 @@ export function SongStudioView({
     if (targetRoute === 'extend') {
       const orig = Math.round(item.duration || 120)
       setSourceOrigLyrics(item.lyrics && item.lyrics !== '[Instrumental]' ? item.lyrics : '')
+      setRepaintMode('balanced')
+      setRepaintStrength(0.65)
       setExtendGoal('section')
       setExtendManualOffset(0)
       setExtendTuneOpen(false)
@@ -3530,10 +3544,18 @@ export function SongStudioView({
                     soundEnabled={soundEnabled}
                     value={effectiveRoute}
                     onChange={(nextRoute) => {
-                      if (nextRoute === 'repaint' && repaintStart >= repaintEnd) {
-                        const maxDur = Math.max(5, Math.round(sourceSongDuration || 20))
-                        setRepaintStart(0)
-                        setRepaintEnd(Math.min(20, maxDur))
+                      if (nextRoute === 'repaint') {
+                        setRepaintMode('aggressive')
+                        setRepaintStrength(0.85)
+                        if (repaintStart >= repaintEnd) {
+                          const maxDur = Math.max(5, Math.round(sourceSongDuration || 20))
+                          setRepaintStart(0)
+                          setRepaintEnd(Math.min(20, maxDur))
+                        }
+                      } else if (nextRoute === 'extend') {
+                        // Official ACE-Step 1.5 sweet spot for seamless outpainting/extend
+                        setRepaintMode('balanced')
+                        setRepaintStrength(0.65)
                       }
                       setExtendDraftPending(false)
                       setExtendTuneOpen(false)
@@ -4199,11 +4221,16 @@ export function SongStudioView({
                                       setExtendingLyrics(true)
                                       playUiSound('tap', soundEnabled)
                                       try {
-                                        const baseLyrics = sourceOrigLyrics.trim() || lyrics
+                                        const rawBase = sourceOrigLyrics.trim() || lyrics
+                                        const { trimmed: baseLyrics, removedLines } = trimLyricsToSeam(
+                                          rawBase,
+                                          sourceSongItem?.lyricTimings,
+                                          repaintStart,
+                                        )
                                         const res = await apiPost<{ ok: boolean; extended_lyrics: string }>(
                                           '/api/music/song/extend-lyrics',
                                           {
-                                            lyrics: baseLyrics,
+                                            lyrics: baseLyrics || rawBase,
                                             style_prompt: stylePrompt,
                                             orig_duration: repaintStart > 0 ? repaintStart : sourceSongDuration || 120,
                                             target_duration: extendTargetSec,
@@ -4222,7 +4249,9 @@ export function SongStudioView({
                                           playUiSound('success', soundEnabled)
                                           onNotify(
                                             isZh
-                                              ? '已重新草拟后段歌词，请确认后再点「确认续写加长」'
+                                              ? removedLines > 0
+                                                ? `已裁掉衔接点后的 ${removedLines} 句旧词并重新续词，请确认后再点「确认续写加长」`
+                                                : '已重新草拟后段歌词，请确认后再点「确认续写加长」'
                                               : 'Re-drafted extended lyrics — review before rendering',
                                             'success',
                                           )

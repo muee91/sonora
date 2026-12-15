@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeMissedLyrics, analyzeSongVocalGaps } from '../song-extend'
+import { analyzeMissedLyrics, analyzeSongVocalGaps, trimLyricsToSeam } from '../song-extend'
 
 describe('analyzeSongVocalGaps', () => {
   it('identifies both the real tail gap and a long mid-song interlude', () => {
@@ -98,5 +98,36 @@ describe('analyzeMissedLyrics', () => {
         ],
       }),
     ).toBeNull()
+  })
+})
+
+describe('trimLyricsToSeam', () => {
+  const sampleLyrics = [
+    '[bridge]',
+    '如果夜再长一点',
+    '明天醒来 还能看见',
+    '',
+    '[outro]',
+    '霓虹慢慢远 海风还在耳边',
+    '夏天不说再见',
+  ].join('\n')
+
+  const sampleTimings = [
+    { index: 0, start: 106.4, end: 110.08, matched: true },
+    { index: 1, start: 116.4, end: 119.52, matched: true },
+    { index: 2, start: 157.8, end: 161.0, matched: true },
+    { index: 3, start: 163.96, end: 167.12, matched: true },
+  ]
+
+  it('trims discarded post-seam lines and dangling [outro] tag when extending from 01:59.9', () => {
+    const res = trimLyricsToSeam(sampleLyrics, sampleTimings, 119.9)
+    expect(res.removedLines).toBe(2)
+    expect(res.trimmed).toBe('[bridge]\n如果夜再长一点\n明天醒来 还能看见')
+  })
+
+  it('keeps all lines untouched when extending after the final vocal line', () => {
+    const res = trimLyricsToSeam(sampleLyrics, sampleTimings, 167.1)
+    expect(res.removedLines).toBe(0)
+    expect(res.trimmed).toBe(sampleLyrics)
   })
 })

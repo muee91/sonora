@@ -6187,11 +6187,12 @@ def _estimate_natural_song_duration_sec(
 
 
 def _normalize_extend_lyrics_tags(lyrics: str) -> str:
-    """Ensure extended song lyrics never keep a mid-song [outro] before later sections.
+    """Normalize section tags for ACE-Step 1.5 extended song lyrics.
 
-    ACE-Step treats [outro] as a signal that the song is ending; keeping an old [outro]
-    above newly appended [Verse]/[Bridge]/[Chorus]/[Outro] sections causes skipped verses
-    and garbled endings. Rewrites any non-final [outro...] tag to [refrain].
+    - Rewrites any non-final [outro...] tag to [refrain] so ACE-Step never treats
+      the middle of the song as the ending.
+    - Normalizes bracketed section tags to lowercase (matching ACE-Step 1.5 conventions,
+      e.g. [Verse 3] -> [verse], [Pre-Chorus] -> [pre-chorus], [Outro] -> [outro]).
     """
     lines = (lyrics or "").splitlines()
     tag_indices = [
@@ -6199,14 +6200,18 @@ def _normalize_extend_lyrics_tags(lyrics: str) -> str:
         for idx, ln in enumerate(lines)
         if re.match(r"^\s*\[[^\]]+\]\s*$", ln)
     ]
-    if len(tag_indices) <= 1:
+    if not tag_indices:
         return lyrics
     last_tag_idx = tag_indices[-1]
     out: List[str] = []
     for idx, ln in enumerate(lines):
         m = re.match(r"^(\s*)\[([^\]]+)\](\s*)$", ln)
-        if m and idx < last_tag_idx and "outro" in m.group(2).strip().lower():
-            out.append(f"{m.group(1)}[refrain]{m.group(3)}")
+        if m:
+            raw_tag = m.group(2).strip().lower()
+            if idx < last_tag_idx and "outro" in raw_tag:
+                out.append(f"{m.group(1)}[refrain]{m.group(3)}")
+            else:
+                out.append(f"{m.group(1)}[{raw_tag}]{m.group(3)}")
         else:
             out.append(ln)
     return "\n".join(out)
@@ -6684,32 +6689,43 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
             status_code=400,
             detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」配置 DeepSeek / OpenAI 兼容接口、Gemini API Key 或下载离线 Qwen3.5-4B。",
         )
-    target_new_lines = max(3, min(14, round(added_sec / 5.0)))
+    target_new_lines = max(3, min(28, round(added_sec / 4.2)))
+    zh_rule = (
+        " For Chinese lyrics, avoid mixing English acronyms (like FM/DJ/VIP) unless they already appear in the original lyrics."
+        if str(req.language or "").lower().startswith("zh")
+        else ""
+    )
     if req.goal == "outro" or added_sec <= 36:
         sys_prompt = (
             "You are a professional songwriter. Keep the user's original sung lines verbatim at the top "
             "(if the original lyrics end with an [outro] tag, rename that mid-song tag to [refrain] so there "
-            "is only ONE [Outro] at the very end). Append ONLY one concise [Outro] closing section "
-            f"(2-4 short lines, ~{added_sec} seconds). Do NOT add a new Verse, Bridge, or Chorus, and do NOT "
-            f"repeat the exact last lines verbatim. Match the language ({req.language}) and style ({req.style_prompt}). "
+            "is only ONE [outro] at the very end). Use lowercase bracketed section tags ([verse], [pre-chorus], "
+            "[chorus], [bridge], [outro]). Append ONLY one concise [outro] closing section "
+            f"(2-4 short lines, ~{added_sec} seconds). Do NOT add a new verse, bridge, or chorus, and do NOT "
+            f"repeat the exact last lines verbatim. Keep lines concise (4-10 syllables).{zh_rule} "
+            f"Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
         )
     elif req.goal == "section" or (req.goal == "auto" and added_sec <= 60):
         sys_prompt = (
             "You are a professional songwriter. Keep the user's original sung lines verbatim at the top "
             "(if the original lyrics end with an [outro] tag, rename that mid-song tag to [refrain] so there "
-            "is only ONE [Outro] at the very end). Append ONE cohesive continuation section (e.g. [Bridge] or "
-            "[Chorus], 4-5 lines) followed by ONE concise [Outro] (2-3 short lines) — total ~6-8 new lines, "
-            f"well paced for adding ~{added_sec} seconds without rushing or skipping lines. Do NOT repeat the "
-            f"original closing lines verbatim. Match the language ({req.language}) and style ({req.style_prompt}). "
+            "is only ONE [outro] at the very end). Use lowercase bracketed section tags ([verse], [pre-chorus], "
+            "[chorus], [bridge], [outro]). Append ONE cohesive continuation section (e.g. [bridge] or "
+            "[chorus], 4-5 concise lines) followed by ONE concise [outro] (2-3 short lines) — total ~6-8 new lines, "
+            f"well paced for adding ~{added_sec} seconds without rushing or looping. Do NOT repeat the "
+            f"original closing lines verbatim.{zh_rule} Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
         )
     else:
         sys_prompt = (
             "You are a professional songwriter. Keep the user's original sung lines verbatim at the top "
             "(if the original lyrics end with an [outro] tag, rename that mid-song tag to [refrain] so there "
-            "is only ONE [Outro] at the very end). Seamlessly append new sections (such as [Verse 2], [Bridge], "
-            f"[Chorus], [Outro]) totaling ~{target_new_lines} new lines suited for adding ~{added_sec} seconds. "
+            "is only ONE [outro] at the very end). Use lowercase bracketed section tags ([verse], [pre-chorus], "
+            "[chorus], [bridge], [outro]). Seamlessly append enough structured sections (e.g. [verse], [pre-chorus], "
+            f"[chorus], [bridge], [chorus], [outro]) totaling ~{target_new_lines} concise lines (4-10 syllables each) "
+            f"to fill ~{added_sec} seconds naturally without looping or repeating filler lines. Repeating an established "
+            f"[chorus] once is encouraged for melodic continuity.{zh_rule} "
             f"Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
         )
@@ -7510,7 +7526,7 @@ async def api_music_song(req: MusicSongReq):
                 ace_route = "repaint"
                 eff_rp_end = target_dur
                 eff_rp_mode = req.repaint_mode or "balanced"
-                eff_rp_strength = req.repaint_strength if req.repaint_strength is not None else 0.85
+                eff_rp_strength = req.repaint_strength if req.repaint_strength is not None else 0.65
             elif song_src is not None and used_model in ("ace_step", "ace_step_q8") and req.route in ("cover", "repaint"):
                 tmp_src = SONGS_DIR / f".song_src_{uid}.wav"
                 run_ffmpeg(
