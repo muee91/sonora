@@ -8,7 +8,7 @@ import {
   makeFallbackWaveform,
 } from '../../lib/audio'
 import { COPY, txt } from '../../lib/copy'
-import type { SongSectionBand } from '../../lib/player-visuals'
+import { resolveReadableProgressRgb, type SongSectionBand } from '../../lib/player-visuals'
 import type { Locale, PlayerState } from '../../types'
 import { BEUI_SPRING_SHEET, BEUI_SPRING_TACTILE } from './springs'
 import { playUiSound } from './uiSound'
@@ -151,10 +151,19 @@ export function FloatingAudioDock({
   const hoverTimeSec = hoverRatio !== null ? hoverRatio * effectiveDuration : null
   const hoveredSection =
     hasSections && hoverTimeSec !== null
-      ? sections.find((s) => hoverTimeSec >= s.start && hoverTimeSec <= s.end) ?? null
+      ? sections.find((s, i) =>
+          i === sections.length - 1
+            ? hoverTimeSec >= s.start && hoverTimeSec <= s.end
+            : hoverTimeSec >= s.start && hoverTimeSec < s.end,
+        ) ?? null
       : null
+  const isLightTheme =
+    typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light'
+  const readableAccentRgb = minimalMode
+    ? resolveReadableProgressRgb(accentRgb, isLightTheme)
+    : undefined
   const playedBarStyle =
-    minimalMode && accentRgb ? { backgroundColor: `rgb(${accentRgb})` } : undefined
+    minimalMode && readableAccentRgb ? { backgroundColor: `rgb(${readableAccentRgb})` } : undefined
 
   const setVolumeFromClientY = (clientY: number) => {
     const el = volTrackRef.current

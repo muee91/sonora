@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type TextareaHTMLAttributes, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
@@ -64,6 +64,46 @@ import type {
   ProjectSegment,
   SharedViewProps,
 } from '../types'
+
+function AutoGrowTextarea({
+  value,
+  className,
+  maxHeight = 260,
+  minHeight = 44,
+  ...rest
+}: TextareaHTMLAttributes<HTMLTextAreaElement> & {
+  value: string
+  maxHeight?: number
+  minHeight?: number
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const syncHeight = useCallback(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(maxHeight, Math.max(minHeight, el.scrollHeight))}px`
+  }, [maxHeight, minHeight])
+
+  useLayoutEffect(() => {
+    syncHeight()
+  }, [value, syncHeight])
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let lastW = el.clientWidth
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth !== lastW) {
+        lastW = el.clientWidth
+        syncHeight()
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [syncHeight])
+
+  return <textarea ref={ref} value={value} className={className} {...rest} />
+}
 
 export interface LongformViewProps extends SharedViewProps {
   project: Project
@@ -856,8 +896,8 @@ export function LongformView({
             )}
           </AnimatePresence>
 
-          {/* Workspace Toolbar — single compact row on desktop */}
-          <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-0.5">
+          {/* Workspace Toolbar — wraps cleanly when sidebars/inspector narrow the editor column */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
             <div className="flex items-center gap-1.5 min-w-0 shrink-0">
               <Select
                 value={project.id}
@@ -909,7 +949,7 @@ export function LongformView({
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap xl:flex-nowrap shrink-0">
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
               <PillButton
                 size="xs"
                 variant="ghost"
@@ -1137,13 +1177,13 @@ export function LongformView({
                     </div>
                   </div>
 
-                  <textarea
+                  <AutoGrowTextarea
                     rows={1}
                     aria-label={fmt(txt(COPY.a11y.segmentText, isZh), { index: index + 1 })}
                     value={seg.text}
                     onChange={(e) => updateSegment(seg.id, { text: e.target.value })}
                     placeholder={isZh ? '输入本句台词…' : 'Enter dialogue or narration…'}
-                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0b0d12] border border-white/[0.07] focus:border-amber-400/40 text-[14px] leading-relaxed text-[#f4f5f8] focus:outline-none resize-y mb-2.5"
+                    className="w-full min-h-[44px] max-h-[260px] px-3.5 py-2.5 rounded-xl bg-[#0b0d12] border border-white/[0.07] focus:border-amber-400/40 text-[14px] leading-relaxed text-[#f4f5f8] focus:outline-none resize-y overflow-y-auto mb-2.5"
                   />
 
                   <div className="space-y-2">

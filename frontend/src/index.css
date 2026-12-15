@@ -419,6 +419,11 @@ input[type='range'].dock-volume-slider.is-boosted::-moz-range-thumb {
   .animate-bounce {
     animation: none !important;
   }
+  .sonora-nav-shimmer {
+    animation: none !important;
+    transform: none !important;
+    background: rgba(245, 158, 11, 0.14) !important;
+  }
   *,
   *::before,
   *::after {
@@ -555,10 +560,10 @@ html[data-theme='light'] input[type='range'].beui-slider::-webkit-slider-thumb {
   box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.45), 0 2px 6px rgba(15, 23, 42, 0.22);
 }
 
-/* Light Placeholders */
+/* Light Placeholders (WCAG AA >= 4.5:1 on #f1f3f7 / #ffffff) */
 html[data-theme='light'] input::placeholder,
 html[data-theme='light'] textarea::placeholder {
-  color: #94a3b8 !important;
+  color: #5c687a !important;
 }
 
 /* ---- 1. SURFACES (Canvas / Shell / Outer Cards / Inner Cards / Recessed Wells / Glass) ---- */

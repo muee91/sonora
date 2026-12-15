@@ -2262,7 +2262,7 @@ class AudioCppAddonManager:
         lm_repetition_penalty: Optional[float] = None,
         cover_noise_strength: Optional[float] = None,
         addon_id: str = "ace_step",
-        timeout: int = 600,
+        timeout: int = 900,
     ) -> Tuple[bytes, int]:
         eff_route = (route or "text2music").strip().lower()
         if eff_route not in ("text2music", "cover", "repaint"):
@@ -2416,7 +2416,7 @@ class AudioCppAddonManager:
         guidance_scale: float = 1.5,
         num_inference_steps: int = 10,
         top_k: int = 50,
-        timeout: int = 600,
+        timeout: int = 900,
     ) -> Tuple[bytes, int]:
         lyr = (lyrics or "").strip()
         tg = (tags or "").strip()
@@ -2490,7 +2490,7 @@ class AudioCppAddonManager:
         seed: Optional[int] = None,
         addon_id: str = "ace_music",
         out_meta: Optional[Dict[str, Any]] = None,
-        timeout: int = 600,
+        timeout: int = 900,
     ) -> Tuple[bytes, int]:
         """Generate 48kHz stereo song or instrumental via ACE Music V1 Flash."""
         eff_addon = addon_id if addon_id in ("ace_music", "ace_music_q4") else "ace_music"
@@ -2651,7 +2651,7 @@ class AudioCppAddonManager:
         seed: Optional[int] = None,
         num_inference_steps: Optional[int] = None,
         guidance_scale: Optional[float] = None,
-        timeout: int = 600,
+        timeout: int = 900,
     ) -> Dict[str, Any]:
         """Generate ABC score and/or full 48kHz stereo song/instrumental via YuE2 3B."""
         eff_style = (style or "").strip()
@@ -2755,7 +2755,7 @@ class AudioCppAddonManager:
         seed: Optional[int] = None,
         num_inference_steps: int = 10,
         guidance_scale: float = 1.5,
-        timeout: int = 600,
+        timeout: int = 900,
     ) -> Tuple[bytes, int]:
         """Re-arrange a reference song's melody & chords into a new style/instrumentation via MuLaCover."""
         eff_tags = (tags or "").strip()
@@ -2934,7 +2934,7 @@ class AudioCppAddonManager:
         vocal_gain_db: float = 2.5,
         vocal_polish: bool = True,
         ffmpeg_fn: Optional[Any] = None,
-        timeout: int = 600,
+        timeout: int = 900,
     ) -> Dict[str, Any]:
         """Full AI singing cover pipeline: optional BS-RoFormer split -> vocal check -> SoulX-Singer SVC -> FFmpeg mix."""
         self.reset_task_cancel()
@@ -3110,7 +3110,7 @@ class AudioCppAddonManager:
         seed: Optional[int] = None,
         vocal_polish: bool = True,
         ffmpeg_fn: Optional[Any] = None,
-        timeout: int = 600,
+        timeout: int = 900,
     ) -> Dict[str, Any]:
         """Melody-conditioned lyric rewrite cover via YingMusic-Singer-Plus (44.1kHz stereo) + optional BS-RoFormer."""
         lines = [ln.strip() for ln in re.split(r"[\r\n|]+", lyrics or "") if ln.strip()]

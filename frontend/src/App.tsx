@@ -263,14 +263,16 @@ export function App() {
   const [audioSpace, setAudioSpace] = useState<AudioSpaceMode>('studio')
   const audioSpaceRef = useRef<AudioSpaceMode>('studio')
   audioSpaceRef.current = audioSpace
-  // Keep SongStudioView alive across tab switches so in-flight generations & drafts never drop.
+  // Keep SongStudioView and SfxView alive across tab switches so drafts & in-flight jobs never drop.
   const [songEverMounted, setSongEverMounted] = useState(
     () => state.activeTab === 'song' && state.songSubMode === 'song',
   )
+  const [sfxEverMounted, setSfxEverMounted] = useState(() => state.activeTab === 'sfx')
   const [songGenerating, setSongGenerating] = useState(false)
   const [backendSongActive, setBackendSongActive] = useState(false)
   const [songUnreadDone, setSongUnreadDone] = useState(false)
   const songIsActiveView = state.activeTab === 'song' && state.songSubMode === 'song'
+  const sfxIsActiveView = state.activeTab === 'sfx'
   const songIsActiveViewRef = useRef(songIsActiveView)
   songIsActiveViewRef.current = songIsActiveView
 
@@ -280,6 +282,10 @@ export function App() {
       setSongUnreadDone(false)
     }
   }, [songIsActiveView])
+
+  useEffect(() => {
+    if (sfxIsActiveView) setSfxEverMounted(true)
+  }, [sfxIsActiveView])
 
   // Detect an already-running backend song generation (e.g., after a window reload).
   useEffect(() => {
@@ -1848,7 +1854,12 @@ export function App() {
         e.preventDefault()
         playUiSound('switch', soundEnabled)
         setPlayerViewOpen(false)
-        setState((prev) => ({ ...prev, activeTab: TAB_KEYS[e.key] }))
+        const targetTab = TAB_KEYS[e.key]
+        if (targetTab === 'adr') {
+          setState((prev) => ({ ...prev, activeTab: 'studio', studioMode: 'adr' }))
+        } else {
+          setState((prev) => ({ ...prev, activeTab: targetTab }))
+        }
         return
       }
       if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
@@ -2957,6 +2968,11 @@ export function App() {
 
         {/* ACTIVE VIEW STAGE */}
         <main className="flex-1 min-h-0 relative overflow-hidden">
+          <div
+            className="h-full"
+            inert={isImmersive || undefined}
+            aria-hidden={isImmersive || undefined}
+          >
           <h1 className="sr-only">{txt(COPY.pages[state.activeTab], isZh)}</h1>
           <Suspense
             fallback={
@@ -2965,7 +2981,7 @@ export function App() {
               </div>
             }
           >
-          {/* Keep SongStudioView mounted once opened so background song generation & drafts survive tab switches. */}
+          {/* Keep SongStudioView & SfxView mounted once opened so background generations & drafts survive tab switches. */}
           {songEverMounted && (
             <div key="view-song-keepalive" className={songIsActiveView ? 'h-full' : 'hidden'}>
               <SongStudioView
@@ -2978,7 +2994,12 @@ export function App() {
               />
             </div>
           )}
-          {songIsActiveView ? null : state.activeTab === 'studio' && state.studioMode === 'quick' ? (
+          {sfxEverMounted && (
+            <div key="view-sfx-keepalive" className={sfxIsActiveView ? 'h-full' : 'hidden'}>
+              <SfxView {...sharedProps} isActiveView={sfxIsActiveView} />
+            </div>
+          )}
+          {songIsActiveView || sfxIsActiveView ? null : state.activeTab === 'studio' && state.studioMode === 'quick' ? (
               <div key="view-quick" className="h-full">
                 <QuickStudioView
                   {...sharedProps}
@@ -3033,10 +3054,6 @@ export function App() {
               <div key="view-lyric-fix" className="h-full">
                 <SongLyricFixView {...sharedProps} />
               </div>
-            ) : state.activeTab === 'sfx' ? (
-              <div key="view-sfx" className="h-full">
-                <SfxView {...sharedProps} />
-              </div>
             ) : state.activeTab === 'studio' && state.studioMode === 'adr' ? (
               <div key="view-adr" className="h-full">
                 <AdrView
@@ -3058,6 +3075,7 @@ export function App() {
               </div>
             ) : null}
           </Suspense>
+          </div>
 
           {/* FULL-PANE IMMERSIVE MUSIC PLAYER OVERLAY (keeps active workspace mounted so in-flight generations & drafts are NEVER lost!) */}
           <AnimatePresence>

@@ -856,7 +856,9 @@ export interface VoicesViewProps extends SharedViewProps {
   }) => void
 }
 
-export interface SfxViewProps extends SharedViewProps {}
+export interface SfxViewProps extends SharedViewProps {
+  isActiveView?: boolean
+}
 
 export interface AdrViewProps extends SharedViewProps {
   adrSession: AdrSession | null

@@ -372,6 +372,7 @@ export function SfxView({
   onNotify,
   confirmDialog,
   onOpenSettings,
+  isActiveView = true,
 }: SfxViewProps) {
   const isZh = locale === 'zh'
   const soundEnabled = state.uiSound
@@ -429,7 +430,11 @@ export function SfxView({
   }, [advancedOpen, updatePopPos])
 
   useEffect(() => {
-    if (!advancedOpen) return
+    if (!isActiveView && advancedOpen) setAdvancedOpen(false)
+  }, [isActiveView, advancedOpen])
+
+  useEffect(() => {
+    if (!advancedOpen || !isActiveView) return
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node | null
       if (advBtnRef.current?.contains(target) || advDialogRef.current?.contains(target)) return
@@ -444,7 +449,7 @@ export function SfxView({
       window.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey)
     }
-  }, [advancedOpen])
+  }, [advancedOpen, isActiveView])
 
   const updateSfx = (patch: Partial<typeof sfxCfg>) => {
     setState((prev) => ({
@@ -1096,7 +1101,7 @@ export function SfxView({
             <ConcentricCard
               level="outer"
               padding="md"
-              className="lg:flex-1 lg:min-h-0 flex flex-col gap-3 lg:overflow-y-auto subtle-scroll pr-0.5"
+              className="lg:flex-1 lg:min-h-0 flex flex-col gap-3 lg:overflow-y-auto subtle-scroll"
             >
               {/* Quick-switch pills ONLY when >=2 Stable Audio models are installed */}
               {installedSfxModels.length >= 2 && (
@@ -1197,7 +1202,7 @@ export function SfxView({
                     }
                   }}
                   placeholder={promptPlaceholder}
-                  className="w-full lg:flex-1 min-h-[78px] rounded-2xl bg-[#0b0d12]/95 border border-white/[0.08] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#586073] focus:outline-none focus:border-amber-400/45 resize-none shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)]"
+                  className="w-full lg:flex-1 min-h-[78px] rounded-2xl bg-[#0b0d12]/95 border border-white/[0.08] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#7c8599] focus:outline-none focus:border-amber-400/45 resize-none shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)]"
                 />
               </div>
 

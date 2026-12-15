@@ -1703,15 +1703,88 @@ export function SongStudioView({
           : null
 
       try {
+        let effectiveLyrics = useLyrics
+        const origLineCount = countSungLines(sourceOrigLyrics)
+        const curLineCount = countSungLines(effectiveLyrics)
+        const srcSong =
+          runRoute === 'extend' && sourceSongId
+            ? state.songHistory.find((s) => s.id === sourceSongId)
+            : undefined
+        if (
+          runRoute === 'extend' &&
+          !useInstrumental &&
+          !override?.lyrics &&
+          sourceOrigLyrics.trim() &&
+          curLineCount <= origLineCount
+        ) {
+          if (hasLlm) {
+            onNotify(
+              isZh
+                ? '检测到未新增歌词，正在先 AI 续写后半段歌词…'
+                : 'No new lyrics added — extending lyrics with AI first…',
+            )
+            try {
+              const extRes = await apiPost<{ ok: boolean; extended_lyrics: string }>(
+                '/api/music/song/extend-lyrics',
+                {
+                  lyrics: effectiveLyrics,
+                  style_prompt: useStyle,
+                  orig_duration: sourceSongDuration || 120,
+                  target_duration: extendTargetSec,
+                  language: language || 'zh',
+                  goal: extendGoal,
+                  llm_provider: state.llm.provider,
+                  llm_model: state.llm.model,
+                  llm_base_url: state.llm.base_url,
+                  llm_api_key: state.llm.api_key || '',
+                  llm: state.llm,
+                },
+                { signal: ctrl.signal },
+              )
+              if (extRes.extended_lyrics?.trim()) {
+                effectiveLyrics = extRes.extended_lyrics.trim()
+                setLyrics(effectiveLyrics)
+              }
+            } catch (extErr) {
+              if ((extErr as Error)?.name === 'AbortError') throw extErr
+              onNotify(
+                isZh
+                  ? `AI 自动续词失败，将按原词延长（后段可能转为器乐或重复）：${extErr instanceof Error ? extErr.message : String(extErr)}`
+                  : `Auto lyric extension failed — continuing with current lyrics: ${extErr instanceof Error ? extErr.message : String(extErr)}`,
+                'warning',
+              )
+            }
+          } else {
+            onNotify(
+              isZh
+                ? '未新增歌词且未配置 AI 续词模型，续写后段将主要为器乐或自由吟唱。'
+                : 'No new lyrics added and no LLM configured — the extended tail will be mostly instrumental.',
+              'warning',
+            )
+          }
+        }
         const dMeta = state.defaultSongMetadata
         const draftTitle = (override?.title || aiDraftTitle || '').trim()
+        const srcBaseTitle = srcSong
+          ? deriveSongTitle(srcSong.lyrics, srcSong.stylePrompt, isZh, srcSong.title).replace(
+              /（续写）$|\s*\(Extended\)$/i,
+              '',
+            )
+          : ''
+        const resolvedSongTitle =
+          draftTitle ||
+          (srcBaseTitle
+            ? isZh
+              ? `${srcBaseTitle}（续写）`
+              : `${srcBaseTitle} (Extended)`
+            : deriveSongTitle(useInstrumental ? '[Instrumental]' : effectiveLyrics, useStyle, isZh))
         const payload: Record<string, unknown> = {
-          lyrics: useInstrumental ? '' : useLyrics,
+          lyrics: useInstrumental ? '' : effectiveLyrics,
           style_prompt: useStyle,
           model_id: effectiveSongModel,
           duration_sec: runRoute === 'extend' ? extendTargetSec : useDur,
           seed: validSeed,
-          title: draftTitle || deriveSongTitle(useInstrumental ? '[Instrumental]' : useLyrics, useStyle, isZh),
+          title: resolvedSongTitle,
           meta_artist: dMeta?.artist?.trim() || '',
           meta_album: dMeta?.album?.trim() || '',
           meta_year: dMeta?.year?.trim() || '',
@@ -1779,10 +1852,8 @@ export function SongStudioView({
         const usedModelId = res.model_id || effectiveSongModel
         const usedAce = usedModelId === 'ace_step' || usedModelId === 'ace_step_q8'
         const usedAceMusic = usedModelId === 'ace_music' || usedModelId === 'ace_music_q4'
-        const finalLyrics = useInstrumental ? '[Instrumental]' : useLyrics
-        const resolvedTitle =
-          (override?.title || aiDraftTitle || '').trim() ||
-          deriveSongTitle(finalLyrics, useStyle, isZh)
+        const finalLyrics = useInstrumental ? '[Instrumental]' : effectiveLyrics
+        const resolvedTitle = resolvedSongTitle
         const item: SongHistoryItem = {
           id: `song-${Date.now()}`,
           title: resolvedTitle,
@@ -1917,6 +1988,15 @@ export function SongStudioView({
       seed,
       refVoiceId,
       localRefVoices,
+      sourceSongId,
+      sourceOrigLyrics,
+      sourceSongDuration,
+      extendGoal,
+      extendTargetSec,
+      hasLlm,
+      state.llm,
+      state.songHistory,
+      state.defaultSongMetadata,
       effectiveSongModel,
       isAceStep,
       soundEnabled,
@@ -2456,7 +2536,7 @@ export function SongStudioView({
                 value={seed}
                 onChange={(e) => setSeed(e.target.value)}
                 placeholder={isZh ? '留空为每次随机' : 'Random each run'}
-                className="flex-1 h-8 px-3.5 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#7c8599] focus:outline-none focus:border-amber-400/45"
               />
               <button
                 type="button"
@@ -2880,7 +2960,7 @@ export function SongStudioView({
                           ? '一句话描述你想写的歌，如：深夜加班回家路上听雨的温柔民谣…（也可拖入已有歌曲改编）'
                           : 'Describe the song in one sentence, e.g. a gentle late-night folk ballad in the rain… (or drop a track to remix)'
                     }
-                    className="w-full lg:flex-1 bg-transparent text-[15px] leading-relaxed text-[#f4f5f8] placeholder:text-[#575f71] focus:outline-none resize-none"
+                    className="w-full lg:flex-1 bg-transparent text-[15px] leading-relaxed text-[#f4f5f8] placeholder:text-[#7c8599] focus:outline-none resize-none"
                   />
 
                   <div className="shrink-0 flex flex-wrap items-center gap-1.5 pb-2.5 pt-2">
@@ -3906,6 +3986,44 @@ export function SongStudioView({
                           </button>
                         </div>
                       </div>
+                      {(() => {
+                        const addedCount = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
+                        const srcFromAceMusic =
+                          sourceSongItem?.modelId === 'ace_music' || sourceSongItem?.modelId === 'ace_music_q4'
+                        if (instrumental && !srcFromAceMusic) return null
+                        return (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {!instrumental && sourceOrigLyrics.trim() && (
+                              <span
+                                className={`inline-flex items-center h-5 px-2 rounded-full text-[10.5px] ${
+                                  addedCount > 0
+                                    ? 'bg-emerald-500/12 text-emerald-300 border border-emerald-400/25'
+                                    : 'bg-amber-500/10 text-amber-200 border border-amber-400/25'
+                                }`}
+                              >
+                                {addedCount > 0
+                                  ? isZh
+                                    ? `已新增 ${addedCount} 行歌词`
+                                    : `+${addedCount} new lines`
+                                  : hasLlm
+                                    ? isZh
+                                      ? '未新增歌词 · 生成时自动 AI 续词'
+                                      : 'No new lyrics · will auto-extend on run'
+                                    : isZh
+                                      ? '未新增歌词 · 建议先补写后半段'
+                                      : 'No new lyrics · consider adding lines'}
+                              </span>
+                            )}
+                            {srcFromAceMusic && (
+                              <span className="inline-flex items-center h-5 px-2 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10.5px] text-ink-muted">
+                                {isZh
+                                  ? '原曲来自 ACE Music · 续写使用 ACE-Step 1.5'
+                                  : 'Source: ACE Music · extended with ACE-Step 1.5'}
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })()}
                       {repaintSections.length > 0 && (
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[11px] text-[#8d95a7] shrink-0">
@@ -4329,7 +4447,7 @@ export function SongStudioView({
                       setLyrics(e.target.value)
                     }}
                     placeholder={isZh ? DEFAULT_LYRICS_ZH : DEFAULT_LYRICS_EN}
-                    className="w-full lg:flex-1 lg:min-h-[82px] xl:min-h-[132px] bg-transparent text-[14px] xl:text-[14.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#575f71] focus:outline-none resize-none"
+                    className="w-full lg:flex-1 lg:min-h-[82px] xl:min-h-[132px] bg-transparent text-[14px] xl:text-[14.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#7c8599] focus:outline-none resize-none"
                   />
                 )}
               </div>

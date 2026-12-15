@@ -250,10 +250,11 @@ export async function extractCoverPalette(coverUrl: string | undefined): Promise
       const max = Math.max(r, g, b)
       const min = Math.min(r, g, b)
       const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-      // Skip near-black and near-white extremes so the aurora stays rich instead of muddy gray.
-      if (luma < 24 || luma > 235) continue
+      // Skip near-black charcoal (e.g. vinyl grooves) and near-white extremes so accents stay vivid and legible.
+      if (luma < 42 || luma > 235) continue
       const sat = max === 0 ? 0 : (max - min) / max
-      const weight = 0.25 + sat * 2.2
+      const lumaBoost = luma < 72 ? 0.35 : luma > 210 ? 0.65 : 1.0
+      const weight = (0.15 + sat * 2.8) * lumaBoost
       const key = `${Math.floor(r / 32)}-${Math.floor(g / 32)}-${Math.floor(b / 32)}`
       const prev = buckets.get(key)
       if (prev) {
@@ -278,6 +279,10 @@ export async function extractCoverPalette(coverUrl: string | undefined): Promise
 
     const picked: Array<[number, number, number]> = []
     for (const c of sorted) {
+      const luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+      if (picked.length === 0 && luma < 85 && sorted.some((cand) => 0.2126 * cand[0] + 0.7152 * cand[1] + 0.0722 * cand[2] >= 95)) {
+        continue
+      }
       if (picked.every((p) => rgbDist(p, c) >= 62)) {
         picked.push(c)
         if (picked.length === 3) break
@@ -304,4 +309,19 @@ export async function extractCoverPalette(coverUrl: string | undefined): Promise
   } catch {
     return DEFAULT_COVER_PALETTE
   }
+}
+
+/**
+ * Ensures a played-progress accent RGB triplet stays clearly visible on both dark and light docks.
+ * Dark covers (e.g. vinyl grooves) fall back to Sonora's warm amber instead of blending into the background.
+ */
+export function resolveReadableProgressRgb(accentRgb: string | undefined, isLight: boolean): string | undefined {
+  if (!accentRgb) return undefined
+  const parts = accentRgb.split(',').map((s) => Number(s.trim()))
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return undefined
+  const [r, g, b] = parts
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  if (!isLight && luma < 110) return '245, 158, 11'
+  if (isLight && luma > 165) return '217, 119, 6'
+  return `${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}`
 }

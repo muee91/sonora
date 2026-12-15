@@ -288,6 +288,11 @@ export function VoicesView({
     [state.localBreezeVoices],
   )
 
+  const categoryTotalCount = useMemo(
+    () => allVoices.filter((v) => v.category === category).length,
+    [allVoices, category],
+  )
+
   const visibleVoices = useMemo(
     () =>
       allVoices.filter((v) => {
@@ -1032,18 +1037,44 @@ export function VoicesView({
                 ? '关闭「仅当前引擎可用」或切换声优分类即可查看全部音色。'
                 : 'Disable "Current engine only" or switch category to inspect all voices.'}
           </p>
-          {onlyCurrentEngine && (
+          {category === 'mine' && categoryTotalCount === 0 ? (
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <PillButton
+                variant="primary"
+                size="sm"
+                soundEnabled={soundEnabled}
+                onClick={() => setState((prev) => ({ ...prev, voicesTab: 'builtin' }))}
+              >
+                {isZh ? '浏览内置声优库' : 'Browse Built-in Voices'}
+              </PillButton>
+              <PillButton
+                variant="secondary"
+                size="sm"
+                soundEnabled={soundEnabled}
+                onClick={() => {
+                  playUiSound('pop', soundEnabled)
+                  setImportOpen(true)
+                }}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{isZh ? '导入音色' : 'Import Voice'}</span>
+              </PillButton>
+            </div>
+          ) : onlyCurrentEngine || (category === 'mine' && selectedGroup !== 'all') ? (
             <div className="mt-4">
               <PillButton
                 variant="secondary"
                 size="sm"
                 soundEnabled={soundEnabled}
-                onClick={() => setState((prev) => ({ ...prev, voicesCompatOnly: false }))}
+                onClick={() => {
+                  setSelectedGroup('all')
+                  setState((prev) => ({ ...prev, voicesCompatOnly: false }))
+                }}
               >
                 {isZh ? '显示全部声优' : 'Show all voices'}
               </PillButton>
             </div>
-          )}
+          ) : null}
         </ConcentricCard>
       ) : (
         <motion.div layout className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">

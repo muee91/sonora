@@ -7430,7 +7430,7 @@ async def api_music_song(req: MusicSongReq):
                     lm_top_p=req.lm_top_p,
                     lm_repetition_penalty=req.lm_repetition_penalty,
                     cover_noise_strength=req.cover_noise_strength,
-                    timeout=600,
+                    timeout=900,
                 )
             elif is_ace_music:
                 ace_meta: Dict[str, Any] = {}
@@ -7460,7 +7460,7 @@ async def api_music_song(req: MusicSongReq):
                     seed=used_seed,
                     addon_id=used_model,
                     out_meta=ace_meta,
-                    timeout=600,
+                    timeout=900,
                 )
                 abc_score_out = str(ace_meta.get("abc_score") or "")
             elif is_yue2:
@@ -7473,7 +7473,7 @@ async def api_music_song(req: MusicSongReq):
                     seed=used_seed,
                     num_inference_steps=req.num_inference_steps,
                     guidance_scale=req.guidance_scale,
-                    timeout=600,
+                    timeout=900,
                 )
                 abc_score_out = str(yue_out.get("abc") or "")
                 if (req.stop_after or "audio") == "abc":
@@ -7511,7 +7511,7 @@ async def api_music_song(req: MusicSongReq):
                     seed=used_seed,
                     num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 10,
                     guidance_scale=req.guidance_scale if req.guidance_scale is not None else 1.5,
-                    timeout=600,
+                    timeout=900,
                 )
             else:
                 hm_dur = 60.0 if req.duration_sec <= 0 else req.duration_sec
@@ -7525,7 +7525,7 @@ async def api_music_song(req: MusicSongReq):
                     guidance_scale=req.guidance_scale if req.guidance_scale is not None else 1.5,
                     num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 10,
                     top_k=req.top_k if req.top_k is not None else 50,
-                    timeout=600,
+                    timeout=900,
                 )
             out_wav.write_bytes(wav_bytes)
             normalize_wav_loudness(out_wav, target_lufs=-14.0)
@@ -7821,7 +7821,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     repaint_mode="aggressive",
                     repaint_strength=req.repaint_strength,
                     addon_id=ace_addon,
-                    timeout=600,
+                    timeout=900,
                 )
                 out_wav.write_bytes(wav_bytes)
                 normalize_wav_loudness(out_wav, target_lufs=-14.0)
@@ -7880,7 +7880,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     vocal_polish=False,
                     seed=req.seed,
                     ffmpeg_fn=run_ffmpeg,
-                    timeout=600,
+                    timeout=900,
                 )
                 patch_vocal_path.write_bytes(ym_res["vocals_only_bytes"])
                 _check_cancelled()
@@ -7914,7 +7914,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     repaint_mode="aggressive",
                     repaint_strength=req.repaint_strength,
                     addon_id=ace_addon,
-                    timeout=600,
+                    timeout=900,
                 )
                 _check_cancelled()
                 repainted_mix = tmp_dir / "repainted_mix.wav"
@@ -8142,7 +8142,7 @@ async def api_music_cover(
                     seed=parsed_seed,
                     vocal_polish=use_polish,
                     ffmpeg_fn=run_ffmpeg,
-                    timeout=600,
+                    timeout=900,
                 )
             else:
                 res = addon_manager.singing_voice_convert(
@@ -8157,7 +8157,7 @@ async def api_music_cover(
                     vocal_gain_db=vocal_gain_db,
                     vocal_polish=use_polish,
                     ffmpeg_fn=run_ffmpeg,
-                    timeout=600,
+                    timeout=900,
                 )
             out_mix_wav.write_bytes(res["mixed_bytes"])
             out_vocals_wav.write_bytes(res["vocals_only_bytes"])

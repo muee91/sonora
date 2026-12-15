@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
@@ -701,13 +701,23 @@ export function SettingsView({
 
   const [internalSubTab, setInternalSubTab] = useState<SettingsTab>('engines')
   const activeSubTab = controlledSubTab ?? internalSubTab
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const tabScrollTopRef = useRef<Partial<Record<SettingsTab, number>>>({})
   const setActiveSubTab = useCallback(
     (next: SettingsTab) => {
+      if (scrollContainerRef.current) {
+        tabScrollTopRef.current[activeSubTab] = scrollContainerRef.current.scrollTop
+      }
       if (onChangeSubTab) onChangeSubTab(next)
       else setInternalSubTab(next)
     },
-    [onChangeSubTab],
+    [activeSubTab, onChangeSubTab],
   )
+  useLayoutEffect(() => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    el.scrollTop = tabScrollTopRef.current[activeSubTab] ?? 0
+  }, [activeSubTab])
   const [llmOpen, setLlmOpen] = useState(false)
 
   // Gemini API key input
@@ -2075,7 +2085,13 @@ export function SettingsView({
       : 'https://github.com/muee91/sonora/releases')
 
   return (
-    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
+    <div
+      ref={scrollContainerRef}
+      onScroll={(e) => {
+        tabScrollTopRef.current[activeSubTab] = e.currentTarget.scrollTop
+      }}
+      className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock"
+    >
       <div className="max-w-5xl mx-auto space-y-4">
           {activeSubTab === 'engines' && (
             <div key="settings-tab-engines" className="space-y-5">
