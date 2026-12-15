@@ -1384,6 +1384,7 @@ export function SfxView({
                   <div
                     role="group"
                     aria-label={isZh ? '生成变体数量' : 'Variant count'}
+                    title={isZh ? '每次点击生成的变体条数' : 'Number of variants generated per click'}
                     className="inline-flex items-center h-11 p-1 rounded-full bg-surface-recessed border border-border-subtle shrink-0"
                   >
                     {([1, 2, 4] as const).map((cnt) => (
@@ -1391,6 +1392,15 @@ export function SfxView({
                         key={cnt}
                         type="button"
                         disabled={isGenerating}
+                        title={
+                          isZh
+                            ? cnt === 1
+                              ? '一次生成 1 条变体'
+                              : `一次连续生成 ${cnt} 条不同随机种子的变体（耗时约 ${cnt} 倍）`
+                            : cnt === 1
+                              ? 'Generate 1 variant per click'
+                              : `Generate ${cnt} different-seed variants per click (~${cnt}× time)`
+                        }
                         onClick={() => {
                           playUiSound('tick', soundEnabled)
                           setVariantCount(cnt)
