@@ -75,11 +75,12 @@ export type HydrationChoice = 'local' | 'server'
  */
 export function decideStateHydration(input: HydrationDecisionInput): HydrationChoice {
   if (input.recoveredFromLegacy) return 'server'
-  const localIsNewer =
-    input.localSavedAt > 0 &&
-    input.serverSavedAt > 0 &&
-    input.localSavedAt > input.serverSavedAt + SAVE_TS_TOLERANCE_MS
-  if (localIsNewer) return 'local'
+  if (input.localSavedAt > 0 && input.serverSavedAt > 0) {
+    if (input.localSavedAt > input.serverSavedAt + SAVE_TS_TOLERANCE_MS) return 'local'
+    if (input.serverSavedAt > input.localSavedAt + SAVE_TS_TOLERANCE_MS) return 'server'
+  }
+  // Never let an un-timestamped stale browser overwrite a timestamped server copy.
+  if (input.localSavedAt === 0 && input.serverSavedAt > 0) return 'server'
   return input.serverRichness < input.localRichness ? 'local' : 'server'
 }
 

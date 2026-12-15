@@ -108,4 +108,47 @@ describe('normalizeAppState', () => {
     expect(normalized.llm.base_url).toBe('https://api.deepseek.com/v1')
     expect(normalized.llm.api_key).toBe('')
   })
+
+  it('preserves song metadata, coverUrl, stems, abcScore, extend route, and vc/cover source names', () => {
+    const normalized = normalizeAppState({
+      songHistory: [
+        {
+          id: 's-meta',
+          title: '霓虹海风',
+          artist: '大杨彼岸',
+          album: '夏夜专辑',
+          year: '2026',
+          genre: 'City Pop',
+          comment: 'Made in Sonora',
+          coverUrl: '/workspace_audio/artwork/c.jpg',
+          audioUrl: '/workspace_audio/songs/s.wav',
+          route: 'extend',
+          vocalsUrl: '/workspace_audio/songs/v.wav',
+          instrumentalUrl: '/workspace_audio/songs/i.wav',
+          abcScore: 'X:1\nK:C\nCDEF|',
+          stems: [{ id: 'vocals', label_zh: '人声', label_en: 'Vocals', url: '/workspace_audio/songs/v.wav' }],
+        },
+      ],
+      vcHistory: [
+        { id: 'v1', audioUrl: '/workspace_audio/vc/a.wav', sourceName: '旁白原音' },
+      ],
+      coverHistory: [
+        { id: 'c1', audioUrl: '/workspace_audio/covers/b.wav', sourceTitle: '海风原曲' },
+      ],
+    })
+    const song = normalized.songHistory[0]
+    expect(song.artist).toBe('大杨彼岸')
+    expect(song.album).toBe('夏夜专辑')
+    expect(song.year).toBe('2026')
+    expect(song.genre).toBe('City Pop')
+    expect(song.comment).toBe('Made in Sonora')
+    expect(song.coverUrl).toBe('/workspace_audio/artwork/c.jpg')
+    expect(song.route).toBe('extend')
+    expect(song.vocalsUrl).toBe('/workspace_audio/songs/v.wav')
+    expect(song.instrumentalUrl).toBe('/workspace_audio/songs/i.wav')
+    expect(song.abcScore).toContain('CDEF')
+    expect(song.stems).toHaveLength(1)
+    expect(normalized.vcHistory[0].sourceName).toBe('旁白原音')
+    expect(normalized.coverHistory[0].sourceTitle).toBe('海风原曲')
+  })
 })

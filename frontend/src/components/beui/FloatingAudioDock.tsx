@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Disc3, Pause, Play, X } from 'lucide-react'
+import { Disc3, Pause, Play, Repeat2, X } from 'lucide-react'
 import { MuteToggle } from '@/components/motion/mute-toggle'
 import {
   decodeWaveformPeaks,
@@ -8,9 +8,18 @@ import {
   makeFallbackWaveform,
 } from '../../lib/audio'
 import { COPY, txt } from '../../lib/copy'
+import type { SongSectionBand } from '../../lib/player-visuals'
 import type { AbLoopRange, Locale, PlayerState } from '../../types'
 import { BEUI_SPRING_SHEET, BEUI_SPRING_TACTILE } from './springs'
 import { playUiSound } from './uiSound'
+
+export interface ExternalTransportState {
+  isPlaying: boolean
+  currentTime: number
+  duration: number
+  onTogglePlay: () => void
+  onSeek: (time: number) => void
+}
 
 export interface FloatingAudioDockProps {
   player: PlayerState
@@ -28,6 +37,10 @@ export interface FloatingAudioDockProps {
   onTogglePlayerView?: () => void
   abLoop?: AbLoopRange
   onToggleAbLoop?: () => void
+  minimalMode?: boolean
+  sections?: SongSectionBand[]
+  accentRgb?: string
+  externalTransport?: ExternalTransportState | null
 }
 
 function fmtWholeTime(sec: number): string {
@@ -71,6 +84,10 @@ export function FloatingAudioDock({
   onTogglePlayerView,
   abLoop,
   onToggleAbLoop,
+  minimalMode = false,
+  sections = [],
+  accentRgb,
+  externalTransport = null,
 }: FloatingAudioDockProps) {
   const track = player.track
   const isZh = locale === 'zh'
@@ -108,14 +125,40 @@ export function FloatingAudioDock({
     }
   }, [track?.url])
 
-  const effectiveDuration = player.duration > 0 ? player.duration : track?.duration ?? 0
+  const effectivePlaying = externalTransport ? externalTransport.isPlaying : player.isPlaying
+  const effectiveCurrentTime = externalTransport
+    ? externalTransport.currentTime
+    : player.currentTime
+  const effectiveDuration = externalTransport
+    ? externalTransport.duration > 0
+      ? externalTransport.duration
+      : track?.duration ?? 0
+    : player.duration > 0
+      ? player.duration
+      : track?.duration ?? 0
+  const dispatchSeek = (t: number) => {
+    if (externalTransport) externalTransport.onSeek(t)
+    else onSeek(t)
+  }
+  const dispatchTogglePlay = () => {
+    if (externalTransport) externalTransport.onTogglePlay()
+    else onTogglePlay()
+  }
   const liveRatio =
-    effectiveDuration > 0 ? Math.min(1, Math.max(0, player.currentTime / effectiveDuration)) : 0
+    effectiveDuration > 0 ? Math.min(1, Math.max(0, effectiveCurrentTime / effectiveDuration)) : 0
   const activeRatio = scrubRatio !== null ? scrubRatio : liveRatio
   const effectiveVolume = muted ? 0 : volume
   const volumePct = Math.round(effectiveVolume * 100)
   const isBoosted = !muted && volume > 1.001
   const volTrackPct = volToTrackPct(effectiveVolume)
+  const hasSections = minimalMode && sections.length > 0 && effectiveDuration > 0
+  const hoverTimeSec = hoverRatio !== null ? hoverRatio * effectiveDuration : null
+  const hoveredSection =
+    hasSections && hoverTimeSec !== null
+      ? sections.find((s) => hoverTimeSec >= s.start && hoverTimeSec <= s.end) ?? null
+      : null
+  const playedBarStyle =
+    minimalMode && accentRgb ? { backgroundColor: `rgb(${accentRgb})` } : undefined
 
   const setVolumeFromClientX = (clientX: number) => {
     const el = volTrackRef.current
@@ -147,7 +190,7 @@ export function FloatingAudioDock({
     setScrubRatio(r)
     setHoverRatio(r)
     playUiSound('tick', soundEnabled)
-    if (effectiveDuration > 0) onSeek(r * effectiveDuration)
+    if (effectiveDuration > 0) dispatchSeek(r * effectiveDuration)
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -155,7 +198,7 @@ export function FloatingAudioDock({
     setHoverRatio(r)
     if (!draggingRef.current) return
     setScrubRatio(r)
-    if (effectiveDuration > 0) onSeek(r * effectiveDuration)
+    if (effectiveDuration > 0) dispatchSeek(r * effectiveDuration)
   }
 
   const endScrub = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -183,108 +226,186 @@ export function FloatingAudioDock({
           transition={BEUI_SPRING_SHEET}
           className="absolute bottom-4 inset-x-0 z-40 px-5 sm:px-7 pointer-events-none"
         >
-          <div className="max-w-[1360px] mx-auto w-full pointer-events-auto flex items-center gap-3 h-[60px] pl-2.5 pr-2.5 rounded-full bg-popover/95 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_22px_54px_-14px_rgba(0,0,0,0.82)] overflow-hidden">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.92 }}
-              transition={BEUI_SPRING_TACTILE}
-              onClick={() => {
-                playUiSound('pop', soundEnabled)
-                onTogglePlay()
-              }}
-              aria-label={txt(player.isPlaying ? COPY.a11y.pause : COPY.a11y.play, isZh)}
-              className="w-10 h-10 shrink-0 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] flex items-center justify-center cursor-pointer transition-colors"
-            >
-              {player.isPlaying ? (
-                <Pause className="w-4 h-4 fill-current" />
-              ) : (
-                <Play className="w-4 h-4 fill-current translate-x-[0.5px]" />
-              )}
-            </motion.button>
+          <div
+            className={`mx-auto w-full pointer-events-auto flex items-center gap-3 rounded-full bg-popover/95 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_22px_54px_-14px_rgba(0,0,0,0.82)] transition-[max-width,height,padding] duration-300 ${
+              minimalMode
+                ? `max-w-[1160px] ${hasSections ? 'h-[66px]' : 'h-[58px]'} px-5`
+                : 'max-w-[1360px] h-[60px] pl-2.5 pr-2.5 overflow-hidden'
+            }`}
+          >
+            {!minimalMode && (
+              <>
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.92 }}
+                  transition={BEUI_SPRING_TACTILE}
+                  onClick={() => {
+                    playUiSound('pop', soundEnabled)
+                    dispatchTogglePlay()
+                  }}
+                  aria-label={txt(effectivePlaying ? COPY.a11y.pause : COPY.a11y.play, isZh)}
+                  className="w-10 h-10 shrink-0 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  {effectivePlaying ? (
+                    <Pause className="w-4 h-4 fill-current" />
+                  ) : (
+                    <Play className="w-4 h-4 fill-current translate-x-[0.5px]" />
+                  )}
+                </motion.button>
 
-            <div className="min-w-0 w-[116px] lg:w-[144px] xl:w-[224px] shrink-0">
-              <div className="text-[12.5px] font-semibold text-ink-primary leading-tight truncate">
-                {track.title}
-              </div>
-              <div className="text-[11px] text-ink-muted leading-tight truncate mt-0.5 tabular-nums">
-                {player.error ? (
-                  <span className="text-rose-500 dark:text-rose-400">{player.error}</span>
-                ) : (
-                  track.subtitle
-                )}
-              </div>
-            </div>
+                <div className="min-w-0 w-[116px] lg:w-[144px] xl:w-[224px] shrink-0">
+                  <div className="text-[12.5px] font-semibold text-ink-primary leading-tight truncate">
+                    {track.title}
+                  </div>
+                  <div className="text-[11px] text-ink-muted leading-tight truncate mt-0.5 tabular-nums">
+                    {player.error ? (
+                      <span className="text-rose-500 dark:text-rose-400">{player.error}</span>
+                    ) : (
+                      track.subtitle
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
 
-            <div className="flex-1 min-w-0 hidden sm:flex items-center gap-2.5">
-              <span className="w-[34px] shrink-0 text-right tabular-nums text-[11px] text-ink-secondary select-none">
+            <div className={`flex-1 min-w-0 ${minimalMode ? 'flex' : 'hidden sm:flex'} items-center gap-3`}>
+              <span className="w-[36px] shrink-0 text-right tabular-nums text-[11px] text-ink-secondary select-none">
                 {fmtWholeTime(
-                  scrubRatio !== null ? scrubRatio * effectiveDuration : player.currentTime,
+                  scrubRatio !== null ? scrubRatio * effectiveDuration : effectiveCurrentTime,
                 )}
               </span>
 
-              <div
-                ref={scrubRef}
-                role="slider"
-                aria-label={txt(COPY.a11y.audioScrubber, isZh)}
-                aria-valuemin={0}
-                aria-valuemax={Number(effectiveDuration.toFixed(1))}
-                aria-valuenow={Number(player.currentTime.toFixed(1))}
-                tabIndex={0}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={endScrub}
-                onPointerCancel={endScrub}
-                onPointerLeave={() => {
-                  if (!draggingRef.current) setHoverRatio(null)
-                }}
-                onKeyDown={(e) => {
-                  if (effectiveDuration <= 0) return
-                  const step = Math.max(0.5, effectiveDuration * 0.05)
-                  if (e.key === 'ArrowRight') {
-                    e.preventDefault()
-                    onSeek(Math.min(effectiveDuration, player.currentTime + step))
-                  } else if (e.key === 'ArrowLeft') {
-                    e.preventDefault()
-                    onSeek(Math.max(0, player.currentTime - step))
-                  }
-                }}
-                className="flex-1 min-w-0 flex items-center gap-[1px] xl:gap-[2px] h-9 px-0.5 select-none cursor-ew-resize touch-none no-drag overflow-hidden"
-              >
-                {peaks.map((amp, i) => {
-                  const pos = (i + 0.5) / peaks.length
-                  const played = pos <= activeRatio
-                  const hovered = hoverRatio !== null && pos <= hoverRatio
-                  const inAb =
-                    effectiveDuration > 0 &&
-                    abLoop?.a != null &&
-                    abLoop?.b != null &&
-                    pos >= abLoop.a / effectiveDuration &&
-                    pos <= abLoop.b / effectiveDuration
-                  return (
-                    <div
-                      key={i}
-                      className={`flex-1 min-w-0 h-full flex items-center justify-center pointer-events-none ${
-                        inAb ? 'bg-amber-400/12' : ''
-                      }`}
-                    >
+              <div className="relative flex-1 min-w-0 flex flex-col justify-center">
+                {/* Floating hover tooltip displaying section name + timestamp */}
+                {minimalMode && hoverRatio !== null && hoverTimeSec !== null && (
+                  <div
+                    style={{ left: `${Math.min(94, Math.max(6, hoverRatio * 100))}%` }}
+                    className="pointer-events-none absolute -top-7 -translate-x-1/2 z-50 px-2 py-0.5 rounded-full bg-popover/95 border border-border-strong shadow-lg text-[10.5px] font-medium text-ink-primary whitespace-nowrap flex items-center gap-1.5"
+                  >
+                    {hoveredSection && (
                       <span
-                        style={{ height: `${Math.max(16, Math.round(amp * 100))}%` }}
-                        className={`w-full max-w-[3px] rounded-full transition-colors ${
-                          played
-                            ? 'bg-amber-400'
-                            : inAb
-                              ? 'bg-amber-300/65'
-                              : hovered
-                                ? 'bg-amber-300/55'
-                                : 'bg-white/[0.18]'
-                        }`}
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: hoveredSection.barColor }}
                       />
-                    </div>
-                  )
-                })}
+                    )}
+                    {hoveredSection && <span>{hoveredSection.label}</span>}
+                    <span className="font-mono-tabular text-ink-muted">
+                      {fmtWholeTime(hoverTimeSec)}
+                    </span>
+                  </div>
+                )}
+
+                {/* Colored song structure navigation bar */}
+                {hasSections && (
+                  <div className="relative w-full h-[14px] mb-1 flex items-center gap-[2px] select-none">
+                    {sections.map((sec) => {
+                      const pct = ((sec.end - sec.start) / effectiveDuration) * 100
+                      const isCur = effectiveCurrentTime >= sec.start && effectiveCurrentTime < sec.end
+                      const isHov = hoveredSection?.id === sec.id
+                      return (
+                        <button
+                          key={sec.id}
+                          type="button"
+                          title={`${sec.label} · ${fmtWholeTime(sec.start)}`}
+                          onClick={() => {
+                            playUiSound('tick', soundEnabled)
+                            dispatchSeek(sec.start)
+                            if (!effectivePlaying) dispatchTogglePlay()
+                          }}
+                          style={{
+                            width: `${pct}%`,
+                            backgroundColor: isCur || isHov ? sec.barColor : sec.bandColor,
+                          }}
+                          className={`relative h-full rounded-[4px] overflow-hidden flex items-center justify-center px-1 cursor-pointer transition-[filter,transform,background-color] duration-150 ${
+                            isCur
+                              ? 'text-[#090b10] font-semibold'
+                              : isHov
+                                ? 'text-[#090b10] font-medium'
+                                : 'text-ink-primary/80 hover:brightness-110'
+                          }`}
+                        >
+                          {pct >= 7.5 && (
+                            <span className="text-[9.5px] leading-none truncate">
+                              {sec.label}
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+
+                <div
+                  ref={scrubRef}
+                  role="slider"
+                  aria-label={txt(COPY.a11y.audioScrubber, isZh)}
+                  aria-valuemin={0}
+                  aria-valuemax={Number(effectiveDuration.toFixed(1))}
+                  aria-valuenow={Number(effectiveCurrentTime.toFixed(1))}
+                  tabIndex={0}
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={endScrub}
+                  onPointerCancel={endScrub}
+                  onPointerLeave={() => {
+                    if (!draggingRef.current) setHoverRatio(null)
+                  }}
+                  onKeyDown={(e) => {
+                    if (effectiveDuration <= 0) return
+                    const step = Math.max(0.5, effectiveDuration * 0.05)
+                    if (e.key === 'ArrowRight') {
+                      e.preventDefault()
+                      dispatchSeek(Math.min(effectiveDuration, effectiveCurrentTime + step))
+                    } else if (e.key === 'ArrowLeft') {
+                      e.preventDefault()
+                      dispatchSeek(Math.max(0, effectiveCurrentTime - step))
+                    }
+                  }}
+                  className={`w-full shrink-0 flex items-center gap-[1px] xl:gap-[2px] ${
+                    hasSections ? 'h-7' : 'h-9'
+                  } px-0.5 select-none cursor-ew-resize touch-none no-drag overflow-hidden`}
+                >
+                  {peaks.map((amp, i) => {
+                    const pos = (i + 0.5) / peaks.length
+                    const played = pos <= activeRatio
+                    const hovered = hoverRatio !== null && pos <= hoverRatio
+                    const inAb =
+                      effectiveDuration > 0 &&
+                      abLoop?.a != null &&
+                      abLoop?.b != null &&
+                      pos >= abLoop.a / effectiveDuration &&
+                      pos <= abLoop.b / effectiveDuration
+                    return (
+                      <div
+                        key={i}
+                        className={`flex-1 min-w-0 h-full flex items-center justify-center pointer-events-none ${
+                          inAb ? 'bg-amber-400/15' : ''
+                        }`}
+                      >
+                        <span
+                          style={{
+                            height: `${Math.max(16, Math.round(amp * 100))}%`,
+                            ...(played && playedBarStyle ? playedBarStyle : {}),
+                          }}
+                          className={`w-full max-w-[3px] rounded-full transition-colors ${
+                            played
+                              ? playedBarStyle
+                                ? ''
+                                : 'bg-amber-400'
+                              : inAb
+                                ? 'bg-amber-300/70'
+                                : hovered
+                                  ? 'bg-amber-300/55'
+                                  : 'bg-black/15 dark:bg-white/[0.18]'
+                          }`}
+                        />
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
 
-              <span className="w-[34px] shrink-0 text-left tabular-nums text-[11px] text-ink-muted select-none">
+              <span className="w-[36px] shrink-0 text-left tabular-nums text-[11px] text-ink-muted select-none">
                 {fmtWholeTime(effectiveDuration)}
               </span>
             </div>
@@ -293,6 +414,28 @@ export function FloatingAudioDock({
 
             {/* Clean uniform h-8 ghost controls (zero nested pill-in-pill soup) */}
             <div className="flex items-center gap-0.5 shrink-0">
+              {minimalMode && onToggleAbLoop && (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.94 }}
+                  transition={BEUI_SPRING_TACTILE}
+                  onClick={() => {
+                    playUiSound('tick', soundEnabled)
+                    onToggleAbLoop()
+                  }}
+                  title={isZh ? 'A-B 区间循环' : 'A-B Loop'}
+                  aria-label={isZh ? 'A-B 区间循环' : 'A-B Loop'}
+                  className={`inline-flex items-center gap-1 h-8 px-2 rounded-full text-[11px] font-medium transition-colors cursor-pointer shrink-0 no-drag ${
+                    abLoop?.a != null
+                      ? 'bg-status-amber-bg text-status-amber-ink'
+                      : 'text-ink-muted hover:text-ink-primary hover:bg-surface-hover'
+                  }`}
+                >
+                  <Repeat2 className="w-3.5 h-3.5" />
+                  <span>{abLoop?.a != null && abLoop?.b == null ? 'A·' : 'A-B'}</span>
+                </motion.button>
+              )}
+
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.94 }}
@@ -307,7 +450,7 @@ export function FloatingAudioDock({
                 {player.playbackRate === 1 ? '1.0' : String(player.playbackRate)}x
               </motion.button>
 
-              {canOpenPlayer && (
+              {!minimalMode && canOpenPlayer && (
                 <button
                   type="button"
                   aria-pressed={playerViewOpen}
@@ -323,7 +466,7 @@ export function FloatingAudioDock({
                       : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
                   }`}
                 >
-                  <Disc3 className={`w-3.5 h-3.5 ${player.isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '6s' }} />
+                  <Disc3 className={`w-3.5 h-3.5 ${effectivePlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '6s' }} />
                   <span>{isZh ? '播放器' : 'Player'}</span>
                 </button>
               )}

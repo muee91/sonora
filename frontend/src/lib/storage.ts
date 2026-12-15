@@ -817,6 +817,7 @@ function normalizeVcItem(raw: Record<string, unknown>, idx: number): AppState['v
           : undefined,
     createdAt: raw.createdAt && String(raw.createdAt) !== '历史' ? String(raw.createdAt) : '',
     isSaved: Boolean(raw.isSaved),
+    sourceName: raw.sourceName ? String(raw.sourceName) : undefined,
   }
 }
 
@@ -824,10 +825,11 @@ function normalizeSongItem(raw: Record<string, unknown>, idx: number): AppState[
   const bpmRaw = raw.bpm
   const bpmNum = bpmRaw === null || bpmRaw === undefined || bpmRaw === '' ? null : Number(bpmRaw)
   const routeRaw = String(raw.route || '')
-  const route: 'text2music' | 'cover' | 'repaint' | 'complete' | undefined =
+  const route: 'text2music' | 'cover' | 'repaint' | 'extend' | 'complete' | undefined =
     routeRaw === 'text2music' ||
     routeRaw === 'cover' ||
     routeRaw === 'repaint' ||
+    routeRaw === 'extend' ||
     routeRaw === 'complete'
       ? routeRaw
       : undefined
@@ -838,6 +840,12 @@ function normalizeSongItem(raw: Record<string, unknown>, idx: number): AppState[
   return {
     id: String(raw.id || `song_${idx}`),
     title: raw.title ? String(raw.title) : undefined,
+    artist: raw.artist ? String(raw.artist) : undefined,
+    album: raw.album ? String(raw.album) : undefined,
+    year: raw.year ? String(raw.year) : undefined,
+    genre: raw.genre ? String(raw.genre) : undefined,
+    comment: raw.comment ? String(raw.comment) : undefined,
+    coverUrl: raw.coverUrl ? String(raw.coverUrl) : undefined,
     audioUrl: String(raw.audioUrl || raw.audio_url || raw.audio || ''),
     stylePrompt: String(raw.stylePrompt || raw.style_prompt || ''),
     lyrics: String(raw.lyrics || ''),
@@ -891,6 +899,30 @@ function normalizeSongItem(raw: Record<string, unknown>, idx: number): AppState[
           ? Number(raw.elapsed_sec)
           : undefined,
     createdAt: raw.createdAt && String(raw.createdAt) !== '历史' ? String(raw.createdAt) : '',
+    vocalsUrl: raw.vocalsUrl
+      ? String(raw.vocalsUrl)
+      : raw.vocals_url
+        ? String(raw.vocals_url)
+        : undefined,
+    instrumentalUrl: raw.instrumentalUrl
+      ? String(raw.instrumentalUrl)
+      : raw.instrumental_url
+        ? String(raw.instrumental_url)
+        : undefined,
+    abcScore: raw.abcScore ? String(raw.abcScore) : undefined,
+    stems: Array.isArray(raw.stems)
+      ? raw.stems
+          .filter(
+            (st): st is Record<string, unknown> =>
+              Boolean(st && typeof st === 'object' && (st as Record<string, unknown>).url),
+          )
+          .map((st, sIdx) => ({
+            id: String(st.id || `stem_${sIdx}`),
+            label_zh: String(st.label_zh || st.id || `轨 ${sIdx + 1}`),
+            label_en: String(st.label_en || st.id || `Stem ${sIdx + 1}`),
+            url: String(st.url),
+          }))
+      : undefined,
   }
 }
 
@@ -921,6 +953,7 @@ function normalizeCoverItem(raw: Record<string, unknown>, idx: number): AppState
     sourceAudioUrl: String(raw.sourceAudioUrl || raw.source_audio_url || raw.source_audio || ''),
     targetVoiceId: String(raw.targetVoiceId || raw.target_voice_id || ''),
     targetVoiceName: String(raw.targetVoiceName || raw.target_voice_name || 'Target Voice'),
+    sourceTitle: raw.sourceTitle ? String(raw.sourceTitle) : undefined,
     mode,
     lyrics: raw.lyrics ? String(raw.lyrics) : undefined,
     modelId: raw.modelId ? String(raw.modelId) : raw.model_id ? String(raw.model_id) : undefined,

@@ -39,6 +39,7 @@ import {
   ConfirmDialog,
   ExportModal,
   FloatingAudioDock,
+  type ExternalTransportState,
   ImmersiveMusicPlayer,
   NewProjectModal,
   PillButton,
@@ -51,6 +52,7 @@ import { LaunchTransition } from './components/LaunchTransition'
 import { OnboardingModal } from './components/OnboardingModal'
 import { apiGet, apiPost, apiPut } from './lib/api'
 import { isPlayerTrackStillPresent } from './lib/playback'
+import type { SongSectionBand } from './lib/player-visuals'
 import { COPY, txt } from './lib/copy'
 import {
   MAX_STATE_SAVE_RETRIES,
@@ -248,6 +250,12 @@ export function App() {
     rafId: null,
   })
   const [isMuted, setIsMuted] = useState(false)
+  const [playerVisuals, setPlayerVisuals] = useState<{
+    sections: SongSectionBand[]
+    accentRgb?: string
+  }>({ sections: [] })
+  const [mixerTransport, setMixerTransport] = useState<ExternalTransportState | null>(null)
+  const [separatingPlayerSongIds, setSeparatingPlayerSongIds] = useState<Record<string, boolean>>({})
   const lastNonZeroVolumeRef = useRef<number>(state.playbackVolume > 0 ? state.playbackVolume : 1.0)
   const effectiveGainRef = useRef<number>(state.playbackVolume)
   const lastAudioActiveAtRef = useRef<number>(0)
@@ -1408,6 +1416,92 @@ export function App() {
     [onPlayTrack, buildSongTrack],
   )
 
+  const handlePauseMainAudio = useCallback(() => {
+    const audio = audioElRef.current
+    stopWebAudioPlayback()
+    if (audio && !audio.paused) {
+      audio.pause()
+    }
+    setPlayer((p) => ({ ...p, isPlaying: false }))
+  }, [stopWebAudioPlayback])
+
+  const handleResumeMainAudioAt = useCallback(
+    (timeSec: number, shouldPlay: boolean) => {
+      const audio = audioElRef.current
+      const active = activeTrackRef.current
+      if (!audio || !active) return
+      const wp = webPlayRef.current
+      const isWeb = Boolean(wp.buffer && wp.url === normalizeAudioUrl(active.url))
+      if (isWeb && wp.buffer) {
+        const clamped = Math.max(0, Math.min(wp.buffer.duration, timeSec))
+        wp.pausedAt = clamped
+        if (shouldPlay) {
+          void startWebAudioNode(wp.buffer, clamped)
+        } else {
+          setPlayer((p) => ({ ...p, isPlaying: false, currentTime: clamped }))
+        }
+        return
+      }
+      if (audio.readyState >= 1) {
+        try {
+          audio.currentTime = Math.max(0, Math.min(audio.duration || timeSec, timeSec))
+        } catch {
+          // ignore
+        }
+      }
+      setPlayer((p) => ({ ...p, currentTime: timeSec }))
+      if (shouldPlay) {
+        ensureAudioGraph(audio)
+        audio.play().catch(() => {})
+      }
+    },
+    [ensureAudioGraph, startWebAudioNode],
+  )
+
+  const handleSeparateSongFromPlayer = useCallback(
+    async (songId: string, mode: '2stem' | '6stem') => {
+      const target = state.songHistory.find((s) => s.id === songId)
+      if (!target || separatingPlayerSongIds[songId]) return
+      setSeparatingPlayerSongIds((prev) => ({ ...prev, [songId]: true }))
+      playUiSound('spark', soundEnabled)
+      try {
+        const res = await apiPost<{
+          ok: boolean
+          vocals_url: string
+          instrumental_url: string
+          stems?: { id: string; label_zh: string; label_en: string; url: string }[]
+          elapsed_sec?: number
+        }>('/api/music/song/separate', { audio_url: target.audioUrl, mode })
+        setState((prev) => ({
+          ...prev,
+          songHistory: prev.songHistory.map((s) =>
+            s.id === songId
+              ? {
+                  ...s,
+                  vocalsUrl: res.vocals_url,
+                  instrumentalUrl: res.instrumental_url,
+                  stems: res.stems,
+                }
+              : s,
+          ),
+        }))
+        playUiSound('success', soundEnabled)
+        const count = res.stems?.length || 2
+        onNotify(
+          isZh
+            ? `分轨完成（${res.elapsed_sec ?? '—'}s）：已拆出 ${count} 条独立音轨`
+            : `Stems separated (${res.elapsed_sec ?? '—'}s): ${count} tracks ready`,
+          'success',
+        )
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      } finally {
+        setSeparatingPlayerSongIds((prev) => ({ ...prev, [songId]: false }))
+      }
+    },
+    [state.songHistory, separatingPlayerSongIds, soundEnabled, setState, onNotify, isZh],
+  )
+
   const handleUpdateSongMeta = useCallback(
     (
       songId: string,
@@ -2211,16 +2305,28 @@ export function App() {
     },
   ]
 
+  const isImmersive = playerViewOpen && Boolean(player.track)
+
   return (
     <SoundProvider enabled={soundEnabled}>
-    <div className="h-screen w-screen studio-ambient-bg text-[#f4f5f8] flex overflow-hidden p-2.5 gap-2.5">
+    <div
+      className={`h-screen w-screen studio-ambient-bg text-[#f4f5f8] flex overflow-hidden transition-[padding,gap] duration-300 ${
+        isImmersive ? 'p-0 gap-0' : 'p-2.5 gap-2.5'
+      }`}
+    >
       {/* ==================== FLOATING CONCENTRIC SIDEBAR ==================== */}
       <motion.aside
         initial={false}
-        animate={{ width: state.sidebarCompact ? 72 : 232 }}
-        transition={BEUI_SPRING_SNAPPY}
+        animate={{
+          width: isImmersive ? 0 : state.sidebarCompact ? 72 : 232,
+          opacity: isImmersive ? 0 : 1,
+        }}
+        transition={BEUI_SPRING_SHEET}
+        aria-hidden={isImmersive || undefined}
         aria-label={txt(COPY.a11y.sidebarNav, isZh)}
-        className="h-full shrink-0 rounded-3xl bg-[#0e1017]/92 backdrop-blur-xl border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_20px_50px_-20px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden"
+        className={`h-full shrink-0 rounded-3xl bg-[#0e1017]/92 backdrop-blur-xl shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_20px_50px_-20px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden ${
+          isImmersive ? 'border-0 pointer-events-none' : 'border border-white/[0.07]'
+        }`}
       >
         <div
           className={`sidebar-brand h-16 flex items-center shrink-0 ${
@@ -2469,15 +2575,19 @@ export function App() {
       </motion.aside>
 
       {/* ==================== RIGHT WORKSPACE STAGE ==================== */}
-      <div className="flex-1 min-w-0 h-full rounded-3xl bg-[#0c0e14]/82 border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] flex flex-col overflow-hidden relative">
-        {/* PERSISTENT SEAMLESS TOPBAR */}
+      <div
+        className={`flex-1 min-w-0 h-full bg-[#0c0e14]/82 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] flex flex-col overflow-hidden relative transition-[border-radius] duration-300 ${
+          isImmersive ? 'rounded-none border-0' : 'rounded-3xl border border-white/[0.07]'
+        }`}
+      >
+        {/* PERSISTENT SEAMLESS TOPBAR (floats transparently over aurora in immersive mode!) */}
         <header
           id="studio-topbar"
           data-drag-region
           data-tauri-drag-region
-          className={`h-[60px] px-4 sm:px-5 flex items-center justify-between gap-3 shrink-0 transition-colors ${
-            playerViewOpen && player.track
-              ? 'border-b border-transparent bg-surface-canvas'
+          className={`h-[60px] px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 transition-colors ${
+            isImmersive
+              ? 'absolute inset-x-0 top-0 z-40 border-b border-transparent bg-transparent'
               : 'border-b border-white/[0.06] bg-[#0e1017]/65 backdrop-blur-xl'
           }`}
         >
@@ -2485,6 +2595,7 @@ export function App() {
             className="topbar-left flex items-center gap-2.5 min-w-0 flex-1 overflow-hidden"
             data-tauri-drag-region
           >
+            {!isImmersive && (
             <motion.button
               type="button"
               whileTap={{ scale: 0.92 }}
@@ -2519,8 +2630,9 @@ export function App() {
                 <PanelLeftClose className="w-4 h-4" />
               )}
             </motion.button>
+            )}
 
-            {playerViewOpen && player.track ? (
+            {isImmersive ? (
               <button
                 type="button"
                 onClick={() => {
@@ -2907,6 +3019,17 @@ export function App() {
                   }
                   onSelectSong={handleSelectSongFromPlayer}
                   onUpdateSongMeta={handleUpdateSongMeta}
+                  volume={state.playbackVolume}
+                  muted={isMuted}
+                  stems6Ready={Boolean(backend.stems_6_ready)}
+                  isSeparating={Boolean(
+                    player.track && separatingPlayerSongIds[player.track.id],
+                  )}
+                  onSeparateSong={handleSeparateSongFromPlayer}
+                  onPauseMainAudio={handlePauseMainAudio}
+                  onResumeMainAudioAt={handleResumeMainAudioAt}
+                  onVisualMetaChange={setPlayerVisuals}
+                  onExternalTransportChange={setMixerTransport}
                   onNotify={onNotify}
                   onOpenScore={() => {
                     const t = player.track
@@ -2988,6 +3111,10 @@ export function App() {
           volume={state.playbackVolume}
           muted={isMuted}
           playerViewOpen={playerViewOpen}
+          minimalMode={isImmersive}
+          sections={isImmersive ? playerVisuals.sections : []}
+          accentRgb={isImmersive ? playerVisuals.accentRgb : undefined}
+          externalTransport={isImmersive ? mixerTransport : null}
           onTogglePlayerView={() => setPlayerViewOpen((v) => !v)}
           onVolumeChange={handleVolumeChange}
           onToggleMute={handleToggleMute}
@@ -3112,7 +3239,9 @@ export function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.96 }}
             transition={BEUI_SPRING_SNAPPY}
-            className="fixed top-[76px] right-7 z-50 pointer-events-auto max-w-[460px]"
+            className={`fixed right-7 z-50 pointer-events-auto max-w-[460px] transition-[top] duration-200 ${
+              isImmersive ? 'top-[108px]' : 'top-[76px]'
+            }`}
           >
             <div
               className={`min-h-9 py-2 pl-4 pr-2.5 rounded-2xl backdrop-blur-2xl border flex items-center gap-2.5 text-[12.5px] font-medium shadow-[0_14px_36px_-10px_rgba(0,0,0,0.8)] ${

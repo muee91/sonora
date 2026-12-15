@@ -136,7 +136,28 @@ describe('decideStateHydration', () => {
     ).toBe('local')
   })
 
-  it('falls back to richness when either side has no timestamp', () => {
+  it('prefers newer server state even when stale local has higher richness', () => {
+    expect(
+      decideStateHydration({
+        ...base,
+        localRichness: 7,
+        serverRichness: 2,
+        localSavedAt: 5_000,
+        serverSavedAt: 10_000,
+      }),
+    ).toBe('server')
+    expect(
+      decideStateHydration({
+        ...base,
+        localRichness: 7,
+        serverRichness: 2,
+        localSavedAt: 0,
+        serverSavedAt: 10_000,
+      }),
+    ).toBe('server')
+  })
+
+  it('falls back to richness only when server has no timestamp', () => {
     expect(decideStateHydration({ ...base, localRichness: 7 })).toBe('local')
     expect(decideStateHydration({ ...base, serverRichness: 7 })).toBe('server')
     expect(decideStateHydration({ ...base, localRichness: 7, serverRichness: 7 })).toBe('server')
