@@ -728,6 +728,7 @@ export function SettingsView({
   const [defaultCoverUploading, setDefaultCoverUploading] = useState(false)
   const [defaultCoverError, setDefaultCoverError] = useState('')
   const [coverLibraryTick, setCoverLibraryTick] = useState(0)
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false)
   const defaultSongMeta = state.defaultSongMetadata ?? {
     artist: '',
     album: '',
@@ -4780,7 +4781,34 @@ export function SettingsView({
               </div>
               <ConcentricCard level="outer" padding="md" className="space-y-4">
                 <div className="flex items-center gap-4">
-                  <div className="w-16 h-16 rounded-2xl shrink-0 overflow-hidden bg-surface-inner border border-border-default flex items-center justify-center">
+                  <button
+                    type="button"
+                    aria-expanded={coverPickerOpen}
+                    onClick={() => {
+                      playUiSound('switch', soundEnabled)
+                      setCoverPickerOpen((v) => !v)
+                    }}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      const f = e.dataTransfer.files?.[0]
+                      if (f) void handleUploadDefaultCover(f)
+                    }}
+                    title={
+                      coverPickerOpen
+                        ? isZh
+                          ? '点击收起封面库'
+                          : 'Click to collapse cover gallery'
+                        : isZh
+                          ? '点击展开预设与历史封面（也可拖入图片上传）'
+                          : 'Click to browse preset & saved covers'
+                    }
+                    className={`group relative w-16 h-16 rounded-2xl shrink-0 overflow-hidden bg-surface-inner border flex items-center justify-center transition-all cursor-pointer ${
+                      coverPickerOpen
+                        ? 'border-amber-400/80 ring-2 ring-amber-400/30'
+                        : 'border-border-default hover:border-amber-400/55'
+                    }`}
+                  >
                     {defaultSongMeta.coverUrl ? (
                       <img
                         src={normalizeAudioUrl(defaultSongMeta.coverUrl)}
@@ -4788,9 +4816,17 @@ export function SettingsView({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <Disc3 className="w-7 h-7 text-ink-muted/60" />
+                      <Disc3 className="w-7 h-7 text-ink-muted/60 group-hover:text-amber-400 transition-colors" />
                     )}
-                  </div>
+                    <span
+                      aria-hidden
+                      className={`pointer-events-none absolute inset-0 bg-black/45 flex items-center justify-center text-[10px] font-medium text-white transition-opacity duration-150 ${
+                        coverPickerOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      {coverPickerOpen ? (isZh ? '收起' : 'Close') : isZh ? '挑选' : 'Pick'}
+                    </span>
+                  </button>
                   <input
                     ref={defaultCoverInputRef}
                     type="file"
@@ -4819,12 +4855,41 @@ export function SettingsView({
                         <span>
                           {defaultSongMeta.coverUrl
                             ? isZh
-                              ? '更换默认封面'
-                              : 'Replace Cover'
+                              ? '上传新图'
+                              : 'Upload New'
                             : isZh
-                              ? '上传默认封面'
-                              : 'Upload Cover'}
+                              ? '上传图片'
+                              : 'Upload Image'}
                         </span>
+                      </PillButton>
+                      <PillButton
+                        size="xs"
+                        variant="ghost"
+                        soundEnabled={soundEnabled}
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          setCoverPickerOpen((v) => !v)
+                        }}
+                        className={`border ${
+                          coverPickerOpen
+                            ? 'border-amber-400/45 text-amber-500 dark:text-amber-300 bg-amber-400/10'
+                            : 'border-border-default'
+                        }`}
+                      >
+                        <span>
+                          {coverPickerOpen
+                            ? isZh
+                              ? '收起封面库'
+                              : 'Hide Gallery'
+                            : isZh
+                              ? '预设 / 历史'
+                              : 'Presets / Saved'}
+                        </span>
+                        <ChevronDown
+                          className={`w-3 h-3 transition-transform duration-200 ${
+                            coverPickerOpen ? 'rotate-180' : ''
+                          }`}
+                        />
                       </PillButton>
                       {defaultSongMeta.coverUrl && songsWithoutCoverCount > 0 && (
                         <PillButton
@@ -4858,8 +4923,8 @@ export function SettingsView({
                     </div>
                     <div className="text-[11px] text-ink-muted">
                       {isZh
-                        ? 'PNG / JPG / WebP，≤ 8 MB · 导出 MP3 / FLAC 时自动内嵌封面'
-                        : 'PNG / JPG / WebP, ≤ 8 MB · embedded on MP3 / FLAC export'}
+                        ? '点击左侧封面展开预设与历史 · PNG / JPG / WebP ≤ 8 MB'
+                        : 'Click cover to pick preset or saved artwork · PNG / JPG / WebP ≤ 8 MB'}
                     </div>
                     {defaultCoverError && (
                       <div className="text-[11.5px] text-rose-500 dark:text-rose-400">
@@ -4869,14 +4934,32 @@ export function SettingsView({
                   </div>
                 </div>
 
-                <CoverGalleryPicker
-                  locale={locale}
-                  soundEnabled={soundEnabled}
-                  value={defaultSongMeta.coverUrl}
-                  refreshKey={coverLibraryTick}
-                  onNotify={onNotify}
-                  onChange={(nextUrl) => updateDefaultSongMeta({ coverUrl: nextUrl })}
-                />
+                <AnimatePresence initial={false}>
+                  {coverPickerOpen && (
+                    <motion.div
+                      key="settings-cover-gallery"
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                      className="overflow-hidden"
+                    >
+                      <div className="pt-2 border-t border-border-subtle">
+                        <CoverGalleryPicker
+                          locale={locale}
+                          soundEnabled={soundEnabled}
+                          value={defaultSongMeta.coverUrl}
+                          refreshKey={coverLibraryTick}
+                          onNotify={onNotify}
+                          onChange={(nextUrl) => {
+                            updateDefaultSongMeta({ coverUrl: nextUrl })
+                            setCoverPickerOpen(false)
+                          }}
+                        />
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
                   <label className="block space-y-1.5 min-w-0">

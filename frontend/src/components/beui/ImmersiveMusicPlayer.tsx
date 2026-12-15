@@ -258,6 +258,7 @@ export function ImmersiveMusicPlayer({
   const [coverUploading, setCoverUploading] = useState(false)
   const [coverError, setCoverError] = useState('')
   const [coverLibraryTick, setCoverLibraryTick] = useState(0)
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false)
   const coverInputRef = useRef<HTMLInputElement>(null)
   const [copiedFlash, setCopiedFlash] = useState(false)
   const [sweepAnchor, setSweepAnchor] = useState<{ key: string; offsetSec: number }>({
@@ -888,6 +889,7 @@ export function ImmersiveMusicPlayer({
     setMetaComment(matchedSong?.comment ?? track.comment ?? '')
     setMetaCoverUrl(matchedSong?.coverUrl ?? track.coverUrl ?? undefined)
     setCoverError('')
+    setCoverPickerOpen(false)
     setMetaOpen(true)
   }
 
@@ -1878,14 +1880,31 @@ export function ImmersiveMusicPlayer({
               <button
                 type="button"
                 disabled={coverUploading}
-                onClick={() => coverInputRef.current?.click()}
+                aria-expanded={coverPickerOpen}
+                onClick={() => {
+                  playUiSound('switch', soundEnabled)
+                  setCoverPickerOpen((v) => !v)
+                }}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault()
                   const f = e.dataTransfer.files?.[0]
                   if (f) void handleUploadCover(f)
                 }}
-                className="group relative w-28 h-28 rounded-2xl overflow-hidden bg-surface-inner border border-border-default hover:border-amber-400/55 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-60"
+                title={
+                  coverPickerOpen
+                    ? isZh
+                      ? '点击收起封面库'
+                      : 'Click to collapse cover gallery'
+                    : isZh
+                      ? '点击展开预设与历史封面（也可拖入图片上传）'
+                      : 'Click to browse preset & saved covers'
+                }
+                className={`group relative w-28 h-28 rounded-2xl overflow-hidden bg-surface-inner border flex items-center justify-center shrink-0 transition-all cursor-pointer disabled:opacity-60 ${
+                  coverPickerOpen
+                    ? 'border-amber-400/80 ring-2 ring-amber-400/30'
+                    : 'border-border-default hover:border-amber-400/55'
+                }`}
               >
                 {metaCoverUrl ? (
                   <img
@@ -1894,7 +1913,17 @@ export function ImmersiveMusicPlayer({
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <ImagePlus className="w-6 h-6 text-ink-muted group-hover:text-amber-400 transition-colors" />
+                  <Disc3 className="w-8 h-8 text-ink-muted/65 group-hover:text-amber-400 transition-colors" />
+                )}
+                {!coverUploading && (
+                  <span
+                    aria-hidden
+                    className={`pointer-events-none absolute inset-0 bg-black/45 flex items-center justify-center text-[11px] font-medium text-white transition-opacity duration-150 ${
+                      coverPickerOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    }`}
+                  >
+                    {coverPickerOpen ? (isZh ? '收起' : 'Close') : isZh ? '挑选封面' : 'Pick Cover'}
+                  </span>
                 )}
                 {coverUploading && (
                   <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
@@ -1955,25 +1984,41 @@ export function ImmersiveMusicPlayer({
                   </div>
                 )}
                 <p className="text-[11px] text-ink-muted leading-snug">
-                  {isZh ? 'PNG / JPG / WebP，≤ 8 MB' : 'PNG / JPG / WebP, max 8 MB'}
+                  {isZh ? '点击封面挑选预设 / 历史' : 'Click cover for presets / saved'}
                 </p>
               </div>
             </div>
             {coverError && (
               <p className="text-[11.5px] text-rose-500 dark:text-rose-400">{coverError}</p>
             )}
-            <CoverGalleryPicker
-              compact
-              locale={locale}
-              soundEnabled={soundEnabled}
-              value={metaCoverUrl}
-              refreshKey={coverLibraryTick}
-              onNotify={(msg, tone) => onNotify?.(msg, tone)}
-              onChange={(nextUrl) => {
-                setMetaCoverUrl(nextUrl)
-                setCoverError('')
-              }}
-            />
+            <AnimatePresence initial={false}>
+              {coverPickerOpen && (
+                <motion.div
+                  key="drawer-cover-gallery"
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                  className="overflow-hidden"
+                >
+                  <div className="pt-2 border-t border-border-subtle">
+                    <CoverGalleryPicker
+                      compact
+                      locale={locale}
+                      soundEnabled={soundEnabled}
+                      value={metaCoverUrl}
+                      refreshKey={coverLibraryTick}
+                      onNotify={(msg, tone) => onNotify?.(msg, tone)}
+                      onChange={(nextUrl) => {
+                        setMetaCoverUrl(nextUrl)
+                        setCoverError('')
+                        setCoverPickerOpen(false)
+                      }}
+                    />
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           <div className="space-y-3.5">
