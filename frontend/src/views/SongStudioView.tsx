@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   Dices,
@@ -82,6 +83,7 @@ import {
 } from '../lib/audio'
 import { CASTING_POOL } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
+import { analyzeMissedLyrics, analyzeSongVocalGaps } from '../lib/song-extend'
 import type { SharedViewProps, SongHistoryItem } from '../types'
 
 interface MusicAgentPlan {
@@ -776,6 +778,7 @@ export function SongStudioView({
   const [extendManualOffset, setExtendManualOffset] = useState<number>(0)
   const [sourceOrigLyrics, setSourceOrigLyrics] = useState<string>('')
   const [extendingLyrics, setExtendingLyrics] = useState<boolean>(false)
+  const [extendDraftPending, setExtendDraftPending] = useState<boolean>(false)
   const [separatingIds, setSeparatingIds] = useState<Record<string, boolean>>({})
   const [generateScore, setGenerateScore] = useState(false)
   const [loopDepth, setLoopDepth] = useState<1 | 2 | 3>(2)
@@ -833,20 +836,20 @@ export function SongStudioView({
   const extendTargetSec = useMemo(() => {
     const seam = Math.max(0, repaintStart)
     const origDur = sourceSongDuration || 120
-    let base = seam + 90
+    let base = seam + 48
     if (extendGoal === 'outro') {
-      base = seam + 36
+      base = seam + 32
     } else if (extendGoal === 'section') {
-      base = seam + 68
+      base = seam + 48
     } else if (extendGoal === 'full') {
-      base = Math.max(seam + 90, 248)
+      base = Math.max(seam + 68, 240)
     } else {
       const addedLines = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
       if (addedLines > 0) {
         const bpmNum = Math.max(68, Math.min(155, Number(bpm) || 100))
-        base = seam + Math.round(addedLines * 3.8 * (100 / bpmNum) + 14)
+        base = seam + Math.round(addedLines * 4.2 * (100 / bpmNum) + 10)
       } else {
-        base = seam + (origDur < 150 ? 112 : 76)
+        base = seam + (origDur < 150 ? 64 : 48)
       }
     }
     const minTarget = Math.min(360, Math.round(seam + 20))
@@ -1684,7 +1687,84 @@ export function SongStudioView({
         )
         return
       }
+      if (extendingLyrics) return
 
+      // Confirm-first extend flow: when no new lyrics have been added yet and an LLM is ready,
+      // draft the continuation lyrics into the editor and pause for review before burning GPU time.
+      const preOrigLineCount = countSungLines(sourceOrigLyrics)
+      const preCurLineCount = countSungLines(useLyrics)
+      if (
+        isAceStep &&
+        runRoute === 'extend' &&
+        !useInstrumental &&
+        !override?.lyrics &&
+        sourceOrigLyrics.trim() &&
+        preCurLineCount <= preOrigLineCount
+      ) {
+        if (hasLlm) {
+          setExtendingLyrics(true)
+          playUiSound('tap', soundEnabled)
+          try {
+            const extRes = await apiPost<{ ok: boolean; extended_lyrics: string }>(
+              '/api/music/song/extend-lyrics',
+              {
+                lyrics: useLyrics,
+                style_prompt: useStyle,
+                orig_duration: repaintStart > 0 ? repaintStart : sourceSongDuration || 120,
+                target_duration: extendTargetSec,
+                language: language || 'zh',
+                goal: extendGoal,
+                llm_provider: state.llm.provider,
+                llm_model: state.llm.model,
+                llm_base_url: state.llm.base_url,
+                llm_api_key: state.llm.api_key || '',
+                llm: state.llm,
+              },
+            )
+            if (extRes.extended_lyrics?.trim()) {
+              setLyrics(extRes.extended_lyrics.trim())
+              setExtendDraftPending(true)
+              playUiSound('success', soundEnabled)
+              onNotify(
+                isZh
+                  ? '已草拟后段歌词，请确认或微调后再点一次「确认续写加长」'
+                  : 'Extended lyrics drafted — review and click Confirm Extend',
+                'success',
+              )
+              window.setTimeout(() => {
+                lyricsRef.current?.focus()
+                lyricsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+              }, 40)
+              return
+            }
+            onNotify(
+              isZh
+                ? 'AI 续词未返回有效歌词，已暂停生成；你可以重试或手动补充歌词。'
+                : 'AI lyric extension returned empty text — paused before rendering.',
+              'warning',
+            )
+            return
+          } catch (extErr) {
+            onNotify(
+              isZh
+                ? `AI 续词失败，已暂停生成：${extErr instanceof Error ? extErr.message : String(extErr)}`
+                : `AI lyric extension failed — paused before rendering: ${extErr instanceof Error ? extErr.message : String(extErr)}`,
+              'error',
+            )
+            return
+          } finally {
+            setExtendingLyrics(false)
+          }
+        }
+        onNotify(
+          isZh
+            ? '未新增歌词且未配置 AI 续词模型，续写后段将主要为器乐或自由吟唱。'
+            : 'No new lyrics added and no LLM configured — the extended tail will be mostly instrumental.',
+          'warning',
+        )
+      }
+
+      setExtendDraftPending(false)
       const ctrl = new AbortController()
       abortRef.current = ctrl
       setGenerating(true)
@@ -1708,74 +1788,20 @@ export function SongStudioView({
           : null
 
       try {
-        let effectiveLyrics = useLyrics
-        const origLineCount = countSungLines(sourceOrigLyrics)
-        const curLineCount = countSungLines(effectiveLyrics)
+        const effectiveLyrics = useLyrics
         const srcSong =
-          runRoute === 'extend' && sourceSongId
+          (runRoute === 'extend' || runRoute === 'repaint') && sourceSongId
             ? state.songHistory.find((s) => s.id === sourceSongId)
             : undefined
-        if (
-          runRoute === 'extend' &&
-          !useInstrumental &&
-          !override?.lyrics &&
-          sourceOrigLyrics.trim() &&
-          curLineCount <= origLineCount
-        ) {
-          if (hasLlm) {
-            onNotify(
-              isZh
-                ? '检测到未新增歌词，正在先 AI 续写后半段歌词…'
-                : 'No new lyrics added — extending lyrics with AI first…',
-            )
-            try {
-              const extRes = await apiPost<{ ok: boolean; extended_lyrics: string }>(
-                '/api/music/song/extend-lyrics',
-                {
-                  lyrics: effectiveLyrics,
-                  style_prompt: useStyle,
-                  orig_duration: sourceSongDuration || 120,
-                  target_duration: extendTargetSec,
-                  language: language || 'zh',
-                  goal: extendGoal,
-                  llm_provider: state.llm.provider,
-                  llm_model: state.llm.model,
-                  llm_base_url: state.llm.base_url,
-                  llm_api_key: state.llm.api_key || '',
-                  llm: state.llm,
-                },
-                { signal: ctrl.signal },
-              )
-              if (extRes.extended_lyrics?.trim()) {
-                effectiveLyrics = extRes.extended_lyrics.trim()
-                setLyrics(effectiveLyrics)
-              }
-            } catch (extErr) {
-              if ((extErr as Error)?.name === 'AbortError') throw extErr
-              onNotify(
-                isZh
-                  ? `AI 自动续词失败，将按原词延长（后段可能转为器乐或重复）：${extErr instanceof Error ? extErr.message : String(extErr)}`
-                  : `Auto lyric extension failed — continuing with current lyrics: ${extErr instanceof Error ? extErr.message : String(extErr)}`,
-                'warning',
-              )
-            }
-          } else {
-            onNotify(
-              isZh
-                ? '未新增歌词且未配置 AI 续词模型，续写后段将主要为器乐或自由吟唱。'
-                : 'No new lyrics added and no LLM configured — the extended tail will be mostly instrumental.',
-              'warning',
-            )
-          }
-        }
         const dMeta = state.defaultSongMetadata
         const draftTitle = (override?.title || aiDraftTitle || '').trim()
-        const srcBaseTitle = srcSong
-          ? deriveSongTitle(srcSong.lyrics, srcSong.stylePrompt, isZh, srcSong.title).replace(
-              /（续写）$|\s*\(Extended\)$/i,
-              '',
-            )
-          : ''
+        const srcBaseTitle =
+          runRoute === 'extend' && srcSong
+            ? deriveSongTitle(srcSong.lyrics, srcSong.stylePrompt, isZh, srcSong.title).replace(
+                /（续写）$|\s*\(Extended\)$/i,
+                '',
+              )
+            : ''
         const resolvedSongTitle =
           draftTitle ||
           (srcBaseTitle
@@ -1833,6 +1859,9 @@ export function SongStudioView({
             }
             payload.repaint_mode = repaintMode
             payload.repaint_strength = repaintStrength
+            if (srcSong?.lyricTimings?.length) {
+              payload.source_lyric_timings = srcSong.lyricTimings
+            }
           }
         } else if (isAceMusic) {
           payload.language = language !== 'auto' ? language : 'auto'
@@ -1962,6 +1991,7 @@ export function SongStudioView({
     },
     [
       generating,
+      extendingLyrics,
       songReady,
       aiDraftTitle,
       stylePrompt,
@@ -2584,6 +2614,7 @@ export function SongStudioView({
     setInstrumental(Boolean(item.instrumental))
     setStylePrompt(item.stylePrompt)
     setLyrics(item.lyrics && item.lyrics !== '[Instrumental]' ? item.lyrics : '')
+    setExtendDraftPending(false)
     setRoute(targetRoute)
     if (targetRoute === 'repaint') {
       setSourceOrigLyrics(item.lyrics && item.lyrics !== '[Instrumental]' ? item.lyrics : '')
@@ -2664,6 +2695,10 @@ export function SongStudioView({
   const sourceSongItem = useMemo(
     () => state.songHistory.find((s) => s.id === sourceSongId) ?? null,
     [state.songHistory, sourceSongId],
+  )
+  const sourceVocalGaps = useMemo(
+    () => analyzeSongVocalGaps(sourceSongItem?.lyricTimings, sourceSongDuration || sourceSongItem?.duration || 0),
+    [sourceSongItem, sourceSongDuration],
   )
 
   const changedLyricSpan = useMemo(() => {
@@ -3495,6 +3530,7 @@ export function SongStudioView({
                         setRepaintStart(0)
                         setRepaintEnd(Math.min(20, maxDur))
                       }
+                      setExtendDraftPending(false)
                       setRoute(nextRoute)
                     }}
                     activeTextClassName="text-amber-200"
@@ -3799,7 +3835,7 @@ export function SongStudioView({
                                 {
                                   lyrics,
                                   style_prompt: stylePrompt,
-                                  orig_duration: sourceSongDuration || 120,
+                                  orig_duration: repaintStart > 0 ? repaintStart : sourceSongDuration || 120,
                                   target_duration: extendTargetSec,
                                   language: language || 'zh',
                                   goal: extendGoal,
@@ -3812,8 +3848,14 @@ export function SongStudioView({
                               )
                               if (res.extended_lyrics) {
                                 setLyrics(res.extended_lyrics)
+                                setExtendDraftPending(true)
                                 playUiSound('success', soundEnabled)
-                                onNotify(isZh ? '已 AI 续写后半段歌词' : 'Lyrics extended by AI', 'success')
+                                onNotify(
+                                  isZh
+                                    ? '已草拟后段歌词，请确认或微调后再点「确认续写加长」'
+                                    : 'Lyrics drafted — review & click Confirm Extend',
+                                  'success',
+                                )
                               }
                             } catch (err) {
                               onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -4002,8 +4044,8 @@ export function SongStudioView({
                               <span
                                 className={`inline-flex items-center h-5 px-2 rounded-full text-[10.5px] ${
                                   addedCount > 0
-                                    ? 'bg-emerald-500/12 text-emerald-300 border border-emerald-400/25'
-                                    : 'bg-amber-500/10 text-amber-200 border border-amber-400/25'
+                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
+                                    : 'bg-status-amber-bg text-status-amber-ink border border-status-amber-border'
                                 }`}
                               >
                                 {addedCount > 0
@@ -4012,8 +4054,8 @@ export function SongStudioView({
                                     : `+${addedCount} new lines`
                                   : hasLlm
                                     ? isZh
-                                      ? '未新增歌词 · 生成时自动 AI 续词'
-                                      : 'No new lyrics · will auto-extend on run'
+                                      ? '未新增歌词 · 点主按钮先 AI 续词预览'
+                                      : 'No new lyrics · click primary button to draft first'
                                     : isZh
                                       ? '未新增歌词 · 建议先补写后半段'
                                       : 'No new lyrics · consider adding lines'}
@@ -4026,15 +4068,77 @@ export function SongStudioView({
                                   : 'Source: ACE Music · extended with ACE-Step 1.5'}
                               </span>
                             )}
+                            {((sourceVocalGaps.tailGapSec != null && sourceVocalGaps.tailGapSec >= 8) ||
+                              sourceVocalGaps.longestInterlude != null) && (
+                              <span className="inline-flex items-center h-5 px-2 rounded-full bg-white/[0.04] border border-white/[0.08] font-mono-tabular text-[10.5px] text-ink-muted">
+                                {[
+                                  sourceVocalGaps.tailGapSec != null && sourceVocalGaps.tailGapSec >= 8
+                                    ? isZh
+                                      ? `原曲尾奏 ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
+                                      : `Outro tail ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
+                                    : '',
+                                  sourceVocalGaps.longestInterlude
+                                    ? isZh
+                                      ? `中段 ${formatTimecode(sourceVocalGaps.longestInterlude.start)}–${formatTimecode(sourceVocalGaps.longestInterlude.end)} 无词 ${Math.round(sourceVocalGaps.longestInterlude.dur)}s`
+                                      : `Interlude ${formatTimecode(sourceVocalGaps.longestInterlude.start)}–${formatTimecode(sourceVocalGaps.longestInterlude.end)} (${Math.round(sourceVocalGaps.longestInterlude.dur)}s)`
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            )}
                           </div>
                         )
                       })()}
-                      {repaintSections.length > 0 && (
+                      {(sourceVocalGaps.lastMatchedEnd != null || sourceSongDuration > 4 || repaintSections.length > 0) && (
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[11px] text-[#8d95a7] shrink-0">
-                            {isZh ? '从段落结尾续写' : 'Snap to section end'}
+                            {isZh ? '快捷衔接点' : 'Quick seam'}
                           </span>
-                          {repaintSections.map((sec) => {
+                          {sourceVocalGaps.lastMatchedEnd != null && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                playUiSound('tick', soundEnabled)
+                                const maxAllowed = Math.max(0, (sourceSongDuration || 60) - 2)
+                                setRepaintStart(Number(Math.min(sourceVocalGaps.lastMatchedEnd!, maxAllowed).toFixed(1)))
+                              }}
+                              className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                                Math.abs(repaintStart - sourceVocalGaps.lastMatchedEnd) <= 0.4
+                                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                                  : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-emerald-400/35'
+                              }`}
+                            >
+                              {isZh
+                                ? `最后一句人声后 · ${formatTimecode(sourceVocalGaps.lastMatchedEnd)}`
+                                : `After last vocal · ${formatTimecode(sourceVocalGaps.lastMatchedEnd)}`}
+                            </button>
+                          )}
+                          {sourceSongDuration > 4 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                playUiSound('tick', soundEnabled)
+                                setRepaintStart(Math.max(0, Number((sourceSongDuration - 2).toFixed(1))))
+                              }}
+                              className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                                Math.abs(repaintStart - (sourceSongDuration - 2)) <= 0.4
+                                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                                  : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-emerald-400/35'
+                              }`}
+                            >
+                              {isZh
+                                ? `原曲结尾前 2s · ${formatTimecode(Math.max(0, sourceSongDuration - 2))}`
+                                : `Near end · ${formatTimecode(Math.max(0, sourceSongDuration - 2))}`}
+                            </button>
+                          )}
+                          {repaintSections
+                            .filter(
+                              (sec) =>
+                                sourceVocalGaps.lastMatchedEnd == null ||
+                                Math.abs(sec.end - sourceVocalGaps.lastMatchedEnd) > 0.5,
+                            )
+                            .map((sec) => {
                             const snapEnd = Number(sec.end.toFixed(1))
                             const active = Math.abs(repaintStart - snapEnd) <= 0.3
                             return (
@@ -4428,6 +4532,31 @@ export function SongStudioView({
                 ))}
               </div>
 
+              {effectiveRoute === 'extend' && extendDraftPending && (
+                <div className="shrink-0 mb-2.5 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-status-amber-bg border border-status-amber-border text-[11.5px] text-status-amber-ink">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {(() => {
+                        const addedN = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
+                        const renamedOutro = /\[outro[^\]]*\]/i.test(sourceOrigLyrics)
+                        return isZh
+                          ? `已 AI 草拟 ${addedN} 行后段歌词${renamedOutro ? '（原 [outro] 已改为 [refrain]）' : ''}，确认后点「确认续写加长」`
+                          : `Drafted ${addedN} new lines — review and click Confirm Extend`
+                      })()}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setExtendDraftPending(false)}
+                    aria-label={isZh ? '关闭提示' : 'Dismiss'}
+                    className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               <div className="lg:flex-1 lg:min-h-[96px] xl:min-h-[156px] flex flex-col rounded-2xl bg-[#0b0d12] border border-white/[0.08] focus-within:border-amber-400/45 transition-colors p-3 xl:p-3.5 mb-2.5 xl:mb-3">
                 {supportsInstrumental && instrumental ? (
                   <div className="flex-1 flex flex-col items-center justify-center text-center py-6 text-[#7c8497] space-y-1.5">
@@ -4548,11 +4677,16 @@ export function SongStudioView({
                     variant="primary"
                     size="md"
                     sound="spark"
+                    disabled={extendingLyrics}
                     soundEnabled={soundEnabled}
                     onClick={() => handleGenerateSong()}
                     className="h-9 px-4 text-[12.5px]"
                   >
-                    <Music2 className="w-3.5 h-3.5" />
+                    {extendingLyrics ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Music2 className="w-3.5 h-3.5" />
+                    )}
                     <span>
                       {effectiveRoute === 'cover'
                         ? supportsInstrumental && instrumental
@@ -4563,9 +4697,24 @@ export function SongStudioView({
                             ? '生成换风翻唱'
                             : 'Generate Cover'
                         : effectiveRoute === 'extend'
-                          ? isZh
-                            ? '执行续写加长'
-                            : 'Extend Song'
+                          ? extendingLyrics
+                            ? isZh
+                              ? 'AI 续词中…'
+                              : 'Drafting…'
+                            : extendDraftPending
+                              ? isZh
+                                ? '确认续写加长'
+                                : 'Confirm Extend'
+                              : hasLlm &&
+                                  !instrumental &&
+                                  sourceOrigLyrics.trim() &&
+                                  countSungLines(lyrics) <= countSungLines(sourceOrigLyrics)
+                                ? isZh
+                                  ? 'AI 续词并预览'
+                                  : 'Draft Lyrics First'
+                                : isZh
+                                  ? '执行续写加长'
+                                  : 'Extend Song'
                           : effectiveRoute === 'repaint'
                             ? isZh
                               ? '执行局部重绘'
@@ -4812,6 +4961,36 @@ export function SongStudioView({
                                     {isZh ? '重绘' : 'Repaint'}
                                   </span>
                                 )}
+                                {item.route === 'extend' && (
+                                  <span className="text-[10.5px] px-1.5 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 shrink-0">
+                                    {isZh ? '续写' : 'Extended'}
+                                  </span>
+                                )}
+                                {(() => {
+                                  const missed = analyzeMissedLyrics(item)
+                                  if (!missed) return null
+                                  const label =
+                                    missed.tailUnmatchedCount >= 2
+                                      ? isZh
+                                        ? `尾段疑似漏词 ${missed.tailUnmatchedCount} 句`
+                                        : `${missed.tailUnmatchedCount} tail lines missed`
+                                      : isZh
+                                        ? `疑似漏唱 ${missed.unmatchedCount} 句`
+                                        : `${missed.unmatchedCount} lines unmatched`
+                                  return (
+                                    <span
+                                      title={
+                                        isZh
+                                          ? `Qwen3-ASR 未在对应位置检测到 ${missed.unmatchedCount} 句歌词（其中尾段连续 ${missed.tailUnmatchedCount} 句），可能是模型漏唱、唱偏或时间被压缩，建议试听确认。`
+                                          : `ASR did not match ${missed.unmatchedCount} lines (${missed.tailUnmatchedCount} at the tail); consider auditioning to confirm.`
+                                      }
+                                      className="inline-flex items-center gap-1 text-[10.5px] px-1.5 py-0.5 rounded-lg bg-status-amber-bg text-status-amber-ink border border-status-amber-border shrink-0 whitespace-nowrap"
+                                    >
+                                      <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                      <span>{label}</span>
+                                    </span>
+                                  )
+                                })()}
                               </div>
                               <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap mt-1 font-mono-tabular text-[11px] text-ink-muted">
                                 {[

@@ -4460,6 +4460,66 @@ class ServerUnitTests(unittest.TestCase):
         self.assertEqual(captured["llm_config"].get("model"), "deepseek-chat")
         self.assertEqual(captured["llm_config"].get("api_key"), "sk-test-deepseek")
 
+    def test_normalize_extend_lyrics_tags_rewrites_mid_song_outro(self):
+        raw = (
+            "[verse]\n第一句\n\n[outro]\n旧尾句\n\n"
+            "[Bridge]\n新桥段\n\n[Outro]\n新尾句"
+        )
+        normalized = server._normalize_extend_lyrics_tags(raw)
+        self.assertIn("[refrain]\n旧尾句", normalized)
+        self.assertIn("[Outro]\n新尾句", normalized)
+        self.assertEqual(normalized.lower().count("[outro]"), 1)
+        # Single final outro stays intact
+        single = "[verse]\n第一句\n\n[outro]\n尾句"
+        self.assertEqual(server._normalize_extend_lyrics_tags(single), single)
+
+    def test_pick_vocal_ref_window_prefers_dense_vocals_over_interlude(self):
+        # Mirrors 霓虹海风: 119.5-157.8s is pure instrumental interlude, extend starts at 167.1s
+        timings = [
+            {"index": 0, "start": 21.7, "end": 53.5, "matched": True},
+            {"index": 1, "start": 70.4, "end": 104.7, "matched": True},
+            {"index": 2, "start": 106.4, "end": 119.5, "matched": True},
+            {"index": 3, "start": 157.8, "end": 167.1, "matched": True},
+        ]
+        ref_ss, ref_len = server._pick_vocal_ref_window(179.6, 167.1, None, timings)
+        self.assertEqual(ref_len, 30.0)
+        self.assertLessEqual(ref_ss + ref_len, 166.6)
+        # Must pick the dense vocal section (~70-119s), NOT the mostly-instrumental 136.3-166.3s window
+        self.assertLess(ref_ss, 100.0)
+        self.assertGreaterEqual(ref_ss, 70.0)
+
+    def test_song_extend_lyrics_renames_mid_song_outro_and_scales_prompt(self):
+        client = TestClient(server.app)
+        captured = {}
+
+        def fake_llm(user_prompt, sys_prompt, llm_config=None, json_schema=None):
+            captured["sys_prompt"] = sys_prompt
+            return {
+                "extended_lyrics": "[verse]\n海风吹过\n\n[outro]\n夏天不说再见\n\n[Bridge]\n星光落肩\n\n[Outro]\n晚风留在这里"
+            }
+
+        with patch.object(server, "call_llm_json", side_effect=fake_llm):
+            res = client.post(
+                "/api/music/song/extend-lyrics",
+                json={
+                    "lyrics": "[verse]\n海风吹过\n\n[outro]\n夏天不说再见",
+                    "style_prompt": "city pop",
+                    "orig_duration": 167.1,
+                    "target_duration": 215.0,
+                    "language": "zh",
+                    "goal": "auto",
+                    "llm_provider": "openai_compat",
+                    "llm_base_url": "https://api.deepseek.com/v1",
+                    "llm_model": "deepseek-chat",
+                    "llm_api_key": "sk-test",
+                },
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        ext = res.json()["extended_lyrics"]
+        self.assertIn("[refrain]\n夏天不说再见", ext)
+        self.assertEqual(ext.lower().count("[outro]"), 1)
+        self.assertIn("6-8 new lines", captured["sys_prompt"])
+
 
 if __name__ == "__main__":
     unittest.main()

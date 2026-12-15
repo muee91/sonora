@@ -6186,6 +6186,118 @@ def _estimate_natural_song_duration_sec(
     return max(30, min(max_dur_sec, est))
 
 
+def _normalize_extend_lyrics_tags(lyrics: str) -> str:
+    """Ensure extended song lyrics never keep a mid-song [outro] before later sections.
+
+    ACE-Step treats [outro] as a signal that the song is ending; keeping an old [outro]
+    above newly appended [Verse]/[Bridge]/[Chorus]/[Outro] sections causes skipped verses
+    and garbled endings. Rewrites any non-final [outro...] tag to [refrain].
+    """
+    lines = (lyrics or "").splitlines()
+    tag_indices = [
+        idx
+        for idx, ln in enumerate(lines)
+        if re.match(r"^\s*\[[^\]]+\]\s*$", ln)
+    ]
+    if len(tag_indices) <= 1:
+        return lyrics
+    last_tag_idx = tag_indices[-1]
+    out: List[str] = []
+    for idx, ln in enumerate(lines):
+        m = re.match(r"^(\s*)\[([^\]]+)\](\s*)$", ln)
+        if m and idx < last_tag_idx and "outro" in m.group(2).strip().lower():
+            out.append(f"{m.group(1)}[refrain]{m.group(3)}")
+        else:
+            out.append(ln)
+    return "\n".join(out)
+
+
+def _pick_vocal_ref_window(
+    orig_dur: float,
+    rp_start: Optional[float],
+    rp_end: Optional[float],
+    lyric_timings: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[float, float]:
+    """Select up to 30s of reference audio outside the repainted/extended span.
+
+    When matched ASR lyric timings are provided, chooses the window with the highest
+    total matched vocal duration (so instrumental interludes do not dominate timbre
+    conditioning). Falls back to deterministic offset slicing otherwise.
+    """
+    src_dur = max(0.0, float(orig_dur or 0.0))
+    if src_dur <= 1.0:
+        return 0.0, min(30.0, src_dur)
+
+    # Build usable regions strictly outside the repaint / extend span.
+    allowed: List[Tuple[float, float]] = []
+    if rp_start is None and rp_end is None:
+        allowed.append((0.0, src_dur))
+    elif rp_end is not None:
+        rs = max(0.0, float(rp_start or 0.0))
+        re_end = min(src_dur, float(rp_end))
+        if rs - 0.5 >= 8.0:
+            allowed.append((0.0, rs - 0.5))
+        if src_dur - (re_end + 0.8) >= 8.0:
+            allowed.append((re_end + 0.8, src_dur))
+    else:
+        rs = max(0.0, float(rp_start or 0.0))
+        if rs - 0.5 >= 8.0:
+            allowed.append((0.0, rs - 0.5))
+
+    # Collect valid matched vocal spans.
+    spans: List[Tuple[float, float]] = []
+    for item in lyric_timings or []:
+        if not isinstance(item, dict) or item.get("matched") is False:
+            continue
+        try:
+            s = max(0.0, float(item.get("start", 0.0)))
+            e = min(src_dur, float(item.get("end", 0.0)))
+        except (TypeError, ValueError):
+            continue
+        if e > s + 0.15:
+            spans.append((s, e))
+
+    if allowed and spans:
+        best_score = -1.0
+        best_start = 0.0
+        best_len = 0.0
+        for reg_s, reg_e in allowed:
+            win_len = min(30.0, reg_e - reg_s)
+            if win_len < 8.0:
+                continue
+            cand_starts = {reg_s, reg_e - win_len}
+            for s, _ in spans:
+                if reg_s <= s <= reg_e:
+                    cand_starts.add(max(reg_s, min(reg_e - win_len, s)))
+            for ws in sorted(cand_starts):
+                we = ws + win_len
+                vocal_sec = 0.0
+                for s, e in spans:
+                    ov_s = max(ws, s)
+                    ov_e = min(we, e)
+                    if ov_e > ov_s:
+                        vocal_sec += ov_e - ov_s
+                # Prefer denser vocal coverage; break near-ties toward windows closer to the seam.
+                if vocal_sec > best_score + 0.5 or (abs(vocal_sec - best_score) <= 0.5 and ws > best_start):
+                    best_score = vocal_sec
+                    best_start = ws
+                    best_len = win_len
+        if best_score >= 5.0 and best_len >= 8.0:
+            return round(best_start, 2), round(best_len, 2)
+
+    # Fallback heuristic (no matched timings or too little matched vocal).
+    if rp_end is not None and src_dur - rp_end >= 12.0:
+        ref_ss = min(max(0.0, src_dur - 10.0), rp_end + 0.8)
+        ref_len = min(30.0, max(10.0, src_dur - ref_ss))
+    elif rp_start is not None and rp_start >= 12.0:
+        ref_ss = max(0.0, rp_start - 30.8)
+        ref_len = min(30.0, max(10.0, rp_start - 0.5 - ref_ss))
+    else:
+        ref_ss = min(20.0, max(0.0, src_dur - 30.0)) if src_dur > 35.0 else 0.0
+        ref_len = min(30.0, src_dur - ref_ss)
+    return round(ref_ss, 2), round(ref_len, 2)
+
+
 def _estimate_lyric_timings(lines: List[str], duration: float) -> List[Dict[str, Any]]:
     """Character-weighted fallback timeline when ASR is unavailable or returns no words."""
     n = len(lines)
@@ -6494,6 +6606,7 @@ class MusicSongReq(BaseModel):
     lm_repetition_penalty: Optional[float] = Field(default=None, ge=0.8, le=1.5)
     reference_voice_audio_url: Optional[str] = Field(default=None, max_length=512)
     source_song_url: Optional[str] = Field(default=None, max_length=512)
+    source_lyric_timings: Optional[List[Dict[str, Any]]] = None
     audio_cover_strength: float = Field(default=0.85, ge=0.0, le=1.0)
     cover_noise_strength: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     repainting_start: Optional[float] = Field(default=None, ge=0.0)
@@ -6547,7 +6660,7 @@ class SongExtendLyricsReq(BaseModel):
 @app.post("/api/music/song/extend-lyrics")
 def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
     """Continue existing song lyrics with new Verse 2 / Bridge / Chorus / Outro sections."""
-    added_sec = max(30, round(float(req.target_duration or 240.0) - float(req.orig_duration or 120.0)))
+    added_sec = max(20, round(float(req.target_duration or 240.0) - float(req.orig_duration or 120.0)))
     llm_cfg = dict(req.llm or {})
     if req.llm_provider:
         llm_cfg["provider"] = req.llm_provider.strip()
@@ -6571,18 +6684,33 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
             status_code=400,
             detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」配置 DeepSeek / OpenAI 兼容接口、Gemini API Key 或下载离线 Qwen3.5-4B。",
         )
-    if req.goal == "outro":
+    target_new_lines = max(3, min(14, round(added_sec / 5.0)))
+    if req.goal == "outro" or added_sec <= 36:
         sys_prompt = (
-            "You are a professional songwriter. Preserve the user's original lyrics verbatim at the top, "
-            "and seamlessly append a concise, emotionally satisfying [Bridge] and [Outro] closing section "
-            f"(~25-40 seconds). Match the language ({req.language}) and style ({req.style_prompt}). "
+            "You are a professional songwriter. Keep the user's original sung lines verbatim at the top "
+            "(if the original lyrics end with an [outro] tag, rename that mid-song tag to [refrain] so there "
+            "is only ONE [Outro] at the very end). Append ONLY one concise [Outro] closing section "
+            f"(2-4 short lines, ~{added_sec} seconds). Do NOT add a new Verse, Bridge, or Chorus, and do NOT "
+            f"repeat the exact last lines verbatim. Match the language ({req.language}) and style ({req.style_prompt}). "
+            'Return JSON with key "extended_lyrics" (string).'
+        )
+    elif req.goal == "section" or (req.goal == "auto" and added_sec <= 60):
+        sys_prompt = (
+            "You are a professional songwriter. Keep the user's original sung lines verbatim at the top "
+            "(if the original lyrics end with an [outro] tag, rename that mid-song tag to [refrain] so there "
+            "is only ONE [Outro] at the very end). Append ONE cohesive continuation section (e.g. [Bridge] or "
+            "[Chorus], 4-5 lines) followed by ONE concise [Outro] (2-3 short lines) — total ~6-8 new lines, "
+            f"well paced for adding ~{added_sec} seconds without rushing or skipping lines. Do NOT repeat the "
+            f"original closing lines verbatim. Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
         )
     else:
         sys_prompt = (
-            "You are a professional songwriter. Preserve the user's original lyrics verbatim at the top, "
-            "and seamlessly append new sections ([Verse 2], [Bridge], [Chorus], [Outro]) appropriate for "
-            f"adding ~{added_sec} seconds of music. Match the language ({req.language}) and style ({req.style_prompt}). "
+            "You are a professional songwriter. Keep the user's original sung lines verbatim at the top "
+            "(if the original lyrics end with an [outro] tag, rename that mid-song tag to [refrain] so there "
+            "is only ONE [Outro] at the very end). Seamlessly append new sections (such as [Verse 2], [Bridge], "
+            f"[Chorus], [Outro]) totaling ~{target_new_lines} new lines suited for adding ~{added_sec} seconds. "
+            f"Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
         )
     user_prompt = f"Original lyrics:\n{req.lyrics.strip()}"
@@ -6592,7 +6720,7 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
         "required": ["extended_lyrics"],
     }
     parsed = call_llm_json(user_prompt, sys_prompt, llm_config=llm_cfg, json_schema=schema)
-    ext = str((parsed or {}).get("extended_lyrics") or "").strip()
+    ext = _normalize_extend_lyrics_tags(str((parsed or {}).get("extended_lyrics") or "").strip())
     if not ext:
         raise HTTPException(status_code=500, detail="AI 续词未返回有效歌词。")
     return {"ok": True, "extended_lyrics": ext, "provider": str(llm_cfg.get("provider") or "gemini")}
@@ -7329,19 +7457,12 @@ async def api_music_song(req: MusicSongReq):
                     err_prefix="Failed to prepare song timbre reference audio",
                 )
             elif ref_src is None and used_model in ("ace_step", "ace_step_q8") and req.route in ("repaint", "extend") and not req.instrumental and song_src is not None:
-                # Auto-preserve original singer timbre during local repaint, avoiding the repainted span itself
+                # Auto-preserve original singer timbre during local repaint/extend by selecting
+                # the densest vocal window outside the rewritten span (avoiding silent/instrumental gaps).
                 src_dur = probe_duration(song_src) or 0.0
                 rp_s = req.repainting_start
-                rp_e = req.repainting_end
-                if rp_e is not None and src_dur - rp_e >= 12.0:
-                    ref_ss = min(max(0.0, src_dur - 10.0), rp_e + 0.8)
-                    ref_len = min(30.0, max(10.0, src_dur - ref_ss))
-                elif rp_s is not None and rp_s >= 12.0:
-                    ref_ss = max(0.0, rp_s - 30.8)
-                    ref_len = min(30.0, max(10.0, rp_s - 0.5 - ref_ss))
-                else:
-                    ref_ss = min(20.0, max(0.0, src_dur - 30.0)) if src_dur > 35.0 else 0.0
-                    ref_len = 30.0
+                rp_e = req.repainting_end if req.route == "repaint" else None
+                ref_ss, ref_len = _pick_vocal_ref_window(src_dur, rp_s, rp_e, req.source_lyric_timings)
                 tmp_ref = SONGS_DIR / f".song_ref_{uid}.wav"
                 run_ffmpeg(
                     ["ffmpeg", "-y", "-ss", f"{ref_ss:.2f}", "-i", str(song_src), "-t", f"{ref_len:.2f}", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(tmp_ref)],
@@ -7399,6 +7520,8 @@ async def api_music_song(req: MusicSongReq):
                 src_for_ace = tmp_src
 
             sing_lyrics = _lyrics_for_singing(lyrics)
+            if req.route == "extend":
+                sing_lyrics = _normalize_extend_lyrics_tags(sing_lyrics)
             if used_model in ("ace_step", "ace_step_q8"):
                 wav_bytes, sr = addon_manager.generate_song_ace_step(
                     lyrics=sing_lyrics,
