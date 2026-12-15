@@ -1759,6 +1759,7 @@ export function SongStudioView({
           duration: number
           sample_rate?: number
           elapsed_sec?: number
+          seed?: number
         }>('/api/music/song', payload, { signal: ctrl.signal })
 
         const usedModelId = res.model_id || effectiveSongModel
@@ -1790,7 +1791,7 @@ export function SongStudioView({
           keyscale: usedAce ? useKey || undefined : undefined,
           timesignature: usedAce ? useTimeSig || undefined : undefined,
           negativePrompt: usedAce ? negativePrompt.trim() || undefined : undefined,
-          seed: validSeed,
+          seed: typeof res.seed === 'number' ? res.seed : validSeed,
           targetVoiceName: usedAce ? pickedRef?.name : undefined,
           elapsedSec: res.elapsed_sec,
           createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),

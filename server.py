@@ -6902,6 +6902,8 @@ async def api_music_song(req: MusicSongReq):
         tmp_ref: Optional[Path] = None
         tmp_src: Optional[Path] = None
         t0 = time.monotonic()
+        # Always resolve a concrete seed so it can be echoed back, persisted in history and reused.
+        used_seed = int(req.seed) if req.seed is not None else random.randint(0, 2147483646)
         try:
             if ref_src is not None and used_model in ("ace_step", "ace_step_q8") and not req.instrumental:
                 tmp_ref = SONGS_DIR / f".song_ref_{uid}.wav"
@@ -6990,7 +6992,7 @@ async def api_music_song(req: MusicSongReq):
                     keyscale=req.keyscale,
                     timesignature=req.timesignature,
                     negative_prompt=req.negative_prompt,
-                    seed=req.seed,
+                    seed=used_seed,
                     reference_audio_path=tmp_ref,
                     route=ace_route,
                     source_song_path=src_for_ace,
@@ -7025,7 +7027,7 @@ async def api_music_song(req: MusicSongReq):
                     loop_depth=req.loop_depth,
                     num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 15,
                     sampler_mode=req.sampler_mode or "ab3",
-                    seed=req.seed,
+                    seed=used_seed,
                     addon_id=used_model,
                     out_meta=ace_meta,
                     timeout=600,
@@ -7038,7 +7040,7 @@ async def api_music_song(req: MusicSongReq):
                     abc=(req.abc_score or "").strip(),
                     cot=req.cot or "full",
                     stop_after=req.stop_after or "audio",
-                    seed=req.seed,
+                    seed=used_seed,
                     num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 8,
                     guidance_scale=req.guidance_scale,
                     timeout=600,
@@ -7055,6 +7057,7 @@ async def api_music_song(req: MusicSongReq):
                         "duration": 0.0,
                         "sample_rate": 48000,
                         "elapsed_sec": round(time.monotonic() - t0, 2),
+                        "seed": used_seed,
                     }
                 wav_bytes = yue_out["wav_bytes"]
                 sr = int(yue_out.get("sample_rate") or 48000)
@@ -7075,7 +7078,7 @@ async def api_music_song(req: MusicSongReq):
                     lyrics="" if req.instrumental else sing_lyrics,
                     bpm=eff_bpm,
                     duration_sec=180.0 if req.duration_sec <= 0 else req.duration_sec,
-                    seed=req.seed,
+                    seed=used_seed,
                     num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 10,
                     guidance_scale=req.guidance_scale if req.guidance_scale is not None else 1.5,
                     timeout=600,
@@ -7086,7 +7089,7 @@ async def api_music_song(req: MusicSongReq):
                     lyrics=sing_lyrics,
                     tags=style_prompt,
                     duration_sec=hm_dur,
-                    seed=req.seed,
+                    seed=used_seed,
                     infinite_mode=req.infinite_mode,
                     temperature=req.temperature,
                     guidance_scale=req.guidance_scale if req.guidance_scale is not None else 1.5,
@@ -7115,6 +7118,7 @@ async def api_music_song(req: MusicSongReq):
                 "duration": round(dur, 3),
                 "sample_rate": int(sr or 48000),
                 "elapsed_sec": round(time.monotonic() - t0, 2),
+                "seed": used_seed,
             }
             if (is_yue2 or is_ace_music) and abc_score_out:
                 payload_out["abc_score"] = abc_score_out
