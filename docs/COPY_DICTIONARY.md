@@ -79,7 +79,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 
 | 键 | 中文 | 说明 |
 |---|---|---|
-| `actions.export` / `exportWav` / `exportMp3` / `exportFlac` | 导出 / WAV（无损 · 文字标签）/ MP3 320k（含封面）/ FLAC（无损 · 含封面） | 结果卡只放一个「导出」下拉入口，不再并排占位 MP3/WAV 按钮；导出 Toast 走 `quick.exported` |
+| `actions.export` / `exportWav` / `exportMp3` / `exportFlac` | 导出 / WAV（无损 · 文字标签）/ MP3 320k（含封面）/ FLAC（无损 · 含封面） | 结果卡只放一个「导出」下拉入口（操作栏最右端），不再并排占位 MP3/WAV 按钮；删除按钮固定在卡片右上角；导出 Toast 走 `quick.exported` |
 | `quick.readyMissingBreeze` 等 | 缺模型/缺 Key 的可操作提示 | 必须包含「引擎与设置 → 引擎与模型」路径 |
 | `errors.installVcModel` | 请先在「{path}」下载 CosyVoice3 原声换声模型 | `path` 传 `paths.enginesModels` |
 | `onboarding.*` / `settings.*` | 首次引导与设置页关键文案 | 含 `fmt` 变量的百分比/路径提示 |
