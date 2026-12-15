@@ -262,8 +262,7 @@ export function OnboardingModal({
               className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[360px] h-[160px] rounded-full bg-amber-500/[0.08] blur-[56px]"
             />
 
-            <div className="relative px-7 pt-6 pb-2 flex items-center justify-between">
-              <BrandMark variant="glyph" className="w-7 h-7" />
+            <div className="relative px-7 pt-5 pb-1 flex items-center justify-end">
               <button
                 type="button"
                 onClick={() => finish(false)}
@@ -273,12 +272,23 @@ export function OnboardingModal({
               </button>
             </div>
 
-            <div className="relative px-7 pt-5 pb-7 space-y-5">
-              <div className="space-y-1.5">
+            <div className="relative px-7 pt-1 pb-7 space-y-5">
+              <div className="flex flex-col items-center text-center">
+                <div className="relative mb-4">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-6 rounded-full bg-amber-500/[0.14] blur-2xl"
+                  />
+                  <BrandMark
+                    variant="tile"
+                    decorative
+                    className="relative w-16 h-16 rounded-[18px] shadow-[0_12px_30px_-8px_rgba(245,158,11,0.4),0_4px_14px_rgba(0,0,0,0.4)]"
+                  />
+                </div>
                 <h2 className="font-display text-[23px] font-semibold tracking-tight text-ink-primary">
-                  {isZh ? '欢迎使用 Sonora' : 'Welcome to Sonora'}
+                  {isZh ? '欢迎使用 Sonora · 声澜' : 'Welcome to Sonora'}
                 </h2>
-                <p className="text-[13px] text-ink-muted leading-relaxed">
+                <p className="text-[13px] text-ink-muted leading-relaxed mt-1.5 max-w-[360px]">
                   {speechReady
                     ? isZh
                       ? '本地配音引擎已就绪，可以直接开始创作旁白、歌曲与音效。'
@@ -301,7 +311,7 @@ export function OnboardingModal({
                     className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                       speechReady
                         ? 'bg-emerald-500/12 text-emerald-400'
-                        : 'bg-white/[0.05] text-ink-secondary'
+                        : 'bg-slate-900/[0.05] dark:bg-white/[0.05] text-ink-secondary'
                     }`}
                   >
                     {speechReady ? (

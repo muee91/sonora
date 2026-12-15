@@ -5003,22 +5003,15 @@ export function SettingsView({
                 onCheckUpdate={handleCheckUpdate}
                 onOneClickUpdate={handleOneClickUpdate}
                 onResetDemo={handleResetDemo}
+                onOpenOnboarding={
+                  onOpenOnboarding
+                    ? () => {
+                        playUiSound('switch', soundEnabled)
+                        onOpenOnboarding()
+                      }
+                    : undefined
+                }
               />
-              {onOpenOnboarding && (
-                <div className="flex justify-center pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playUiSound('switch', soundEnabled)
-                      onOpenOnboarding()
-                    }}
-                    className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[12px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    <span>{isZh ? '重新查看欢迎引导' : 'Replay Welcome Guide'}</span>
-                  </button>
-                </div>
-              )}
             </div>
           )}
       </div>
