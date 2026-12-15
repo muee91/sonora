@@ -588,8 +588,10 @@ def run_ffmpeg(
         raise HTTPException(status_code=422, detail=f"{err_prefix}: {tail[:200]}")
 
 
-def measure_wav_lufs(wav_path: Path, target_lufs: float = -16.0) -> Optional[float]:
-    """Measure integrated loudness (LUFS) of a WAV file via FFmpeg loudnorm."""
+def _measure_wav_loudness_metrics(
+    wav_path: Path, target_lufs: float = -16.0
+) -> Optional[Tuple[float, Optional[float]]]:
+    """Measure integrated loudness (LUFS) and true peak (dBTP) via FFmpeg loudnorm."""
     if not wav_path.is_file():
         return None
     ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
@@ -618,10 +620,26 @@ def measure_wav_lufs(wav_path: Path, target_lufs: float = -16.0) -> Optional[flo
     if not m:
         return None
     try:
-        inp_i = float(json.loads(m.group(0))["input_i"])
+        data = json.loads(m.group(0))
+        inp_i = float(data["input_i"])
     except (ValueError, KeyError, TypeError, json.JSONDecodeError):
         return None
-    return inp_i if math.isfinite(inp_i) else None
+    if not math.isfinite(inp_i):
+        return None
+    inp_tp: Optional[float] = None
+    try:
+        raw_tp = float(data.get("input_tp", ""))
+        if math.isfinite(raw_tp):
+            inp_tp = raw_tp
+    except (ValueError, TypeError):
+        inp_tp = None
+    return inp_i, inp_tp
+
+
+def measure_wav_lufs(wav_path: Path, target_lufs: float = -16.0) -> Optional[float]:
+    """Measure integrated loudness (LUFS) of a WAV file via FFmpeg loudnorm."""
+    metrics = _measure_wav_loudness_metrics(wav_path, target_lufs=target_lufs)
+    return metrics[0] if metrics is not None else None
 
 
 def build_denoise_filter(strength: str = "standard", use_rnnoise: Optional[bool] = None) -> Tuple[str, str]:
@@ -962,14 +980,19 @@ def normalize_wav_loudness(
     wav_path: Path, target_lufs: float = -16.0, max_gain_db: float = 16.0
 ) -> Optional[float]:
     """Normalize WAV loudness to target_lufs via linear gain + soft true-peak limiter."""
-    inp_i = measure_wav_lufs(wav_path, target_lufs=target_lufs)
-    if inp_i is None:
+    metrics = _measure_wav_loudness_metrics(wav_path, target_lufs=target_lufs)
+    if metrics is None:
         return None
+    inp_i, inp_tp = metrics
     gain = min(max_gain_db, max(-12.0, target_lufs - inp_i))
-    if abs(gain) < 0.8:
+    limit_db = -1.2
+    # Never bypass the limiter when the source true peak (or post-gain peak) exceeds limit_db,
+    # even if integrated loudness is already within 0.8 dB of target_lufs.
+    needs_limit = inp_tp is None or inp_tp > limit_db or (inp_tp + gain) > limit_db
+    if abs(gain) < 0.8 and not needs_limit:
         return 0.0
     tmp = wav_path.with_name(f".{wav_path.stem}.{uuid.uuid4().hex[:6]}.norm.wav")
-    af = f"volume={gain:.2f}dB,alimiter=limit=-1.2dB:attack=5:release=50:level=false"
+    af = f"volume={gain:.2f}dB,alimiter=limit={limit_db:.1f}dB:attack=5:release=50:level=false"
     ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
     try:
         res = subprocess.run(

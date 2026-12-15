@@ -22,6 +22,84 @@ from pydantic import ValidationError
 import breeze_engine
 import server
 
+_MOD_TMP_WORK = None
+_MOD_ORIG_PATHS = None
+
+
+def setUpModule():
+    """Isolate every TestCase in this module from the user's real Sonora workspace and runtime state."""
+    global _MOD_TMP_WORK, _MOD_ORIG_PATHS
+    _MOD_TMP_WORK = tempfile.TemporaryDirectory()
+    root = server.Path(_MOD_TMP_WORK.name)
+    work_root = root / "workspace"
+    runtime_root = root / "runtime"
+    _MOD_ORIG_PATHS = (
+        server.WORK_DIR,
+        server.RUNTIME_DIR,
+        server.TAKES_DIR,
+        server.VOICES_DIR,
+        server.EXPORTS_DIR,
+        server.ADR_DIR,
+        server.SFX_DIR,
+        server.SONGS_DIR,
+        server.COVERS_DIR,
+        server.ARTWORK_DIR,
+        server.VC_DIR,
+        server.STUDIO_STATE_FILE,
+        server.WORKSPACE_TRASH_DIR,
+    )
+    server.WORK_DIR = work_root
+    server.RUNTIME_DIR = runtime_root
+    server.TAKES_DIR = work_root / "takes"
+    server.VOICES_DIR = work_root / "voices"
+    server.EXPORTS_DIR = runtime_root / "exports_tmp"
+    server.ADR_DIR = work_root / "adr"
+    server.SFX_DIR = work_root / "sfx"
+    server.SONGS_DIR = work_root / "songs"
+    server.COVERS_DIR = work_root / "covers"
+    server.ARTWORK_DIR = work_root / "artwork"
+    server.VC_DIR = work_root / "vc"
+    server.STUDIO_STATE_FILE = runtime_root / "studio_state.json"
+    server.WORKSPACE_TRASH_DIR = runtime_root / "workspace_trash"
+    for d in (
+        server.WORK_DIR,
+        server.RUNTIME_DIR,
+        server.TAKES_DIR,
+        server.VOICES_DIR,
+        server.EXPORTS_DIR,
+        server.ADR_DIR,
+        server.SFX_DIR,
+        server.SONGS_DIR,
+        server.COVERS_DIR,
+        server.ARTWORK_DIR,
+        server.VC_DIR,
+    ):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+def tearDownModule():
+    global _MOD_TMP_WORK, _MOD_ORIG_PATHS
+    if _MOD_ORIG_PATHS is not None:
+        (
+            server.WORK_DIR,
+            server.RUNTIME_DIR,
+            server.TAKES_DIR,
+            server.VOICES_DIR,
+            server.EXPORTS_DIR,
+            server.ADR_DIR,
+            server.SFX_DIR,
+            server.SONGS_DIR,
+            server.COVERS_DIR,
+            server.ARTWORK_DIR,
+            server.VC_DIR,
+            server.STUDIO_STATE_FILE,
+            server.WORKSPACE_TRASH_DIR,
+        ) = _MOD_ORIG_PATHS
+        _MOD_ORIG_PATHS = None
+    if _MOD_TMP_WORK is not None:
+        _MOD_TMP_WORK.cleanup()
+        _MOD_TMP_WORK = None
+
 
 class ServerUnitTests(unittest.TestCase):
     @classmethod
@@ -457,6 +535,36 @@ class ServerUnitTests(unittest.TestCase):
             tiny_wav = server.Path(td) / "tiny.wav"
             tiny_wav.write_bytes(b"RIFF" + b"\x00" * 40)
             self.assertIsNone(server.normalize_wav_loudness(tiny_wav))
+
+            # Regression test: even when integrated LUFS is already within 0.8 dB of target
+            # (-14.0 LUFS), a hot/clipping true peak must still pass through alimiter.
+            hot_wav = server.Path(td) / "hot_transient.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-y",
+                    "-f", "lavfi",
+                    "-i", "aevalsrc='if(lt(mod(t,0.5),0.02),0.999*sin(2*PI*1000*t),0.24*sin(2*PI*440*t))':s=48000:d=3",
+                    "-c:a", "pcm_s16le",
+                    str(hot_wav),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            pre_metrics = server._measure_wav_loudness_metrics(hot_wav, target_lufs=-14.0)
+            self.assertIsNotNone(pre_metrics)
+            pre_i, pre_tp = pre_metrics
+            self.assertLess(abs(-14.0 - pre_i), 0.8, f"Expected near-target LUFS, got {pre_i}")
+            self.assertIsNotNone(pre_tp)
+            self.assertGreater(pre_tp, -1.2)
+            hot_gain = server.normalize_wav_loudness(hot_wav, target_lufs=-14.0)
+            self.assertIsNotNone(hot_gain)
+            vol_hot = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-i", str(hot_wav), "-af", "volumedetect", "-f", "null", "-"],
+                capture_output=True, text=True,
+            )
+            max_hot = re.search(r"max_volume:\s*([-\d.]+)\s*dB", vol_hot.stderr)
+            self.assertIsNotNone(max_hot)
+            self.assertLessEqual(float(max_hot.group(1)), -1.0)
 
             # Verify peak-aware + loudness-aware SFX normalizer lifts very quiet clips (-31 dB mean / -28 dB peak) cleanly
             quiet_sfx = server.Path(td) / "quiet_sfx.wav"
