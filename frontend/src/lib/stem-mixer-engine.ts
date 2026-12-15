@@ -1,4 +1,5 @@
 import { normalizeAudioUrl } from './audio'
+import { createAudioSpaceChain, type AudioSpaceChain, type AudioSpaceMode } from './audio-space'
 
 export interface MixerStemSpec {
   id: string
@@ -41,6 +42,8 @@ interface LoadedStemNode {
 export class StemMixerEngine {
   private ctx: AudioContext | null = null
   private masterGain: GainNode | null = null
+  private spaceChain: AudioSpaceChain | null = null
+  private spaceMode: AudioSpaceMode = 'studio'
   private masterAnalyser: AnalyserNode | null = null
   private masterFreqData: Uint8Array<ArrayBuffer> | null = null
   private nodes = new Map<string, LoadedStemNode>()
@@ -98,11 +101,14 @@ export class StemMixerEngine {
       this.ctx = new Ctx()
       this.masterGain = this.ctx.createGain()
       this.masterGain.gain.value = this.masterVolume
+      this.spaceChain = createAudioSpaceChain(this.ctx)
+      this.spaceChain.setMode(this.spaceMode)
       this.masterAnalyser = this.ctx.createAnalyser()
       this.masterAnalyser.fftSize = 256
       this.masterAnalyser.smoothingTimeConstant = 0.72
       this.masterFreqData = new Uint8Array(new ArrayBuffer(this.masterAnalyser.frequencyBinCount))
-      this.masterGain.connect(this.masterAnalyser)
+      this.masterGain.connect(this.spaceChain.input)
+      this.spaceChain.output.connect(this.masterAnalyser)
       this.masterAnalyser.connect(this.ctx.destination)
     }
 
@@ -167,6 +173,11 @@ export class StemMixerEngine {
       const target = computeEffectiveStemGain(stems, id)
       node.gain.gain.setTargetAtTime(target, now, 0.015)
     }
+  }
+
+  setSpaceMode(mode: AudioSpaceMode) {
+    this.spaceMode = mode
+    this.spaceChain?.setMode(mode)
   }
 
   setMasterVolume(vol: number) {
@@ -293,6 +304,7 @@ export class StemMixerEngine {
     this.nodes.clear()
     try {
       this.masterGain?.disconnect()
+      this.spaceChain?.dispose()
       this.masterAnalyser?.disconnect()
       void this.ctx?.close()
     } catch {
@@ -300,6 +312,7 @@ export class StemMixerEngine {
     }
     this.ctx = null
     this.masterGain = null
+    this.spaceChain = null
     this.masterAnalyser = null
     this.isPlaying = false
   }

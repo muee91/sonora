@@ -5,6 +5,7 @@ import {
   Disc3,
   Download,
   FileMusic,
+  ImageDown,
   ImagePlus,
   ListMusic,
   Loader2,
@@ -32,6 +33,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import { apiPostForm, downloadBlob, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../../lib/api'
+import { AUDIO_SPACE_PRESETS, type AudioSpaceMode } from '../../lib/audio-space'
 import { deriveSongTitle, formatTimecode, normalizeAudioUrl, stripLyricPronunciationHints } from '../../lib/audio'
 import {
   DEFAULT_COVER_PALETTE,
@@ -44,6 +46,7 @@ import { StemMixerEngine, type MixerStemState } from '../../lib/stem-mixer-engin
 import type { LocalVoice, Locale, LyricTimingLine, NotifyAction, PlayerState, SongHistoryItem } from '../../types'
 import type { ExternalTransportState } from './FloatingAudioDock'
 import { ImmersiveStemMixerPanel, type MixerChannelInfo } from './ImmersiveStemMixerPanel'
+import { LyricPosterModal } from './LyricPosterModal'
 import { PillButton } from './PillButton'
 import { SaveSingerVoiceModal } from './SaveSingerVoiceModal'
 import { BEUI_SPRING_SNAPPY, BEUI_SPRING_TACTILE } from './springs'
@@ -91,6 +94,8 @@ export interface ImmersiveMusicPlayerProps {
   onSaveLocalVoice?: (voice: LocalVoice) => void
   volume?: number
   muted?: boolean
+  audioSpace?: AudioSpaceMode
+  onChangeAudioSpace?: (mode: AudioSpaceMode) => void
   stems6Ready?: boolean
   isSeparating?: boolean
   onSeparateSong?: (songId: string, mode: '2stem' | '6stem') => void
@@ -164,6 +169,8 @@ export function ImmersiveMusicPlayer({
   onSaveLocalVoice,
   volume = 1,
   muted = false,
+  audioSpace = 'studio',
+  onChangeAudioSpace,
   stems6Ready = false,
   isSeparating = false,
   onSeparateSong,
@@ -185,6 +192,27 @@ export function ImmersiveMusicPlayer({
   )
   const [playlistOpen, setPlaylistOpen] = useState(false)
   const [singerModalOpen, setSingerModalOpen] = useState(false)
+  const [posterModalOpen, setPosterModalOpen] = useState(false)
+  const [posterInitialIdx, setPosterInitialIdx] = useState(0)
+  const [artMode, setArtMode] = useState<'sleeve' | 'vinyl'>(() => {
+    try {
+      return localStorage.getItem('sonora_player_art_mode') === 'vinyl' ? 'vinyl' : 'sleeve'
+    } catch {
+      return 'sleeve'
+    }
+  })
+  const toggleArtMode = () => {
+    playUiSound('switch', soundEnabled)
+    setArtMode((prev) => {
+      const next = prev === 'sleeve' ? 'vinyl' : 'sleeve'
+      try {
+        localStorage.setItem('sonora_player_art_mode', next)
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
   const [mixerOpen, setMixerOpen] = useState(false)
   const [mixerEngaged, setMixerEngaged] = useState(false)
   const [coverPalette, setCoverPalette] = useState<CoverPalette>(DEFAULT_COVER_PALETTE)
@@ -588,6 +616,10 @@ export function ImmersiveMusicPlayer({
     mixerEngineRef.current?.setRate(player.playbackRate)
   }, [player.playbackRate])
 
+  useEffect(() => {
+    mixerEngineRef.current?.setSpaceMode(audioSpace)
+  }, [audioSpace])
+
   // 60fps DOM level meters & aurora energy pulse + throttled 200ms time update (avoids 14fps App re-renders)
   useEffect(() => {
     if (!mixerReady) {
@@ -946,37 +978,9 @@ export function ImmersiveMusicPlayer({
         <div className="absolute inset-0 bg-gradient-to-b from-surface-canvas/25 via-transparent to-surface-canvas/55" />
       </div>
 
-      {/* Whisper-quiet borderless floating controls (Back lives cleanly in transparent topbar!) */}
-      <div className="pointer-events-none absolute top-[62px] right-6 sm:right-10 z-20 flex items-center gap-1">
-        <div className="pointer-events-auto flex items-center gap-1">
-          <button
-            type="button"
-            aria-pressed={mixerOpen}
-            onClick={() => {
-              playUiSound('switch', soundEnabled)
-              setMixerOpen((v) => {
-                const next = !v
-                if (next && channelMeta.length > 0) setMixerEngaged(true)
-                return next
-              })
-            }}
-            title={isZh ? '实时 6 轨分轨调音台（切换回歌词仍保留当前混音）' : 'Live 6-stem mixer (keeps mix active on lyrics view)'}
-            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
-              mixerOpen
-                ? 'bg-amber-400/20 text-amber-500 dark:text-amber-300'
-                : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>{isZh ? '调音台' : 'Mixer'}</span>
-            {channelMeta.length > 0 && (
-              <span className="font-mono-tabular text-[10.5px] opacity-80">{channelMeta.length}</span>
-            )}
-            {!mixerOpen && mixerReady && mixerChannels.some((c) => c.muted || c.solo || Math.abs(c.volume - 1) > 0.01) && (
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" aria-label={isZh ? '自定义混音生效中' : 'Custom mix active'} />
-            )}
-          </button>
-
+      {/* Cinema-flush floating top-right controls (horizontally aligned with ← 返回!) */}
+      <div className="pointer-events-none absolute top-[14px] right-6 sm:right-8 z-50 flex items-center gap-1">
+        <div className="pointer-events-auto flex items-center gap-1 no-drag">
           <button
             type="button"
             onClick={() => {
@@ -1065,6 +1069,43 @@ export function ImmersiveMusicPlayer({
                     <span>{isZh ? '改词纠音' : 'Fix Lyrics'}</span>
                   </DropdownMenuItem>
                 )}
+                {hasLyrics && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      playUiSound('pop', soundEnabled)
+                      setPosterInitialIdx(activeLineIdx >= 0 ? activeLineIdx : 0)
+                      setPosterModalOpen(true)
+                    }}
+                  >
+                    <ImageDown className="w-3.5 h-3.5 mr-2 text-amber-400" />
+                    <span>{isZh ? '生成金句海报' : 'Lyric Poster'}</span>
+                  </DropdownMenuItem>
+                )}
+                {onChangeAudioSpace && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-ink-muted">
+                      {isZh ? '听感空间' : 'Acoustic Space'}
+                    </div>
+                    {AUDIO_SPACE_PRESETS.map((sp) => {
+                      const activeSp = audioSpace === sp.id
+                      return (
+                        <DropdownMenuItem
+                          key={sp.id}
+                          onSelect={() => {
+                            playUiSound('switch', soundEnabled)
+                            onChangeAudioSpace(sp.id)
+                          }}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full mr-2 shrink-0 ${activeSp ? 'bg-amber-400' : 'bg-transparent border border-border-strong'}`} />
+                          <span className={activeSp ? 'text-amber-400 font-medium' : ''}>
+                            {isZh ? sp.labelZh : sp.labelEn}
+                          </span>
+                        </DropdownMenuItem>
+                      )
+                    })}
+                  </>
+                )}
                 {hasLyrics && <DropdownMenuSeparator />}
                 {hasLyrics && (
                   <DropdownMenuItem onSelect={() => void handleCopyLyrics()}>
@@ -1114,8 +1155,8 @@ export function ImmersiveMusicPlayer({
         </div>
       </div>
 
-      {/* Pure Open Sanctuary Stage (wider balanced grid eliminates right-side dead void!) */}
-      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-6 sm:px-10 lg:px-14 xl:px-20 pt-14 pb-36 lg:pb-24">
+      {/* Pure Open Sanctuary Stage (cinema-flush spacing!) */}
+      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-6 sm:px-10 lg:px-14 xl:px-20 pt-10 pb-36 lg:pb-24">
         <div
           className={`max-w-[1460px] mx-auto h-full min-h-0 ${
             hasLyrics || mixerOpen
@@ -1129,7 +1170,9 @@ export function ImmersiveMusicPlayer({
           >
             {(matchedSong?.coverUrl || track.coverUrl) ? (
               <div
-                className={`relative shrink-0 transition-transform duration-700 ${
+                onClick={toggleArtMode}
+                title={isZh ? '点击切换「专辑封套 / 半抽黑胶」' : 'Click to toggle sleeve / vinyl'}
+                className={`group relative shrink-0 cursor-pointer transition-[width,height,transform] duration-500 ${
                   hasLyrics || mixerOpen
                     ? 'w-56 h-56 sm:w-64 sm:h-64 xl:w-[304px] xl:h-[304px]'
                     : 'w-64 h-64 sm:w-72 sm:h-72 xl:w-[340px] xl:h-[340px]'
@@ -1142,11 +1185,52 @@ export function ImmersiveMusicPlayer({
                   }}
                   className="absolute inset-2 rounded-3xl blur-3xl translate-y-6 opacity-70 dark:opacity-90 transition-all duration-700"
                 />
+                {/* Sliding custom-labeled obsidian LP emerging from behind the cover sleeve */}
+                <div
+                  aria-hidden
+                  className={`absolute inset-[3%] rounded-full transition-transform duration-700 ease-out ${
+                    artMode === 'vinyl' ? 'translate-x-[36%]' : 'translate-x-0 opacity-0'
+                  }`}
+                >
+                  <div
+                    className="w-full h-full rounded-full animate-spin flex items-center justify-center shadow-[0_24px_60px_-14px_rgba(0,0,0,0.75),inset_0_0_0_1px_rgba(255,255,255,0.12)]"
+                    style={{
+                      animationDuration: '18s',
+                      animationPlayState: displayPlaying && artMode === 'vinyl' ? 'running' : 'paused',
+                      background:
+                        'radial-gradient(circle at center, #141720 0%, #0d1016 32%, #06070a 48%, #151820 59%, #08090d 72%, #13161e 84%, #07080b 95%, #171b24 100%)',
+                    }}
+                  >
+                    <div
+                      className="pointer-events-none absolute inset-0 rounded-full opacity-35"
+                      style={{
+                        background:
+                          'conic-gradient(from 40deg, transparent 0deg, rgba(255,255,255,0.14) 26deg, transparent 60deg, transparent 180deg, rgba(255,255,255,0.1) 210deg, transparent 245deg, transparent 360deg)',
+                      }}
+                    />
+                    <img
+                      src={normalizeAudioUrl(matchedSong?.coverUrl || track.coverUrl)}
+                      alt=""
+                      className="relative w-[36%] h-[36%] rounded-full object-cover ring-2 ring-white/20 shadow-inner"
+                    />
+                    <span className="absolute w-3 h-3 rounded-full bg-[#090b10] ring-1 ring-white/25" />
+                  </div>
+                </div>
                 <img
                   src={normalizeAudioUrl(matchedSong?.coverUrl || track.coverUrl)}
                   alt={track.title}
-                  className="relative w-full h-full rounded-[22px] object-cover shadow-[0_32px_80px_-18px_rgba(0,0,0,0.68),inset_0_0_0_1px_rgba(255,255,255,0.16)] border border-white/[0.12]"
+                  className={`relative w-full h-full rounded-[22px] object-cover shadow-[0_32px_80px_-18px_rgba(0,0,0,0.68),inset_0_0_0_1px_rgba(255,255,255,0.16)] border border-white/[0.12] transition-transform duration-700 ease-out ${
+                    artMode === 'vinyl' ? '-translate-x-[16%]' : 'translate-x-0'
+                  }`}
                 />
+                <span
+                  aria-hidden
+                  className={`absolute bottom-3 right-3 w-7 h-7 rounded-full bg-black/55 backdrop-blur-md border border-white/15 inline-flex items-center justify-center text-white/85 transition-opacity duration-200 ${
+                    artMode === 'vinyl' ? '-translate-x-[16%] opacity-85' : 'opacity-0 group-hover:opacity-100'
+                  }`}
+                >
+                  <Disc3 className="w-3.5 h-3.5" />
+                </span>
               </div>
             ) : (
             <div
@@ -1229,45 +1313,65 @@ export function ImmersiveMusicPlayer({
                 }
                 return null
               })()}
-              {matchedSong && (matchedSong.bpm || matchedSong.keyscale || matchedSong.seed != null) && (
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const parts = [
-                        matchedSong.bpm ? `${matchedSong.bpm} BPM` : '',
-                        matchedSong.keyscale || '',
-                        matchedSong.timesignature || '',
-                        matchedSong.seed != null ? `seed ${matchedSong.seed}` : '',
-                      ].filter(Boolean)
-                      void navigator.clipboard?.writeText(parts.join(' · ')).catch(() => {})
-                      setDnaCopiedFlash(true)
-                      playUiSound('tick', soundEnabled)
-                      window.setTimeout(() => setDnaCopiedFlash(false), 1400)
-                    }}
-                    title={isZh ? '点击复制 BPM / 调式 / 种子' : 'Click to copy BPM / key / seed'}
-                    className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-border-subtle/70 font-mono-tabular text-[10.5px] text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
-                  >
-                    {dnaCopiedFlash ? (
-                      <span className="text-emerald-400">{isZh ? '已复制参数' : 'Copied'}</span>
-                    ) : (
-                      <span>
-                        {[
+            {((matchedSong && (matchedSong.bpm || matchedSong.keyscale || matchedSong.seed != null)) ||
+              (audioSpace !== 'studio' && onChangeAudioSpace)) && (
+                <div className="pt-1 flex flex-wrap items-center justify-center gap-1.5">
+                  {matchedSong && (matchedSong.bpm || matchedSong.keyscale || matchedSong.seed != null) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parts = [
                           matchedSong.bpm ? `${matchedSong.bpm} BPM` : '',
                           matchedSong.keyscale || '',
                           matchedSong.timesignature || '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ') || `seed ${matchedSong.seed}`}
+                          matchedSong.seed != null ? `seed ${matchedSong.seed}` : '',
+                        ].filter(Boolean)
+                        void navigator.clipboard?.writeText(parts.join(' · ')).catch(() => {})
+                        setDnaCopiedFlash(true)
+                        playUiSound('tick', soundEnabled)
+                        window.setTimeout(() => setDnaCopiedFlash(false), 1400)
+                      }}
+                      title={isZh ? '点击复制 BPM / 调式 / 种子' : 'Click to copy BPM / key / seed'}
+                      className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-border-subtle/70 font-mono-tabular text-[10.5px] text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
+                    >
+                      {dnaCopiedFlash ? (
+                        <span className="text-emerald-400">{isZh ? '已复制参数' : 'Copied'}</span>
+                      ) : (
+                        <span>
+                          {[
+                            matchedSong.bpm ? `${matchedSong.bpm} BPM` : '',
+                            matchedSong.keyscale || '',
+                            matchedSong.timesignature || '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || `seed ${matchedSong.seed}`}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                  {audioSpace !== 'studio' && onChangeAudioSpace && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playUiSound('switch', soundEnabled)
+                        onChangeAudioSpace('studio')
+                      }}
+                      title={isZh ? '点击恢复原声直出' : 'Click to reset to Studio'}
+                      className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full bg-amber-400/15 border border-amber-400/30 text-[10.5px] font-medium text-amber-400 cursor-pointer"
+                    >
+                      <span>
+                        {isZh
+                          ? AUDIO_SPACE_PRESETS.find((p) => p.id === audioSpace)?.labelZh
+                          : AUDIO_SPACE_PRESETS.find((p) => p.id === audioSpace)?.labelEn}
                       </span>
-                    )}
-                  </button>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
 
-            {/* Unified Primary Transport (Play/Pause dead-center under artwork) */}
-            <div className="relative mt-6 inline-flex items-center justify-center gap-3">
+            {/* Symmetric 5-Button Primary Transport (slot #5 = Live Stem Mixer!) */}
+            <div className="mt-6 inline-flex items-center justify-center gap-3">
               <button
                 type="button"
                 title={playOrderLabel}
@@ -1276,7 +1380,7 @@ export function ImmersiveMusicPlayer({
                   playUiSound('switch', soundEnabled)
                   onCyclePlayOrder()
                 }}
-                className="absolute right-full mr-3 w-9 h-9 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
+                className="w-9 h-9 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 <PlayOrderIcon className="w-4 h-4" />
               </button>
@@ -1325,6 +1429,40 @@ export function ImmersiveMusicPlayer({
                 className="w-10 h-10 rounded-full inline-flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
               >
                 <SkipForward className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                type="button"
+                aria-pressed={mixerOpen}
+                title={
+                  channelMeta.length > 0
+                    ? isZh
+                      ? `实时 ${channelMeta.length} 轨调音台`
+                      : `Live ${channelMeta.length}-stem mixer`
+                    : isZh
+                      ? '实时分轨调音台'
+                      : 'Live stem mixer'
+                }
+                aria-label={isZh ? '切换调音台' : 'Toggle mixer'}
+                onClick={() => {
+                  playUiSound('switch', soundEnabled)
+                  setMixerOpen((v) => {
+                    const next = !v
+                    if (next && channelMeta.length > 0) setMixerEngaged(true)
+                    return next
+                  })
+                }}
+                className={`relative w-9 h-9 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  mixerOpen
+                    ? 'bg-amber-400/20 text-amber-500 dark:text-amber-300'
+                    : 'text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover'
+                }`}
+              >
+                <Sliders className="w-4 h-4" />
+                {!mixerOpen &&
+                  mixerReady &&
+                  mixerChannels.some((c) => c.muted || c.solo || Math.abs(c.volume - 1) > 0.01) && (
+                    <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
+                  )}
               </button>
             </div>
           </div>
@@ -1408,6 +1546,17 @@ export function ImmersiveMusicPlayer({
                     ? 'text-[28px] sm:text-[32px] xl:text-[38px] font-semibold tracking-[-0.025em] text-ink-primary'
                     : 'text-[21px] sm:text-[23px] xl:text-[26px] font-medium text-ink-primary'
 
+                  const lineProgress =
+                    isActive && timing && timing.end > timing.start
+                      ? Math.max(
+                          0,
+                          Math.min(
+                            100,
+                            ((displayCurrentTime - timing.start) / (timing.end - timing.start)) * 100,
+                          ),
+                        )
+                      : null
+
                   return (
                     <div key={`line-${idx}`} className="group flex items-center justify-between gap-6">
                       <button
@@ -1432,6 +1581,16 @@ export function ImmersiveMusicPlayer({
                             handleUnifiedTogglePlay()
                           }
                         }}
+                        style={
+                          lineProgress !== null
+                            ? {
+                                backgroundImage: `linear-gradient(90deg, var(--ink-primary) 0%, var(--ink-primary) ${lineProgress.toFixed(1)}%, color-mix(in srgb, var(--ink-primary) 42%, transparent) ${Math.min(100, lineProgress + 14).toFixed(1)}%, color-mix(in srgb, var(--ink-primary) 38%, transparent) 100%)`,
+                                WebkitBackgroundClip: 'text',
+                                backgroundClip: 'text',
+                                WebkitTextFillColor: 'transparent',
+                              }
+                            : undefined
+                        }
                         className={`flex-1 min-w-0 text-left leading-[1.48] tracking-[-0.015em] origin-left transition-[opacity,transform,color] duration-500 ease-out cursor-pointer ${sizeCls} ${opacityCls} ${
                           isActive ? 'scale-[1.015]' : 'scale-100'
                         }`}
@@ -1440,7 +1599,20 @@ export function ImmersiveMusicPlayer({
                       </button>
 
                       {/* Non-overlapping hover actions in their own dedicated flex slot */}
-                      <div className="shrink-0 flex items-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
+                      <div className="shrink-0 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
+                        <button
+                          type="button"
+                          title={isZh ? '生成金句海报' : 'Create lyric poster'}
+                          aria-label={isZh ? '生成金句海报' : 'Create lyric poster'}
+                          onClick={() => {
+                            playUiSound('pop', soundEnabled)
+                            setPosterInitialIdx(li)
+                            setPosterModalOpen(true)
+                          }}
+                          className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
+                        >
+                          <ImageDown className="w-3.5 h-3.5" />
+                        </button>
                         {onFixLyrics && (
                           <button
                             type="button"
@@ -1780,6 +1952,34 @@ export function ImmersiveMusicPlayer({
           </PillButton>
         </div>
       </Drawer>
+      <LyricPosterModal
+        open={posterModalOpen}
+        locale={locale}
+        soundEnabled={soundEnabled}
+        title={
+          matchedSong
+            ? deriveSongTitle(matchedSong.lyrics, matchedSong.stylePrompt, isZh, matchedSong.title)
+            : track.title
+        }
+        artist={matchedSong?.artist ?? track.artist}
+        coverUrl={activeCoverUrl}
+        palette={coverPalette}
+        lyrics={singableLines}
+        initialLineIdx={posterInitialIdx}
+        metaText={
+          matchedSong
+            ? [
+                matchedSong.bpm ? `${matchedSong.bpm} BPM` : '',
+                matchedSong.keyscale || '',
+                matchedSong.seed != null ? `seed ${matchedSong.seed}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : undefined
+        }
+        onClose={() => setPosterModalOpen(false)}
+        onNotify={(msg, tone) => onNotify?.(msg, tone)}
+      />
       {matchedSong && onSaveLocalVoice && (
         <SaveSingerVoiceModal
           open={singerModalOpen}

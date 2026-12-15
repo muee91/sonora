@@ -51,6 +51,7 @@ import { BrandMark } from './components/BrandMark'
 import { LaunchTransition } from './components/LaunchTransition'
 import { OnboardingModal } from './components/OnboardingModal'
 import { apiGet, apiPost, apiPut } from './lib/api'
+import { createAudioSpaceChain, type AudioSpaceChain, type AudioSpaceMode } from './lib/audio-space'
 import { isPlayerTrackStillPresent } from './lib/playback'
 import type { SongSectionBand } from './lib/player-visuals'
 import { COPY, txt } from './lib/copy'
@@ -220,6 +221,7 @@ export function App() {
     ctx: AudioContext
     gain: GainNode
     limiter: DynamicsCompressorNode
+    space: AudioSpaceChain
   } | null>(null)
   const audioGraphFailedRef = useRef(false)
   const hasUserGestureRef = useRef(false)
@@ -227,6 +229,7 @@ export function App() {
     ctx: AudioContext
     gain: GainNode
     limiter: DynamicsCompressorNode
+    space: AudioSpaceChain
   } | null>(null)
   const decodedCacheRef = useRef<Map<string, AudioBuffer>>(new Map())
   const webPlayRef = useRef<{
@@ -249,6 +252,9 @@ export function App() {
     rafId: null,
   })
   const [isMuted, setIsMuted] = useState(false)
+  const [audioSpace, setAudioSpace] = useState<AudioSpaceMode>('studio')
+  const audioSpaceRef = useRef<AudioSpaceMode>('studio')
+  audioSpaceRef.current = audioSpace
   const [playerVisuals, setPlayerVisuals] = useState<{
     sections: SongSectionBand[]
     accentRgb?: string
@@ -268,9 +274,9 @@ export function App() {
     }
     if (audioGraphFailedRef.current) return null
     if (!hasUserGestureRef.current) return null
-    // Only attach MediaElementAudioSourceNode when >100% boost is actually needed,
-    // avoiding macOS WebKit MTAudioProcessingTap's leading-frame drop at normal volume.
-    if (effectiveGainRef.current <= 1.001) return null
+    // Only attach MediaElementAudioSourceNode when >100% boost OR non-studio space DSP is needed,
+    // avoiding macOS WebKit MTAudioProcessingTap's leading-frame drop at normal flat playback.
+    if (effectiveGainRef.current <= 1.001 && audioSpaceRef.current === 'studio') return null
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
@@ -282,6 +288,8 @@ export function App() {
       const ctx = new AudioCtx()
       const source = ctx.createMediaElementSource(audio)
       const gain = ctx.createGain()
+      const space = createAudioSpaceChain(ctx)
+      space.setMode(audioSpaceRef.current)
       const limiter = ctx.createDynamicsCompressor()
       limiter.threshold.value = -2
       limiter.knee.value = 6
@@ -291,11 +299,12 @@ export function App() {
 
       gain.gain.value = effectiveGainRef.current
       source.connect(gain)
-      gain.connect(limiter)
+      gain.connect(space.input)
+      space.output.connect(limiter)
       limiter.connect(ctx.destination)
       audio.volume = 1.0
 
-      audioGraphRef.current = { ctx, gain, limiter }
+      audioGraphRef.current = { ctx, gain, limiter, space }
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {})
       }
@@ -320,6 +329,8 @@ export function App() {
     try {
       const ctx = new AudioCtx()
       const gain = ctx.createGain()
+      const space = createAudioSpaceChain(ctx)
+      space.setMode(audioSpaceRef.current)
       const limiter = ctx.createDynamicsCompressor()
       limiter.threshold.value = -2
       limiter.knee.value = 6
@@ -328,9 +339,10 @@ export function App() {
       limiter.release.value = 0.1
 
       gain.gain.value = effectiveGainRef.current
-      gain.connect(limiter)
+      gain.connect(space.input)
+      space.output.connect(limiter)
       limiter.connect(ctx.destination)
-      bufferAudioRef.current = { ctx, gain, limiter }
+      bufferAudioRef.current = { ctx, gain, limiter, space }
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {})
       }
@@ -1392,6 +1404,17 @@ export function App() {
     },
     [onPlayTrack, buildSongTrack],
   )
+
+  // Apply live audio space DSP preset to both HTML5 and buffer WebAudio graphs
+  useEffect(() => {
+    audioSpaceRef.current = audioSpace
+    if (audioSpace !== 'studio' && audioElRef.current && !audioGraphRef.current) {
+      hasUserGestureRef.current = true
+      ensureAudioGraph(audioElRef.current)
+    }
+    audioGraphRef.current?.space.setMode(audioSpace)
+    bufferAudioRef.current?.space.setMode(audioSpace)
+  }, [audioSpace, ensureAudioGraph])
 
   const handlePauseMainAudio = useCallback(() => {
     const audio = audioElRef.current
@@ -2532,12 +2555,14 @@ export function App() {
           data-tauri-drag-region
           className={`h-[60px] px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 transition-colors ${
             isImmersive
-              ? 'absolute inset-x-0 top-0 z-40 border-b border-transparent bg-transparent'
+              ? 'absolute left-0 right-44 top-0 z-40 border-b border-transparent bg-transparent pointer-events-none'
               : 'border-b border-white/[0.06] bg-[#0e1017]/65 backdrop-blur-xl'
           }`}
         >
           <div
-            className="topbar-left flex items-center gap-2.5 min-w-0 flex-1 overflow-hidden"
+            className={`topbar-left flex items-center gap-2.5 ${
+              isImmersive ? 'w-fit flex-none pointer-events-none' : 'min-w-0 flex-1 overflow-hidden'
+            }`}
             data-tauri-drag-region
           >
             {!isImmersive && (
@@ -2584,7 +2609,7 @@ export function App() {
                   playUiSound('tap', soundEnabled)
                   setPlayerViewOpen(false)
                 }}
-                className="no-drag inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-[13px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                className="no-drag pointer-events-auto inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-[13px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>{isZh ? '返回' : 'Back'}</span>
@@ -2734,6 +2759,7 @@ export function App() {
             )}
           </div>
 
+          {!isImmersive && (
           <div className="flex items-center gap-2 shrink-0 ml-auto">
 
             {/* Command Palette ⌘K Trigger */}
@@ -2807,6 +2833,7 @@ export function App() {
               })}
             </div>
           </div>
+          )}
         </header>
 
         {/* BACKEND OFFLINE BANNER (Rule #5 Fail Loudly) */}
@@ -2972,6 +2999,8 @@ export function App() {
                   }
                   volume={state.playbackVolume}
                   muted={isMuted}
+                  audioSpace={audioSpace}
+                  onChangeAudioSpace={setAudioSpace}
                   stems6Ready={Boolean(backend.stems_6_ready)}
                   isSeparating={Boolean(
                     player.track && separatingPlayerSongIds[player.track.id],
@@ -3187,7 +3216,7 @@ export function App() {
             exit={{ opacity: 0, y: -8, scale: 0.96 }}
             transition={BEUI_SPRING_SNAPPY}
             className={`fixed right-7 z-50 pointer-events-auto max-w-[460px] transition-[top] duration-200 ${
-              isImmersive ? 'top-[108px]' : 'top-[76px]'
+              isImmersive ? 'top-[68px]' : 'top-[76px]'
             }`}
           >
             <div

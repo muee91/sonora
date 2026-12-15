@@ -13,6 +13,7 @@ export { ReplicateModal, type ReplicateModalProps } from './ReplicateModal'
 export { ExportModal, type ExportModalProps } from './ExportModal'
 export { NewProjectModal, type NewProjectModalProps } from './NewProjectModal'
 export { SaveSingerVoiceModal, type SaveSingerVoiceModalProps } from './SaveSingerVoiceModal'
+export { LyricPosterModal, type LyricPosterModalProps } from './LyricPosterModal'
 export { playUiSound, type UiSoundKind } from './uiSound'
 export {
   BEUI_SPRING_SNAPPY,
