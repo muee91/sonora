@@ -10,7 +10,9 @@ import {
   Download,
   Loader2,
   Mic,
+  Minus,
   Play,
+  Plus,
   RefreshCw,
   SlidersHorizontal,
   Square,
@@ -834,7 +836,7 @@ export function VoiceConvertView({
                   </Select>
                   <PillButton
                     variant="secondary"
-                    size="sm"
+                    size="md"
                     sound="pop"
                     soundEnabled={soundEnabled}
                     onClick={() =>
@@ -990,7 +992,7 @@ export function VoiceConvertView({
                     </div>
                     <p className="text-[12px] text-[#757e92] mt-1">
                       {isZh
-                        ? '支持 WAV / MP3 / M4A / FLAC / OGG 及 MP4 / MOV 视频，原声情绪与节奏将完整迁移至目标音色'
+                        ? '支持 WAV / MP3 / M4A / FLAC / OGG 及 MP4 / MOV，完整迁移原声情绪与节奏'
                         : 'Supports WAV / MP3 / M4A / FLAC / OGG & MP4 / MOV video — transfers your exact cadence'}
                     </p>
                   </div>
@@ -1047,20 +1049,56 @@ export function VoiceConvertView({
               />
             </div>
 
-            {/* Compact Speed Control + Portal 换声微调 + Bottom CTA */}
-            <div className="shrink-0 pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3 flex-wrap">
-                <div className="w-44 shrink-0">
-                  <InlineSlider
-                    label={isZh ? '语速' : 'Speed'}
-                    min={0.8}
-                    max={1.2}
-                    step={0.05}
-                    value={speed}
-                    onValueChange={setSpeed}
-                    format={(v) => `${v.toFixed(2).replace(/0$/, '')}x`}
-                    showTicks={false}
-                  />
+            {/* Uniform h-10 Speed Stepper + Portal 换声微调 + Primary CTA */}
+            <div className="shrink-0 pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <div
+                  role="group"
+                  aria-label={isZh ? '语速' : 'Speed'}
+                  className="inline-flex items-center h-10 rounded-full bg-surface-recessed border border-border-subtle px-1 gap-0.5 shrink-0"
+                >
+                  <span className="pl-2.5 pr-1 text-[12px] font-medium text-ink-secondary select-none">
+                    {isZh ? '语速' : 'Speed'}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={isZh ? '减慢语速' : 'Decrease speed'}
+                    disabled={speed <= 0.8 + 1e-6}
+                    onClick={() => {
+                      playUiSound('tick', soundEnabled)
+                      setSpeed((s) => Math.max(0.8, Number((s - 0.05).toFixed(2))))
+                    }}
+                    className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-secondary hover:bg-surface-hover hover:text-ink-primary disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title={isZh ? '点击重置为 1.0x' : 'Click to reset to 1.0x'}
+                    onClick={() => {
+                      playUiSound('tick', soundEnabled)
+                      setSpeed(1.0)
+                    }}
+                    className={`min-w-[46px] h-7 px-1.5 rounded-full font-mono-tabular text-[12px] font-medium transition-colors cursor-pointer ${
+                      Math.abs(speed - 1.0) > 1e-4
+                        ? 'text-status-amber-ink bg-status-amber-bg'
+                        : 'text-ink-primary hover:bg-surface-hover'
+                    }`}
+                  >
+                    {`${speed.toFixed(2).replace(/0$/, '')}x`}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={isZh ? '加快语速' : 'Increase speed'}
+                    disabled={speed >= 1.2 - 1e-6}
+                    onClick={() => {
+                      playUiSound('tick', soundEnabled)
+                      setSpeed((s) => Math.min(1.2, Number((s + 0.05).toFixed(2))))
+                    }}
+                    className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-secondary hover:bg-surface-hover hover:text-ink-primary disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
                 </div>
 
                 <button
@@ -1072,21 +1110,21 @@ export function VoiceConvertView({
                     playUiSound('tap', soundEnabled)
                     setTuneOpen((v) => !v)
                   }}
-                  className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-full text-[12.5px] font-medium border transition-colors cursor-pointer ${
                     tuneOpen || hasCustomVcTune
                       ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
-                      : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.07] hover:text-white'
+                      : 'bg-surface-recessed text-ink-secondary border-border-subtle hover:bg-surface-hover hover:text-ink-primary'
                   }`}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400/90" />
                   <span>{isZh ? '换声微调' : 'Tuning'}</span>
                   {numInferenceSteps > 10 && (
-                    <span className="font-mono-tabular text-[10.5px] text-amber-300">
+                    <span className="font-mono-tabular text-[11px] text-amber-300">
                       {numInferenceSteps}{isZh ? '步' : 'st'}
                     </span>
                   )}
                   <ChevronDown
-                    className={`w-3.5 h-3.5 text-[#7f8798] transition-transform ${
+                    className={`w-3.5 h-3.5 text-ink-muted transition-transform ${
                       tuneOpen ? 'rotate-180' : ''
                     }`}
                   />
@@ -1094,7 +1132,7 @@ export function VoiceConvertView({
               </div>
 
               {converting ? (
-                <div className="ml-auto flex items-center gap-2.5 h-11 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
+                <div className="ml-auto flex items-center gap-2.5 h-10 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
                   <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                   <div className="flex flex-col min-w-[120px] pr-1">
                     <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight">
@@ -1126,16 +1164,16 @@ export function VoiceConvertView({
               ) : (
                 <PillButton
                   variant="primary"
-                  size="lg"
+                  size="md"
                   sound="spark"
                   soundEnabled={soundEnabled}
                   disabled={!sourceBlob || !activeTarget || recording}
                   onClick={() => handleConvert()}
-                  className="ml-auto min-w-[168px]"
+                  className="ml-auto h-10 px-5 text-[13.5px] min-w-[160px]"
                 >
                   <ArrowLeftRight className="w-4 h-4" />
                   <span>{isZh ? '开始换声' : 'Swap Voice'}</span>
-                  <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-lg bg-black/18 text-[#0b0d12]/80">
+                  <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                     ⌘↵
                   </kbd>
                 </PillButton>

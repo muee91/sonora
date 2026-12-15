@@ -59,6 +59,36 @@ export function WaveformPlayer({
     return makeFallbackWaveform(audioUrl || 'wave', bars)
   })
 
+  const [shouldDecode, setShouldDecode] = useState<boolean>(() => {
+    if (isActive || (waveform && waveform.length) || getCachedWaveform(audioUrl, bars)) {
+      return true
+    }
+    return typeof IntersectionObserver === 'undefined'
+  })
+
+  useEffect(() => {
+    if (isActive || shouldDecode || !audioUrl) {
+      if (isActive && !shouldDecode) setShouldDecode(true)
+      return
+    }
+    const el = trackRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setShouldDecode(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldDecode(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '120px' },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [audioUrl, isActive, shouldDecode])
+
   useEffect(() => {
     if (waveform && waveform.length) {
       setDecodedPeaks(waveform)
@@ -74,6 +104,7 @@ export function WaveformPlayer({
       return
     }
     setDecodedPeaks(makeFallbackWaveform(audioUrl, bars))
+    if (!shouldDecode) return
     let cancelled = false
     decodeWaveformPeaks(audioUrl, bars)
       .then((peaks) => {
@@ -83,7 +114,7 @@ export function WaveformPlayer({
     return () => {
       cancelled = true
     }
-  }, [audioUrl, waveform, bars])
+  }, [audioUrl, waveform, bars, shouldDecode])
 
   const peaks = decodedPeaks
   const liveProgress =

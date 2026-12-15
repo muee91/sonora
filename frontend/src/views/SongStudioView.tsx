@@ -3113,7 +3113,7 @@ export function SongStudioView({
                           ? '带歌词人声建议选择 ≥45s（前 20–30s 常包含吉他/钢琴前奏）；过短片段容易只哼唱不唱词'
                           : 'Vocal songs work best at ≥45s (allows intro + chorus); shorter lengths often hum without clear lyrics'
                       }
-                      className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]"
+                      className="inline-flex items-center h-8 rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]"
                     >
                       {durationOptions.map((sec) => {
                         const selected = durationSec === sec
@@ -3125,7 +3125,7 @@ export function SongStudioView({
                               playUiSound('switch', soundEnabled)
                               setDurationSec(sec)
                             }}
-                            className={`relative h-7 px-2 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer ${
+                            className={`relative h-full px-2 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer ${
                               selected
                                 ? 'text-amber-200'
                                 : 'text-[#848c9f] hover:text-white'
@@ -3163,7 +3163,7 @@ export function SongStudioView({
                         }}
                         placeholder={isZh ? '秒' : 'sec'}
                         title={isZh ? `输入 10–${maxDurationSec} 任意秒数（支持小数）` : `Enter any duration 10–${maxDurationSec}s`}
-                        className="w-9 h-7 pr-2 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        className="w-9 h-full pr-2 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                       />
                     </div>
                   </div>
@@ -3201,7 +3201,7 @@ export function SongStudioView({
                         value={effectiveSongModel as 'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'}
                         onChange={(eng) => handleSwitchSongEngine(eng)}
                         activeTextClassName="text-amber-200"
-                        className="font-mono-tabular"
+                        className="font-mono-tabular [&_button]:px-2.5"
                         options={[
                           ...(aceReady ? [{ value: 'ace_step' as const, label: 'ACE-Step 1.5', disabled: switchingEngine || generating }] : []),
                           ...(aceQ8Ready ? [{ value: 'ace_step_q8' as const, label: 'ACE-Step Q8', disabled: switchingEngine || generating }] : []),
@@ -3236,7 +3236,7 @@ export function SongStudioView({
                         disabled={aiComposing || generating}
                         soundEnabled={soundEnabled}
                         onClick={() => handleAiCompose(simpleIdea, true)}
-                        className="px-3.5 xl:px-4 text-[13px]"
+                        className="px-3 xl:px-4 text-[12.5px] xl:text-[13px]"
                       >
                         {aiComposing ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
@@ -3303,7 +3303,7 @@ export function SongStudioView({
                         <Sparkles className="w-4 h-4" />
                       )}
                       <span>{isZh ? '解析指令' : 'Run Command'}</span>
-                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-lg bg-black/18 text-[#0b0d12]/80">
+                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         ⌘↵
                       </kbd>
                     </PillButton>
@@ -3315,7 +3315,7 @@ export function SongStudioView({
                       sound="spark"
                       soundEnabled={soundEnabled}
                       onClick={handleSimpleDirectGenerate}
-                      className="min-w-[158px] xl:min-w-[172px] text-[13.5px]"
+                      className="min-w-0 px-4 xl:min-w-[172px] text-[13px] xl:text-[13.5px]"
                     >
                       <Sparkles className="w-4 h-4" />
                       <span>
@@ -3327,7 +3327,7 @@ export function SongStudioView({
                             ? '一键生成歌曲'
                             : 'Generate Song'}
                       </span>
-                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-lg bg-black/18 text-[#0b0d12]/80">
+                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         ⌘↵
                       </kbd>
                     </PillButton>
@@ -3718,17 +3718,21 @@ export function SongStudioView({
                         </button>
                       </div>
                     ) : effectiveRoute === 'cover' ? (
-                      <div className="shrink-0 w-44">
-                        <InlineSlider
-                          label={isZh ? '保真强度' : 'Fidelity'}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[11px] text-ink-muted">{isZh ? '保真' : 'Fidelity'}</span>
+                        <AdaptiveStepper
+                          size="sm"
                           min={0}
                           max={1}
                           step={0.05}
                           value={coverStrength}
-                          onValueChange={setCoverStrength}
-                          format={(v) => v.toFixed(2)}
-                          showTicks={false}
-                        />
+                          onValueChange={(v) => setCoverStrength(Number(v.toFixed(2)))}
+                          aria-label={isZh ? '保真强度' : 'Cover Fidelity'}
+                        >
+                          <AdaptiveStepperDecrement />
+                          <AdaptiveStepperValue>{coverStrength.toFixed(2)}</AdaptiveStepperValue>
+                          <AdaptiveStepperIncrement />
+                        </AdaptiveStepper>
                       </div>
                     ) : (
                       <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
@@ -4081,7 +4085,7 @@ export function SongStudioView({
                           ? '带歌词人声建议 ≥45s（留出前奏与主副歌展开空间）；过短容易只哼唱'
                           : 'Vocal songs work best at ≥45s so intro & chorus unfold cleanly'
                       }
-                      className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07] shrink-0"
+                      className="inline-flex items-center h-8 rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07] shrink-0"
                     >
                       {durationOptions.map((sec) => {
                         const selected = durationSec === sec
@@ -4093,7 +4097,7 @@ export function SongStudioView({
                               playUiSound('switch', soundEnabled)
                               setDurationSec(sec)
                             }}
-                            className={`relative h-7 px-1.5 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
+                            className={`relative h-full px-1.5 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
                               selected
                                 ? 'text-amber-200'
                                 : 'text-[#848c9f] hover:text-white'
@@ -4131,7 +4135,7 @@ export function SongStudioView({
                         }}
                         placeholder={isZh ? '秒' : 'sec'}
                         title={isZh ? `输入 10–${maxDurationSec} 任意秒数（支持小数）` : `Enter any duration 10–${maxDurationSec}s`}
-                        className="w-8 h-7 pr-1.5 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        className="w-8 h-full pr-1.5 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                       />
                     </div>
                   )}
@@ -4425,7 +4429,7 @@ export function SongStudioView({
                                   ? '生成完整歌曲'
                                   : 'Generate Song'}
                     </span>
-                    <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-lg bg-black/18 text-[#0b0d12]/80">
+                    <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                       ⌘↵
                     </kbd>
                   </PillButton>

@@ -1195,7 +1195,7 @@ export function VocalCoverView({
                     </Select>
                     <PillButton
                       variant="secondary"
-                      size="sm"
+                      size="md"
                       sound="pop"
                       soundEnabled={soundEnabled}
                       onClick={() => {
@@ -1794,7 +1794,7 @@ export function VocalCoverView({
                     </div>
 
                     {/* Reference Transcript + Auto-Transcribe + Alignment Mode (compact 1-row) */}
-                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_134px] gap-2 shrink-0">
+                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_134px] items-center gap-2 shrink-0">
                       <input
                         type="text"
                         aria-label={isZh ? '参考音色原文' : 'Reference Voice Transcript'}
@@ -1809,7 +1809,7 @@ export function VocalCoverView({
                       />
                       <PillButton
                         variant="secondary"
-                        size="sm"
+                        size="md"
                         disabled={transcribingRef || !activeTarget?.refAudio}
                         soundEnabled={soundEnabled}
                         onClick={() => void handleTranscribeReference()}
@@ -2009,7 +2009,7 @@ export function VocalCoverView({
                             : 'Start AI Cover'}
                     </span>
                     {!converting && (
-                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-black/20 text-[#0b0d12]/80">
+                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         ⌘↵
                       </kbd>
                     )}
@@ -2253,10 +2253,11 @@ export function VocalCoverView({
                                   </div>
                                   <PillButton
                                     variant="primary"
-                                    size="xs"
+                                    size="md"
                                     disabled={remixBusyId === item.id}
                                     soundEnabled={soundEnabled}
                                     onClick={() => void handleApplyRemix(item)}
+                                    className="h-10 px-4 text-[12.5px] shrink-0"
                                   >
                                     {remixBusyId === item.id ? (
                                       <Loader2 className="w-3 h-3 animate-spin" />

@@ -1671,7 +1671,7 @@ export function QuickStudioView({
                       breeze: { ...prev.breeze, tightRhythm: !prev.breeze.tightRhythm },
                     }))
                   }}
-                  className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer ${
                     state.breeze.tightRhythm
                       ? 'bg-emerald-500/14 text-emerald-300 border-emerald-400/35'
                       : 'bg-white/[0.04] text-[#9ea5b6] border-white/[0.08] hover:text-white hover:border-white/[0.15]'
@@ -1702,7 +1702,7 @@ export function QuickStudioView({
                     >
                       <SelectTrigger
                         aria-label={isZh ? 'CosyVoice3 语速' : 'CosyVoice3 Speed'}
-                        className="h-7 px-2.5 bg-white/[0.04] border-white/[0.08] font-mono-tabular text-[11.5px] text-amber-200"
+                        className="h-8 px-2.5 bg-white/[0.04] border-white/[0.08] font-mono-tabular text-[11.5px] text-amber-200"
                       >
                         <SelectValue />
                       </SelectTrigger>
@@ -1969,7 +1969,7 @@ export function QuickStudioView({
                           ? '生成语音'
                           : 'Generate Voice'}
                     </span>
-                    <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-lg bg-black/18 text-[#0b0d12]/80">
+                    <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                       ⌘↵
                     </kbd>
                   </PillButton>

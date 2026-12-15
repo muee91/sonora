@@ -1414,7 +1414,7 @@ export function SfxView({
                               : 'Generate SFX'}
                     </span>
                     {!isGenerating && (
-                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-black/20 text-[#0b0d12]/80">
+                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         ⌘↵
                       </kbd>
                     )}

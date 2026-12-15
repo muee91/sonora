@@ -82,6 +82,27 @@ export function getCachedWaveform(url: string | null | undefined, bars = 48): nu
  * Fetches & decodes real audio peaks via Web Audio API with a bounded 80-entry cache.
  * Falls back cleanly to deterministic peaks if decoding fails or AudioContext is unavailable.
  */
+const MAX_CONCURRENT_DECODES = 2
+let activeDecodeCount = 0
+const decodeWaitQueue: Array<() => void> = []
+
+function withDecodeSlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      activeDecodeCount += 1
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          activeDecodeCount = Math.max(0, activeDecodeCount - 1)
+          const next = decodeWaitQueue.shift()
+          if (next) next()
+        })
+    }
+    if (activeDecodeCount < MAX_CONCURRENT_DECODES) run()
+    else decodeWaitQueue.push(run)
+  })
+}
+
 export async function decodeWaveformPeaks(
   url: string | null | undefined,
   bars = 48,
@@ -97,14 +118,14 @@ export async function decodeWaveformPeaks(
   const existing = waveformPending.get(pendingKey)
   if (existing) return existing
 
-  const promise = (async () => {
+  const promise = withDecodeSlot(async () => {
     try {
       const ctx = getDecodeContext()
       if (!ctx) return makeFallbackWaveform(norm, bars)
       const res = await fetch(norm)
       if (!res.ok) return makeFallbackWaveform(norm, bars)
       const buf = await res.arrayBuffer()
-      const audioBuf = await ctx.decodeAudioData(buf.slice(0))
+      const audioBuf = await ctx.decodeAudioData(buf)
       const channel = audioBuf.getChannelData(0)
       const blockSize = Math.max(1, Math.floor(channel.length / bars))
       const raw: number[] = []
@@ -133,7 +154,7 @@ export async function decodeWaveformPeaks(
     } finally {
       waveformPending.delete(pendingKey)
     }
-  })()
+  })
 
   waveformPending.set(pendingKey, promise)
   return promise
@@ -149,14 +170,14 @@ async function decodeWaveformEnvelope(
   const existing = envelopePending.get(norm)
   if (existing) return existing
 
-  const promise = (async () => {
+  const promise = withDecodeSlot(async () => {
     try {
       const ctx = getDecodeContext()
       if (!ctx) return null
       const res = await fetch(norm)
       if (!res.ok) return null
       const buf = await res.arrayBuffer()
-      const audioBuf = await ctx.decodeAudioData(buf.slice(0))
+      const audioBuf = await ctx.decodeAudioData(buf)
       const channel = audioBuf.getChannelData(0)
       const dur = Math.max(0.1, audioBuf.duration)
       const totalBins = Math.max(16, Math.ceil(dur * ENVELOPE_BINS_PER_SEC))
@@ -185,7 +206,7 @@ async function decodeWaveformEnvelope(
     } finally {
       envelopePending.delete(norm)
     }
-  })()
+  })
 
   envelopePending.set(norm, promise)
   return promise

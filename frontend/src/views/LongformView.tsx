@@ -819,6 +819,7 @@ export function LongformView({
                       sound="spark"
                       soundEnabled={soundEnabled}
                       onClick={() => handleRunDirector()}
+                      className="h-10 px-4 shrink-0"
                     >
                       {directorRunning ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1029,7 +1030,7 @@ export function LongformView({
                         }}
                         className="w-[144px]"
                       >
-                        <SelectTrigger className="h-8 pl-1.5 pr-2.5 bg-[#171a23] border-white/[0.08] text-[12.5px] font-medium text-[#f4f5f8]">
+                        <SelectTrigger className="h-7 pl-1 pr-2.5 bg-[#171a23] border-white/[0.08] text-[12px] font-medium text-[#f4f5f8]">
                           <span className="inline-flex items-center gap-2 min-w-0">
                             <span className="w-5 h-5 rounded-md bg-white/[0.08] border border-white/[0.1] flex items-center justify-center text-[10px] font-semibold text-ink-primary shrink-0">
                               {(isZh ? role?.roleNameZh : role?.roleNameEn)?.slice(0, 1) ?? 'R'}
@@ -1718,7 +1719,8 @@ export function LongformView({
 
                   <ConcentricCard level="inner" padding="sm" className="space-y-2.5">
                     <InlineSlider
-                      label={isZh ? '胸腔暖度 (120Hz)' : 'Chest Warmth'}
+                      label={isZh ? '胸腔暖度' : 'Warmth'}
+                      aria-label={isZh ? '胸腔暖度 (120Hz)' : 'Chest Warmth (120Hz)'}
                       min={-4}
                       max={5}
                       step={0.5}
@@ -1733,7 +1735,8 @@ export function LongformView({
                       showTicks={false}
                     />
                     <InlineSlider
-                      label={isZh ? '空气感 (10kHz)' : 'Air Presence'}
+                      label={isZh ? '空气感' : 'Air'}
+                      aria-label={isZh ? '空气感 (10kHz)' : 'Air Presence (10kHz)'}
                       min={-4}
                       max={5}
                       step={0.5}

@@ -47,6 +47,10 @@ export function PillButton({
   const activeRing = active
     ? 'ring-1 ring-amber-400/40 border-amber-400/40 bg-amber-500/12 text-amber-200'
     : ''
+  const variantCls =
+    variant === 'primary' && disabled
+      ? 'bg-surface-hover text-ink-muted font-semibold border border-border-subtle'
+      : VARIANT_CLS[variant]
 
   return (
     <motion.button
@@ -60,7 +64,7 @@ export function PillButton({
         }
         onClick?.(e)
       }}
-      className={`inline-flex items-center justify-center rounded-full transition-colors cursor-pointer select-none whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 focus-visible:ring-offset-1 ${VARIANT_CLS[variant]} ${SIZE_CLS[size]} ${activeRing} ${className}`.trim()}
+      className={`inline-flex items-center justify-center rounded-full transition-colors cursor-pointer select-none whitespace-nowrap disabled:cursor-not-allowed ${variant === 'primary' ? 'disabled:opacity-100' : 'disabled:opacity-45'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 focus-visible:ring-offset-1 ${variantCls} ${SIZE_CLS[size]} ${activeRing} ${className}`.trim()}
       {...rest}
     >
       {children}

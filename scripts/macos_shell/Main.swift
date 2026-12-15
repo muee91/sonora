@@ -396,12 +396,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         splash.startLaunchAnimation()
     }
 
+    private func loadStudioURL() {
+        webView.load(URLRequest(url: appURL, cachePolicy: .useProtocolCachePolicy))
+        // Safety fallback so splash never hangs indefinitely on slow subresources
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.revealWebViewSmoothly()
+        }
+    }
+
     private func ensureBackendAndLoad() {
         checkHealth { [weak self] healthy in
             guard let self = self else { return }
             if healthy {
                 DispatchQueue.main.async {
-                    self.webView.load(URLRequest(url: self.appURL, cachePolicy: .reloadIgnoringLocalCacheData))
+                    self.loadStudioURL()
                 }
                 return
             }
@@ -478,7 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             self.checkHealth { healthy in
                 if healthy {
                     DispatchQueue.main.async {
-                        self.webView.load(URLRequest(url: self.appURL, cachePolicy: .reloadIgnoringLocalCacheData))
+                        self.loadStudioURL()
                     }
                 } else {
                     self.pollHealth(attemptsLeft: attemptsLeft - 1)
