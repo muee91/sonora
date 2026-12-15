@@ -3860,27 +3860,36 @@ class ServerUnitTests(unittest.TestCase):
         )
 
         try:
-            st_res = client.get("/api/storage/stats")
-            self.assertEqual(st_res.status_code, 200)
-            st = st_res.json()
-            self.assertTrue(st["ok"])
-            self.assertEqual(st["referenced_count"], 1)
-            self.assertGreaterEqual(st["recent_protected_count"], 1)
-            self.assertEqual(st["orphan_count"], 2)
+            with tempfile.TemporaryDirectory() as trash_td, patch.object(
+                server, "WORKSPACE_TRASH_DIR", pathlib.Path(trash_td)
+            ):
+                st_res = client.get("/api/storage/stats")
+                self.assertEqual(st_res.status_code, 200)
+                st = st_res.json()
+                self.assertTrue(st["ok"])
+                self.assertEqual(st["referenced_count"], 1)
+                self.assertGreaterEqual(st["recent_protected_count"], 1)
+                self.assertEqual(st["orphan_count"], 2)
 
-            cl_res = client.post(
-                "/api/storage/cleanup",
-                json={"keep_urls": ["/workspace_audio/voices/keep_from_req.wav"], "min_age_sec": 600},
-            )
-            self.assertEqual(cl_res.status_code, 200)
-            cl = cl_res.json()
-            self.assertTrue(cl["ok"])
-            self.assertEqual(cl["deleted_count"], 1)
-            self.assertFalse(old_orphan.exists())
-            self.assertTrue(ref_file.exists())
-            self.assertTrue(keep_url_file.exists())
-            self.assertTrue(recent_file.exists())
-            self.assertTrue(protected_breeze_file.exists())
+                cl_res = client.post(
+                    "/api/storage/cleanup",
+                    json={"keep_urls": ["/workspace_audio/voices/keep_from_req.wav"], "min_age_sec": 600},
+                )
+                self.assertEqual(cl_res.status_code, 200)
+                cl = cl_res.json()
+                self.assertTrue(cl["ok"])
+                self.assertEqual(cl["deleted_count"], 1)
+                self.assertEqual(cl["trashed_count"], 1)
+                self.assertEqual(cl["trash_retention_days"], 7.0)
+                self.assertFalse(old_orphan.exists())
+                # Soft delete: the orphan is preserved inside the trash batch, not unlinked.
+                trashed = list(pathlib.Path(cl["trash_dir"]).rglob("old_orphan.wav"))
+                self.assertEqual(len(trashed), 1)
+                self.assertEqual(trashed[0].read_bytes(), b"RIFF" + b"\x00" * 1024)
+                self.assertTrue(ref_file.exists())
+                self.assertTrue(keep_url_file.exists())
+                self.assertTrue(recent_file.exists())
+                self.assertTrue(protected_breeze_file.exists())
         finally:
             for f in (state_file, ref_file, keep_url_file, recent_file, old_orphan, protected_breeze_file):
                 if f.exists():
@@ -4474,9 +4483,11 @@ class BlindReviewFixTests(unittest.TestCase):
             )
             try:
                 # 1) State stored at STUDIO_STATE_FILE (runtime dir) must count as referenced.
+                trash_dir = td_path / "trash"
                 with (
                     patch.object(server, "STUDIO_STATE_FILE", runtime_state),
                     patch.object(server, "_workspace_state_files", side_effect=lambda: [runtime_state]),
+                    patch.object(server, "WORKSPACE_TRASH_DIR", trash_dir),
                 ):
                     st = client.get("/api/storage/stats").json()
                     self.assertGreaterEqual(st["referenced_count"], 1)
@@ -4487,6 +4498,22 @@ class BlindReviewFixTests(unittest.TestCase):
                     self.assertEqual(r.status_code, 200, r.text)
                     self.assertTrue(ref.exists())
                     self.assertFalse(orphan.exists())
+                    self.assertEqual(len(list(trash_dir.rglob("audit_runtime_orphan.wav"))), 1)
+                # 1b) Trash batches older than the retention window are purged on next cleanup.
+                stale_batch = trash_dir / "stale-batch"
+                stale_file = stale_batch / "old.wav"
+                stale_file.parent.mkdir(parents=True, exist_ok=True)
+                stale_file.write_bytes(b"RIFF" + b"\x00" * 16)
+                old_batch_ts = time.time() - server.WORKSPACE_TRASH_RETENTION_SEC - 3600
+                os.utime(stale_batch, (old_batch_ts, old_batch_ts))
+                with (
+                    patch.object(server, "STUDIO_STATE_FILE", runtime_state),
+                    patch.object(server, "_workspace_state_files", side_effect=lambda: [runtime_state]),
+                    patch.object(server, "WORKSPACE_TRASH_DIR", trash_dir),
+                ):
+                    r = client.post("/api/storage/cleanup", json={"keep_urls": [], "min_age_sec": 600})
+                    self.assertEqual(r.status_code, 200, r.text)
+                    self.assertFalse(stale_batch.exists())
                 # 2) Missing state file -> fail closed (409), orphan untouched.
                 orphan.write_bytes(b"RIFF" + b"\x00" * 256)
                 os.utime(orphan, (old_ts, old_ts))

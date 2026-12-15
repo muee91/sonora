@@ -291,6 +291,11 @@ COVERS_DIR = WORK_DIR / "covers"
 ARTWORK_DIR = WORK_DIR / "artwork"
 VC_DIR = WORK_DIR / "vc"
 STUDIO_STATE_FILE = RUNTIME_DIR / "studio_state.json"
+# Soft-delete bin for workspace audio cleanup: orphans are moved here (never unlinked
+# immediately) and purged only after the retention window, so a misclassification can
+# always be undone without relying on OS Trash / backups.
+WORKSPACE_TRASH_DIR = RUNTIME_DIR / "workspace_trash"
+WORKSPACE_TRASH_RETENTION_SEC = 7 * 24 * 3600
 _STATE_LOCK = threading.Lock()
 MAX_STUDIO_STATE_BYTES = 20 * 1024 * 1024
 _LEGACY_STATE_KEYS = (
@@ -9022,13 +9027,35 @@ def api_storage_cleanup(req: StorageCleanupRequest):
     deleted_count = 0
     failed_count = 0
     freed_bytes = 0
+    trash_root = WORKSPACE_TRASH_DIR.resolve()
+    trash_batch = trash_root / time.strftime("%Y%m%d-%H%M%S")
+    trash_batch_used = False
+
+    # Purge trash batches that outlived the retention window (only soft-deleted leftovers).
+    if trash_root.is_dir():
+        cutoff = time.time() - WORKSPACE_TRASH_RETENTION_SEC
+        try:
+            for batch in trash_root.iterdir():
+                try:
+                    if batch.is_dir() and not batch.is_symlink() and batch.stat().st_mtime < cutoff:
+                        shutil.rmtree(batch, ignore_errors=True)
+                except OSError:
+                    continue
+        except OSError:
+            pass
 
     for p in targets:
         try:
             if p.is_symlink() or not p.is_file() or not p.is_relative_to(work_root):
                 continue
             sz = p.stat().st_size
-            p.unlink()
+            rel = p.relative_to(work_root)
+            dest = trash_batch / rel
+            if dest.exists():
+                dest = dest.with_name(f"{dest.stem}.{uuid.uuid4().hex[:6]}{dest.suffix}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(p), str(dest))
+            trash_batch_used = True
             deleted_count += 1
             freed_bytes += sz
         except OSError:
@@ -9049,6 +9076,9 @@ def api_storage_cleanup(req: StorageCleanupRequest):
         "deleted_count": deleted_count,
         "failed_count": failed_count,
         "freed_mb": round(freed_bytes / (1024 ** 2), 2),
+        "trashed_count": deleted_count,
+        "trash_dir": str(trash_batch) if trash_batch_used else "",
+        "trash_retention_days": round(WORKSPACE_TRASH_RETENTION_SEC / 86400, 1),
         "stats": fresh,
     }
 

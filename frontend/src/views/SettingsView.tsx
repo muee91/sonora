@@ -1272,10 +1272,11 @@ export function SettingsView({
       })
       if (res?.stats?.ok) setStorageStats(res.stats)
       playUiSound('success', soundEnabled)
+      const days = res.trash_retention_days ?? 7
       onNotify(
         isZh
-          ? `已清理 ${res.deleted_count} 个闲置文件，释放 ${res.freed_mb.toFixed(1)} MB`
-          : `Cleaned ${res.deleted_count} files, freed ${res.freed_mb.toFixed(1)} MB`,
+          ? `已清理 ${res.deleted_count} 个闲置文件，释放 ${res.freed_mb.toFixed(1)} MB（可在恢复目录保留 ${days} 天）`
+          : `Cleaned ${res.deleted_count} files, freed ${res.freed_mb.toFixed(1)} MB (kept in recovery folder for ${days} days)`,
         'success',
       )
     } catch (err) {

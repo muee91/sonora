@@ -256,6 +256,9 @@ export interface StorageCleanupResponse {
   deleted_count: number
   failed_count: number
   freed_mb: number
+  trashed_count?: number
+  trash_dir?: string
+  trash_retention_days?: number
   stats: StorageStats
 }
 
