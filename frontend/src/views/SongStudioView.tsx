@@ -606,8 +606,53 @@ const TIMBRE_SWAP_PRESETS = [
 type SongEngineId =
   | 'ace_step'
   | 'ace_step_q8'
+  | 'ace_step_base_q8'
+  | 'ace_step_xl_sft_q8dit'
   | 'ace_music'
   | 'ace_music_q4'
+
+const ACE_STEP_ENGINE_IDS: readonly SongEngineId[] = [
+  'ace_step',
+  'ace_step_q8',
+  'ace_step_base_q8',
+  'ace_step_xl_sft_q8dit',
+]
+const ACE_STEP_NON_TURBO_ENGINE_IDS: readonly SongEngineId[] = [
+  'ace_step_base_q8',
+  'ace_step_xl_sft_q8dit',
+]
+const ALL_SONG_ENGINE_IDS: readonly SongEngineId[] = [
+  'ace_step',
+  'ace_step_q8',
+  'ace_step_base_q8',
+  'ace_step_xl_sft_q8dit',
+  'ace_music',
+  'ace_music_q4',
+]
+const SONG_ENGINE_FULL_LABELS: Record<SongEngineId, string> = {
+  ace_step: 'ACE-Step 1.5 Turbo',
+  ace_step_q8: 'ACE-Step 1.5 · Q8',
+  ace_step_base_q8: 'ACE-Step 1.5 · Base Q8',
+  ace_step_xl_sft_q8dit: 'ACE-Step 1.5 · XL SFT',
+  ace_music: 'ACE Music V1 Flash · Q8',
+  ace_music_q4: 'ACE Music V1 Flash · Q4',
+}
+const SONG_ENGINE_TAB_LABELS: Record<SongEngineId, string> = {
+  ace_step: 'ACE-Step 1.5',
+  ace_step_q8: 'ACE-Step Q8',
+  ace_step_base_q8: 'Base Q8',
+  ace_step_xl_sft_q8dit: 'XL SFT',
+  ace_music: 'ACE Music Q8',
+  ace_music_q4: 'ACE Music Q4',
+}
+const SONG_ENGINE_COMPACT_LABELS: Record<SongEngineId, string> = {
+  ace_step: 'Turbo',
+  ace_step_q8: 'Turbo Q8',
+  ace_step_base_q8: 'Base Q8',
+  ace_step_xl_sft_q8dit: 'XL SFT',
+  ace_music: 'Music Q8',
+  ace_music_q4: 'Music Q4',
+}
 
 export interface SongStudioViewProps extends SharedViewProps {
   onAlignSongLyrics?: (
@@ -878,6 +923,8 @@ export function SongStudioView({
   const [lmRepetitionPenalty, setLmRepetitionPenalty] = useState<number>(1.0)
   const [samplerMode, setSamplerMode] = useState<'euler' | 'heun'>('euler')
   const [aceSteps, setAceSteps] = useState<number>(8)
+  const [aceCfgSteps, setAceCfgSteps] = useState<number>(32)
+  const [aceGuidanceScale, setAceGuidanceScale] = useState<number>(7.0)
   const [aceShift, setAceShift] = useState<number>(3.0)
   const [retakeVariance, setRetakeVariance] = useState<number>(0.0)
   const [coverNoiseStrength, setCoverNoiseStrength] = useState<number>(0.0)
@@ -919,25 +966,35 @@ export function SongStudioView({
   const aceQ8Ready = Boolean(
     backend.addons?.addons?.find((a) => a.id === 'ace_step_q8')?.ready,
   )
+  const aceBaseQ8Ready = Boolean(
+    backend.addons?.addons?.find((a) => a.id === 'ace_step_base_q8')?.ready,
+  )
+  const aceXlSftReady = Boolean(
+    backend.addons?.addons?.find((a) => a.id === 'ace_step_xl_sft_q8dit')?.ready,
+  )
   const aceMusicReady = Boolean(
     backend.addons?.addons?.find((a) => a.id === 'ace_music')?.ready,
   )
   const aceMusicQ4Ready = Boolean(
     backend.addons?.addons?.find((a) => a.id === 'ace_music_q4')?.ready,
   )
-  const songModelReadyMap: Record<SongEngineId, boolean> = {
-    ace_step: aceReady,
-    ace_step_q8: aceQ8Ready,
-    ace_music: aceMusicReady,
-    ace_music_q4: aceMusicQ4Ready,
-  }
+  const songModelReadyMap: Record<SongEngineId, boolean> = useMemo(
+    () => ({
+      ace_step: aceReady,
+      ace_step_q8: aceQ8Ready,
+      ace_step_base_q8: aceBaseQ8Ready,
+      ace_step_xl_sft_q8dit: aceXlSftReady,
+      ace_music: aceMusicReady,
+      ace_music_q4: aceMusicQ4Ready,
+    }),
+    [aceReady, aceQ8Ready, aceBaseQ8Ready, aceXlSftReady, aceMusicReady, aceMusicQ4Ready],
+  )
   const effectiveSongModel: SongEngineId =
     songModelReadyMap[preferredSongModel as SongEngineId]
       ? (preferredSongModel as SongEngineId)
-      : (['ace_step', 'ace_step_q8', 'ace_music', 'ace_music_q4'] as const).find(
-          (id) => songModelReadyMap[id],
-        ) || 'ace_step'
-  const isAceStep = effectiveSongModel === 'ace_step' || effectiveSongModel === 'ace_step_q8'
+      : ALL_SONG_ENGINE_IDS.find((id) => songModelReadyMap[id]) || 'ace_step'
+  const isAceStep = ACE_STEP_ENGINE_IDS.includes(effectiveSongModel)
+  const isAceStepNonTurbo = ACE_STEP_NON_TURBO_ENGINE_IDS.includes(effectiveSongModel)
   const isAceMusic = effectiveSongModel === 'ace_music' || effectiveSongModel === 'ace_music_q4'
   const supportsInstrumental = isAceStep || isAceMusic
   const visibleSimpleIdeas = useMemo(() => {
@@ -947,7 +1004,28 @@ export function SongStudioView({
         : SIMPLE_VOCAL_IDEAS
     return pickIdeaBatch(pool, ideaBatchIdx)
   }, [instrumental, supportsInstrumental, ideaBatchIdx])
-  const bothSongEnginesReady = [aceReady, aceQ8Ready, aceMusicReady, aceMusicQ4Ready].filter(Boolean).length >= 2
+  const readySongEngineIds = useMemo(
+    () => ALL_SONG_ENGINE_IDS.filter((id) => songModelReadyMap[id]),
+    [songModelReadyMap],
+  )
+  const bothSongEnginesReady = readySongEngineIds.length >= 2
+  const songEngineOptions = useMemo(() => {
+    const labels = readySongEngineIds.length >= 3 ? SONG_ENGINE_COMPACT_LABELS : SONG_ENGINE_TAB_LABELS
+    return readySongEngineIds.map((id) => ({
+      value: id,
+      label: labels[id],
+      disabled: switchingEngine || generating,
+    }))
+  }, [readySongEngineIds, switchingEngine, generating])
+  const preferredAceStepFallback: SongEngineId | null = aceReady
+    ? 'ace_step'
+    : aceQ8Ready
+      ? 'ace_step_q8'
+      : aceBaseQ8Ready
+        ? 'ace_step_base_q8'
+        : aceXlSftReady
+          ? 'ace_step_xl_sft_q8dit'
+          : null
   const handleSwitchSongEngine = useCallback(
     async (target: SongEngineId): Promise<boolean> => {
       if (target === effectiveSongModel) return true
@@ -957,14 +1035,7 @@ export function SongStudioView({
       try {
         await apiPost('/api/local/addons/select-song-model', { model_id: target })
         await refreshHealth()
-        const label =
-          target === 'ace_step'
-            ? 'ACE-Step 1.5'
-            : target === 'ace_step_q8'
-              ? 'ACE-Step 1.5 Q8'
-              : target === 'ace_music'
-                ? 'ACE Music V1 Flash'
-                : 'ACE Music V1 Flash Q4'
+        const label = SONG_ENGINE_FULL_LABELS[target]
         onNotify(
           isZh ? `已切换写歌引擎为 ${label}` : `Switched song engine to ${label}`,
           'success',
@@ -980,9 +1051,7 @@ export function SongStudioView({
     [switchingEngine, generating, effectiveSongModel, soundEnabled, refreshHealth, isZh, onNotify],
   )
   const effectiveRoute: SongRoute = isAceStep ? route : 'text2music'
-  const songReady = Boolean(
-    aceReady || aceQ8Ready || aceMusicReady || aceMusicQ4Ready,
-  )
+  const songReady = readySongEngineIds.length > 0
   const maxDurationSec = isAceMusic ? 600 : 360
   const durationOptions = isAceStep ? ACE_DURATION_OPTIONS : ACE_MUSIC_DURATION_OPTIONS
 
@@ -1024,11 +1093,7 @@ export function SongStudioView({
     async (item: SongHistoryItem, customStyle?: string) => {
       const targetEngine: SongEngineId | null = isAceStep
         ? effectiveSongModel
-        : aceReady
-          ? 'ace_step'
-          : aceQ8Ready
-            ? 'ace_step_q8'
-            : null
+        : preferredAceStepFallback
       if (!targetEngine) {
         onNotify(
           isZh
@@ -1079,8 +1144,7 @@ export function SongStudioView({
     [
       isAceStep,
       effectiveSongModel,
-      aceReady,
-      aceQ8Ready,
+      preferredAceStepFallback,
       soundEnabled,
       isZh,
       onNotify,
@@ -1300,11 +1364,7 @@ export function SongStudioView({
         const nextRoute: SongRoute = plan.action === 'repaint_section' ? 'repaint' : 'extend'
         const targetEngine: SongEngineId | null = isAceStep
           ? effectiveSongModel
-          : aceReady
-            ? 'ace_step'
-            : aceQ8Ready
-              ? 'ace_step_q8'
-              : null
+          : preferredAceStepFallback
         if (!targetEngine) {
           onNotify(
             isZh
@@ -1330,15 +1390,12 @@ export function SongStudioView({
         }
         const nextStyle = String(plan.params.style_prompt || TIMBRE_SWAP_PRESETS[0].prompt).trim()
         const targetEngine = (
-          plan.recommended_engine && ['ace_step', 'ace_step_q8'].includes(plan.recommended_engine)
+          plan.recommended_engine &&
+          ACE_STEP_ENGINE_IDS.includes(plan.recommended_engine as SongEngineId)
             ? plan.recommended_engine
             : isAceStep
               ? effectiveSongModel
-              : aceReady
-                ? 'ace_step'
-                : aceQ8Ready
-                  ? 'ace_step_q8'
-                  : effectiveSongModel
+              : preferredAceStepFallback || effectiveSongModel
         ) as SongEngineId
         if (targetEngine !== effectiveSongModel) {
           pendingRevoiceItemRef.current = { item: target, stylePrompt: nextStyle, targetEngine }
@@ -1422,8 +1479,7 @@ export function SongStudioView({
       state.songHistory,
       isZh,
       isAceStep,
-      aceReady,
-      aceQ8Ready,
+      preferredAceStepFallback,
       maxDurationSec,
       onOpenScore,
       onSendSongToLyricFix,
@@ -1857,7 +1913,10 @@ export function SongStudioView({
           payload.reference_voice_audio_url = pickedRef?.refAudio || null
           payload.route = runRoute
           payload.instrumental = useInstrumental
-          payload.num_inference_steps = aceSteps
+          payload.num_inference_steps = isAceStepNonTurbo ? aceCfgSteps : aceSteps
+          if (isAceStepNonTurbo) {
+            payload.guidance_scale = aceGuidanceScale
+          }
           payload.sampler_mode = samplerMode
           payload.shift = aceShift
           payload.enable_thinking = enableThinking
@@ -1910,7 +1969,7 @@ export function SongStudioView({
         }>('/api/music/song', payload, { signal: ctrl.signal })
 
         const usedModelId = res.model_id || effectiveSongModel
-        const usedAce = usedModelId === 'ace_step' || usedModelId === 'ace_step_q8'
+        const usedAce = ACE_STEP_ENGINE_IDS.includes(usedModelId as SongEngineId)
         const usedAceMusic = usedModelId === 'ace_music' || usedModelId === 'ace_music_q4'
         const finalLyrics = useInstrumental ? '[Instrumental]' : effectiveLyrics
         const resolvedTitle = resolvedSongTitle
@@ -2043,6 +2102,8 @@ export function SongStudioView({
       lmRepetitionPenalty,
       samplerMode,
       aceSteps,
+      aceCfgSteps,
+      aceGuidanceScale,
       aceShift,
       retakeVariance,
       coverNoiseStrength,
@@ -2060,6 +2121,7 @@ export function SongStudioView({
       state.defaultSongMetadata,
       effectiveSongModel,
       isAceStep,
+      isAceStepNonTurbo,
       soundEnabled,
       isZh,
       setState,
@@ -2197,7 +2259,9 @@ export function SongStudioView({
           Math.abs(lmTopP - 0.9) > 0.01 ||
           Math.abs(lmRepetitionPenalty - 1.0) > 0.01 ||
           samplerMode !== 'euler' ||
-          aceSteps !== 8 ||
+          (isAceStepNonTurbo
+            ? aceCfgSteps !== 32 || Math.abs(aceGuidanceScale - 7.0) > 0.05
+            : aceSteps !== 8) ||
           Math.abs(aceShift - 3.0) > 0.05 ||
           retakeVariance > 0.001 ||
           coverNoiseStrength > 0.001,
@@ -2252,6 +2316,8 @@ export function SongStudioView({
                     setLmRepetitionPenalty(1.0)
                     setSamplerMode('euler')
                     setAceSteps(8)
+                    setAceCfgSteps(32)
+                    setAceGuidanceScale(7.0)
                     setAceShift(3.0)
                     setRetakeVariance(0.0)
                     setCoverNoiseStrength(0.0)
@@ -2470,16 +2536,63 @@ export function SongStudioView({
                   />
                 </div>
                 <div className="grid grid-cols-1 gap-2">
-                  <InlineSlider
-                    label={isZh ? '步数 (Turbo≤8)' : 'Steps (≤8)'}
-                    min={4}
-                    max={8}
-                    step={1}
-                    value={aceSteps}
-                    onValueChange={setAceSteps}
-                    format={(v) => String(Math.round(v))}
-                    showTicks={false}
-                  />
+                  {isAceStepNonTurbo ? (
+                    <>
+                      <InlineSlider
+                        label={isZh ? '步数 (Base/XL)' : 'Steps (Base/XL)'}
+                        min={8}
+                        max={60}
+                        step={1}
+                        value={aceCfgSteps}
+                        onValueChange={setAceCfgSteps}
+                        format={(v) => String(Math.round(v))}
+                        showTicks={false}
+                      />
+                      <div className="flex items-center gap-1.5 -mt-0.5">
+                        {[24, 32, 50].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setAceCfgSteps(preset)
+                            }}
+                            className={`h-6 px-2.5 rounded-full text-[11px] font-mono-tabular border transition-colors cursor-pointer ${
+                              aceCfgSteps === preset
+                                ? 'bg-amber-400/18 text-amber-200 border-amber-400/40'
+                                : 'bg-white/[0.03] text-[#8d95a7] border-white/[0.08] hover:text-white'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                        <span className="text-[10.5px] text-[#7f8798] ml-1">
+                          {isZh ? '非蒸馏 · 越稳越慢' : 'CFG · steadier, slower'}
+                        </span>
+                      </div>
+                      <InlineSlider
+                        label={isZh ? 'CFG 引导强度' : 'CFG Scale'}
+                        min={1.0}
+                        max={15.0}
+                        step={0.5}
+                        value={aceGuidanceScale}
+                        onValueChange={setAceGuidanceScale}
+                        format={(v) => v.toFixed(1)}
+                        showTicks={false}
+                      />
+                    </>
+                  ) : (
+                    <InlineSlider
+                      label={isZh ? '步数 (Turbo≤8)' : 'Steps (≤8)'}
+                      min={4}
+                      max={8}
+                      step={1}
+                      value={aceSteps}
+                      onValueChange={setAceSteps}
+                      format={(v) => String(Math.round(v))}
+                      showTicks={false}
+                    />
+                  )}
                   <InlineSlider
                     label={isZh ? '时间步偏移 Shift' : 'Shift'}
                     min={1.0}
@@ -3388,21 +3501,16 @@ export function SongStudioView({
                 <div className="shrink-0 pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2 flex-wrap">
                     {bothSongEnginesReady ? (
-                      <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
+                      <SlidingTabs<SongEngineId>
                         layoutId="song-engine-tabs"
                         ariaLabel={txt(COPY.a11y.songEngineTabs, isZh)}
                         size="sm"
                         soundEnabled={soundEnabled}
-                        value={effectiveSongModel as 'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'}
+                        value={effectiveSongModel}
                         onChange={(eng) => handleSwitchSongEngine(eng)}
                         activeTextClassName="text-amber-200"
-                        className="font-mono-tabular [&_button]:px-2.5"
-                        options={[
-                          ...(aceReady ? [{ value: 'ace_step' as const, label: 'ACE-Step 1.5', disabled: switchingEngine || generating }] : []),
-                          ...(aceQ8Ready ? [{ value: 'ace_step_q8' as const, label: 'ACE-Step Q8', disabled: switchingEngine || generating }] : []),
-                          ...(aceMusicReady ? [{ value: 'ace_music' as const, label: 'ACE Music Q8', disabled: switchingEngine || generating }] : []),
-                          ...(aceMusicQ4Ready ? [{ value: 'ace_music_q4' as const, label: 'ACE Music Q4', disabled: switchingEngine || generating }] : []),
-                        ]}
+                        className="font-mono-tabular [&_button]:px-2"
+                        options={songEngineOptions}
                       />
                     ) : attachedSong ? (
                       <span className="text-[11.5px] text-[#7c8497]">
@@ -3412,13 +3520,7 @@ export function SongStudioView({
                       </span>
                     ) : (
                       <span className="font-mono-tabular text-[11.5px] text-[#7c8497]">
-                        {effectiveSongModel === 'ace_step_q8'
-                          ? 'ACE-Step 1.5 · Q8'
-                          : effectiveSongModel === 'ace_music'
-                            ? 'ACE Music V1 Flash · Q8'
-                            : effectiveSongModel === 'ace_music_q4'
-                              ? 'ACE Music V1 Flash · Q4'
-                              : 'ACE-Step 1.5 Turbo'}
+                        {SONG_ENGINE_FULL_LABELS[effectiveSongModel]}
                       </span>
                     )}
                   </div>
@@ -4749,31 +4851,20 @@ export function SongStudioView({
               <div className={`shrink-0 flex flex-wrap items-center justify-between gap-3 ${styleExpanded ? 'pt-0 border-t-0' : 'pt-2.5 border-t border-white/[0.06]'}`}>
                 <div className="flex items-center gap-2 flex-wrap">
                   {bothSongEnginesReady ? (
-                    <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
+                    <SlidingTabs<SongEngineId>
                       layoutId="song-engine-tabs"
                       ariaLabel={txt(COPY.a11y.songEngineTabs, isZh)}
                       size="sm"
                       soundEnabled={soundEnabled}
-                      value={effectiveSongModel as 'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'}
+                      value={effectiveSongModel}
                       onChange={(eng) => handleSwitchSongEngine(eng)}
                       activeTextClassName="text-amber-200"
-                      className="font-mono-tabular"
-                      options={[
-                        ...(aceReady ? [{ value: 'ace_step' as const, label: 'ACE-Step 1.5', disabled: switchingEngine || generating }] : []),
-                        ...(aceQ8Ready ? [{ value: 'ace_step_q8' as const, label: 'ACE-Step Q8', disabled: switchingEngine || generating }] : []),
-                        ...(aceMusicReady ? [{ value: 'ace_music' as const, label: 'ACE Music Q8', disabled: switchingEngine || generating }] : []),
-                        ...(aceMusicQ4Ready ? [{ value: 'ace_music_q4' as const, label: 'ACE Music Q4', disabled: switchingEngine || generating }] : []),
-                      ]}
+                      className="font-mono-tabular [&_button]:px-2"
+                      options={songEngineOptions}
                     />
                   ) : (
                     <span className="font-mono-tabular text-[11.5px] text-[#7c8497]">
-                      {effectiveSongModel === 'ace_step_q8'
-                        ? 'ACE-Step 1.5 · Q8'
-                        : effectiveSongModel === 'ace_music'
-                          ? 'ACE Music V1 Flash · Q8'
-                          : effectiveSongModel === 'ace_music_q4'
-                            ? 'ACE Music V1 Flash · Q4'
-                            : 'ACE-Step 1.5 Turbo'} · 48kHz Stereo
+                      {SONG_ENGINE_FULL_LABELS[effectiveSongModel]} · 48kHz Stereo
                       {!(supportsInstrumental && instrumental) && (isZh ? ' · 带唱建议 ≥45s' : ' · Vocals ≥45s')}
                       {isAceMusic && (
                         <>
@@ -5163,8 +5254,12 @@ export function SongStudioView({
                                       : 'Imported'
                                     : item.modelId === 'heartmula'
                                       ? 'HeartMuLa'
-                                      : item.modelId === 'ace_step_q8'
-                                        ? 'ACE-Step Q8'
+                                      : item.modelId === 'ace_step_xl_sft_q8dit'
+                                        ? 'ACE-Step XL SFT'
+                                        : item.modelId === 'ace_step_base_q8'
+                                          ? 'ACE-Step Base'
+                                          : item.modelId === 'ace_step_q8'
+                                            ? 'ACE-Step Q8'
                                         : item.modelId === 'ace_music'
                                           ? 'ACE Music'
                                           : item.modelId === 'ace_music_q4'

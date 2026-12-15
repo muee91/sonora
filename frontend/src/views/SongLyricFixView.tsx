@@ -667,9 +667,13 @@ export function SongLyricFixView({
     playUiSound('pop', soundEnabled)
     const resolvedModelId = result.engineUsed.includes('yingmusic')
       ? 'yingmusic_singer_plus'
-      : result.engineUsed.includes('q8')
-        ? 'ace_step_q8'
-        : 'ace_step'
+      : result.engineUsed.includes('xl_sft')
+        ? 'ace_step_xl_sft_q8dit'
+        : result.engineUsed.includes('base_q8')
+          ? 'ace_step_base_q8'
+          : result.engineUsed.includes('q8')
+            ? 'ace_step_q8'
+            : 'ace_step'
     const sourceSong = state.songHistory.find(
       (s) => normalizeAudioUrl(s.audioUrl) === sourceAudioUrl,
     )

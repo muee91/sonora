@@ -212,9 +212,39 @@ const FALLBACK_ADDONS: AddonModelInfo[] = [
     label_en: 'ACE-Step 1.5 Turbo · Q8',
     desc_zh: '轻量高保真全能写歌',
     desc_en: 'Compact high-fidelity vocal song',
-    size_gb: 6.2,
+    size_gb: 5.76,
     installed: false,
     ready: false,
+  },
+  {
+    id: 'ace_step_base_q8',
+    family: 'ace_step',
+    task: 'song',
+    label_zh: 'ACE-Step 1.5 Base · Q8 精绘版',
+    label_en: 'ACE-Step 1.5 Base · Q8 CFG',
+    desc_zh: '非蒸馏全 CFG 精绘 · 重绘/续写更稳',
+    desc_en: 'Non-distilled Base Q8_0 · full CFG',
+    size_gb: 5.76,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'Apache-2.0 可商用',
+    license_label_en: 'Apache-2.0',
+  },
+  {
+    id: 'ace_step_xl_sft_q8dit',
+    family: 'ace_step',
+    task: 'song',
+    label_zh: 'ACE-Step 1.5 XL SFT · Q8 DiT',
+    label_en: 'ACE-Step 1.5 XL SFT · Q8 DiT',
+    desc_zh: '4B 旗舰全 CFG 精绘 · 建议 24GB+ 内存',
+    desc_en: '4B XL SFT flagship · Q8 DiT + BF16 planner',
+    size_gb: 9.97,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'Apache-2.0 可商用',
+    license_label_en: 'Apache-2.0',
   },
   {
     id: 'ace_music',
@@ -351,7 +381,25 @@ const ADDON_UI_META: Record<
     subEn: 'Compact high-fidelity vocal song',
     variantZh: 'Q8_0',
     variantEn: 'Q8_0',
-    sizeNotInstalledZh: '6.2 GB',
+    sizeNotInstalledZh: '5.76 GB',
+  },
+  ace_step_base_q8: {
+    titleZh: 'ACE-Step 1.5 Base · Q8',
+    titleEn: 'ACE-Step 1.5 Base · Q8',
+    subZh: '非蒸馏全 CFG · 续写/重绘更稳',
+    subEn: 'Non-distilled CFG · steadier edit',
+    variantZh: 'Q8_0 · 默认 32 步',
+    variantEn: 'Q8_0 · 32 steps',
+    sizeNotInstalledZh: '5.76 GB',
+  },
+  ace_step_xl_sft_q8dit: {
+    titleZh: 'ACE-Step 1.5 XL SFT · Q8 DiT',
+    titleEn: 'ACE-Step 1.5 XL SFT · Q8 DiT',
+    subZh: '4B 旗舰 CFG · 建议 24GB+ 内存',
+    subEn: '4B flagship CFG · 24GB+ RAM',
+    variantZh: 'Q8 DiT + BF16 规划器',
+    variantEn: 'Q8 DiT + BF16 planner',
+    sizeNotInstalledZh: '9.97 GB',
   },
   ace_music: {
     titleZh: 'ACE Music V1 Flash · Q8',
@@ -2052,7 +2100,14 @@ export function SettingsView({
   const asr17Addon = addonById('qwen3_asr_1_7b')
   const activeAsrAddon = activeAsrModelId === 'qwen3_asr_1_7b' ? asr17Addon : asr06Addon
 
-  const visibleSongIds: SongModelId[] = ['ace_step', 'ace_step_q8', 'ace_music', 'ace_music_q4']
+  const visibleSongIds: SongModelId[] = [
+    'ace_step',
+    'ace_step_q8',
+    'ace_step_base_q8',
+    'ace_step_xl_sft_q8dit',
+    'ace_music',
+    'ace_music_q4',
+  ]
   const rawSongModelId = addonsStatus?.song_model || backend.song_model || 'ace_step'
   const activeSongModelId: SongModelId = visibleSongIds.includes(rawSongModelId)
     ? rawSongModelId
@@ -4265,7 +4320,14 @@ export function SettingsView({
                                   {isZh ? '16GB+' : '16GB+'}
                                 </span>
                               ) : undefined,
-                            ids: ['ace_step', 'ace_step_q8', 'ace_music', 'ace_music_q4'],
+                            ids: [
+                              'ace_step',
+                              'ace_step_q8',
+                              'ace_step_base_q8',
+                              'ace_step_xl_sft_q8dit',
+                              'ace_music',
+                              'ace_music_q4',
+                            ],
                             activeId: activeSongModelId,
                             activeAddon: activeSongAddon,
                             selectBusy: songSelectBusy,

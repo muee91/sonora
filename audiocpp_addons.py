@@ -49,7 +49,26 @@ DEFAULT_ADDON_PORT = 17871
 MAX_CONCURRENT_DOWNLOADS = 3
 ASR_MODEL_IDS = ("qwen3_asr", "qwen3_asr_1_7b")
 DEFAULT_ASR_MODEL = "qwen3_asr"
-SONG_MODEL_IDS = ("ace_step", "ace_step_q8", "ace_music", "ace_music_q4", "yue2", "mulacover", "heartmula")
+ACE_STEP_TURBO_IDS = ("ace_step", "ace_step_q8")
+ACE_STEP_NON_TURBO_IDS = ("ace_step_base_q8", "ace_step_xl_sft_q8dit")
+ACE_STEP_ADDON_IDS = ACE_STEP_TURBO_IDS + ACE_STEP_NON_TURBO_IDS
+ACE_STEP_DIT_MODEL_PATHS: Dict[str, str] = {
+    "ace_step": "acestep-v15-turbo",
+    "ace_step_q8": "acestep-v15-turbo",
+    "ace_step_base_q8": "acestep-v15-base",
+    "ace_step_xl_sft_q8dit": "acestep-v15-xl-sft",
+}
+SONG_MODEL_IDS = (
+    "ace_step",
+    "ace_step_q8",
+    "ace_step_base_q8",
+    "ace_step_xl_sft_q8dit",
+    "ace_music",
+    "ace_music_q4",
+    "yue2",
+    "mulacover",
+    "heartmula",
+)
 DEFAULT_SONG_MODEL = "ace_step"
 COVER_MODEL_IDS = ("soulx_singer_svc", "yingmusic_singer_plus")
 DEFAULT_COVER_MODEL = "soulx_singer_svc"
@@ -103,8 +122,8 @@ def should_use_mem_saver(addon_id: str, backend: str = "metal") -> bool:
     if mem_gb is None:
         return True
     is_metal = (backend or "").strip().lower() == "metal"
-    if addon_id == "yue2":
-        return mem_gb < (48.0 if is_metal else 24.0)
+    if addon_id in ("yue2", "ace_step_xl_sft_q8dit"):
+        return mem_gb < (32.0 if is_metal and addon_id == "ace_step_xl_sft_q8dit" else (48.0 if is_metal else 24.0))
     return mem_gb < (24.0 if is_metal else 16.0)
 
 
@@ -333,6 +352,44 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "id": "ace_step_base_q8",
+        "family": "ace_step",
+        "task": "gen",
+        "server_model_id": "addon-ace-step-base-q8",
+        "label_zh": "ACE-Step 1.5 Base · Q8 精绘版",
+        "label_en": "ACE-Step 1.5 Base · Q8 CFG",
+        "desc_zh": "非蒸馏全 CFG 精绘版（5.76 GB，重绘/续写更稳，默认 32 步 · CFG 7.0，推理较慢）",
+        "desc_en": "Non-distilled Base Q8_0 with full CFG (5.76 GB, steadier repaint/extend, default 32 steps · CFG 7.0)",
+        "size_gb": 5.76,
+        "files": [
+            {
+                "filename": "ace-step-1.5-base-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/base/ace-step-1.5-base-q8_0.gguf",
+                "size_bytes": 6185466944,
+                "sha256": "2fb7bc3627c79bc99486510619d4264da22d40814edff0415dd3337164336e4a",
+            }
+        ],
+    },
+    {
+        "id": "ace_step_xl_sft_q8dit",
+        "family": "ace_step",
+        "task": "gen",
+        "server_model_id": "addon-ace-step-xl-sft-q8dit",
+        "label_zh": "ACE-Step 1.5 XL SFT · Q8 DiT",
+        "label_en": "ACE-Step 1.5 XL SFT · Q8 DiT",
+        "desc_zh": "4B 旗舰非蒸馏精绘版（9.97 GB · Q8 DiT + BF16 规划器，建议 24GB+ 内存，仅 HF / hf-mirror）",
+        "desc_en": "4B XL SFT full-CFG flagship (9.97 GB · Q8_0 DiT + BF16 planner, 24GB+ RAM recommended, HF / hf-mirror)",
+        "size_gb": 9.97,
+        "files": [
+            {
+                "filename": "ace-step-1.5-xl-sft-q8dit.gguf",
+                "url": "https://huggingface.co/CaptainArni/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/xl-sft-q8dit/ace-step-1.5-xl-sft-q8dit.gguf",
+                "size_bytes": 10710562816,
+                "sha256": "e33cc4507844073d6f34c29e7ea5d1468e3eea9313dab00363cc9c4b001b1604",
+            }
+        ],
+    },
+    {
         "id": "ace_music",
         "family": "ace_music",
         "task": "gen",
@@ -515,6 +572,18 @@ _ADDON_LICENSE_MAP: Dict[str, Dict[str, str]] = {
         "license_label_zh": "Apache-2.0 可商用",
         "license_label_en": "Apache-2.0",
         "license_note": "ACE-Step 1.5 Q8: Apache-2.0 License",
+    },
+    "ace_step_base_q8": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "ACE-Step 1.5 Base Q8: Apache-2.0 License",
+    },
+    "ace_step_xl_sft_q8dit": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "ACE-Step 1.5 XL SFT Q8 DiT (BF16 planner): Apache-2.0 License",
     },
     "ace_music": {
         "license_tier": "community_commercial",
@@ -1240,16 +1309,15 @@ class AudioCppAddonManager:
         return bool(bs_path.is_file() and bs_path.stat().st_size > 0)
 
     def is_ace_step_installed(self) -> bool:
-        return self.is_installed("ace_step") or self.is_installed("ace_step_q8")
+        return any(self.is_installed(aid) for aid in ACE_STEP_ADDON_IDS)
 
     def resolve_ace_step_addon(self) -> Optional[str]:
         preferred = self.get_song_model()
-        if preferred in ("ace_step", "ace_step_q8") and self.is_installed(preferred):
+        if preferred in ACE_STEP_ADDON_IDS and self.is_installed(preferred):
             return preferred
-        if self.is_installed("ace_step"):
-            return "ace_step"
-        if self.is_installed("ace_step_q8"):
-            return "ace_step_q8"
+        for aid in ACE_STEP_ADDON_IDS:
+            if self.is_installed(aid):
+                return aid
         return None
 
     def _addon_size_mb(self, addon_id: str) -> float:
@@ -1534,15 +1602,7 @@ class AudioCppAddonManager:
         asr_model = self.get_asr_model()
         song_model = self.get_song_model()
         cover_model = self.get_cover_model()
-        song_ready = bool(
-            self.is_installed("ace_step")
-            or self.is_installed("ace_step_q8")
-            or self.is_installed("ace_music")
-            or self.is_installed("ace_music_q4")
-            or self.is_installed("yue2")
-            or self.is_installed("mulacover")
-            or self.is_installed("heartmula")
-        )
+        song_ready = bool(any(self.is_installed(aid) for aid in SONG_MODEL_IDS))
         stems_6_ready = bool(self.is_installed("bs_roformer_6stem"))
         sheetsage2_ready = bool(self.is_installed("sheetsage2"))
         yue2_ready = bool(self.is_installed("yue2"))
@@ -2174,8 +2234,11 @@ class AudioCppAddonManager:
             load_payload["session_options"] = {
                 "cosyvoice3.mem_saver": should_use_mem_saver(addon_id, backend_name),
             }
-        elif addon_id in ("ace_step", "ace_step_q8"):
+        elif addon_id in ACE_STEP_ADDON_IDS:
             backend_name = self._resolved_backend_name()
+            load_payload["load_options"] = {
+                "ace_step.dit_model_path": ACE_STEP_DIT_MODEL_PATHS[addon_id],
+            }
             load_payload["session_options"] = {
                 "ace_step.mem_saver": should_use_mem_saver(addon_id, backend_name),
             }
@@ -2252,7 +2315,8 @@ class AudioCppAddonManager:
         repaint_strength: Optional[float] = None,
         instrumental: bool = False,
         retake_variance: Optional[float] = None,
-        num_inference_steps: int = 8,
+        num_inference_steps: Optional[int] = None,
+        guidance_scale: Optional[float] = None,
         sampler_mode: Optional[str] = None,
         shift: Optional[float] = None,
         enable_thinking: Optional[bool] = None,
@@ -2267,7 +2331,7 @@ class AudioCppAddonManager:
         eff_route = (route or "text2music").strip().lower()
         if eff_route not in ("text2music", "cover", "repaint"):
             raise ValueError(
-                "当前 ACE-Step 1.5 Turbo 模型仅支持写歌 (text2music)、换风 (cover) 与局部重绘 (repaint) 模式。"
+                "当前 ACE-Step 1.5 模型仅支持写歌 (text2music)、换风 (cover) 与局部重绘 (repaint) 模式。"
             )
         if eff_route in ("cover", "repaint") and source_song_path is None:
             raise ValueError(f"ACE-Step {eff_route} 路由需要提供原曲音频（source_song_url）。")
@@ -2277,7 +2341,13 @@ class AudioCppAddonManager:
             if float(repainting_start) < 0.0 or float(repainting_end) <= float(repainting_start):
                 raise ValueError("局部重绘起止时间无效：结束时间必须大于开始时间。")
 
-        eff_addon = addon_id if addon_id in ("ace_step", "ace_step_q8") else "ace_step"
+        eff_addon = addon_id if addon_id in ACE_STEP_ADDON_IDS else "ace_step"
+        is_turbo = eff_addon in ACE_STEP_TURBO_IDS
+        variant_label = (
+            "ACE-Step 1.5 XL SFT"
+            if eff_addon == "ace_step_xl_sft_q8dit"
+            else ("ACE-Step 1.5 Base" if eff_addon == "ace_step_base_q8" else "ACE-Step 1.5")
+        )
         self.reset_task_cancel()
         with self._infer_lock:
             self._set_task_state(
@@ -2287,7 +2357,7 @@ class AudioCppAddonManager:
                 step=1,
                 total_steps=3,
                 percent=18,
-                stage="1/3 · 加载 ACE-Step 1.5 并准备编曲参数…",
+                stage=f"1/3 · 加载 {variant_label} 并准备编曲参数…",
             )
             try:
                 if self.is_task_cancelled():
@@ -2303,17 +2373,26 @@ class AudioCppAddonManager:
                     if "instrumental" not in eff_prompt.lower() and "纯音乐" not in eff_prompt:
                         eff_prompt = f"{eff_prompt}, instrumental, no vocals".strip(", ")
                 # Official audio.cpp ace_step.json request contract:
-                # turbo checkpoints cap num_inference_steps at 8; standard turbo uses shift 3.0 (turbo-shift1 uses 1.0)
+                # - turbo checkpoints cap num_inference_steps at 8 and ignore diffusion guidance_scale (1.0)
+                # - non-turbo (base, xl-sft) take full CFG (default 7.0) and higher denoising steps (default 32, up to 60)
+                if is_turbo:
+                    eff_steps = max(4, min(8, int(num_inference_steps if num_inference_steps is not None else 8)))
+                    eff_guidance = 1.0
+                else:
+                    eff_steps = max(8, min(60, int(num_inference_steps if num_inference_steps is not None else 32)))
+                    eff_guidance = round(max(1.0, min(15.0, float(guidance_scale if guidance_scale is not None else 7.0))), 2)
                 options: Dict[str, Any] = {
                     "route": eff_route,
                     "lyrics": eff_lyrics,
-                    "num_inference_steps": max(4, min(8, int(num_inference_steps or 8))),
-                    "guidance_scale": 1.0,
+                    "num_inference_steps": eff_steps,
+                    "guidance_scale": eff_guidance,
                 }
                 if sampler_mode and sampler_mode.strip().lower() in ("euler", "heun"):
                     options["sampler_mode"] = sampler_mode.strip().lower()
                 if shift is not None:
                     options["shift"] = round(max(1.0, min(5.0, float(shift))), 2)
+                elif not is_turbo:
+                    options["shift"] = 3.0
                 if enable_thinking is not None:
                     options["enable_thinking"] = bool(enable_thinking)
                 if lm_temperature is not None:
@@ -2377,7 +2456,11 @@ class AudioCppAddonManager:
                     step=2,
                     total_steps=3,
                     percent=58,
-                    stage="2/3 · 正在编曲并合成 48kHz 立体声人声歌曲…",
+                    stage=(
+                        "2/3 · 正在编曲并合成 48kHz 立体声人声歌曲…"
+                        if is_turbo
+                        else f"2/3 · {variant_label} CFG 精绘中（{eff_steps} 步 · 请稍候）…"
+                    ),
                 )
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")

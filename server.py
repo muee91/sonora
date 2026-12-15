@@ -5428,7 +5428,17 @@ def api_addons_select_asr_model(req: AsrModelSelectReq):
 
 
 class SongModelSelectReq(BaseModel):
-    model_id: Literal["ace_step", "ace_step_q8", "ace_music", "ace_music_q4", "yue2", "mulacover", "heartmula"]
+    model_id: Literal[
+        "ace_step",
+        "ace_step_q8",
+        "ace_step_base_q8",
+        "ace_step_xl_sft_q8dit",
+        "ace_music",
+        "ace_music_q4",
+        "yue2",
+        "mulacover",
+        "heartmula",
+    ]
 
 
 @app.post("/api/local/addons/select-song-model")
@@ -6584,7 +6594,18 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
 class MusicSongReq(BaseModel):
     lyrics: str = Field(default="", max_length=6000)
     style_prompt: str = Field(..., min_length=1, max_length=1200)
-    model_id: Literal["auto", "ace_step", "ace_step_q8", "ace_music", "ace_music_q4", "yue2", "mulacover", "heartmula"] = "auto"
+    model_id: Literal[
+        "auto",
+        "ace_step",
+        "ace_step_q8",
+        "ace_step_base_q8",
+        "ace_step_xl_sft_q8dit",
+        "ace_music",
+        "ace_music_q4",
+        "yue2",
+        "mulacover",
+        "heartmula",
+    ] = "auto"
     route: Literal["text2music", "cover", "repaint", "extend"] = "text2music"
     instrumental: bool = False
     language: Optional[str] = Field(default="", max_length=32)
@@ -6620,7 +6641,7 @@ class MusicSongReq(BaseModel):
     repaint_strength: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     infinite_mode: bool = False
     temperature: float = Field(default=1.0, ge=0.5, le=1.5)
-    guidance_scale: Optional[float] = Field(default=None, ge=1.0, le=4.0)
+    guidance_scale: Optional[float] = Field(default=None, ge=1.0, le=15.0)
     top_k: Optional[int] = Field(default=None, ge=10, le=100)
     title: str = Field(default="", max_length=200)
     meta_artist: str = Field(default="", max_length=200)
@@ -7235,7 +7256,14 @@ def _enrich_music_agent_plan(
     bs2_ok = addon_manager.is_bs_roformer_installed()
     bs6_ok = addon_manager.is_installed("bs_roformer_6stem")
     cover_ok = addon_manager.is_installed("soulx_singer_svc") or addon_manager.is_installed("yingmusic_singer_plus")
-    visible_song_ids = ("ace_step", "ace_step_q8", "ace_music", "ace_music_q4")
+    visible_song_ids = (
+        "ace_step",
+        "ace_step_q8",
+        "ace_step_base_q8",
+        "ace_step_xl_sft_q8dit",
+        "ace_music",
+        "ace_music_q4",
+    )
     any_song_ok = any(addon_manager.is_installed(mid) for mid in visible_song_ids)
 
     ready = True
@@ -7431,7 +7459,7 @@ async def api_music_song(req: MusicSongReq):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    is_ace_step = used_model in ("ace_step", "ace_step_q8")
+    is_ace_step = used_model in ("ace_step", "ace_step_q8", "ace_step_base_q8", "ace_step_xl_sft_q8dit")
     is_ace_music = used_model in ("ace_music", "ace_music_q4")
     is_yue2 = used_model == "yue2"
     is_mulacover = used_model == "mulacover"
@@ -7466,13 +7494,13 @@ async def api_music_song(req: MusicSongReq):
         # Always resolve a concrete seed so it can be echoed back, persisted in history and reused.
         used_seed = int(req.seed) if req.seed is not None else random.randint(0, 2147483646)
         try:
-            if ref_src is not None and used_model in ("ace_step", "ace_step_q8") and not req.instrumental:
+            if ref_src is not None and is_ace_step and not req.instrumental:
                 tmp_ref = SONGS_DIR / f".song_ref_{uid}.wav"
                 run_ffmpeg(
                     ["ffmpeg", "-y", "-i", str(ref_src), "-t", "30", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(tmp_ref)],
                     err_prefix="Failed to prepare song timbre reference audio",
                 )
-            elif ref_src is None and used_model in ("ace_step", "ace_step_q8") and req.route in ("repaint", "extend") and not req.instrumental and song_src is not None:
+            elif ref_src is None and is_ace_step and req.route in ("repaint", "extend") and not req.instrumental and song_src is not None:
                 # Auto-preserve original singer timbre during local repaint/extend by selecting
                 # the densest vocal window outside the rewritten span (avoiding silent/instrumental gaps).
                 src_dur = probe_duration(song_src) or 0.0
@@ -7490,7 +7518,7 @@ async def api_music_song(req: MusicSongReq):
             eff_rp_end = req.repainting_end
             eff_rp_mode = req.repaint_mode
             eff_rp_strength = req.repaint_strength
-            if song_src is not None and used_model in ("ace_step", "ace_step_q8") and req.route == "extend":
+            if song_src is not None and is_ace_step and req.route == "extend":
                 orig_dur = probe_duration(song_src) or 0.0
                 if orig_dur >= 355.0:
                     raise HTTPException(status_code=400, detail="ACE-Step 续写上限为 6 分钟（原曲已接近上限，无法继续延长）。")
@@ -7533,7 +7561,7 @@ async def api_music_song(req: MusicSongReq):
                 eff_rp_end = target_dur
                 eff_rp_mode = req.repaint_mode or "balanced"
                 eff_rp_strength = req.repaint_strength if req.repaint_strength is not None else 0.65
-            elif song_src is not None and used_model in ("ace_step", "ace_step_q8") and req.route in ("cover", "repaint"):
+            elif song_src is not None and is_ace_step and req.route in ("cover", "repaint"):
                 tmp_src = SONGS_DIR / f".song_src_{uid}.wav"
                 run_ffmpeg(
                     ["ffmpeg", "-y", "-i", str(song_src), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(tmp_src)],
@@ -7544,7 +7572,7 @@ async def api_music_song(req: MusicSongReq):
             sing_lyrics = _lyrics_for_singing(lyrics)
             if req.route == "extend":
                 sing_lyrics = _normalize_extend_lyrics_tags(sing_lyrics)
-            if used_model in ("ace_step", "ace_step_q8"):
+            if is_ace_step:
                 wav_bytes, sr = addon_manager.generate_song_ace_step(
                     lyrics=sing_lyrics,
                     style_prompt=style_prompt,
@@ -7565,7 +7593,8 @@ async def api_music_song(req: MusicSongReq):
                     repaint_strength=eff_rp_strength,
                     instrumental=req.instrumental,
                     retake_variance=req.retake_variance,
-                    num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 8,
+                    num_inference_steps=req.num_inference_steps,
+                    guidance_scale=req.guidance_scale,
                     sampler_mode=req.sampler_mode,
                     addon_id=used_model,
                     shift=req.shift,
@@ -7975,7 +8004,8 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     "audio_url": f"/workspace_audio/songs/{out_wav.name}",
                     "duration": round(probe_duration(out_wav) or dur, 3),
                     "elapsed_sec": round(time.monotonic() - t0, 2),
-                    "engine_used": "ace_step_repaint",
+                    "engine_used": f"{ace_addon}_repaint",
+                    "model_id": ace_addon,
                     "engine_label_zh": "快速重唱 · ACE-Step",
                     "engine_label_en": "Fast Repaint · ACE-Step",
                     "accompaniment_locked": False,
@@ -8078,7 +8108,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     ["ffmpeg", "-y", "-ss", f"{rel_s:.3f}", "-to", f"{rel_e:.3f}", "-i", str(win_vocals), "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(patch_vocal_path)],
                     err_prefix="Failed to extract repainted vocal patch",
                 )
-                engine_used = "ace_step_stem_surgery"
+                engine_used = f"{ace_addon}_stem_surgery"
                 label_zh = "锁定原伴奏 · ACE-Step 干声微创"
                 label_en = "Locked Backing · ACE-Step Stem Surgery"
 

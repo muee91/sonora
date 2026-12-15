@@ -1759,6 +1759,8 @@ class ServerUnitTests(unittest.TestCase):
                         "soulx_singer_svc",
                         "yingmusic_singer_plus",
                         "ace_step_q8",
+                        "ace_step_base_q8",
+                        "ace_step_xl_sft_q8dit",
                         "ace_music",
                         "ace_music_q4",
                         "bs_roformer_6stem",
@@ -5100,6 +5102,103 @@ class BlindReviewFixTests(unittest.TestCase):
         deleted = server.api_music_delete_cover(fname)
         self.assertTrue(deleted["ok"])
         self.assertEqual(len(server.api_music_list_covers()["uploaded"]), 0)
+
+    def test_ace_step_base_and_xl_sft_contract(self):
+        from pathlib import Path
+        import audiocpp_addons as addons_mod
+
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            mgr = addons_mod.AudioCppAddonManager(td_path, td_path / "work")
+            for aid in ("ace_step_q8", "ace_step_base_q8", "ace_step_xl_sft_q8dit"):
+                p = mgr.addon_file_paths(aid)[0]
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"gguf-stub")
+
+            # Check select-song-model accepts new variants
+            with patch.object(server, "addon_manager", mgr):
+                for mid in ("ace_step_base_q8", "ace_step_xl_sft_q8dit"):
+                    r = client.post("/api/local/addons/select-song-model", json={"model_id": mid})
+                    self.assertEqual(r.status_code, 200)
+                    self.assertEqual(r.json()["song_model"], mid)
+
+            # Check MusicSongReq accepts guidance_scale > 4.0 for non-turbo ACE-Step
+            req_cfg = server.MusicSongReq(
+                style_prompt="warm acoustic ballad",
+                lyrics="[verse]\nhello world",
+                model_id="ace_step_xl_sft_q8dit",
+                num_inference_steps=50,
+                guidance_scale=8.5,
+            )
+            self.assertEqual(req_cfg.guidance_scale, 8.5)
+            self.assertEqual(req_cfg.num_inference_steps, 50)
+
+            # Check should_use_mem_saver threshold for XL SFT on Metal
+            with patch.object(addons_mod, "_detect_host_memory_gb", return_value=24.0):
+                self.assertTrue(addons_mod.should_use_mem_saver("ace_step_xl_sft_q8dit", "metal"))
+            with patch.object(addons_mod, "_detect_host_memory_gb", return_value=36.0):
+                self.assertFalse(addons_mod.should_use_mem_saver("ace_step_xl_sft_q8dit", "metal"))
+
+            # Verify load_options.ace_step.dit_model_path & Turbo vs Base/XL SFT inference options
+            captured_loads = []
+            captured_runs = []
+
+            def fake_loopback(path, payload=None, method="GET", timeout=30):
+                if path == "/v1/models/load":
+                    captured_loads.append(payload)
+                    return 200, {"ok": True}
+                if path == "/v1/tasks/run":
+                    captured_runs.append(payload)
+                    return 200, {"audio_base64": "UklGRg==", "sample_rate": 48000}
+                return 200, {}
+
+            with (
+                patch.object(mgr, "_ensure_server_running"),
+                patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
+                patch.object(mgr, "_extract_wav_bytes", return_value=b"RIFFstub"),
+                patch.object(mgr, "_resolved_backend_name", return_value="metal"),
+            ):
+                # Turbo clamps steps<=8 and forces guidance_scale=1.0 even if higher values are passed
+                mgr.generate_song_ace_step(
+                    lyrics="[verse]\ntest",
+                    style_prompt="pop",
+                    addon_id="ace_step_q8",
+                    num_inference_steps=40,
+                    guidance_scale=7.5,
+                )
+                # Base defaults to 32 steps / CFG 7.0 / shift 3.0
+                mgr.generate_song_ace_step(
+                    lyrics="[verse]\ntest",
+                    style_prompt="pop",
+                    addon_id="ace_step_base_q8",
+                )
+                # XL SFT honors explicit 50 steps / CFG 8.5
+                mgr.generate_song_ace_step(
+                    lyrics="[verse]\ntest",
+                    style_prompt="pop",
+                    addon_id="ace_step_xl_sft_q8dit",
+                    num_inference_steps=50,
+                    guidance_scale=8.5,
+                )
+
+            self.assertEqual(
+                [p["load_options"]["ace_step.dit_model_path"] for p in captured_loads],
+                ["acestep-v15-turbo", "acestep-v15-base", "acestep-v15-xl-sft"],
+            )
+            turbo_opts = captured_runs[0]["request"]["options"]
+            base_opts = captured_runs[1]["request"]["options"]
+            xl_opts = captured_runs[2]["request"]["options"]
+
+            self.assertEqual(turbo_opts["num_inference_steps"], 8)
+            self.assertEqual(turbo_opts["guidance_scale"], 1.0)
+            self.assertEqual(base_opts["num_inference_steps"], 32)
+            self.assertEqual(base_opts["guidance_scale"], 7.0)
+            self.assertEqual(base_opts["shift"], 3.0)
+            self.assertEqual(xl_opts["num_inference_steps"], 50)
+            self.assertEqual(xl_opts["guidance_scale"], 8.5)
+            self.assertEqual(xl_opts["shift"], 3.0)
+
 
 
 

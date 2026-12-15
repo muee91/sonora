@@ -59,6 +59,8 @@ const FALLBACK_GB: Record<string, number> = {
   'addon:cosyvoice3_vc': 2.1,
   'addon:ace_step': 10.09,
   'addon:ace_step_q8': 5.76,
+  'addon:ace_step_base_q8': 5.76,
+  'addon:ace_step_xl_sft_q8dit': 9.97,
   'addon:soulx_singer_svc': 1.77,
   local_llm: 2.55,
 }
