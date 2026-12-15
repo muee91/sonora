@@ -186,6 +186,7 @@ export function ImmersiveMusicPlayer({
   )
   const [playlistOpen, setPlaylistOpen] = useState(false)
   const [mixerOpen, setMixerOpen] = useState(false)
+  const [mixerEngaged, setMixerEngaged] = useState(false)
   const [coverPalette, setCoverPalette] = useState<CoverPalette>(DEFAULT_COVER_PALETTE)
   const [dnaCopiedFlash, setDnaCopiedFlash] = useState(false)
   const [mixerChannels, setMixerChannels] = useState<MixerStemState[]>([])
@@ -198,6 +199,8 @@ export function ImmersiveMusicPlayer({
   const [mixerDuration, setMixerDuration] = useState(0)
   const mixerEngineRef = useRef<StemMixerEngine | null>(null)
   const mixerActiveRef = useRef(false)
+  const mixerOpenRef = useRef(false)
+  mixerOpenRef.current = mixerOpen
   const auroraRootRef = useRef<HTMLDivElement>(null)
   const meterRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const playerRef = useRef(player)
@@ -470,9 +473,20 @@ export function ImmersiveMusicPlayer({
     return displayCurrentTime + 0.15 < firstSung.start
   }, [effectiveTimings, displayCurrentTime, hasPartialMatchedFilter])
 
-  // Stem mixer lifecycle: phase-locked WebAudio takeover with seamless handoff back to main dock
+  // Stem mixer lifecycle: kept alive per track once engaged so switching 歌词 <-> 调音台 is 0ms instant
+  // and custom mixes (e.g. KTV 去人声) keep playing seamlessly while reading synced lyrics!
   useEffect(() => {
-    if (!mixerOpen || channelMeta.length === 0 || !track?.id) {
+    setMixerEngaged(false)
+  }, [track?.id])
+
+  useEffect(() => {
+    if (mixerOpen && channelMeta.length > 0 && !mixerEngaged) {
+      setMixerEngaged(true)
+    }
+  }, [mixerOpen, channelMeta.length, mixerEngaged])
+
+  useEffect(() => {
+    if (!mixerEngaged || channelMeta.length === 0 || !track?.id) {
       return
     }
     const ctrl = new AbortController()
@@ -504,47 +518,51 @@ export function ImmersiveMusicPlayer({
       }
     })
 
-    const wasMainPlaying = playerRef.current.isPlaying
-    const handoffTime = playerRef.current.currentTime
-
-    engine
-      .load(
-        channelMeta.map((c) => ({ id: c.id, url: c.url })),
-        ctrl.signal,
-        (loaded, total) => setMixerLoadProgress({ loaded, total }),
-      )
-      .then((dur) => {
-        if (ctrl.signal.aborted) {
-          engine.dispose()
-          return
-        }
-        onPauseMainAudioRef.current?.()
-        mixerActiveRef.current = true
-        setMixerDuration(dur)
-        setMixerTime(Math.min(dur, handoffTime))
-        setMixerLoading(false)
-        setMixerReady(true)
-        if (wasMainPlaying) {
-          void engine.play(handoffTime)
-          setMixerPlaying(true)
-        } else {
-          engine.seek(handoffTime)
-          setMixerPlaying(false)
-        }
-      })
-      .catch((err) => {
-        if (ctrl.signal.aborted || err?.name === 'AbortError') return
-        setMixerLoading(false)
-        setMixerLoadError(
-          isZh
-            ? `加载分轨失败：${err instanceof Error ? err.message : String(err)}`
-            : `Failed to load stems: ${err instanceof Error ? err.message : String(err)}`,
+    // Defer heavy fetch + decodeAudioData past the opening animation frame so the switch feels instantaneous.
+    const kickoffTimer = window.setTimeout(() => {
+      if (ctrl.signal.aborted) return
+      const wasMainPlaying = playerRef.current.isPlaying
+      const handoffTime = playerRef.current.currentTime
+      engine
+        .load(
+          channelMeta.map((c) => ({ id: c.id, url: c.url })),
+          ctrl.signal,
+          (loaded, total) => setMixerLoadProgress({ loaded, total }),
         )
-        engine.dispose()
-        if (mixerEngineRef.current === engine) mixerEngineRef.current = null
-      })
+        .then((dur) => {
+          if (ctrl.signal.aborted) {
+            engine.dispose()
+            return
+          }
+          onPauseMainAudioRef.current?.()
+          mixerActiveRef.current = true
+          setMixerDuration(dur)
+          setMixerTime(Math.min(dur, handoffTime))
+          setMixerLoading(false)
+          setMixerReady(true)
+          if (wasMainPlaying) {
+            void engine.play(handoffTime)
+            setMixerPlaying(true)
+          } else {
+            engine.seek(handoffTime)
+            setMixerPlaying(false)
+          }
+        })
+        .catch((err) => {
+          if (ctrl.signal.aborted || err?.name === 'AbortError') return
+          setMixerLoading(false)
+          setMixerLoadError(
+            isZh
+              ? `加载分轨失败：${err instanceof Error ? err.message : String(err)}`
+              : `Failed to load stems: ${err instanceof Error ? err.message : String(err)}`,
+          )
+          engine.dispose()
+          if (mixerEngineRef.current === engine) mixerEngineRef.current = null
+        })
+    }, 45)
 
     return () => {
+      window.clearTimeout(kickoffTimer)
       ctrl.abort()
       const wasActive = mixerActiveRef.current
       const resumeAt = engine.getCurrentTime()
@@ -561,7 +579,7 @@ export function ImmersiveMusicPlayer({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mixerOpen, channelSignature, track?.id])
+  }, [mixerEngaged, channelSignature, track?.id])
 
   // Sync dock master volume & playback speed into active mixer engine
   useEffect(() => {
@@ -572,7 +590,7 @@ export function ImmersiveMusicPlayer({
     mixerEngineRef.current?.setRate(player.playbackRate)
   }, [player.playbackRate])
 
-  // 60fps DOM level meters & aurora energy pulse + throttled time update for lyrics/dock
+  // 60fps DOM level meters & aurora energy pulse + throttled 200ms time update (avoids 14fps App re-renders)
   useEffect(() => {
     if (!mixerReady) {
       if (auroraRootRef.current) auroraRootRef.current.style.setProperty('--aurora-energy', '0')
@@ -580,19 +598,25 @@ export function ImmersiveMusicPlayer({
     }
     let rafId = 0
     let lastUiUpdate = 0
+    let lastAuroraUpdate = 0
     const tick = (now: number) => {
       const eng = mixerEngineRef.current
       if (eng) {
-        const levels = eng.getStemLevels()
-        for (const [id, lv] of Object.entries(levels)) {
-          const el = meterRefs.current[id]
-          if (el) el.style.width = `${Math.round(lv * 100)}%`
+        if (mixerOpenRef.current) {
+          const levels = eng.getStemLevels()
+          for (const [id, lv] of Object.entries(levels)) {
+            const el = meterRefs.current[id]
+            if (el) el.style.width = `${Math.round(lv * 100)}%`
+          }
         }
-        const energy = eng.getMasterEnergy()
-        if (auroraRootRef.current) {
-          auroraRootRef.current.style.setProperty('--aurora-energy', energy.toFixed(3))
+        if (now - lastAuroraUpdate >= 50) {
+          lastAuroraUpdate = now
+          const energy = eng.getMasterEnergy()
+          if (auroraRootRef.current) {
+            auroraRootRef.current.style.setProperty('--aurora-energy', energy.toFixed(3))
+          }
         }
-        if (now - lastUiUpdate >= 70) {
+        if (now - lastUiUpdate >= 200) {
           lastUiUpdate = now
           const cur = eng.getCurrentTime()
           const lp = abLoopRef.current
@@ -890,7 +914,7 @@ export function ImmersiveMusicPlayer({
               ? { duration: 14, repeat: Infinity, ease: 'easeInOut' }
               : { duration: 0.9, ease: 'easeOut' }
           }
-          className="absolute -left-24 top-1/2 -translate-y-1/2 w-[620px] h-[620px] rounded-full blur-[130px] opacity-35 dark:opacity-55 transition-opacity duration-700"
+          className="absolute -left-24 top-1/2 -translate-y-1/2 w-[580px] h-[580px] rounded-full blur-[72px] will-change-transform opacity-35 dark:opacity-52 transition-opacity duration-700"
           style={{
             background: `radial-gradient(circle, rgba(${coverPalette[0]}, 0.62) 0%, rgba(${coverPalette[0]}, 0.16) 46%, transparent 74%)`,
           }}
@@ -906,7 +930,7 @@ export function ImmersiveMusicPlayer({
               ? { duration: 18, repeat: Infinity, ease: 'easeInOut' }
               : { duration: 0.9, ease: 'easeOut' }
           }
-          className="absolute right-[-120px] top-[-90px] w-[540px] h-[540px] rounded-full blur-[140px] opacity-25 dark:opacity-45 transition-opacity duration-700"
+          className="absolute right-[-120px] top-[-90px] w-[520px] h-[520px] rounded-full blur-[84px] will-change-transform opacity-25 dark:opacity-44 transition-opacity duration-700"
           style={{
             background: `radial-gradient(circle, rgba(${coverPalette[1]}, 0.56) 0%, rgba(${coverPalette[1]}, 0.12) 50%, transparent 76%)`,
           }}
@@ -922,7 +946,7 @@ export function ImmersiveMusicPlayer({
               ? { duration: 22, repeat: Infinity, ease: 'easeInOut' }
               : { duration: 0.9, ease: 'easeOut' }
           }
-          className="absolute left-1/3 bottom-[-180px] w-[640px] h-[480px] rounded-full blur-[150px] opacity-20 dark:opacity-38 transition-opacity duration-700"
+          className="absolute left-1/3 bottom-[-180px] w-[600px] h-[460px] rounded-full blur-[96px] will-change-transform opacity-20 dark:opacity-36 transition-opacity duration-700"
           style={{
             background: `radial-gradient(circle, rgba(${coverPalette[2]}, 0.5) 0%, transparent 72%)`,
           }}
@@ -939,9 +963,13 @@ export function ImmersiveMusicPlayer({
             aria-pressed={mixerOpen}
             onClick={() => {
               playUiSound('switch', soundEnabled)
-              setMixerOpen((v) => !v)
+              setMixerOpen((v) => {
+                const next = !v
+                if (next && channelMeta.length > 0) setMixerEngaged(true)
+                return next
+              })
             }}
-            title={isZh ? '实时 6 轨分轨调音台' : 'Live 6-stem mixer'}
+            title={isZh ? '实时 6 轨分轨调音台（切换回歌词仍保留当前混音）' : 'Live 6-stem mixer (keeps mix active on lyrics view)'}
             className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
               mixerOpen
                 ? 'bg-amber-400/20 text-amber-500 dark:text-amber-300'
@@ -952,6 +980,9 @@ export function ImmersiveMusicPlayer({
             <span>{isZh ? '调音台' : 'Mixer'}</span>
             {channelMeta.length > 0 && (
               <span className="font-mono-tabular text-[10.5px] opacity-80">{channelMeta.length}</span>
+            )}
+            {!mixerOpen && mixerReady && mixerChannels.some((c) => c.muted || c.solo || Math.abs(c.volume - 1) > 0.01) && (
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" aria-label={isZh ? '自定义混音生效中' : 'Custom mix active'} />
             )}
           </button>
 

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Loader2, Sparkles, Volume2, VolumeX } from 'lucide-react'
 import { computeEffectiveStemGain, type MixerStemState } from '../../lib/stem-mixer-engine'
 import type { Locale } from '../../types'
@@ -39,7 +40,7 @@ export interface ImmersiveStemMixerPanelProps {
   onBackToLyrics?: () => void
 }
 
-export function ImmersiveStemMixerPanel({
+export const ImmersiveStemMixerPanel = memo(function ImmersiveStemMixerPanel({
   locale,
   soundEnabled,
   channels,
@@ -141,7 +142,7 @@ export function ImmersiveStemMixerPanel({
       )}
 
       {/* Glass console shell */}
-      <div className="rounded-3xl bg-surface-card/70 backdrop-blur-2xl border border-border-default shadow-[0_24px_60px_-24px_rgba(0,0,0,0.45)] p-4 sm:p-5 space-y-4">
+      <div className="rounded-3xl bg-surface-card/78 backdrop-blur-md border border-border-default shadow-[0_24px_60px_-24px_rgba(0,0,0,0.45)] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-baseline gap-2">
             <h2 className="font-display text-[15px] font-semibold text-ink-primary">
@@ -303,7 +304,7 @@ export function ImmersiveStemMixerPanel({
                           meterRefs.current[meta.id] = el
                         }}
                         style={{ backgroundColor: accent, width: '0%' }}
-                        className="h-full rounded-full transition-[width] duration-75"
+                        className="h-full rounded-full will-change-[width]"
                       />
                     </div>
                   </div>
@@ -358,10 +359,10 @@ export function ImmersiveStemMixerPanel({
 
         <p className="text-[11px] text-ink-muted text-center pt-0.5">
           {isZh
-            ? '基于 WebAudio 零相位偏移同步 · 双击滑杆重置 100% · 关闭调音台无缝切回原混音'
+            ? '基于 WebAudio 零相位偏移同步 · 双击滑杆重置 100% · 切回歌词仍保留当前混音'
             : 'Phase-locked WebAudio stems · Double-click slider to reset 100%'}
         </p>
       </div>
     </div>
   )
-}
+})

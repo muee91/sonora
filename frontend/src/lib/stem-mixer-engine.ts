@@ -108,18 +108,28 @@ export class StemMixerEngine {
 
     let loaded = 0
     onProgress?.(0, stems.length)
-    const results = await Promise.all(
-      stems.map(async (spec) => {
-        const res = await fetch(normalizeAudioUrl(spec.url), { signal })
-        if (!res.ok) throw new Error(`HTTP ${res.status} (${spec.id})`)
-        const arr = await res.arrayBuffer()
-        if (signal.aborted || this.disposed) throw new DOMException('Aborted', 'AbortError')
-        const buffer = await this.ctx!.decodeAudioData(arr)
-        loaded += 1
-        onProgress?.(loaded, stems.length)
-        return { id: spec.id, buffer }
-      }),
-    )
+    // Decode in gentle batches of 2 with macrotask yields so UI transitions stay smooth at 60fps.
+    const results: Array<{ id: string; buffer: AudioBuffer }> = []
+    for (let i = 0; i < stems.length; i += 2) {
+      if (signal.aborted || this.disposed) throw new DOMException('Aborted', 'AbortError')
+      const batch = stems.slice(i, i + 2)
+      const batchOut = await Promise.all(
+        batch.map(async (spec) => {
+          const res = await fetch(normalizeAudioUrl(spec.url), { signal })
+          if (!res.ok) throw new Error(`HTTP ${res.status} (${spec.id})`)
+          const arr = await res.arrayBuffer()
+          if (signal.aborted || this.disposed) throw new DOMException('Aborted', 'AbortError')
+          const buffer = await this.ctx!.decodeAudioData(arr)
+          loaded += 1
+          onProgress?.(loaded, stems.length)
+          return { id: spec.id, buffer }
+        }),
+      )
+      results.push(...batchOut)
+      if (i + 2 < stems.length) {
+        await new Promise((resolve) => window.setTimeout(resolve, 0))
+      }
+    }
 
     if (signal.aborted || this.disposed || !this.ctx || !this.masterGain) {
       throw new DOMException('Aborted', 'AbortError')
