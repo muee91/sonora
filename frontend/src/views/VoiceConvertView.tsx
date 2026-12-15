@@ -39,6 +39,7 @@ import {
 } from '../components/beui'
 import { apiPostForm, downloadAudioFile } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
+import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import type { LocalVoice, SharedViewProps, VcHistoryItem } from '../types'
@@ -1464,7 +1465,7 @@ export function VoiceConvertView({
                                   vcHistory: prev.vcHistory.filter((it) => it.id !== item.id),
                                 }))
                               }}
-                              aria-label="Delete take"
+                              aria-label={txt(COPY.a11y.deleteTake, isZh)}
                               className="w-7 h-7 rounded-full flex items-center justify-center text-[#687082] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

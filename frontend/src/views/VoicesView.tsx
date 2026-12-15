@@ -31,6 +31,7 @@ import { apiDelete, apiGet, apiPost } from '../lib/api'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { normalizeAudioUrl } from '../lib/audio'
+import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL, getEffectivePolyphoneMap } from '../lib/storage'
 import type { AudioTrack, LocalVoice, VoicesViewProps } from '../types'
 
@@ -793,6 +794,7 @@ export function VoicesView({
           <div className="flex-1 min-w-0">
             <input
               type="text"
+              aria-label={txt(COPY.a11y.voiceAudition, isZh)}
               value={auditionLine}
               onChange={(e) => setAuditionLine(e.target.value)}
               placeholder={
@@ -973,9 +975,9 @@ export function VoicesView({
                               </div>
                             ) : (
                               <div className="flex items-center gap-1.5">
-                                <h3 className="font-display text-[15px] font-semibold text-[#f4f5f8] truncate">
+                                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8] truncate">
                                   {voice.name}
-                                </h3>
+                                </h2>
                                 {voice.canRename && (
                                   <button
                                     type="button"
@@ -1176,9 +1178,9 @@ export function VoicesView({
                       {remixSource.code}
                     </div>
                     <div>
-                      <h3 className="font-display text-[17px] font-semibold text-[#f4f5f8]">
+                      <h2 className="font-display text-[17px] font-semibold text-[#f4f5f8]">
                         {isZh ? '音色微调 · Remix' : 'Voice Remix'}
-                      </h3>
+                      </h2>
                       <p className="text-[12px] text-[#8d95a7]">
                         {isZh
                           ? `母版音色：${remixSource.name} · 真实合成 A/B 对比，满意后再保存`
@@ -1190,7 +1192,7 @@ export function VoicesView({
                     type="button"
                     onClick={closeRemixModal}
                     className="w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] flex items-center justify-center text-[#9ca3b5] hover:text-white cursor-pointer transition-colors"
-                    aria-label="Close"
+                    aria-label={txt(COPY.a11y.closeDialog, isZh)}
                   >
                     <X className="w-4 h-4" />
                   </button>

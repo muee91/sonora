@@ -7,6 +7,7 @@ import {
   getCachedWaveform,
   makeFallbackWaveform,
 } from '../../lib/audio'
+import { COPY, txt } from '../../lib/copy'
 import type { AbLoopRange, Locale, PlayerState } from '../../types'
 import { BEUI_SPRING_SHEET, BEUI_SPRING_TACTILE } from './springs'
 import { playUiSound } from './uiSound'
@@ -191,7 +192,7 @@ export function FloatingAudioDock({
                 playUiSound('pop', soundEnabled)
                 onTogglePlay()
               }}
-              aria-label={player.isPlaying ? 'Pause' : 'Play'}
+              aria-label={txt(player.isPlaying ? COPY.a11y.pause : COPY.a11y.play, isZh)}
               className="w-10 h-10 shrink-0 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] flex items-center justify-center cursor-pointer transition-colors"
             >
               {player.isPlaying ? (
@@ -224,7 +225,7 @@ export function FloatingAudioDock({
               <div
                 ref={scrubRef}
                 role="slider"
-                aria-label="Global audio scrubber"
+                aria-label={txt(COPY.a11y.audioScrubber, isZh)}
                 aria-valuemin={0}
                 aria-valuemax={Number(effectiveDuration.toFixed(1))}
                 aria-valuenow={Number(player.currentTime.toFixed(1))}
@@ -363,7 +364,7 @@ export function FloatingAudioDock({
                   ref={volTrackRef}
                   role="slider"
                   tabIndex={0}
-                  aria-label="Volume"
+                  aria-label={txt(COPY.a11y.volume, isZh)}
                   aria-valuemin={0}
                   aria-valuemax={300}
                   aria-valuenow={volumePct}

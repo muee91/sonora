@@ -49,6 +49,7 @@ import { BrandMark } from './components/BrandMark'
 import { LaunchTransition } from './components/LaunchTransition'
 import { OnboardingModal } from './components/OnboardingModal'
 import { apiGet, apiPost, apiPut } from './lib/api'
+import { COPY, txt } from './lib/copy'
 import {
   MAX_STATE_SAVE_RETRIES,
   STATE_SAVE_DEBOUNCE_MS,
@@ -2136,20 +2137,20 @@ export function App() {
   }[] = [
     {
       id: 'studio',
-      labelZh: '配音台',
-      labelEn: 'Studio',
+      labelZh: COPY.nav.studio.zh,
+      labelEn: COPY.nav.studio.en,
       icon: <AudioLines className="w-[17px] h-[17px]" />,
     },
     {
       id: 'song',
-      labelZh: '歌曲工坊',
-      labelEn: 'Song Studio',
+      labelZh: COPY.nav.song.zh,
+      labelEn: COPY.nav.song.en,
       icon: <Music2 className="w-[17px] h-[17px]" />,
     },
     {
       id: 'sfx',
-      labelZh: '音效与配乐',
-      labelEn: 'SFX & BGM',
+      labelZh: COPY.nav.sfx.zh,
+      labelEn: COPY.nav.sfx.en,
       icon: <Sparkles className="w-[17px] h-[17px]" />,
     },
   ]
@@ -2162,7 +2163,7 @@ export function App() {
         initial={false}
         animate={{ width: state.sidebarCompact ? 72 : 232 }}
         transition={BEUI_SPRING_SNAPPY}
-        aria-label="Studio Navigation"
+        aria-label={txt(COPY.a11y.sidebarNav, isZh)}
         className="h-full shrink-0 rounded-3xl bg-[#0e1017]/92 backdrop-blur-xl border border-white/[0.07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_20px_50px_-20px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden"
       >
         <div
@@ -2179,7 +2180,7 @@ export function App() {
                 Sonora
               </div>
               <div className="text-[11px] text-[#7c8497] truncate mt-0.5">
-                {isZh ? '声澜音频工作台' : 'Audio Workstation'}
+                {txt(COPY.brand.subtitle, isZh)}
               </div>
             </div>
           )}
@@ -2188,7 +2189,7 @@ export function App() {
         <nav className="flex-1 px-2.5 py-2 space-y-1 overflow-y-auto flex flex-col">
           {!state.sidebarCompact && (
             <div className="px-3 pt-1 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#8a93a6]">
-              {isZh ? '创作' : 'Create'}
+              {txt(COPY.nav.create, isZh)}
             </div>
           )}
 
@@ -2229,13 +2230,13 @@ export function App() {
 
           {!state.sidebarCompact && (
             <div className="px-3 pt-4 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#8a93a6]">
-              {isZh ? '资产' : 'Library'}
+              {txt(COPY.nav.library, isZh)}
             </div>
           )}
 
           <button
             type="button"
-            title={isZh ? '声优库' : 'Voices'}
+            title={txt(COPY.nav.voices, isZh)}
             onClick={() => {
               if (state.activeTab !== 'voices' || playerViewOpen) playUiSound('switch', soundEnabled)
               setPlayerViewOpen(false)
@@ -2257,7 +2258,7 @@ export function App() {
                 className={`w-[17px] h-[17px] ${state.activeTab === 'voices' ? 'text-amber-400' : ''}`}
               />
               {!state.sidebarCompact && (
-                <span className="text-[13.5px] font-medium">{isZh ? '声优库' : 'Voices'}</span>
+                <span className="text-[13.5px] font-medium">{txt(COPY.nav.voices, isZh)}</span>
               )}
             </span>
             {!state.sidebarCompact && (
@@ -2294,7 +2295,7 @@ export function App() {
             )}
             <button
               type="button"
-              title={isZh ? '引擎与设置' : 'Engines & Settings'}
+              title={txt(COPY.nav.settings, isZh)}
               onClick={() => {
                 if (state.activeTab !== 'settings' || playerViewOpen) playUiSound('switch', soundEnabled)
                 setPlayerViewOpen(false)
@@ -2324,7 +2325,7 @@ export function App() {
               </span>
               {!state.sidebarCompact && (
                 <span className="text-[13px] font-medium truncate">
-                  {isZh ? '引擎与设置' : 'Settings'}
+                  {txt(COPY.nav.settings, isZh)}
                 </span>
               )}
             </button>
@@ -2334,7 +2335,7 @@ export function App() {
                 <MorphPopoverTrigger>
                   <button
                     type="button"
-                    title={isZh ? '切换全局语音引擎' : 'Switch Global Voice Engine'}
+                    title={txt(COPY.a11y.switchEngine, isZh)}
                     className="relative z-10 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#090b10] border border-white/[0.08] font-mono-tabular text-[10.5px] text-[#cfd5e2] hover:border-amber-400/45 transition-colors cursor-pointer shrink-0"
                   >
                     <span>{engineShortLabel}</span>
@@ -2488,11 +2489,12 @@ export function App() {
                     setPlayerViewOpen(false)
                     setState((prev) => ({ ...prev, studioMode: mode }))
                   }}
+                  ariaLabel={txt(COPY.a11y.studioModeTabs, isZh)}
                   options={[
-                    { value: 'quick', label: isZh ? '文字转语音' : 'Text to Speech' },
-                    { value: 'longform', label: isZh ? '长篇剧本' : 'Longform Script' },
-                    { value: 'vc', label: isZh ? '原声换声' : 'Voice Swap' },
-                    { value: 'adr', label: isZh ? '录音改词' : 'ADR Patch' },
+                    { value: 'quick', label: txt(COPY.studioModes.quick, isZh) },
+                    { value: 'longform', label: txt(COPY.studioModes.longform, isZh) },
+                    { value: 'vc', label: txt(COPY.studioModes.vc, isZh) },
+                    { value: 'adr', label: txt(COPY.studioModes.adr, isZh) },
                   ]}
                 />
               </div>
@@ -2509,10 +2511,11 @@ export function App() {
                     setPlayerViewOpen(false)
                     setState((prev) => ({ ...prev, songSubMode: mode }))
                   }}
+                  ariaLabel={txt(COPY.a11y.songModeTabs, isZh)}
                   options={[
-                    { value: 'song', label: isZh ? '歌词写歌' : 'Song Studio' },
-                    { value: 'cover', label: isZh ? 'AI 翻唱' : 'AI Cover' },
-                    { value: 'lyric_fix', label: isZh ? '改词纠音' : 'Fix Lyrics' },
+                    { value: 'song', label: txt(COPY.songModes.song, isZh) },
+                    { value: 'cover', label: txt(COPY.songModes.cover, isZh) },
+                    { value: 'lyric_fix', label: txt(COPY.songModes.lyric_fix, isZh) },
                   ]}
                 />
               </div>
@@ -2540,20 +2543,21 @@ export function App() {
                       return { ...prev, sfx: { ...prev.sfx, trackType: next, duration: idealDur } }
                     })
                   }}
+                  ariaLabel={txt(COPY.a11y.sfxTypeTabs, isZh)}
                   options={[
                     {
                       value: 'sfx',
-                      label: isZh ? '音效 SFX' : 'SFX',
+                      label: txt(COPY.sfxTrackTypes.sfx, isZh),
                       badge: sfxCounts.sfx > 0 ? sfxCounts.sfx : undefined,
                     },
                     {
                       value: 'music',
-                      label: isZh ? '氛围垫乐' : 'Scoring',
+                      label: txt(COPY.sfxTrackTypes.music, isZh),
                       badge: sfxCounts.music > 0 ? sfxCounts.music : undefined,
                     },
                     {
                       value: 'instrument',
-                      label: isZh ? '乐器 Loop' : 'Loop',
+                      label: txt(COPY.sfxTrackTypes.instrument, isZh),
                       badge: sfxCounts.instrument > 0 ? sfxCounts.instrument : undefined,
                     },
                   ]}
@@ -2572,15 +2576,16 @@ export function App() {
                     setPlayerViewOpen(false)
                     setState((prev) => ({ ...prev, voicesTab: next }))
                   }}
+                  ariaLabel={txt(COPY.a11y.voicesLibraryTabs, isZh)}
                   options={[
                     {
                       value: 'mine',
-                      label: isZh ? '我的声优' : 'My Voices',
+                      label: txt(COPY.voicesTabs.mine, isZh),
                       badge: voiceCounts.mine,
                     },
                     {
                       value: 'builtin',
-                      label: isZh ? '内置与官方' : 'Built-in & Official',
+                      label: txt(COPY.voicesTabs.builtin, isZh),
                       badge: voiceCounts.builtin,
                     },
                   ]}
@@ -2599,12 +2604,13 @@ export function App() {
                     setPlayerViewOpen(false)
                     setSettingsTab(next)
                   }}
+                  ariaLabel={txt(COPY.a11y.settingsTabs, isZh)}
                   options={[
-                    { value: 'engines', label: isZh ? '引擎与模型' : 'Engines & Models' },
-                    { value: 'prefs', label: isZh ? '偏好' : 'Preferences' },
+                    { value: 'engines', label: txt(COPY.settingsTabs.engines, isZh) },
+                    { value: 'prefs', label: txt(COPY.settingsTabs.prefs, isZh) },
                     {
                       value: 'about',
-                      label: isZh ? '关于' : 'About',
+                      label: txt(COPY.settingsTabs.about, isZh),
                       badge: updateInfo?.has_update ? 'NEW' : undefined,
                     },
                   ]}
@@ -2624,18 +2630,18 @@ export function App() {
                 playUiSound('pop', soundEnabled)
                 setPaletteOpen(true)
               }}
-              aria-label={isZh ? '打开命令面板 (⌘K)' : 'Open Command Palette (⌘K)'}
               title={isZh ? '命令面板 (⌘K)' : 'Command Palette (⌘K)'}
               className="no-drag hidden sm:inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#0b0d12]/90 border border-white/[0.08] text-[11.5px] text-[#9ea5b6] hover:text-[#f4f5f8] hover:border-white/[0.16] transition-colors cursor-pointer shrink-0"
             >
-              <Search className="w-3.5 h-3.5" />
+              <span className="sr-only">{txt(COPY.a11y.commandPalette, isZh)}</span>
+              <Search className="w-3.5 h-3.5" aria-hidden="true" />
               <kbd className="font-mono-tabular text-[10.5px] text-[#7c8497]">⌘K</kbd>
             </button>
 
             {/* Single-Source-of-Truth Top-Right Theme Capsule (Dark | Light | System) */}
             <div
               role="radiogroup"
-              aria-label={isZh ? '外观主题' : 'Appearance Theme'}
+              aria-label={txt(COPY.a11y.themeGroup, isZh)}
               className="no-drag inline-flex items-center h-8 p-0.5 rounded-full bg-[#0b0d12]/90 border border-white/[0.08] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] shrink-0"
             >
               {(
@@ -2720,10 +2726,11 @@ export function App() {
 
         {/* ACTIVE VIEW STAGE */}
         <main className="flex-1 min-h-0 relative overflow-hidden">
+          <h1 className="sr-only">{txt(COPY.pages[state.activeTab], isZh)}</h1>
           <Suspense
             fallback={
               <div className="h-full flex items-center justify-center text-ink-muted text-[13px] animate-pulse">
-                {isZh ? '正在加载工作台…' : 'Loading workspace…'}
+                {txt(COPY.actions.loadingWorkspace, isZh)}
               </div>
             }
           >
@@ -3022,6 +3029,23 @@ export function App() {
         }}
       />
 
+      {/* Persistent live region: screen readers announce toast text even though the visual toast
+          mounts/unmounts under AnimatePresence. Kept in the DOM at all times. */}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="sr-live-status"
+        className="sr-only"
+      >
+        {toast?.message ?? ''}
+      </div>
+      {toast?.tone === 'error' ? (
+        <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="sr-live-alert" className="sr-only">
+          {toast.message}
+        </div>
+      ) : null}
+
       {/* FLOATING GLASS TOAST */}
       <AnimatePresence>
         {toast && (
@@ -3034,7 +3058,6 @@ export function App() {
             className="fixed top-[76px] right-7 z-50 pointer-events-auto max-w-[460px]"
           >
             <div
-              role="status"
               className={`min-h-9 py-2 pl-4 pr-2.5 rounded-2xl backdrop-blur-2xl border flex items-center gap-2.5 text-[12.5px] font-medium shadow-[0_14px_36px_-10px_rgba(0,0,0,0.8)] ${
                 toast.tone === 'success'
                   ? 'bg-[#121a17]/95 border-emerald-400/35 text-emerald-200'

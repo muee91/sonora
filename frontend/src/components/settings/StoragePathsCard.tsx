@@ -3,6 +3,7 @@ import { FolderOpen, FolderSearch, HardDrive, Loader2, RotateCcw } from 'lucide-
 import { Checkbox } from '@/components/motion/checkbox'
 import { Switch } from '@/components/motion/switch'
 import { apiGet, apiPost } from '../../lib/api'
+import { COPY, txt } from '../../lib/copy'
 import type { Locale, StoragePathsInfo } from '../../types'
 import { ConcentricCard, PillButton, playUiSound } from '../beui'
 
@@ -251,6 +252,7 @@ export function StoragePathsCard({
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
+                    aria-label={row.title}
                     value={row.value}
                     disabled={row.locked || saving}
                     onChange={(e) => row.onChange(e.target.value)}

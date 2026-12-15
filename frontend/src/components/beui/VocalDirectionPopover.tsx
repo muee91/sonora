@@ -6,6 +6,7 @@ import {
   MorphPopoverTrigger,
 } from '@/components/motion/popover-morph'
 import { ENGINE_CUES, STYLE_PRESETS } from '../../lib/storage'
+import { COPY, txt } from '../../lib/copy'
 import type { CustomCuePreset, CustomStylePreset, EngineId, Locale, VocalCueItem } from '../../types'
 import { playUiSound } from './uiSound'
 
@@ -384,7 +385,7 @@ export function StylePresetPicker({
                     <button
                       type="button"
                       onClick={() => onDeleteCustomPreset(cp.id)}
-                      aria-label="Delete preset"
+                      aria-label={txt(COPY.a11y.deletePreset, isZh)}
                       className="w-6 h-6 rounded-full flex items-center justify-center text-ink-muted hover:text-rose-400 cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-3 h-3" />

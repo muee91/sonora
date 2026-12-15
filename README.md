@@ -73,8 +73,8 @@ Sonora 桌面版采用 **Tauri 2（Windows WebView2 / macOS WKWebView）+ 打包
 ### 首次启动引导（Day-0）
 
 首次打开应用时，无需手动改终端配置，任选或自由组合以下路线即可开用：
-1. **免费全本地离线路线**：在「引擎与设置 → 语音与模型」按需一键下载 **Breeze-TTS-2**（配音与克隆）、**Stable Audio 3**（音效/配乐/Loop）、**Qwen3-ASR + ForcedAligner**（录音改词与字级对齐）、**Voice Isolator**（48kHz 人声降噪）、**CosyVoice3**（原声换声）、**ACE-Step 1.5 / HeartMuLa**（写歌）、**SoulX-Singer / YingMusic-Singer+**（AI 翻唱）以及 **Qwen3.5-4B**（内置离线写词/导演 LLM，免 API Key）。所有本地模型均为按需懒加载，并支持随时卸载释放内存。
-2. **云端 / 第三方 LLM 路线**：在「引擎与设置」配置 `GEMINI_API_KEY` 使用 **Gemini 3.8 Flash TTS** 云端语音；在「偏好与高级 → AI 写词、导演与润色 LLM」可一键扫描本机 **Ollama / LM Studio**，或选择 DeepSeek / 通义千问 / 智谱 GLM / Kimi / 硅基流动预设并在线拉取模型与测试连接（API Key 安全存储于本地 `.env`）。
+1. **免费全本地离线路线**：在「引擎与设置 → 引擎与模型」按需一键下载 **Breeze-TTS-2**（配音与克隆）、**Stable Audio 3**（音效/配乐/Loop）、**Qwen3-ASR + ForcedAligner**（录音改词与字级对齐）、**Voice Isolator**（48kHz 人声降噪）、**CosyVoice3**（原声换声）、**ACE-Step 1.5 / HeartMuLa**（写歌）、**SoulX-Singer / YingMusic-Singer+**（AI 翻唱）以及 **Qwen3.5-4B**（内置离线写词/导演 LLM，免 API Key）。所有本地模型均为按需懒加载，并支持随时卸载释放内存。
+2. **云端 / 第三方 LLM 路线**：在「引擎与设置」配置 `GEMINI_API_KEY` 使用 **Gemini 3.8 Flash TTS** 云端语音；在「引擎与设置 → 偏好 → AI 写词、导演与润色 LLM」可一键扫描本机 **Ollama / LM Studio**，或选择 DeepSeek / 通义千问 / 智谱 GLM / Kimi / 硅基流动预设并在线拉取模型与测试连接（API Key 安全存储于本地 `.env`）。
 
 高级环境变量说明见 [.env.example](.env.example)。
 
@@ -175,6 +175,8 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 * 架构、进程/端口与安全边界：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 * HTTP API 概览与错误码：[docs/API.md](docs/API.md)
 * 本地模型清单与 SHA-256 校验说明：[docs/MODELS.md](docs/MODELS.md)
+* 全站文案字典（术语表 / 菜单路径 / 可访问名称规范）：[docs/COPY_DICTIONARY.md](docs/COPY_DICTIONARY.md)
+* 可访问性与读屏实测报告（axe 深/浅双主题、键盘走查、首次引导/Toast 实测）：[docs/A11Y_REPORT.md](docs/A11Y_REPORT.md)
 * 故障排查：[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 
 ## 开发与测试 | Development & Tests
@@ -204,4 +206,13 @@ cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
-> 前端 25 个 vitest 用例覆盖抽出的纯函数（`src/lib/state-sync.ts` 合并决策/时间戳/退避、`api.ts` 错误解析、`storage.ts` 清洗与归一化）；`App.tsx` 里的防抖/重试接线与 .tsx 组件未做渲染测试，后端 76+ 用例位于 `tests/test_server.py`。
+> 前端 30 个 vitest 用例覆盖抽出的纯函数（`state-sync.ts` 合并决策/时间戳/退避、`api.ts` 错误解析、`storage.ts` 清洗与归一化）与全站文案字典守卫（`copy.ts` 中英文完整性、占位符对齐、废弃术语/英文 aria-label 扫描，5 例）；`App.tsx` 里的防抖/重试接线与 .tsx 组件未做渲染测试，后端 82 个用例位于 `tests/test_server.py`。
+>
+> 可访问性/读屏自动化实测（axe-core + 真实键盘 Tab/Escape + 对比度计算，覆盖 13 个视图、首次引导与命令面板，深/浅双主题）：
+>
+> ```bash
+> cd frontend && npm run a11y:audit                        # 深色
+> cd frontend && npm run a11y:audit -- --theme light      # 浅色
+> ```
+>
+> 结果与局限说明见 [docs/A11Y_REPORT.md](docs/A11Y_REPORT.md)。

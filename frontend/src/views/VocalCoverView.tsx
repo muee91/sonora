@@ -45,6 +45,7 @@ import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
+import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import type { CoverHistoryItem, SharedViewProps } from '../types'
@@ -1111,6 +1112,7 @@ export function VocalCoverView({
                 </h2>
                 <SlidingTabs<CoverMode>
                   layoutId="cover-mode-tabs"
+                  ariaLabel={txt(COPY.a11y.coverModeTabs, isZh)}
                   size="sm"
                   value={mode}
                   onChange={setMode}
@@ -1296,83 +1298,81 @@ export function VocalCoverView({
                       setDragOver(false)
                       handleLoadFile(e.dataTransfer.files?.[0])
                     }}
-                    onClick={() => fileInputRef.current?.click()}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        fileInputRef.current?.click()
-                      }
-                    }}
                     className={`${
                       mode === 'lyric_cover'
                         ? 'shrink-0 py-2 px-3 xl:py-3 xl:px-4 flex-row justify-center gap-2.5 xl:gap-3'
                         : 'lg:flex-1 py-2 px-3 xl:py-4 xl:px-4 flex-col justify-center gap-1 xl:gap-2'
-                    } rounded-2xl border border-dashed flex items-center text-center transition-colors cursor-pointer ${
+                    } rounded-2xl border border-dashed flex items-center text-center transition-colors ${
                       dragOver
                         ? 'bg-amber-500/10 border-amber-400/50 text-amber-200'
                         : 'bg-[#0b0d12]/80 border-white/[0.12] hover:border-amber-400/35 text-[#a1a7b5]'
                     }`}
                   >
-                    <div
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
                       className={`${
                         mode === 'lyric_cover'
-                          ? 'w-7 h-7 rounded-xl'
-                          : 'w-7 h-7 xl:w-9 xl:h-9 rounded-xl xl:rounded-2xl'
-                      } bg-amber-500/12 border border-amber-400/25 flex items-center justify-center text-amber-300 shrink-0`}
+                          ? 'flex flex-row items-center justify-center gap-2.5 xl:gap-3 min-w-0'
+                          : 'flex flex-col items-center justify-center gap-1 xl:gap-2 w-full'
+                      } bg-transparent border-0 p-0 text-inherit cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70`}
                     >
-                      <Upload
-                        className={
+                      <div
+                        className={`${
                           mode === 'lyric_cover'
-                            ? 'w-3.5 h-3.5'
-                            : 'w-3.5 h-3.5 xl:w-4 xl:h-4'
-                        }
-                      />
-                    </div>
-                    <div className={mode === 'lyric_cover' ? 'text-left min-w-0' : ''}>
-                      <div className="text-[12.5px] font-medium text-[#e6e9f1]">
-                        {mode === 'lyric_cover'
-                          ? isZh
-                            ? '拖入或选择带旋律的原曲 / 干声 (WAV / MP3 / FLAC)'
-                            : 'Drop or browse melody / vocal track (WAV / MP3 / FLAC)'
-                          : isZh
-                            ? '拖入完整歌曲或人声干声，或点击选择文件'
-                            : 'Drop a song or dry vocal track, or click to browse'}
+                            ? 'w-7 h-7 rounded-xl'
+                            : 'w-7 h-7 xl:w-9 xl:h-9 rounded-xl xl:rounded-2xl'
+                        } bg-amber-500/12 border border-amber-400/25 flex items-center justify-center text-amber-300 shrink-0`}
+                      >
+                        <Upload
+                          className={
+                            mode === 'lyric_cover'
+                              ? 'w-3.5 h-3.5'
+                              : 'w-3.5 h-3.5 xl:w-4 xl:h-4'
+                          }
+                        />
                       </div>
-                      {mode === 'svc' && (
-                        <div className="text-[11.5px] text-[#757e92] mt-0.5">
-                          {isZh
-                            ? '支持直接上传带伴奏完整歌曲，自动分离原唱与伴奏后混回'
-                            : 'Upload full songs directly — vocals & backing track are separated and remixed automatically'}
+                      <div className={mode === 'lyric_cover' ? 'text-left min-w-0' : ''}>
+                        <div className="text-[12.5px] font-medium text-[#e6e9f1]">
+                          {mode === 'lyric_cover'
+                            ? isZh
+                              ? '拖入或选择带旋律的原曲 / 干声 (WAV / MP3 / FLAC)'
+                              : 'Drop or browse melody / vocal track (WAV / MP3 / FLAC)'
+                            : isZh
+                              ? '拖入完整歌曲或人声干声，或点击选择文件'
+                              : 'Drop a song or dry vocal track, or click to browse'}
                         </div>
-                      )}
-                      <div className="mt-2 flex justify-center">
-                        <PillButton
-                          size="xs"
-                          variant={recordingMic ? 'danger' : 'secondary'}
-                          soundEnabled={soundEnabled}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void handleToggleMicRecord()
-                          }}
-                        >
-                          {recordingMic ? (
-                            <Square className="w-3 h-3 fill-current" />
-                          ) : (
-                            <Mic className="w-3 h-3 text-amber-300" />
-                          )}
-                          <span>
-                            {recordingMic
-                              ? isZh
-                                ? `停止录制 (${micElapsedSec}s)`
-                                : `Stop (${micElapsedSec}s)`
-                              : isZh
-                                ? '清唱录制'
-                                : 'Record Mic'}
-                          </span>
-                        </PillButton>
+                        {mode === 'svc' && (
+                          <div className="text-[11.5px] text-[#757e92] mt-0.5">
+                            {isZh
+                              ? '支持直接上传带伴奏完整歌曲，自动分离原唱与伴奏后混回'
+                              : 'Upload full songs directly — vocals & backing track are separated and remixed automatically'}
+                          </div>
+                        )}
                       </div>
+                    </button>
+                    <div className={mode === 'lyric_cover' ? 'shrink-0' : 'mt-2 flex justify-center w-full'}>
+                      <PillButton
+                        size="xs"
+                        variant={recordingMic ? 'danger' : 'secondary'}
+                        soundEnabled={soundEnabled}
+                        onClick={() => void handleToggleMicRecord()}
+                      >
+                        {recordingMic ? (
+                          <Square className="w-3 h-3 fill-current" />
+                        ) : (
+                          <Mic className="w-3 h-3 text-amber-300" />
+                        )}
+                        <span>
+                          {recordingMic
+                            ? isZh
+                              ? `停止录制 (${micElapsedSec}s)`
+                              : `Stop (${micElapsedSec}s)`
+                            : isZh
+                              ? '清唱录制'
+                              : 'Record Mic'}
+                        </span>
+                      </PillButton>
                     </div>
                   </div>
                 ) : (
@@ -2179,6 +2179,7 @@ export function VocalCoverView({
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                               <SlidingTabs<CoverStemView>
                                 layoutId={`cover-stem-${item.id}`}
+                                ariaLabel={txt(COPY.a11y.coverStemTabs, isZh)}
                                 size="sm"
                                 value={activeStem}
                                 onChange={(nextStem) => {
@@ -2224,7 +2225,7 @@ export function VocalCoverView({
                                   size="xs"
                                   soundEnabled={soundEnabled}
                                   onClick={() => handleDeleteItem(item.id)}
-                                  aria-label="Delete cover"
+                                  aria-label={txt(COPY.a11y.deleteCover, isZh)}
                                 >
                                   <Trash2 className="w-3 h-3 text-[#7f8799] hover:text-rose-300" />
                                 </PillButton>

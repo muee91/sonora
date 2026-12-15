@@ -34,7 +34,8 @@
 ```bash
 .venv/bin/python -m unittest discover -s tests -v       # 后端单测
 .venv/bin/ruff check --select E4,E7,E9,F server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
-cd frontend && npm test && npm run build                # vitest 纯函数单测 25 例 + tsc + vite build
+cd frontend && npm test && npm run build                # vitest 单测 30 例（含文案字典 5 例）+ tsc + vite build
+cd frontend && npm run a11y:audit -- --theme light      # 可访问性实测（深色省略 --theme；需系统 Chrome）
 # Rust 壳单测（Tauri 需要 externalBin 占位文件才能编译）：
 mkdir -p src-tauri/binaries && touch "src-tauri/binaries/sonora-backend-$(rustc -vV | awk '/^host:/ {print $2}' | tr -d '\r')"
 cargo test --manifest-path src-tauri/Cargo.toml --lib

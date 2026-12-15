@@ -28,6 +28,7 @@ import {
 } from '../components/beui'
 import { apiPost, downloadAudioFile } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
+import { COPY, txt } from '../lib/copy'
 import type { AudioTrack, SfxHistoryItem, SfxTrackType, SfxViewProps } from '../types'
 
 interface QuickPreset {
@@ -1145,7 +1146,7 @@ export function SfxView({
 
               {/* Prompt Textarea — breathes smoothly to fill available vertical height */}
               <div className="lg:flex-1 lg:min-h-0 flex flex-col gap-1.5">
-                <label className="text-[12px] font-medium text-[#a1a7b5] shrink-0">
+                <label htmlFor="sfx-prompt-input" className="text-[12px] font-medium text-[#a1a7b5] shrink-0">
                   {trackType === 'music'
                     ? isZh
                       ? '氛围垫乐描述（视频/口播衬底 · 可短片段/循环）'
@@ -1159,8 +1160,10 @@ export function SfxView({
                         : 'Foley Scene Prompt'}
                 </label>
                 <textarea
+                  id="sfx-prompt-input"
                   rows={3}
                   value={prompt}
+                  aria-label={txt(COPY.a11y.sfxPrompt, isZh)}
                   onChange={(e) => setPrompt(e.target.value)}
                   onKeyDown={(e) => {
                     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -1248,7 +1251,7 @@ export function SfxView({
                         min={60}
                         max={180}
                         step={1}
-                        aria-label="BPM"
+                        aria-label={txt(COPY.a11y.bpmField, isZh)}
                         value={calcBpm}
                         onChange={(e) => {
                           const nextBpm = Number(e.target.value) || 120
@@ -1447,7 +1450,7 @@ export function SfxView({
               {/* Fixed Non-Scrolling Header */}
               <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-white/[0.06]">
                 <div className="flex items-center gap-2.5">
-                  <h3 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                     {trackType === 'music'
                       ? isZh
                         ? '配乐试听'
@@ -1459,7 +1462,7 @@ export function SfxView({
                         : isZh
                           ? '音效试听'
                           : 'SFX Takes'}
-                  </h3>
+                  </h2>
                   <span className="font-mono-tabular text-[11.5px] text-ink-muted">
                     {filteredTakes.length}
                   </span>
@@ -1641,7 +1644,7 @@ export function SfxView({
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteTake(take.id)}
-                                    aria-label="Delete take"
+                                    aria-label={txt(COPY.a11y.deleteTake, isZh)}
                                     className="ml-auto w-7 h-7 rounded-full flex items-center justify-center text-[#7f8799] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors shrink-0"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -1711,9 +1714,9 @@ export function SfxView({
                           </span>
                           <Sparkles className="w-3.5 h-3.5 text-[#666e82] group-hover:text-amber-300 transition-colors" />
                         </div>
-                        <h4 className="font-display text-[13px] font-semibold text-[#f0f2f7]">
+                        <h3 className="font-display text-[13px] font-semibold text-[#f0f2f7]">
                           {isZh ? scene.titleZh : scene.titleEn}
-                        </h4>
+                        </h3>
                         <p className="text-[11.5px] leading-relaxed text-[#7e879b] line-clamp-2">
                           {isZh ? scene.promptZh : scene.promptEn}
                         </p>

@@ -55,6 +55,7 @@ import {
 import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { apiPost, apiPostForm, exportSongWithMetadata } from '../lib/api'
+import { COPY, fmt, txt } from '../lib/copy'
 import { normalizeAudioUrl } from '../lib/audio'
 import {
   CASTING_POOL,
@@ -642,10 +643,18 @@ export function QuickStudioView({
         saveToExportDir: true,
       })
       if (res.savedPath) {
-        onNotify(isZh ? `已导出 ${format.toUpperCase()} 到：${res.savedPath}` : `Exported ${format.toUpperCase()} to ${res.savedPath}`, 'success')
+        onNotify(
+          fmt(txt(COPY.quick.exported, isZh), { format: format.toUpperCase(), path: res.savedPath }),
+          'success',
+        )
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(
+        fmt(txt(COPY.quick.exportFailed, isZh), {
+          msg: err instanceof Error ? err.message : String(err),
+        }),
+        'error',
+      )
     }
   }
 
@@ -665,14 +674,13 @@ export function QuickStudioView({
       return
     }
     if (backend.checked && !speechEngineReady) {
+      const settingsPath = txt(COPY.paths.enginesModels, isZh)
       onNotify(
-        isZh
-          ? isCosyVoice3
-            ? '本机还没有 CosyVoice3 声音模型。请先到「引擎与设置 → 引擎与模型」下载，或切换到 Breeze-TTS-2 / Gemini 云端。'
-            : isBreeze
-              ? '本机还没有 Breeze-TTS-2 语音模型（约 5.1 GB）。请先到「引擎与设置 → 引擎与模型」下载，或切换到 Gemini 云端。'
-              : '尚未配置 Gemini API Key。请到「引擎与设置 → 引擎与模型」填写，或切换到本地 Breeze-TTS-2。'
-          : 'Speech engine is not ready. Install the model in Settings first.',
+        isCosyVoice3
+          ? fmt(txt(COPY.quick.readyMissingCosy, isZh), { path: settingsPath })
+          : isBreeze
+            ? fmt(txt(COPY.quick.readyMissingBreeze, isZh), { path: settingsPath })
+            : fmt(txt(COPY.quick.readyMissingGemini, isZh), { path: settingsPath }),
         'error',
       )
       return
@@ -1074,6 +1082,7 @@ export function QuickStudioView({
 
               <SlidingTabs<QuickVoiceMode>
                 layoutId="quick-voice-mode-pill"
+                ariaLabel={txt(COPY.a11y.quickVoiceModeTabs, isZh)}
                 size="sm"
                 soundEnabled={soundEnabled}
                 value={quickMode}
@@ -1481,6 +1490,7 @@ export function QuickStudioView({
                     </div>
                     <textarea
                       rows={2}
+                      aria-label={txt(COPY.a11y.cloneRefTranscript, isZh)}
                       value={cloneRefText}
                       onChange={(e) => setCloneRefText(e.target.value)}
                       placeholder={
@@ -1496,6 +1506,7 @@ export function QuickStudioView({
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
+                        aria-label={txt(COPY.a11y.cloneName, isZh)}
                         value={cloneSaveName}
                         onChange={(e) => setCloneSaveName(e.target.value)}
                         placeholder={
@@ -1831,6 +1842,7 @@ export function QuickStudioView({
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
+                    aria-label={txt(COPY.a11y.toneInstruction, isZh)}
                     value={stylePrompt}
                     onChange={(e) => setStylePrompt(e.target.value)}
                     placeholder={
@@ -1925,33 +1937,31 @@ export function QuickStudioView({
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                     <span>
-                      {isCosyVoice3
-                        ? isZh
-                          ? '还缺 CosyVoice3 模型 · 去「引擎与设置 → 引擎与模型」下载 →'
-                          : 'CosyVoice3 missing · Install in Settings →'
-                        : state.model === 'breeze-tts-2'
-                          ? isZh
-                            ? '还缺 Breeze-TTS-2 语音模型（约 5.1 GB）· 前往「引擎与设置 → 引擎与模型」下载 →'
-                            : 'Breeze-TTS-2 model missing (~5.1 GB) · Install in Settings →'
-                          : isZh
-                            ? '还未配置 Gemini API Key · 前往「引擎与设置 → 引擎与模型」填写 →'
-                            : 'Gemini API Key missing · Configure in Settings →'}
+                      {fmt(
+                        txt(
+                          isCosyVoice3
+                            ? COPY.quick.ctaDownloadCosy
+                            : state.model === 'breeze-tts-2'
+                              ? COPY.quick.ctaDownloadBreeze
+                              : COPY.quick.ctaConfigureGemini,
+                          isZh,
+                        ),
+                        { path: txt(COPY.paths.enginesModels, isZh) },
+                      )}
                     </span>
                   </button>
                 )}
                 {state.model === 'breeze-tts-2' && quickMode !== 'design' && (
                   <div className="text-[11.5px] text-ink-muted">
-                    {isZh
-                      ? 'Breeze-TTS-2 权重仅限非商业研究使用；商用交付请切换 CosyVoice3 或 Gemini。'
-                      : 'Breeze-TTS-2 weights are non-commercial only; switch to CosyVoice3 or Gemini for commercial work.'}
+                    {txt(COPY.engines.breeze.licenseNotice, isZh)}
                   </div>
                 )}
                 {scriptText.trim().length > 300 && quickMode !== 'design' && (
                   <div className="flex flex-wrap items-center gap-2 text-[12px] text-amber-300">
                     <span>
-                      {isZh
-                        ? `台词较长（${scriptText.trim().length} 字），整段合成可能超时或语气变差。`
-                        : `Long script (${scriptText.trim().length} chars) may time out or degrade.`}
+                      {fmt(txt(COPY.quick.longScriptWarning, isZh), {
+                        count: scriptText.trim().length,
+                      })}
                     </span>
                     <button
                       type="button"
@@ -1961,7 +1971,7 @@ export function QuickStudioView({
                       }}
                       className="underline underline-offset-2 hover:text-amber-200 cursor-pointer"
                     >
-                      {isZh ? '去「长篇剧本」自动分段 →' : 'Use Longform Studio →'}
+                      {txt(COPY.quick.longScriptLink, isZh)}
                     </button>
                   </div>
                 )}
@@ -2023,13 +2033,10 @@ export function QuickStudioView({
                   >
                     <Download className="w-4 h-4" />
                     <span>
-                      {isBreeze
-                        ? isZh
-                          ? '先下载配音模型（约 5.1 GB）'
-                          : 'Get the speech model (5.1 GB)'
-                        : isZh
-                          ? '去配置 Gemini Key'
-                          : 'Configure Gemini Key'}
+                      {txt(
+                        isBreeze ? COPY.quick.primaryCtaDownloadBreeze : COPY.quick.primaryCtaConfigureGemini,
+                        isZh,
+                      )}
                     </span>
                   </PillButton>
                 ) : (
@@ -2051,9 +2058,7 @@ export function QuickStudioView({
                         ? isZh
                           ? '造音并试听'
                           : 'Design & Audition'
-                        : isZh
-                          ? '生成语音'
-                          : 'Generate Voice'}
+                        : txt(COPY.quick.primaryCtaGenerate, isZh)}
                     </span>
                     <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                       ⌘↵
@@ -2105,7 +2110,7 @@ export function QuickStudioView({
                   </div>
                   <p className="text-[12px] text-[#767f92] mt-1">
                     {isZh
-                      ? '① 在左侧输入或粘贴台词  ② 点右下角「生成语音」  ③ 试听后点「下载 MP3」'
+                      ? txt(COPY.quick.emptyHintSteps, isZh)
                       : 'Press ⌘↵ to synthesize, or pick a starter recipe below'}
                   </p>
                 </div>
@@ -2233,7 +2238,7 @@ export function QuickStudioView({
                                 onClick={() => void handleExportTake(take, 'mp3')}
                               >
                                 <Download className="w-3 h-3" />
-                                <span>{isZh ? '下载 MP3' : 'MP3'}</span>
+                                <span>{txt(COPY.actions.downloadMp3, isZh)}</span>
                               </PillButton>
                               <PillButton
                                 size="xs"
@@ -2242,14 +2247,14 @@ export function QuickStudioView({
                                 onClick={() => void handleExportTake(take, 'wav')}
                               >
                                 <Download className="w-3 h-3" />
-                                <span>{isZh ? '下载 WAV' : 'WAV'}</span>
+                                <span>{txt(COPY.actions.downloadWav, isZh)}</span>
                               </PillButton>
                             </div>
 
                             <button
                               type="button"
                               onClick={() => handleDeleteTake(take.id)}
-                              aria-label={isZh ? '删除这条配音' : 'Delete take'}
+                              aria-label={txt(COPY.a11y.deleteTake, isZh)}
                               className="w-8 h-8 rounded-full flex items-center justify-center text-[#8a93a6] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

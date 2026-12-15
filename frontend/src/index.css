@@ -472,7 +472,7 @@ html[data-theme='light'] {
   --accent-emerald: #059669;
   --text-primary: #111827;
   --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-muted: #526078;
   /* Strangler semantic tokens (Light Alabaster) */
   --surface-canvas: #f2f3f6;
   --surface-card: #ffffff;
@@ -481,7 +481,7 @@ html[data-theme='light'] {
   --surface-hover: rgba(15, 23, 42, 0.055);
   --ink-primary: #111827;
   --ink-secondary: #334155;
-  --ink-muted: #64748b;
+  --ink-muted: #526078;
   --border-subtle: rgba(15, 23, 42, 0.085);
   --border-strong: rgba(15, 23, 42, 0.16);
   --status-emerald-bg: #ecfdf5;
@@ -587,13 +587,13 @@ html[data-theme='light'] [class*='bg-[#13161f]'] {
 }
 
 /* Inner Cards -> Soft Warm Alabaster Surface */
-html[data-theme='light'] [class~='bg-[#12151d]'],
-html[data-theme='light'] [class~='bg-[#12151e]'],
-html[data-theme='light'] [class~='bg-[#12151f]'],
-html[data-theme='light'] [class~='bg-[#141720]'],
-html[data-theme='light'] [class~='bg-[#161922]'],
-html[data-theme='light'] [class~='bg-[#171a23]'],
-html[data-theme='light'] [class~='bg-[#171b26]'] {
+html[data-theme='light'] [class*='bg-[#12151d]'],
+html[data-theme='light'] [class*='bg-[#12151e]'],
+html[data-theme='light'] [class*='bg-[#12151f]'],
+html[data-theme='light'] [class*='bg-[#141720]'],
+html[data-theme='light'] [class*='bg-[#161922]'],
+html[data-theme='light'] [class*='bg-[#171a23]'],
+html[data-theme='light'] [class*='bg-[#171b26]'] {
   background-color: #f8f9fc !important;
   box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.9) !important;
 }
@@ -799,7 +799,7 @@ html[data-theme='light'] [class*='text-[#565f73]'],
 html[data-theme='light'] [class*='text-[#565d6e]'],
 html[data-theme='light'] [class*='text-[#555e72]'],
 html[data-theme='light'] [class*='text-[#4e5668]'] {
-  color: #64748b !important;
+  color: #526078 !important;
 }
 
 /* Plain text-white (ONLY on neutral light surfaces — preserve white ink inside solid colored buttons/avatars) */
@@ -827,11 +827,11 @@ html[data-theme='light'] [class*='text-amber-200/'] {
 }
 html[data-theme='light'] [class~='text-amber-300'],
 html[data-theme='light'] [class*='text-amber-300/'] {
-  color: #b45309 !important;
+  color: #92400e !important;
 }
 html[data-theme='light'] [class~='text-amber-400'],
 html[data-theme='light'] [class*='text-amber-400/'] {
-  color: #d97706 !important;
+  color: #a14a08 !important;
 }
 html[data-theme='light'] [class*='hover:text-amber-200']:hover,
 html[data-theme='light'] [class*='hover:text-amber-300']:hover {
@@ -1031,4 +1031,12 @@ html.theme-transitioning::view-transition-old(root) {
 }
 html.theme-transitioning::view-transition-new(root) {
   z-index: 2;
+}
+
+/* Dark-theme contrast floor (WCAG AA 4.5:1 for 10.5–11px hint text):
+   #6d7588 scored 4.21:1 on #0b0d12 and #757e92 scored 3.84–4.35:1 on dark cards.
+   Lift both muted hint colors to #8a93a6 (≥5.7:1 on every dark surface). */
+html:not([data-theme='light']) [class*='text-[#6d7588]'],
+html:not([data-theme='light']) [class*='text-[#757e92]'] {
+  color: #8a93a6 !important;
 }

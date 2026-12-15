@@ -63,6 +63,7 @@ import { StoragePathsCard } from '../components/settings/StoragePathsCard'
 import { SystemSetupPanel, type BundleTarget } from '../components/settings/SystemSetupPanel'
 import { apiDelete, apiGet, apiPost, apiPostForm } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
+import { COPY, fmt, txt } from '../lib/copy'
 import type {
   AddonId,
   AddonModelInfo,
@@ -1291,12 +1292,7 @@ export function SettingsView({
       const st = await apiPost<BreezeStatus & { ok?: boolean }>('/api/local/breeze/install')
       setBreezeLive(st)
       startBreezeInstallPoll()
-      onNotify(
-        isZh
-          ? '已开始下载 Breeze-TTS-2 语音模型（约 5.1 GB），下方可查看进度'
-          : 'Started downloading Breeze-TTS-2 (~5.1 GB); progress shown below',
-        'success',
-      )
+      onNotify(txt(COPY.settings.quickBreezeStarted, isZh), 'success')
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     }
@@ -1792,7 +1788,7 @@ export function SettingsView({
       await refreshHealth()
       playUiSound('success', soundEnabled)
       onNotify(
-        isZh ? '第三方 API Key 已保存到本机 .env（仅当前用户可读，不会上传）' : '3rd-party API Key saved to local .env (owner-readable only, never uploaded)',
+        txt(COPY.settings.keyStoredNote, isZh),
         'success',
       )
     } catch (err) {
@@ -2061,12 +2057,10 @@ export function SettingsView({
                 <div className="rounded-2xl border border-amber-400/25 bg-status-amber-bg px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-[13.5px] font-semibold text-ink-primary">
-                      {isZh ? '只想做文字转语音 / 配音？' : 'Just need text-to-speech?'}
+                      {txt(COPY.settings.quickBreezeTitle, isZh)}
                     </div>
                     <div className="text-[12px] text-ink-muted leading-relaxed mt-0.5">
-                      {isZh
-                        ? '只需下载 Breeze-TTS-2 语音模型（约 5.1 GB，一次性，之后可离线使用），其它模型都可以跳过。'
-                        : 'Download only Breeze-TTS-2 (~5.1 GB, one-time, then offline). Everything else is optional.'}
+                      {txt(COPY.settings.quickBreezeBody, isZh)}
                     </div>
                   </div>
                   <PillButton
@@ -2078,8 +2072,10 @@ export function SettingsView({
                   >
                     <span>
                       {breezeLive?.install?.state === 'running'
-                        ? isZh ? `下载中 ${breezeLive?.install?.percent ?? 0}%` : `Downloading ${breezeLive?.install?.percent ?? 0}%`
-                        : isZh ? '下载 Breeze-TTS-2（约 5.1 GB）' : 'Download Breeze-TTS-2 (5.1 GB)'}
+                        ? fmt(txt(COPY.settings.quickBreezeDownloading, isZh), {
+                            percent: breezeLive?.install?.percent ?? 0,
+                          })
+                        : txt(COPY.settings.quickBreezeCta, isZh)}
                     </span>
                   </PillButton>
                 </div>
@@ -2096,7 +2092,7 @@ export function SettingsView({
                     await refreshHealth()
                     const label =
                       optId === 'cn'
-                        ? isZh ? '魔搭国内源' : 'ModelScope'
+                        ? txt(COPY.downloadSources.cnShort, isZh)
                         : optId === 'official'
                           ? isZh ? '官方源' : 'Official'
                           : isZh ? '自动' : 'Auto'
@@ -2505,6 +2501,7 @@ export function SettingsView({
                               </span>
                               <SlidingTabs<'local_llm' | 'gemini' | 'openai_compat'>
                                 layoutId="settings-llm-provider"
+                                ariaLabel={txt(COPY.a11y.providerTabs, isZh)}
                                 size="sm"
                                 value={state.llm.provider}
                                 onChange={(provider) => {
@@ -3130,7 +3127,7 @@ export function SettingsView({
                                   {isZh
                                     ? `${subZh} · ${activeVariantLabel}`
                                     : `${subEn} · ${activeVariantLabel}`}
-                                  <span className="font-mono-tabular text-ink-muted/70">
+                                  <span className="font-mono-tabular text-ink-muted">
                                     {` · ${installedCount}/${ids.length}`}
                                   </span>
                                 </div>
@@ -3765,7 +3762,7 @@ export function SettingsView({
                                         {isZh
                                           ? `本地音效与配乐 · ${selectedSfxModel ? conciseSfxVariantName(selectedSfxModel, true) : 'Medium'}`
                                           : `Local SFX & BGM · ${selectedSfxModel ? conciseSfxVariantName(selectedSfxModel, false) : 'Medium'}`}
-                                        <span className="font-mono-tabular text-ink-muted/70">
+                                        <span className="font-mono-tabular text-ink-muted">
                                           {` · ${sfxInstalledCount}/${sfxModels.length}`}
                                         </span>
                                       </div>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { COPY, txt } from '../../lib/copy'
 import { AnimatePresence, motion } from 'framer-motion'
 import { BookOpenText, Plus, Upload, X } from 'lucide-react'
 import {
@@ -307,6 +308,7 @@ export function NewProjectModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={onClose}
+                aria-label={txt(COPY.a11y.closeDialog, isZh)}
           className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
         >
           <motion.div

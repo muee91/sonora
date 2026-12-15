@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { COPY } from '../../lib/copy'
 import {
   CheckCircle2,
   ChevronDown,
@@ -277,7 +278,7 @@ export function SystemSetupPanel({
               {(
                 [
                   { id: 'auto' as const, zh: '自动', en: 'Auto' },
-                  { id: 'cn' as const, zh: '魔搭国内源', en: 'ModelScope' },
+                  { id: 'cn' as const, zh: COPY.downloadSources.cnShort.zh, en: COPY.downloadSources.cnShort.en },
                   { id: 'official' as const, zh: '官方源', en: 'Official' },
                 ]
               ).map((opt) => {

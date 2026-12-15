@@ -16,6 +16,8 @@ export interface SlidingTabsProps<T extends string> {
   value: T
   onChange: (value: T) => void
   layoutId: string
+  /** Accessible name for the tablist (screen readers announce it before the tabs). */
+  ariaLabel?: string
   size?: 'xs' | 'sm' | 'md' | 'lg'
   variant?: 'pill' | 'segmented'
   soundEnabled?: boolean
@@ -28,6 +30,7 @@ export function SlidingTabs<T extends string>({
   value,
   onChange,
   layoutId,
+  ariaLabel,
   size = 'md',
   variant = 'pill',
   soundEnabled = true,
@@ -49,6 +52,7 @@ export function SlidingTabs<T extends string>({
   return (
     <div
       role="tablist"
+      aria-label={ariaLabel}
       className={`inline-flex items-center gap-0.5 ${outerRadius} bg-[#0b0d12]/90 ${padCls} border border-white/[0.07] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] ${className}`.trim()}
     >
       {options.map((opt) => {
@@ -67,7 +71,7 @@ export function SlidingTabs<T extends string>({
                 onChange(opt.value)
               }
             }}
-            className={`relative inline-flex items-center justify-center gap-1.5 ${itemRadius} font-medium transition-colors select-none whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 ${heightCls} ${
+            className={`relative inline-flex items-center justify-center gap-1.5 ${itemRadius} font-medium transition-colors select-none whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400/80 ${heightCls} ${
               disabled
                 ? 'opacity-45 cursor-not-allowed text-[#8c93a4]'
                 : active

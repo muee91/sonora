@@ -63,11 +63,11 @@ export function LicenseBadge({
       <Tooltip>
         <TooltipTrigger asChild>
           <span
-            tabIndex={0}
+            role="img"
             aria-label={tooltipBody}
             className={`inline-flex items-center justify-center w-4 h-5 shrink-0 cursor-help transition-colors ${iconColor}`}
           >
-            <Icon className="w-3.5 h-3.5" />
+            <Icon className="w-3.5 h-3.5" aria-hidden="true" />
           </span>
         </TooltipTrigger>
         <TooltipContent
@@ -84,11 +84,12 @@ export function LicenseBadge({
     <Tooltip>
       <TooltipTrigger asChild>
         <span
+          role="img"
           aria-label={tooltipBody}
           className={`inline-flex items-center gap-1 rounded-full border font-medium whitespace-nowrap shrink-0 px-2 py-0.5 text-[11.5px] leading-tight cursor-help ${pillTone}`}
         >
-          <Icon className="w-3 h-3" />
-          <span>{text}</span>
+          <Icon className="w-3 h-3" aria-hidden="true" />
+          <span aria-hidden="true">{text}</span>
         </span>
       </TooltipTrigger>
       <TooltipContent

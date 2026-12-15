@@ -71,6 +71,7 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiPost, apiPostForm, downloadAudioFile, exportSongWithMetadata } from '../lib/api'
+import { COPY, txt } from '../lib/copy'
 import {
   deriveSongTitle,
   formatTimecode,
@@ -2119,7 +2120,7 @@ export function SongStudioView({
                     step={2}
                     value={bpm ? Math.min(180, Math.max(60, Number(bpm) || 120)) : 120}
                     onValueChange={(v) => setBpm(String(v))}
-                    aria-label="BPM"
+                    aria-label={txt(COPY.a11y.bpmField, isZh)}
                   >
                     <AdaptiveStepperDecrement />
                     <AdaptiveStepperValue>{bpm ? Number(bpm) : isZh ? '自动' : 'Auto'}</AdaptiveStepperValue>
@@ -2714,6 +2715,7 @@ export function SongStudioView({
                 <div className="shrink-0 flex items-center justify-between gap-1.5 flex-wrap xl:flex-nowrap">
                   <SlidingTabs<'simple' | 'custom'>
                     layoutId="song-composer-mode"
+                    ariaLabel={txt(COPY.a11y.songStageTabs, isZh)}
                     size="xs"
                     soundEnabled={soundEnabled}
                     value={composerMode}
@@ -2742,6 +2744,7 @@ export function SongStudioView({
                       >
                         <SlidingTabs<'vocal' | 'instrumental'>
                           layoutId="song-track-type"
+                          ariaLabel={txt(COPY.a11y.songStageTabs, isZh)}
                                 size="xs"
                           soundEnabled={soundEnabled}
                           value={instrumental ? 'instrumental' : 'vocal'}
@@ -3205,6 +3208,7 @@ export function SongStudioView({
                     {bothSongEnginesReady ? (
                       <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
                         layoutId="song-engine-tabs"
+                        ariaLabel={txt(COPY.a11y.songEngineTabs, isZh)}
                         size="lg"
                         soundEnabled={soundEnabled}
                         value={effectiveSongModel as 'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'}
@@ -3349,6 +3353,7 @@ export function SongStudioView({
                 <div className="flex items-center gap-2">
                   <SlidingTabs<'simple' | 'custom'>
                     layoutId="song-composer-mode"
+                    ariaLabel={txt(COPY.a11y.songStageTabs, isZh)}
                     size="xs"
                     soundEnabled={soundEnabled}
                     value={composerMode}
@@ -3369,6 +3374,7 @@ export function SongStudioView({
                 {isAceStep ? (
                   <SlidingTabs<SongRoute>
                     layoutId="song-route-tabs"
+                    ariaLabel={txt(COPY.a11y.songOpTabs, isZh)}
                     size="xs"
                     soundEnabled={soundEnabled}
                     value={effectiveRoute}
@@ -3529,6 +3535,7 @@ export function SongStudioView({
                   className="overflow-hidden rounded-2xl bg-[#0b0d12] border border-white/[0.09] focus-within:border-amber-400/45 transition-colors"
                 >
                   <textarea
+                    aria-label={txt(COPY.a11y.songStylePrompt, isZh)}
                     value={stylePrompt}
                     onChange={(e) => {
                       setAiDraftTitle('')
@@ -4289,6 +4296,7 @@ export function SongStudioView({
                   <textarea
                     ref={lyricsRef}
                     rows={4}
+                    aria-label={txt(COPY.a11y.lyricsInput, isZh)}
                     value={lyrics}
                     onChange={(e) => {
                       setAiDraftTitle('')
@@ -4305,6 +4313,7 @@ export function SongStudioView({
                   {bothSongEnginesReady ? (
                     <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
                       layoutId="song-engine-tabs"
+                      ariaLabel={txt(COPY.a11y.songEngineTabs, isZh)}
                       size="lg"
                       soundEnabled={soundEnabled}
                       value={effectiveSongModel as 'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'}

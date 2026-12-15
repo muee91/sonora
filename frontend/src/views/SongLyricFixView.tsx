@@ -35,6 +35,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import { apiPost, apiPostForm, exportSongWithMetadata } from '../lib/api'
+import { COPY, txt } from '../lib/copy'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import {
   deriveSongTitle,
@@ -1287,6 +1288,7 @@ export function SongLyricFixView({
               </div>
               <textarea
                 rows={8}
+                aria-label={txt(COPY.a11y.lyricsInput, isZh)}
                 value={pastedLyrics}
                 onChange={(e) => setPastedLyrics(e.target.value)}
                 placeholder={isZh ? '[Verse]\n第一句歌词\n第二句歌词' : '[Verse]\nFirst lyric line\nSecond lyric line'}

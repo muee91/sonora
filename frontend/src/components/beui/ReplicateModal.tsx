@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { COPY, txt } from '../../lib/copy'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Check, Loader2, Mic, ShieldCheck, Square, Upload, X } from 'lucide-react'
 import {
@@ -267,6 +268,7 @@ export function ReplicateModal({
                 type="button"
                 disabled={submitting}
                 onClick={onClose}
+                aria-label={txt(COPY.a11y.closeDialog, isZh)}
                 className="w-8 h-8 rounded-full flex items-center justify-center text-[#7c8497] hover:text-white hover:bg-white/[0.06] cursor-pointer"
               >
                 <X className="w-4 h-4" />

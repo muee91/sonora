@@ -35,6 +35,7 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
+import { COPY, txt } from '../lib/copy'
 import { formatTimecode, normalizeAudioUrl } from '../lib/audio'
 import { getEffectivePolyphoneMap } from '../lib/storage'
 import type { AdrSegment, AdrSession, AdrViewProps, AudioTrack } from '../types'
@@ -957,6 +958,7 @@ export function AdrView({
           {adrSession ? (
             <SlidingTabs<AdrMonitorMode>
               layoutId="adr-ab-toggle"
+              ariaLabel={txt(COPY.a11y.adrAbTabs, isZh)}
               size="sm"
               value={monitorMode}
               onChange={(next) => {
@@ -986,6 +988,7 @@ export function AdrView({
               <Languages className="w-3.5 h-3.5 text-[#7a8296]" />
               <SlidingTabs<AdrLangOption>
                 layoutId="adr-lang-selector"
+                ariaLabel={txt(COPY.a11y.adrLangTabs, isZh)}
                 size="sm"
                 value={adrLang}
                 onChange={(lang) =>

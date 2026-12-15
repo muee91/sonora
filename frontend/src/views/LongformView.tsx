@@ -48,6 +48,7 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiPost, apiPostForm } from '../lib/api'
+import { COPY, fmt, txt } from '../lib/copy'
 import {
   CASTING_POOL,
   MASTERING_PRESETS,
@@ -182,9 +183,7 @@ export function LongformView({
     }
     if (backend.checked && !backend.vc_ready) {
       onNotify(
-        isZh
-          ? '请先在「引擎与设置 -> 语音与模型」下载 CosyVoice3 原声换声模型'
-          : 'Install CosyVoice3 VC model in Engines & Settings first',
+        fmt(txt(COPY.errors.installVcModel, isZh), { path: txt(COPY.paths.enginesModels, isZh) }),
         'warning',
       )
       return
@@ -976,6 +975,7 @@ export function LongformView({
             <ConcentricCard level="inner" padding="sm" className="space-y-2.5">
               <textarea
                 rows={4}
+                aria-label={txt(COPY.a11y.batchPaste, isZh)}
                 value={batchPasteText}
                 onChange={(e) => setBatchPasteText(e.target.value)}
                 placeholder={isZh ? '粘贴整段文稿，按换行自动拆分成多句台词…' : 'Paste lines separated by newlines…'}
@@ -1057,6 +1057,7 @@ export function LongformView({
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <input
                         type="text"
+                        aria-label={fmt(txt(COPY.a11y.segmentStyle, isZh), { index: index + 1 })}
                         value={seg.style}
                         onChange={(e) => updateSegment(seg.id, { style: e.target.value })}
                         placeholder={isZh ? '本句语气' : 'Delivery cue'}
@@ -1138,6 +1139,7 @@ export function LongformView({
 
                   <textarea
                     rows={1}
+                    aria-label={fmt(txt(COPY.a11y.segmentText, isZh), { index: index + 1 })}
                     value={seg.text}
                     onChange={(e) => updateSegment(seg.id, { text: e.target.value })}
                     placeholder={isZh ? '输入本句台词…' : 'Enter dialogue or narration…'}
@@ -1202,19 +1204,19 @@ export function LongformView({
                                   >
                                     <span>{displayLabel}</span>
                                     {selected && <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />}
-                                    <span className="font-mono-tabular text-[10.5px] opacity-75">
+                                    <span className="font-mono-tabular text-[10.5px]">
                                       {take.dur.toFixed(1)}s
                                     </span>
                                   </button>
                                   <button
                                     type="button"
                                     aria-label={isZh ? `删除 ${displayLabel}` : `Delete ${displayLabel}`}
-                                    title={isZh ? '删除该版本' : 'Delete take'}
+                                    title={txt(COPY.a11y.deleteTake, isZh)}
                                     onClick={(e) => {
                                       e.stopPropagation()
                                       handleDeleteTake(seg.id, tIdx)
                                     }}
-                                    className="w-4.5 h-4.5 mr-0.5 rounded-full flex items-center justify-center opacity-45 group-hover/take:opacity-100 hover:bg-rose-500/20 hover:text-rose-300 transition-all cursor-pointer"
+                                    className="w-6 h-6 mr-0.5 rounded-full flex items-center justify-center opacity-60 group-hover/take:opacity-100 hover:bg-rose-500/20 hover:text-rose-300 transition-all cursor-pointer"
                                   >
                                     <X className="w-2.5 h-2.5" />
                                   </button>
@@ -1445,6 +1447,7 @@ export function LongformView({
             <div className="flex items-center justify-between px-4 h-14 border-b border-white/[0.07]">
               <SlidingTabs<'cast' | 'polish'>
                 layoutId="longform-inspector-tab"
+                ariaLabel={txt(COPY.a11y.longformInspectorTabs, isZh)}
                 size="sm"
                 soundEnabled={soundEnabled}
                 value={state.inspectorTab}
@@ -1465,6 +1468,7 @@ export function LongformView({
               <button
                 type="button"
                 onClick={() => setInspectorOpen(false)}
+                aria-label={txt(COPY.a11y.closeInspector, isZh)}
                 className="w-8 h-8 rounded-full flex items-center justify-center text-[#7c8497] hover:text-white hover:bg-white/[0.06] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1570,11 +1574,16 @@ export function LongformView({
 
                       {isBreeze && role.refAudio && (
                         <div>
-                          <label className="block text-[10.5px] text-[#757e92] mb-1">
-                            {isZh ? '参考音台词（可选校对）' : 'Ref transcript (optional)'}
+                          <label
+                            htmlFor={`longform-reftext-${role.roleId}`}
+                            className="block text-[10.5px] text-[#757e92] mb-1"
+                          >
+                            {txt(COPY.a11y.referenceTranscriptOptional, isZh)}
                           </label>
                           <textarea
+                            id={`longform-reftext-${role.roleId}`}
                             rows={2}
+                            aria-label={txt(COPY.a11y.referenceTranscript, isZh)}
                             value={role.refText || ''}
                             onChange={(e) =>
                               onUpdateProject({

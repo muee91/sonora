@@ -12,6 +12,8 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { apiGet, apiPost } from '../lib/api'
+import { COPY, fmt, txt } from '../lib/copy'
+import { useFocusTrap } from '../lib/hooks/use-focus-trap'
 import type { AppState, BackendHealth, Locale, StoragePathsInfo } from '../types'
 import { BrandMark } from './BrandMark'
 import { PillButton, playUiSound } from './beui'
@@ -55,6 +57,7 @@ export function OnboardingModal({
   )
   const [dlSaving, setDlSaving] = useState(false)
   const primaryRef = useRef<HTMLButtonElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
 
   const loadPaths = useCallback(async () => {
     try {
@@ -90,17 +93,9 @@ export function OnboardingModal({
     return () => window.clearTimeout(t)
   }, [open, loadPaths, backend.download_source])
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        finish(false)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, finish])
+  // Trap Tab / Shift+Tab inside the dialog, close on Escape and restore focus on close.
+  // Keeping Escape inside the focus trap avoids double handling and matches confirm dialogs.
+  useFocusTrap(open, panelRef, { onEscape: () => finish(false) })
 
   const handlePick = async (target: PathTarget) => {
     if (picking) return
@@ -138,7 +133,7 @@ export function OnboardingModal({
       if (res?.download_source && res.download_source !== next) {
         setDlSource(res.download_source as 'auto' | 'cn' | 'official')
       } else {
-        onNotify(isZh ? '下载线路已保存' : 'Download source saved', 'success')
+        onNotify(txt(COPY.onboarding.sourceSaved, isZh), 'success')
       }
     } catch (err) {
       setDlSource(prev)
@@ -150,14 +145,14 @@ export function OnboardingModal({
 
   const handleSavePaths = async () => {
     if (!paths) {
-      onNotify(isZh ? '暂时无法读取目录设置，请稍后在「引擎与设置」里修改' : 'Path settings unavailable; change later in Settings', 'warning')
+      onNotify(fmt(txt(COPY.onboarding.pathsUnavailable, isZh), { path: txt(COPY.paths.engines, isZh) }), 'warning')
       return
     }
     const modelsChanged = modelsDraft.trim() !== paths.models_dir
     const wsChanged = workspaceDraft.trim() !== paths.workspace_dir
     const expChanged = exportDraft.trim() !== paths.export_dir
     if (!modelsChanged && !wsChanged && !expChanged) {
-      onNotify(isZh ? '目录未改动' : 'No folder changes', 'default')
+      onNotify(txt(COPY.onboarding.noFolderChanges, isZh), 'default')
       return
     }
     setSavingPaths(true)
@@ -171,12 +166,8 @@ export function OnboardingModal({
         setPaths(res)
         onNotify(
           res.restart_required
-            ? isZh
-              ? '目录已保存，重启 Sonora 后生效'
-              : 'Folders saved — restart Sonora to apply'
-            : isZh
-              ? '目录已保存'
-              : 'Folders saved',
+            ? txt(COPY.onboarding.foldersSavedRestart, isZh)
+            : txt(COPY.onboarding.foldersSaved, isZh),
           'success',
         )
       }
@@ -257,6 +248,8 @@ export function OnboardingModal({
         >
           <motion.div
             key="sonora-onboarding-card"
+            ref={panelRef}
+            tabIndex={-1}
             initial={{ opacity: 0, scale: 0.965, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.975, y: 6 }}
@@ -280,19 +273,17 @@ export function OnboardingModal({
                 onClick={() => finish(false)}
                 className="text-[12px] text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
               >
-                {isZh ? '跳过' : 'Skip'}
+                {txt(COPY.onboarding.skip, isZh)}
               </button>
             </div>
 
             <div className="relative px-7 pt-4 pb-6 space-y-5">
               <div className="space-y-1.5">
                 <h2 className="font-display text-[22px] font-semibold tracking-tight text-ink-primary">
-                  {isZh ? '欢迎使用 Sonora · 声澜' : 'Welcome to Sonora'}
+                  {txt(COPY.onboarding.title, isZh)}
                 </h2>
                 <p className="text-[13px] text-ink-muted leading-relaxed">
-                  {isZh
-                    ? '本地离线的 AI 配音、歌曲与音效工作台。做第一条旁白只要三步：① 在左侧输入台词 ② 点「生成语音」 ③ 试听后点「下载 MP3」。'
-                    : 'Local-first AI voiceover, music and SFX studio. First voiceover in 3 steps: type your script, click Generate, then Download MP3.'}
+                  {txt(COPY.onboarding.intro, isZh)}
                 </p>
               </div>
 
@@ -311,12 +302,8 @@ export function OnboardingModal({
                 <div className="min-w-0 space-y-2">
                   <div className="text-[13px] text-ink-primary leading-relaxed">
                     {speechReady
-                      ? isZh
-                        ? '语音引擎已就绪，可以直接开始配音。'
-                        : 'Speech engine is ready — you can start right away.'
-                      : isZh
-                        ? '还差一步：本机还没有语音模型。推荐下载 Breeze-TTS-2（约 5.1 GB，一次性，之后可离线使用）；也可以改用 Gemini 云端语音（需填写 API Key）。'
-                        : 'One step left: no speech model yet. Download Breeze-TTS-2 (~5.1 GB, one-time, offline afterwards) or configure a Gemini API Key.'}
+                      ? txt(COPY.onboarding.ready, isZh)
+                      : txt(COPY.onboarding.missing, isZh)}
                   </div>
                   {!speechReady && (
                     <PillButton
@@ -326,7 +313,7 @@ export function OnboardingModal({
                       onClick={() => finish(true)}
                     >
                       <Download className="w-3 h-3" />
-                      <span>{isZh ? '去下载配音模型' : 'Get the speech model'}</span>
+                      <span>{txt(COPY.onboarding.getModel, isZh)}</span>
                     </PillButton>
                   )}
                 </div>
@@ -341,7 +328,7 @@ export function OnboardingModal({
                 aria-expanded={showAdvanced}
                 className="inline-flex items-center gap-1 text-[12px] text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
               >
-                <span>{isZh ? '保存位置与下载线路（可选，默认即可）' : 'Save locations & download source (optional)'}</span>
+                <span>{txt(COPY.onboarding.advancedToggle, isZh)}</span>
                 <ChevronDown
                   className={`w-3.5 h-3.5 transition-transform duration-200 ${showAdvanced ? 'rotate-180' : ''}`}
                 />
@@ -413,33 +400,33 @@ export function OnboardingModal({
                           onClick={() => void handleSavePaths()}
                         >
                           {savingPaths && <Loader2 className="w-3 h-3 animate-spin" />}
-                          <span>{isZh ? '保存目录设置' : 'Save folders'}</span>
+                          <span>{txt(COPY.onboarding.saveFolders, isZh)}</span>
                         </PillButton>
                       </div>
 
                       <div className="space-y-2 pt-1">
                         <div className="text-[12.5px] font-medium text-ink-primary">
-                          {isZh ? '模型下载线路' : 'Model download source'}
+                          {txt(COPY.onboarding.downloadSourceTitle, isZh)}
                         </div>
                         {(
                           [
                             {
                               id: 'auto' as const,
                               icon: Radar,
-                              title: isZh ? '自动选择' : 'Automatic',
-                              desc: isZh ? '根据网络自动切换最快源' : 'Pick the fastest reachable mirror',
+                              title: txt(COPY.downloadSources.auto, isZh),
+                              desc: txt(COPY.downloadSources.autoDesc, isZh),
                             },
                             {
                               id: 'cn' as const,
                               icon: Sparkles,
-                              title: isZh ? '魔搭（国内源）' : 'ModelScope',
-                              desc: isZh ? '中国大陆直连，下载更稳定' : 'Direct CN mirror for faster speeds',
+                              title: txt(COPY.downloadSources.cn, isZh),
+                              desc: txt(COPY.downloadSources.cnDesc, isZh),
                             },
                             {
                               id: 'official' as const,
                               icon: Globe,
-                              title: 'Hugging Face',
-                              desc: isZh ? '海外网络推荐官方源' : 'Original upstream repository',
+                              title: txt(COPY.downloadSources.official, isZh),
+                              desc: txt(COPY.downloadSources.officialDesc, isZh),
                             },
                           ]
                         ).map(({ id, icon: Icon, title, desc }) => {
@@ -497,7 +484,7 @@ export function OnboardingModal({
                   onClick={() => finish(true)}
                   className="text-[12.5px] text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
                 >
-                  {isZh ? '先看模型设置' : 'Open model settings'}
+                  {txt(COPY.onboarding.openModelSettings, isZh)}
                 </button>
               )}
               <PillButton
@@ -508,7 +495,7 @@ export function OnboardingModal({
                 onClick={() => finish(false)}
                 className="px-5"
               >
-                <span>{isZh ? '开始做第一条配音' : 'Make my first voiceover'}</span>
+                <span>{txt(COPY.onboarding.primaryCta, isZh)}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </PillButton>
             </div>
