@@ -1577,6 +1577,34 @@ export function App() {
     setPlayer((prev) => ({ ...prev, track: null, isPlaying: false, currentTime: 0, error: null }))
   }, [stopWebAudioPlayback])
 
+  // Deleting a history entry must also stop playback if that entry is currently in the dock;
+  // otherwise the already-loaded audio element/WebAudio graph keeps playing a "deleted" track.
+  useEffect(() => {
+    const tr = player.track
+    if (!tr) return
+    const stillExists =
+      tr.source === 'song'
+        ? state.songHistory.some((s) => s.id === tr.id)
+        : tr.source === 'quick'
+          ? state.quickHistory.some((t) => t.id === tr.id)
+          : tr.source === 'sfx'
+            ? state.sfxHistory.some((t) => t.id === tr.id)
+            : tr.source === 'cover'
+              ? state.coverHistory.some((c) => c.id === tr.id)
+              : tr.source === 'vc'
+                ? state.vcHistory.some((v) => v.id === tr.id)
+                : true
+    if (!stillExists) onStopPlayback()
+  }, [
+    player.track,
+    state.songHistory,
+    state.quickHistory,
+    state.sfxHistory,
+    state.coverHistory,
+    state.vcHistory,
+    onStopPlayback,
+  ])
+
   const onCycleRate = useCallback(() => {
     const idx = PLAYBACK_RATES.indexOf(player.playbackRate)
     const nextRate = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length]
