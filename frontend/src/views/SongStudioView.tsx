@@ -3217,7 +3217,7 @@ export function SongStudioView({
                       <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
                         layoutId="song-engine-tabs"
                         ariaLabel={txt(COPY.a11y.songEngineTabs, isZh)}
-                        size="lg"
+                        size="sm"
                         soundEnabled={soundEnabled}
                         value={effectiveSongModel as 'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'}
                         onChange={(eng) => handleSwitchSongEngine(eng)}
@@ -3298,15 +3298,15 @@ export function SongStudioView({
                       sound="spark"
                       soundEnabled={soundEnabled}
                       onClick={() => void handlePlanUnifiedCommand()}
-                      className="h-10 px-5 min-w-[144px] text-[13px]"
+                      className="h-9 px-4 text-[12.5px]"
                     >
                       {agentPlanning ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <Sparkles className="w-4 h-4" />
+                        <Sparkles className="w-3.5 h-3.5" />
                       )}
                       <span>{isZh ? '解析指令' : 'Run Command'}</span>
-                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                      <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         ⌘↵
                       </kbd>
                     </PillButton>
@@ -3318,9 +3318,9 @@ export function SongStudioView({
                       sound="spark"
                       soundEnabled={soundEnabled}
                       onClick={handleSimpleDirectGenerate}
-                      className="h-10 px-5 min-w-[148px] text-[13px]"
+                      className="h-9 px-4 text-[12.5px]"
                     >
-                      <Music2 className="w-4 h-4" />
+                      <Music2 className="w-3.5 h-3.5" />
                       <span>
                         {aiComposing
                           ? isZh
@@ -3330,7 +3330,7 @@ export function SongStudioView({
                             ? '一键生成'
                             : 'Generate'}
                       </span>
-                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                      <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         ⌘↵
                       </kbd>
                     </PillButton>
@@ -4322,7 +4322,7 @@ export function SongStudioView({
                     <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
                       layoutId="song-engine-tabs"
                       ariaLabel={txt(COPY.a11y.songEngineTabs, isZh)}
-                      size="lg"
+                      size="sm"
                       soundEnabled={soundEnabled}
                       value={effectiveSongModel as 'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'}
                       onChange={(eng) => handleSwitchSongEngine(eng)}
@@ -4409,9 +4409,9 @@ export function SongStudioView({
                     sound="spark"
                     soundEnabled={soundEnabled}
                     onClick={() => handleGenerateSong()}
-                    className="h-10 px-5 min-w-[160px] text-[13px]"
+                    className="h-9 px-4 text-[12.5px]"
                   >
-                    <Music2 className="w-4 h-4" />
+                    <Music2 className="w-3.5 h-3.5" />
                     <span>
                       {effectiveRoute === 'cover'
                         ? supportsInstrumental && instrumental
@@ -4437,7 +4437,7 @@ export function SongStudioView({
                                   ? '生成完整歌曲'
                                   : 'Generate Song'}
                     </span>
-                    <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                    <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                       ⌘↵
                     </kbd>
                   </PillButton>
@@ -4728,25 +4728,6 @@ export function SongStudioView({
                                       : 'Attach'}
                                 </span>
                               </button>
-                              <PillButton
-                                size="xs"
-                                variant="ghost"
-                                soundEnabled={soundEnabled}
-                                onClick={() => void handleStartRevoice(item)}
-                                title={isZh ? '自动切换支持改编的模型并换乐器重奏' : 'Auto-switch engine & re-voice with new instrument'}
-                                className="px-0.5 xl:px-2 text-[10.5px] xl:text-[11px] whitespace-nowrap gap-0.5 xl:gap-1"
-                              >
-                                <Music2 className="w-3 h-3 text-amber-400 shrink-0" />
-                                <span>
-                                  {isZh ? (
-                                    <>
-                                      <span className="hidden xl:inline">换</span>音色
-                                    </>
-                                  ) : (
-                                    'Re-voice'
-                                  )}
-                                </span>
-                              </PillButton>
                               {!item.instrumental && (
                                 <PillButton
                                   size="xs"
@@ -4755,22 +4736,14 @@ export function SongStudioView({
                                   soundEnabled={soundEnabled}
                                   onClick={() => handleSeparateSong(item, '2stem')}
                                   title={isZh ? '提取纯伴奏与人声 (BS-RoFormer 2 轨)' : 'Extract pure backing track (2-stem)'}
-                                  className="px-0.5 xl:px-2 text-[10.5px] xl:text-[11px] whitespace-nowrap gap-0.5 xl:gap-1"
+                                  className="px-1.5 xl:px-2 text-[11px] whitespace-nowrap gap-1"
                                 >
                                   {separatingIds[item.id] ? (
                                     <Loader2 className="w-3 h-3 animate-spin text-emerald-400 shrink-0" />
                                   ) : (
                                     <Disc3 className="w-3 h-3 text-emerald-400 shrink-0" />
                                   )}
-                                  <span>
-                                    {isZh ? (
-                                      <>
-                                        <span className="hidden xl:inline">纯</span>伴奏
-                                      </>
-                                    ) : (
-                                      'Inst.'
-                                    )}
-                                  </span>
+                                  <span>{isZh ? '纯伴奏' : 'Inst.'}</span>
                                 </PillButton>
                               )}
                               {onOpenScore && (
@@ -4787,7 +4760,7 @@ export function SongStudioView({
                                     })
                                   }
                                   title={isZh ? '查看 / 扒谱 (ABC 五线谱)' : 'View / transcribe ABC score'}
-                                  className="px-0.5 xl:px-2 text-[10.5px] xl:text-[11px] whitespace-nowrap gap-0.5 xl:gap-1"
+                                  className="px-1.5 xl:px-2 text-[11px] whitespace-nowrap gap-1"
                                 >
                                   <FileMusic className="w-3 h-3 text-sky-400 shrink-0" />
                                   <span>{isZh ? '乐谱' : 'Score'}</span>
@@ -4795,8 +4768,8 @@ export function SongStudioView({
                               )}
                             </div>
 
-                            <div className="flex items-center justify-end gap-2 xl:ml-auto shrink-0 pl-1">
-                              <div className="flex items-center gap-0.5 shrink-0">
+                            <div className="flex items-center justify-end gap-1.5 xl:ml-auto shrink-0 pl-2">
+                              <div className="flex items-center gap-1.5 shrink-0">
                               <DropdownMenu sound={soundEnabled}>
                                 <DropdownMenuTrigger>
                                   <PillButton
@@ -4897,6 +4870,15 @@ export function SongStudioView({
                                   </button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end" className="w-52 bg-surface-card border border-border-strong">
+                                  <DropdownMenuItem
+                                    onSelect={() => {
+                                      playUiSound('switch', soundEnabled)
+                                      void handleStartRevoice(item)
+                                    }}
+                                  >
+                                    <Music2 className="w-3.5 h-3.5 mr-2 text-amber-400" />
+                                    {isZh ? '换音色重奏' : 'Re-voice Instrument'}
+                                  </DropdownMenuItem>
                                   {onSendSongToCover && (
                                     <DropdownMenuItem
                                       onSelect={() => {
@@ -5080,10 +5062,10 @@ export function SongStudioView({
                                     return (
                                       <div
                                         key={st.key}
-                                        className={`h-8 flex items-center justify-between gap-1 pl-2.5 pr-1.5 rounded-lg border transition-colors ${
+                                        className={`h-8 flex items-center justify-between gap-1 pl-2.5 pr-1.5 rounded-lg transition-colors ${
                                           stActive
-                                            ? 'bg-amber-400/[0.08] border-amber-400/45'
-                                            : 'bg-surface-recessed border-border-subtle hover:border-border-strong'
+                                            ? 'bg-amber-400/14 text-ink-primary'
+                                            : 'bg-black/[0.035] dark:bg-white/[0.04] hover:bg-black/[0.06] dark:hover:bg-white/[0.07]'
                                         }`}
                                       >
                                         <button

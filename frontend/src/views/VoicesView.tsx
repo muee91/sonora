@@ -1192,8 +1192,8 @@ export function VoicesView({
                         </p>
                       )}
 
-                      {/* Recessed Real-Audio Interactive Mini Waveform (single Play/Audition control) */}
-                      <div className="rounded-xl bg-[#0b0d12]/90 border border-white/[0.06] px-3 py-2 space-y-1">
+                      {/* Airy borderless mini waveform (removes nested card-in-card box noise) */}
+                      <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.03] px-2.5 py-1.5 space-y-1">
                         {isLoadingAudio && (
                           <div className="flex items-center gap-1.5 text-[11px] text-amber-300">
                             <TextShimmer className="text-[11px]">
@@ -1218,8 +1218,8 @@ export function VoicesView({
                       </div>
                     </div>
 
-                    {/* Card Actions — clean, non-redundant */}
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2.5 border-t border-white/[0.06]">
+                    {/* Card Actions — clean, subtle divider */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/[0.04]">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <PillButton
                           variant="secondary"

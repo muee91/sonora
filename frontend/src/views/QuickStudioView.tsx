@@ -66,7 +66,6 @@ import { normalizeAudioUrl } from '../lib/audio'
 import {
   CASTING_POOL,
   ENGINE_CUES,
-  QUICK_MOODS,
   STARTER_RECIPES,
   getEffectivePolyphoneMap,
 } from '../lib/storage'
@@ -1815,7 +1814,7 @@ export function QuickStudioView({
                 className="w-full lg:flex-1 lg:min-h-[64px] bg-transparent text-[15px] leading-relaxed text-ink-primary placeholder:text-ink-muted focus:outline-none resize-none"
               />
 
-              <div className="shrink-0 flex items-center gap-1.5 flex-wrap pt-2.5 mt-2 border-t border-white/[0.06]">
+              <div className="shrink-0 flex items-center gap-1.5 flex-wrap pt-2 mt-1.5">
                 <span className="text-[11px] text-[#6d7588] mr-1">
                   {isZh ? '插入提示:' : 'Insert cue:'}
                 </span>
@@ -1827,7 +1826,7 @@ export function QuickStudioView({
                     transition={BEUI_SPRING_TACTILE}
                     onClick={() => insertCue(c.tag)}
                     title={c.tag}
-                    className="h-6 px-2.5 rounded-full bg-white/[0.04] hover:bg-amber-400/14 hover:text-amber-200 border border-white/[0.07] hover:border-amber-400/30 font-mono-tabular text-[11px] text-[#9ea5b6] transition-colors cursor-pointer"
+                    className="h-6 px-2.5 rounded-full bg-white/[0.035] hover:bg-amber-400/14 hover:text-amber-200 font-mono-tabular text-[11px] text-[#9ea5b6] transition-colors cursor-pointer"
                   >
                     {isZh ? `${c.labelZh} ${c.tag}` : c.labelEn}
                   </motion.button>
@@ -1899,49 +1898,6 @@ export function QuickStudioView({
                       }))
                     }
                   />
-                </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {(state.customStylePresets || []).slice(0, 3).map((cp) => {
-                    const selected = stylePrompt === cp.prompt
-                    return (
-                      <button
-                        key={cp.id}
-                        type="button"
-                        onClick={() => {
-                          playUiSound('tick', soundEnabled)
-                          setStylePrompt(selected ? '' : cp.prompt)
-                        }}
-                        className={`h-7 px-3 rounded-full text-[11.5px] border transition-colors cursor-pointer ${
-                          selected
-                            ? 'bg-amber-400/18 text-amber-200 border-amber-400/45'
-                            : 'bg-amber-500/8 text-amber-200/85 border-amber-400/20 hover:border-amber-400/40'
-                        }`}
-                      >
-                        ★ {cp.name}
-                      </button>
-                    )
-                  })}
-                  {QUICK_MOODS.map((m) => {
-                    const label = isZh ? m.zh : m.en
-                    const selected = stylePrompt === label
-                    return (
-                      <button
-                        key={label}
-                        type="button"
-                        onClick={() => {
-                          playUiSound('tick', soundEnabled)
-                          setStylePrompt(selected ? '' : label)
-                        }}
-                        className={`h-7 px-3 rounded-full text-[11.5px] border transition-colors cursor-pointer ${
-                          selected
-                            ? 'bg-amber-400/15 text-amber-200 border-amber-400/40'
-                            : 'bg-white/[0.03] text-[#8c93a4] border-white/[0.06] hover:text-[#e2e6ef] hover:border-white/[0.13]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    )
-                  })}
                 </div>
               </div>
             )}
@@ -2075,7 +2031,7 @@ export function QuickStudioView({
                           : 'Design & Audition'
                         : txt(COPY.quick.primaryCtaGenerate, isZh)}
                     </span>
-                    <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                    <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                       ⌘↵
                     </kbd>
                   </PillButton>

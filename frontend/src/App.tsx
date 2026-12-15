@@ -252,6 +252,14 @@ export function App() {
     rafId: null,
   })
   const [isMuted, setIsMuted] = useState(false)
+  const [narrowViewport, setNarrowViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1240 : false,
+  )
+  useEffect(() => {
+    const onResize = () => setNarrowViewport(window.innerWidth < 1240)
+    window.addEventListener('resize', onResize, { passive: true })
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
   const [audioSpace, setAudioSpace] = useState<AudioSpaceMode>('studio')
   const audioSpaceRef = useRef<AudioSpaceMode>('studio')
   audioSpaceRef.current = audioSpace
@@ -2274,6 +2282,7 @@ export function App() {
   ]
 
   const isImmersive = playerViewOpen && Boolean(player.track)
+  const effectiveCompact = Boolean(state.sidebarCompact || narrowViewport)
 
   return (
     <SoundProvider enabled={soundEnabled}>
@@ -2286,7 +2295,7 @@ export function App() {
       <motion.aside
         initial={false}
         animate={{
-          width: state.sidebarCompact ? 72 : 232,
+          width: effectiveCompact ? 72 : 232,
           opacity: 1,
         }}
         transition={BEUI_SPRING_SHEET}
@@ -2298,13 +2307,13 @@ export function App() {
       >
         <div
           className={`sidebar-brand h-16 flex items-center shrink-0 ${
-            state.sidebarCompact ? 'justify-center px-0' : 'px-4 gap-3'
+            effectiveCompact ? 'justify-center px-0' : 'px-4 gap-3'
           }`}
           data-drag-region
           data-tauri-drag-region
         >
           <BrandMark variant="tile" className="w-9 h-9 shrink-0" />
-          {!state.sidebarCompact && (
+          {!effectiveCompact && (
             <div className="min-w-0" data-tauri-drag-region>
               <div className="font-display text-[15.5px] font-bold tracking-tight text-[#f8f9fb] leading-tight">
                 Sonora
@@ -2317,7 +2326,7 @@ export function App() {
         </div>
 
         <nav className="flex-1 px-2.5 py-2 space-y-1 overflow-y-auto flex flex-col">
-          {!state.sidebarCompact && (
+          {!effectiveCompact && (
             <div className="px-3 pt-1 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#8a93a6]">
               {txt(COPY.nav.create, isZh)}
             </div>
@@ -2336,7 +2345,7 @@ export function App() {
                   setState((prev) => ({ ...prev, activeTab: item.id }))
                 }}
                 className={`relative w-full h-10 rounded-full flex items-center gap-3 px-3 transition-colors cursor-pointer select-none ${
-                  state.sidebarCompact ? 'justify-center px-0' : ''
+                  effectiveCompact ? 'justify-center px-0' : ''
                 } ${active ? 'text-[#f8f9fb]' : 'text-[#8c93a4] hover:text-[#dfe3ec]'}`}
               >
                 {active && (
@@ -2349,7 +2358,7 @@ export function App() {
                 <span className={`relative z-10 ${active ? 'text-amber-400' : ''}`}>
                   {item.icon}
                 </span>
-                {!state.sidebarCompact && (
+                {!effectiveCompact && (
                   <span className="relative z-10 text-[13.5px] font-medium truncate">
                     {isZh ? item.labelZh : item.labelEn}
                   </span>
@@ -2358,7 +2367,7 @@ export function App() {
             )
           })}
 
-          {!state.sidebarCompact && (
+          {!effectiveCompact && (
             <div className="px-3 pt-4 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#8a93a6]">
               {txt(COPY.nav.library, isZh)}
             </div>
@@ -2373,7 +2382,7 @@ export function App() {
               setState((prev) => ({ ...prev, activeTab: 'voices' }))
             }}
             className={`relative w-full h-10 rounded-full flex items-center justify-between px-3 transition-colors cursor-pointer select-none ${
-              state.sidebarCompact ? 'justify-center px-0' : ''
+              effectiveCompact ? 'justify-center px-0' : ''
             } ${state.activeTab === 'voices' ? 'text-[#f8f9fb]' : 'text-[#8c93a4] hover:text-[#dfe3ec]'}`}
           >
             {state.activeTab === 'voices' && (
@@ -2387,11 +2396,11 @@ export function App() {
               <Users
                 className={`w-[17px] h-[17px] ${state.activeTab === 'voices' ? 'text-amber-400' : ''}`}
               />
-              {!state.sidebarCompact && (
+              {!effectiveCompact && (
                 <span className="text-[13.5px] font-medium">{txt(COPY.nav.voices, isZh)}</span>
               )}
             </span>
-            {!state.sidebarCompact && (
+            {!effectiveCompact && (
               <span className="relative z-10 font-mono-tabular text-[11px] text-[#8c93a4]">
                 {totalVoicesCount}
               </span>
@@ -2409,7 +2418,7 @@ export function App() {
         <div className="p-2.5 border-t border-white/[0.06]">
           <div
             className={`relative w-full h-11 rounded-full flex items-center justify-between px-3 transition-colors select-none ${
-              state.sidebarCompact ? 'justify-center px-0' : ''
+              effectiveCompact ? 'justify-center px-0' : ''
             } ${
               state.activeTab === 'settings'
                 ? 'text-[#f8f9fb]'
@@ -2432,7 +2441,7 @@ export function App() {
                 setState((prev) => ({ ...prev, activeTab: 'settings' }))
               }}
               className={`relative z-10 flex-1 min-w-0 h-full flex items-center gap-2.5 cursor-pointer ${
-                state.sidebarCompact ? 'justify-center' : ''
+                effectiveCompact ? 'justify-center' : ''
               }`}
             >
               <span className="relative">
@@ -2444,7 +2453,7 @@ export function App() {
                 {updateInfo?.has_update ? (
                   <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-[#0e1017]" />
                 ) : (
-                  state.sidebarCompact && (
+                  effectiveCompact && (
                     <span
                       className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[#0e1017] ${
                         engineReady ? 'bg-emerald-400' : 'bg-amber-400'
@@ -2453,14 +2462,14 @@ export function App() {
                   )
                 )}
               </span>
-              {!state.sidebarCompact && (
+              {!effectiveCompact && (
                 <span className="text-[13px] font-medium truncate">
                   {txt(COPY.nav.settings, isZh)}
                 </span>
               )}
             </button>
 
-            {!state.sidebarCompact && (
+            {!effectiveCompact && (
               <MorphPopover>
                 <MorphPopoverTrigger>
                   <button
@@ -2565,7 +2574,7 @@ export function App() {
             }`}
             data-tauri-drag-region
           >
-            {!isImmersive && (
+            {!isImmersive && !narrowViewport && (
             <motion.button
               type="button"
               whileTap={{ scale: 0.92 }}

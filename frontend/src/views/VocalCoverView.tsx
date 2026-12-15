@@ -2016,13 +2016,13 @@ export function VocalCoverView({
                 <div className="flex items-center gap-2">
                   <PillButton
                     variant="primary"
-                    size="lg"
+                    size="md"
                     disabled={converting}
                     soundEnabled={soundEnabled}
                     onClick={() => void handleStartCover()}
-                    className="flex-1"
+                    className="flex-1 h-9"
                   >
-                    <Sparkles className={`w-4 h-4 ${converting ? 'animate-spin' : ''}`} />
+                    <Sparkles className={`w-3.5 h-3.5 ${converting ? 'animate-spin' : ''}`} />
                     <span>
                       {converting
                         ? isZh
@@ -2037,7 +2037,7 @@ export function VocalCoverView({
                             : 'Start AI Cover'}
                     </span>
                     {!converting && (
-                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                      <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         ⌘↵
                       </kbd>
                     )}

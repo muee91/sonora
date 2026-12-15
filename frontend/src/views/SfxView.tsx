@@ -1255,10 +1255,10 @@ export function SfxView({
                         setCalcBars(null)
                         updateSfx({ duration: sec })
                       }}
-                      className={`flex-1 min-w-0 h-6 px-1 rounded-full font-mono-tabular text-[10.5px] border transition-colors cursor-pointer ${
+                      className={`flex-1 min-w-0 h-6 px-1 rounded-full font-mono-tabular text-[10.5px] transition-colors cursor-pointer ${
                         Math.abs(clampedDuration - sec) < 0.05
-                          ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
-                          : 'bg-white/[0.03] border-white/[0.06] text-[#838b9e] hover:text-[#d5d9e3]'
+                          ? 'bg-amber-500/18 text-amber-200 font-medium'
+                          : 'bg-transparent text-[#838b9e] hover:text-[#d5d9e3] hover:bg-white/[0.05]'
                       }`}
                     >
                       {sec}s
@@ -1312,12 +1312,12 @@ export function SfxView({
                 )}
               </ConcentricCard>
 
-              {/* Tailored Quick-Fill Presets per TrackType */}
+              {/* Tailored Quick-Fill Presets per TrackType (borderless airy pills) */}
               <div className="space-y-1.5 shrink-0">
-                <span className="text-[11.5px] font-medium text-[#8d95a7] block">
-                  {isZh ? '快捷灵感速填' : 'Quick Presets'}
+                <span className="text-[11px] font-medium text-[#8d95a7] block">
+                  {isZh ? '快捷灵感' : 'Quick Presets'}
                 </span>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   {quickPresets.map((preset) => (
                     <motion.button
                       key={preset.id}
@@ -1329,7 +1329,7 @@ export function SfxView({
                         setPrompt(isZh ? preset.promptZh : preset.promptEn)
                         updateSfx({ duration: preset.duration })
                       }}
-                      className="h-7 px-3 rounded-full text-[11.5px] font-medium bg-[#161922] hover:bg-[#202534] border border-white/[0.08] hover:border-amber-400/35 text-[#c7cddb] hover:text-amber-200 transition-colors cursor-pointer truncate text-center"
+                      className="h-6.5 px-2.5 rounded-full text-[11px] font-medium bg-white/[0.04] hover:bg-amber-400/14 text-[#b4bac9] hover:text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       {isZh ? preset.labelZh : preset.labelEn}
                     </motion.button>
@@ -1442,7 +1442,7 @@ export function SfxView({
                               : 'Generate SFX'}
                     </span>
                     {!isGenerating && (
-                      <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                      <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         ⌘↵
                       </kbd>
                     )}

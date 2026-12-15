@@ -156,12 +156,12 @@ export function FloatingAudioDock({
   const playedBarStyle =
     minimalMode && accentRgb ? { backgroundColor: `rgb(${accentRgb})` } : undefined
 
-  const setVolumeFromClientX = (clientX: number) => {
+  const setVolumeFromClientY = (clientY: number) => {
     const el = volTrackRef.current
     if (!el) return
     const rect = el.getBoundingClientRect()
-    if (rect.width <= 0) return
-    const pct = ((clientX - rect.left) / rect.width) * 100
+    if (rect.height <= 0) return
+    const pct = ((rect.bottom - clientY) / rect.height) * 100
     onVolumeChange(trackPctToVol(pct))
   }
 
@@ -226,7 +226,7 @@ export function FloatingAudioDock({
             className={`group/dock mx-auto w-full pointer-events-auto flex items-center gap-3 rounded-full bg-popover/95 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_22px_54px_-14px_rgba(0,0,0,0.82)] transition-colors duration-200 ${
               minimalMode
                 ? 'max-w-[1160px] h-[56px] px-5'
-                : 'max-w-[1360px] h-[60px] pl-2.5 pr-2.5 overflow-hidden'
+                : 'max-w-[1360px] h-[60px] pl-2.5 pr-2.5'
             }`}
           >
             {!minimalMode && (
@@ -439,147 +439,168 @@ export function FloatingAudioDock({
                 </button>
               )}
 
+              {/* Compact Mute button with hover-reveal vertical frosted volume capsule (saves ~135px dock width!) */}
               <div
-                className="flex items-center gap-2 pl-1 pr-1.5 h-8 shrink-0 no-drag"
+                className="relative flex items-center justify-center shrink-0 no-drag"
                 onMouseEnter={() => setVolHover(true)}
-                onMouseLeave={() => setVolHover(false)}
+                onMouseLeave={() => {
+                  if (!volDraggingRef.current) setVolHover(false)
+                }}
+                onFocus={() => setVolHover(true)}
+                onBlur={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !volDraggingRef.current) {
+                    setVolHover(false)
+                  }
+                }}
                 onWheel={(e) => {
                   e.preventDefault()
                   const delta = e.deltaY < 0 ? 0.05 : -0.05
                   const next = Math.max(0, Math.min(3, Math.round((effectiveVolume + delta) * 20) / 20))
                   onVolumeChange(next)
                 }}
-                title={
-                  isZh
-                    ? '滚轮或拖动调节（刻度处为 100%，双击重置）'
-                    : 'Scroll or drag (notch = 100%, double-click to reset)'
-                }
               >
-                <MuteToggle
-                  muted={muted || volume <= 0.001}
-                  onMutedChange={() => {
-                    playUiSound('tap', soundEnabled)
-                    onToggleMute()
-                  }}
-                  sound={false}
-                  labels={{ mute: muted || volume <= 0 ? (isZh ? '取消静音' : 'Unmute') : isZh ? '静音' : 'Mute' }}
-                  className={`size-8 border-0 hover:bg-surface-hover [&_svg]:size-3.5 ${
-                    isBoosted
-                      ? 'text-amber-600 dark:text-amber-300'
-                      : muted || volume <= 0.001
-                        ? 'text-ink-muted'
-                        : 'text-ink-secondary hover:text-ink-primary'
-                  }`}
-                />
                 <div
-                  ref={volTrackRef}
-                  role="slider"
-                  tabIndex={0}
-                  aria-label={txt(COPY.a11y.volume, isZh)}
-                  aria-valuemin={0}
-                  aria-valuemax={300}
-                  aria-valuenow={volumePct}
-                  aria-valuetext={`${volumePct}%`}
-                  onPointerDown={(e) => {
-                    if (e.button !== 0 && e.pointerType === 'mouse') return
-                    e.preventDefault()
-                    volDraggingRef.current = true
-                    setVolDragging(true)
-                    try {
-                      e.currentTarget.setPointerCapture(e.pointerId)
-                    } catch {
-                      // ignore
-                    }
-                    setVolumeFromClientX(e.clientX)
-                  }}
-                  onPointerMove={(e) => {
-                    if (!volDraggingRef.current) return
-                    setVolumeFromClientX(e.clientX)
-                  }}
-                  onPointerUp={(e) => {
-                    if (!volDraggingRef.current) return
-                    volDraggingRef.current = false
-                    setVolDragging(false)
-                    try {
-                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                        e.currentTarget.releasePointerCapture(e.pointerId)
-                      }
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  onPointerCancel={() => {
-                    volDraggingRef.current = false
-                    setVolDragging(false)
-                  }}
-                  onDoubleClick={() => {
-                    playUiSound('tick', soundEnabled)
-                    onVolumeChange(1.0)
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-                      e.preventDefault()
-                      onVolumeChange(Math.min(3, Math.round((effectiveVolume + 0.05) * 20) / 20))
-                    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-                      e.preventDefault()
-                      onVolumeChange(Math.max(0, Math.round((effectiveVolume - 0.05) * 20) / 20))
-                    } else if (e.key === 'Home') {
-                      e.preventDefault()
-                      onVolumeChange(0)
-                    } else if (e.key === 'End') {
-                      e.preventDefault()
-                      onVolumeChange(1)
-                    }
-                  }}
-                  className="relative w-[84px] xl:w-[104px] h-7 flex items-center cursor-pointer select-none touch-none rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
+                  className={`absolute left-1/2 -translate-x-1/2 bottom-full pb-3 z-50 transition-[opacity,transform] duration-200 ease-out ${
+                    volHover || volDragging
+                      ? 'opacity-100 translate-y-0 pointer-events-auto'
+                      : 'opacity-0 translate-y-1.5 pointer-events-none'
+                  }`}
                 >
-                  {/* Base track */}
-                  <div className="relative w-full h-[3.5px] rounded-full bg-slate-400/30 dark:bg-white/[0.14]">
-                    {/* Active filled portion: calm ink <= 100%, warm amber > 100% */}
-                    <div
-                      style={{ width: `${Math.min(VOL_UNITY_PCT, volTrackPct)}%` }}
-                      className="absolute inset-y-0 left-0 rounded-full bg-ink-primary transition-[width] duration-75"
-                    />
-                    {volTrackPct > VOL_UNITY_PCT && (
-                      <div
-                        style={{
-                          left: `${VOL_UNITY_PCT}%`,
-                          width: `${volTrackPct - VOL_UNITY_PCT}%`,
-                        }}
-                        className="absolute inset-y-0 rounded-r-full bg-amber-500 transition-[width] duration-75"
-                      />
-                    )}
-                    {/* Subtle 100% unity detent tick */}
+                  <div
+                    className="w-11 py-3 px-2 rounded-full bg-popover/96 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-10px_rgba(0,0,0,0.55)] flex flex-col items-center gap-2.5"
+                    title={
+                      isZh
+                        ? '滚轮或拖动调节（刻度处为 100%，双击重置）'
+                        : 'Scroll or drag (notch = 100%, double-click to reset)'
+                    }
+                  >
                     <span
-                      aria-hidden
-                      style={{ left: `${VOL_UNITY_PCT}%` }}
-                      className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-[1.5px] h-2 rounded-full bg-slate-500/45 dark:bg-white/30"
-                    />
+                      className={`font-mono-tabular text-[10px] font-medium leading-none select-none ${
+                        isBoosted ? 'text-amber-600 dark:text-amber-400' : 'text-ink-secondary'
+                      }`}
+                    >
+                      {volumePct}%
+                    </span>
+                    <div
+                      ref={volTrackRef}
+                      role="slider"
+                      aria-orientation="vertical"
+                      tabIndex={0}
+                      aria-label={txt(COPY.a11y.volume, isZh)}
+                      aria-valuemin={0}
+                      aria-valuemax={300}
+                      aria-valuenow={volumePct}
+                      aria-valuetext={`${volumePct}%`}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 && e.pointerType === 'mouse') return
+                        e.preventDefault()
+                        volDraggingRef.current = true
+                        setVolDragging(true)
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId)
+                        } catch {
+                          // ignore
+                        }
+                        setVolumeFromClientY(e.clientY)
+                      }}
+                      onPointerMove={(e) => {
+                        if (!volDraggingRef.current) return
+                        setVolumeFromClientY(e.clientY)
+                      }}
+                      onPointerUp={(e) => {
+                        if (!volDraggingRef.current) return
+                        volDraggingRef.current = false
+                        setVolDragging(false)
+                        try {
+                          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                            e.currentTarget.releasePointerCapture(e.pointerId)
+                          }
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        volDraggingRef.current = false
+                        setVolDragging(false)
+                      }}
+                      onDoubleClick={() => {
+                        playUiSound('tick', soundEnabled)
+                        onVolumeChange(1.0)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+                          e.preventDefault()
+                          onVolumeChange(Math.min(3, Math.round((effectiveVolume + 0.05) * 20) / 20))
+                        } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+                          e.preventDefault()
+                          onVolumeChange(Math.max(0, Math.round((effectiveVolume - 0.05) * 20) / 20))
+                        } else if (e.key === 'Home') {
+                          e.preventDefault()
+                          onVolumeChange(0)
+                        } else if (e.key === 'End') {
+                          e.preventDefault()
+                          onVolumeChange(1)
+                        }
+                      }}
+                      className="relative w-6 h-[108px] flex justify-center cursor-pointer select-none touch-none rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
+                    >
+                      {/* Vertical track */}
+                      <div className="relative h-full w-[3.5px] rounded-full bg-slate-400/30 dark:bg-white/[0.14]">
+                        <div
+                          style={{ height: `${Math.min(VOL_UNITY_PCT, volTrackPct)}%` }}
+                          className="absolute inset-x-0 bottom-0 rounded-full bg-ink-primary transition-[height] duration-75"
+                        />
+                        {volTrackPct > VOL_UNITY_PCT && (
+                          <div
+                            style={{
+                              bottom: `${VOL_UNITY_PCT}%`,
+                              height: `${volTrackPct - VOL_UNITY_PCT}%`,
+                            }}
+                            className="absolute inset-x-0 rounded-t-full bg-amber-500 transition-[height] duration-75"
+                          />
+                        )}
+                        {/* Subtle 100% unity detent tick */}
+                        <span
+                          aria-hidden
+                          style={{ bottom: `${VOL_UNITY_PCT}%` }}
+                          className="absolute left-1/2 -translate-x-1/2 translate-y-1/2 h-[1.5px] w-2.5 rounded-full bg-slate-500/45 dark:bg-white/30"
+                        />
+                      </div>
+                      <span
+                        aria-hidden
+                        style={{ bottom: `${volTrackPct}%` }}
+                        className={`absolute left-1/2 -translate-x-1/2 translate-y-1/2 rounded-full shadow-sm transition-[width,height,background-color] duration-150 ${
+                          volDragging ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'
+                        } ${isBoosted ? 'bg-amber-500' : 'bg-ink-primary'}`}
+                      />
+                    </div>
                   </div>
-                  {/* Refined thumb: discreet at rest, expands cleanly on hover/drag */}
-                  <span
-                    aria-hidden
-                    style={{ left: `${volTrackPct}%` }}
-                    className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full shadow-sm transition-[width,height,transform,background-color] duration-150 ${
-                      volDragging
-                        ? 'w-3.5 h-3.5'
-                        : volHover
-                          ? 'w-3 h-3'
-                          : 'w-2.5 h-2.5'
-                    } ${
-                      isBoosted ? 'bg-amber-500' : 'bg-ink-primary'
+                </div>
+
+                <div className="relative">
+                  <MuteToggle
+                    muted={muted || volume <= 0.001}
+                    onMutedChange={() => {
+                      playUiSound('tap', soundEnabled)
+                      onToggleMute()
+                    }}
+                    sound={false}
+                    labels={{ mute: muted || volume <= 0 ? (isZh ? '取消静音' : 'Unmute') : isZh ? '静音' : 'Mute' }}
+                    className={`size-8 border-0 hover:bg-surface-hover [&_svg]:size-3.5 ${
+                      isBoosted
+                        ? 'text-amber-600 dark:text-amber-300'
+                        : muted || volume <= 0.001
+                          ? 'text-ink-muted'
+                          : 'text-ink-secondary hover:text-ink-primary'
                     }`}
                   />
+                  {isBoosted && (
+                    <span
+                      aria-hidden
+                      className="pointer-events-none absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-400"
+                    />
+                  )}
                 </div>
-                <span
-                  className={`tabular-nums text-[11px] font-medium w-[34px] text-right select-none ${
-                    isBoosted
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-ink-muted'
-                  }`}
-                >
-                  {volumePct}%
-                </span>
               </div>
 
               <button

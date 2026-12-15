@@ -729,6 +729,7 @@ export function SettingsView({
   const [defaultCoverError, setDefaultCoverError] = useState('')
   const [coverLibraryTick, setCoverLibraryTick] = useState(0)
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
+  const [geminiKeyOpen, setGeminiKeyOpen] = useState(false)
   const defaultSongMeta = state.defaultSongMetadata ?? {
     artist: '',
     album: '',
@@ -900,10 +901,11 @@ export function SettingsView({
   useEffect(() => {
     if (focusKeyNonce > 0) {
       setActiveSubTab('engines')
+      setGeminiKeyOpen(true)
       window.setTimeout(() => {
         keyInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
         keyInputRef.current?.focus()
-      }, 150)
+      }, 220)
     }
   }, [focusKeyNonce])
 
@@ -2280,75 +2282,104 @@ export function SettingsView({
                   </motion.button>
                 </div>
 
-                {/* Integrated Gemini API Key Row */}
-                <div className="px-5 py-3 border-t border-white/[0.06] flex flex-wrap items-center gap-3 bg-surface-recessed/35">
-                  <div className="flex items-center gap-2 shrink-0">
-                    <KeyRound className="w-3.5 h-3.5 text-ink-muted" />
-                    <label
-                      htmlFor="cfg-gemini-key"
-                      className="text-[12.5px] font-medium text-ink-primary"
-                    >
-                      Gemini API Key
-                    </label>
-                    {backend.has_gemini_key ? (
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-tabular text-ink-muted">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
-                        {backend.masked_gemini_key || (isZh ? '已配置' : 'Saved')}
-                      </span>
-                    ) : (
-                      <span className="text-[11px] text-ink-muted">
-                        {isZh ? '未配置' : 'Not set'}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex-1 min-w-[200px] flex items-center gap-2">
-                    <PasswordReveal
-                      id="cfg-gemini-key"
-                      value={keyDraft}
-                      onValueChange={setKeyDraft}
-                      visible={showKey}
-                      onVisibleChange={setShowKey}
-                      autoComplete="off"
-                      labels={{
-                        password: 'Gemini API Key',
-                        show: isZh ? '显示 Key' : 'Show API key',
-                        hide: isZh ? '隐藏 Key' : 'Hide API key',
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleSaveGeminiKey()
-                      }}
-                      placeholder={
-                        backend.has_gemini_key
-                          ? isZh
-                            ? '输入新 Key 覆盖…'
-                            : 'Enter new key to replace…'
-                          : 'AIzaSy••••••••••••••••••••'
-                      }
-                      className="flex-1"
-                      inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
-                    />
-                    <button
-                      type="button"
-                      disabled={savingKey}
-                      onClick={handleSaveGeminiKey}
-                      className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      {savingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                      <span>{isZh ? '保存' : 'Save'}</span>
-                    </button>
-                    {backend.has_gemini_key && (
+                {/* Integrated Collapsible Gemini API Key Row (auto-expands for cloud engine or deep link) */}
+                {(() => {
+                  const keyExpanded = geminiKeyOpen || engine === 'gemini-3.8-flash-tts'
+                  return (
+                    <div className="border-t border-white/[0.06] bg-surface-recessed/35">
                       <button
                         type="button"
-                        disabled={savingKey}
-                        onClick={handleClearGeminiKey}
-                        className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                        aria-expanded={keyExpanded}
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          setGeminiKeyOpen((v) => !v)
+                        }}
+                        className="w-full px-5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
                       >
-                        {isZh ? '清除' : 'Clear'}
+                        <div className="flex items-center gap-2 min-w-0">
+                          <KeyRound className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                          <span className="text-[12.5px] font-medium text-ink-primary">
+                            Gemini API Key
+                          </span>
+                          {backend.has_gemini_key ? (
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-tabular text-ink-muted truncate">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
+                              {backend.masked_gemini_key || (isZh ? '已配置' : 'Saved')}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-ink-muted">
+                              {isZh ? '未配置（仅云端需要）' : 'Not set (cloud only)'}
+                            </span>
+                          )}
+                        </div>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 text-ink-muted shrink-0 transition-transform duration-200 ${
+                            keyExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
                       </button>
-                    )}
-                  </div>
-                </div>
+                      <AnimatePresence initial={false}>
+                        {keyExpanded && (
+                          <motion.div
+                            key="gemini-key-body"
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                            className="overflow-hidden"
+                          >
+                            <div className="px-5 pb-3 pt-1 flex flex-wrap items-center gap-2">
+                              <PasswordReveal
+                                id="cfg-gemini-key"
+                                value={keyDraft}
+                                onValueChange={setKeyDraft}
+                                visible={showKey}
+                                onVisibleChange={setShowKey}
+                                autoComplete="off"
+                                labels={{
+                                  password: 'Gemini API Key',
+                                  show: isZh ? '显示 Key' : 'Show API key',
+                                  hide: isZh ? '隐藏 Key' : 'Hide API key',
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleSaveGeminiKey()
+                                }}
+                                placeholder={
+                                  backend.has_gemini_key
+                                    ? isZh
+                                      ? '输入新 Key 覆盖…'
+                                      : 'Enter new key to replace…'
+                                    : 'AIzaSy••••••••••••••••••••'
+                                }
+                                className="flex-1 min-w-[200px]"
+                                inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingKey}
+                                onClick={handleSaveGeminiKey}
+                                className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                {savingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                                <span>{isZh ? '保存' : 'Save'}</span>
+                              </button>
+                              {backend.has_gemini_key && (
+                                <button
+                                  type="button"
+                                  disabled={savingKey}
+                                  onClick={handleClearGeminiKey}
+                                  className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                  {isZh ? '清除' : 'Clear'}
+                                </button>
+                              )}
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  )
+                })()}
               </ConcentricCard>
 
               {/* Card 2 — Collapsible AI Lyrics, Director & Prompt LLM */}
@@ -4568,14 +4599,9 @@ export function SettingsView({
               <ConcentricCard level="outer" padding="none">
                 <div className="divide-y divide-white/[0.06]">
                   {/* Interface Language */}
-                  <div className="px-5 py-3.5 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[13.5px] font-medium text-ink-primary">
-                        {isZh ? '界面语言' : 'Language'}
-                      </div>
-                      <div className="text-[11.5px] text-ink-muted mt-0.5">
-                        {isZh ? '工作台双语切换' : 'Workspace language'}
-                      </div>
+                  <div className="px-5 py-3 flex items-center justify-between gap-4">
+                    <div className="text-[13.5px] font-medium text-ink-primary">
+                      {isZh ? '界面语言' : 'Language'}
                     </div>
                     <div className="inline-flex items-center gap-0.5 rounded-full bg-surface-inner p-0.5 border border-border-subtle shrink-0">
                       {(
@@ -4609,14 +4635,9 @@ export function SettingsView({
                   </div>
 
                   {/* UI Micro-Sound */}
-                  <div className="px-5 py-3.5 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[13.5px] font-medium text-ink-primary">
-                        {isZh ? '界面微音效' : 'UI Micro-Sounds'}
-                      </div>
-                      <div className="text-[11.5px] text-ink-muted mt-0.5">
-                        {isZh ? '按压与切换触感反馈' : 'Tactile click feedback'}
-                      </div>
+                  <div className="px-5 py-3 flex items-center justify-between gap-4">
+                    <div className="text-[13.5px] font-medium text-ink-primary">
+                      {isZh ? '界面微音效' : 'UI Micro-Sounds'}
                     </div>
                     <Switch
                       size="sm"
@@ -4630,14 +4651,9 @@ export function SettingsView({
                   </div>
 
                   {/* Export Sample Rate */}
-                  <div className="px-5 py-3.5 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[13.5px] font-medium text-ink-primary">
-                        {isZh ? '导出采样率' : 'Export Sample Rate'}
-                      </div>
-                      <div className="text-[11.5px] text-ink-muted mt-0.5">
-                        {isZh ? '无损 WAV 母带规格' : 'Master WAV export rate'}
-                      </div>
+                  <div className="px-5 py-3 flex items-center justify-between gap-4">
+                    <div className="text-[13.5px] font-medium text-ink-primary">
+                      {isZh ? '导出采样率' : 'Export Sample Rate'}
                     </div>
                     <div className="inline-flex items-center gap-0.5 rounded-full bg-surface-inner p-0.5 border border-border-subtle shrink-0">
                       {(
@@ -4672,14 +4688,9 @@ export function SettingsView({
                   </div>
 
                   {/* Default Script Gap */}
-                  <div className="px-5 py-3.5 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[13.5px] font-medium text-ink-primary">
-                        {isZh ? '长篇默认段间停顿' : 'Default Script Gap'}
-                      </div>
-                      <div className="text-[11.5px] text-ink-muted mt-0.5">
-                        {isZh ? '对白句间呼吸留白' : 'Pause between segments'}
-                      </div>
+                  <div className="px-5 py-3 flex items-center justify-between gap-4">
+                    <div className="text-[13.5px] font-medium text-ink-primary">
+                      {isZh ? '长篇默认段间停顿' : 'Default Script Gap'}
                     </div>
                     <div className="w-[270px] shrink-0">
                       <InlineSlider
@@ -4699,14 +4710,9 @@ export function SettingsView({
 
                   {/* Startup Onboarding */}
                   {onOpenOnboarding && (
-                    <div className="px-5 py-3.5 flex items-center justify-between gap-4">
-                      <div>
-                        <div className="text-[13.5px] font-medium text-ink-primary">
-                          {isZh ? '首次启动引导' : 'Setup Wizard'}
-                        </div>
-                        <div className="text-[11.5px] text-ink-muted mt-0.5">
-                          {isZh ? '重新查看目录与下载线路引导' : 'Re-run initial setup guide'}
-                        </div>
+                    <div className="px-5 py-3 flex items-center justify-between gap-4">
+                      <div className="text-[13.5px] font-medium text-ink-primary">
+                        {isZh ? '首次启动引导' : 'Setup Wizard'}
                       </div>
                       <PillButton
                         size="xs"

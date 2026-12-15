@@ -1171,11 +1171,11 @@ export function VoiceConvertView({
                   soundEnabled={soundEnabled}
                   disabled={!sourceBlob || !activeTarget || recording}
                   onClick={() => handleConvert()}
-                  className="ml-auto h-10 px-5 text-[13.5px] min-w-[160px]"
+                  className="ml-auto h-9 px-4 text-[12.5px]"
                 >
-                  <ArrowLeftRight className="w-4 h-4" />
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
                   <span>{isZh ? '开始换声' : 'Swap Voice'}</span>
-                  <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                  <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                     ⌘↵
                   </kbd>
                 </PillButton>
