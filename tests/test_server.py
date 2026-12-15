@@ -1128,7 +1128,7 @@ class ServerUnitTests(unittest.TestCase):
                 patch.object(
                     breeze_engine,
                     "probe_binary_version",
-                    side_effect=lambda p: "v0.9.8" if p == managed else "v0.9.4",
+                    side_effect=lambda p: breeze_engine.AUDIOCPP_VERSION if p == managed else "v0.9.4",
                 ),
             ):
                 picked = breeze_engine.find_audiocpp_binary(td_path)
@@ -1640,7 +1640,12 @@ class ServerUnitTests(unittest.TestCase):
                         "soulx_singer_svc",
                         "yingmusic_singer_plus",
                         "ace_step_q8",
+                        "ace_music",
+                        "ace_music_q4",
                         "bs_roformer_6stem",
+                        "sheetsage2",
+                        "yue2",
+                        "mulacover",
                     ],
                 )
                 self.assertTrue(
@@ -1866,6 +1871,7 @@ class ServerUnitTests(unittest.TestCase):
                     return 200, {"status": "ok"}
 
                 with (
+                    patch.dict(os.environ, {"SONORA_MEM_SAVER": "1"}, clear=False),
                     patch.object(mgr, "_ensure_server_running"),
                     patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
                 ):
@@ -2127,8 +2133,8 @@ class ServerUnitTests(unittest.TestCase):
             client = TestClient(server.app)
             with (
                 patch.object(server, "addon_manager", mgr),
-                patch.object(breeze_engine, "probe_binary_version", return_value="v0.9.8"),
-                patch.object(audiocpp_addons, "probe_binary_version", return_value="v0.9.8"),
+                patch.object(breeze_engine, "probe_binary_version", return_value=breeze_engine.AUDIOCPP_VERSION),
+                patch.object(audiocpp_addons, "probe_binary_version", return_value=breeze_engine.AUDIOCPP_VERSION),
                 patch.object(audiocpp_addons.urllib.request, "urlopen", side_effect=fake_urlopen_concurrent),
             ):
                 both_paused_after_chunk1 = False
@@ -2239,6 +2245,7 @@ class ServerUnitTests(unittest.TestCase):
                 return 200, {"ok": True}
 
             with (
+                patch.dict(os.environ, {"SONORA_MEM_SAVER": "1"}, clear=False),
                 patch.object(server, "addon_manager", mgr),
                 patch.object(mgr, "_ensure_server_running"),
                 patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
@@ -2496,6 +2503,7 @@ class ServerUnitTests(unittest.TestCase):
                 self.assertIn("[chorus]", cd["lyrics"])
 
             with (
+                patch.dict(os.environ, {"SONORA_MEM_SAVER": "1"}, clear=False),
                 patch.object(server, "addon_manager", mgr),
                 patch.object(mgr, "_ensure_server_running"),
                 patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
@@ -3879,7 +3887,13 @@ class ServerUnitTests(unittest.TestCase):
             return v, ins
 
         try:
-            with patch.object(server.addon_manager, "separate_vocals_bs_roformer", side_effect=_fake_sep):
+            # Ensure bs_roformer_6stem task matches model_specs/bs_roformer.json ("sep")
+            import audiocpp_addons
+            self.assertEqual(audiocpp_addons.ADDON_MAP["bs_roformer_6stem"]["task"], "sep")
+            with (
+                patch.object(server.addon_manager, "is_installed", return_value=False),
+                patch.object(server.addon_manager, "separate_vocals_bs_roformer", side_effect=_fake_sep),
+            ):
                 res = client.post(
                     "/api/music/song/separate",
                     json={"audio_url": f"/workspace_audio/songs/{src_wav.name}"},

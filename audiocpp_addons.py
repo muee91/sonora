@@ -340,7 +340,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "bs_roformer_6stem",
         "family": "bs_roformer",
-        "task": "s2s",
+        "task": "sep",
         "server_model_id": "addon-bs-roformer-6stem",
         "label_zh": "BS-RoFormer SW · 6 轨分轨 (伴奏/鼓/贝斯/吉他/钢琴)",
         "label_en": "BS-RoFormer SW · 6-Stem Split",

@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -39,7 +39,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 import uvicorn
 
-from audiocpp_addons import AudioCppAddonManager, SONG_MODEL_IDS, group_qwen3_words_to_segments
+from audiocpp_addons import AudioCppAddonManager, group_qwen3_words_to_segments
 from breeze_engine import BreezeTTSManager, adapt_text_for_breeze
 from download_mirrors import get_download_source
 from local_llm_engine import LocalLlmManager
