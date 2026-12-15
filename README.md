@@ -14,7 +14,15 @@
 * **GitHub 仓库**：[https://github.com/muee91/sonora](https://github.com/muee91/sonora)
 * **品牌视觉规范**：[docs/BRAND_GUIDELINES.md](docs/BRAND_GUIDELINES.md) · 全套矢量 SVG 与多平台图标位于 [`assets/brand/`](assets/brand/)（由 [`scripts/build_brand_icons.py`](scripts/build_brand_icons.py) 统一生成）。
 * **开箱即用原生安装包（Tauri 2 + 内置 Python Sidecar + FFmpeg）**：前往 [GitHub Releases](https://github.com/muee91/sonora/releases) 下载 Windows（`.exe` / `.msi`）或 macOS（`.dmg`）安装包，无需手动安装 Python、FFmpeg 或配置命令行。
-* **内置版本检查**：在「引擎与设置」底部卡片可查看当前版本并自动检测 GitHub 新版本；从 Git 源码运行时还支持一键更新代码与本地环境。
+* **内置版本检查**：在「引擎与设置 → 关于」卡片可查看当前版本并自动检测 GitHub 新版本；从 Git 源码运行时还支持一键更新代码与本地环境（会依次执行 `git fetch/pull --ff-only`，按需 `pip install -r requirements.txt`、`npm ci`、`npm run build`，必要时重建 `/Applications/Sonora.app`；要求 origin 指向官方仓库、工作区干净且没有引擎任务在跑；后续步骤失败会自动 `git reset --hard` 回滚到更新前提交）。不希望启动时联网检查更新可在 `.env` 设置 `SONORA_DISABLE_UPDATE_CHECK=1`。
+
+### 🚀 只想做文字转语音（最快 3 步）
+
+> 本地模型权重不随安装包/仓库分发（见 [docs/MODELS.md](docs/MODELS.md)），首次使用需要一次性下载语音模型（约 5.1 GB，之后可完全离线），或者配置 Gemini API Key 走云端。
+
+1. 下载安装包，或按本文「源码运行」启动后打开 `http://127.0.0.1:8788/`。
+2. 首次进入若提示还没有语音模型：点「去下载配音模型」→ 在「引擎与设置 → 引擎与模型」点击 **下载 Breeze-TTS-2（约 5.1 GB）**（也可只用 Gemini 云端：在同一页填写 Gemini API Key）。其它模型可全部跳过。
+3. 回到「配音台 → 文字转语音」，粘贴台词 → 点「生成语音」→ 试听后点「下载 MP3 / 下载 WAV」，成品保存在导出目录（默认 `~/Music/Sonora/Exports`，界面会提示完整路径）。
 
 > **Disclaimer / 免责声明**：本项目为独立开源社区作品，非 Google、BreezeBlue、Stability AI、Alibaba Qwen 或 ACE-Step 官方产品。
 
@@ -50,9 +58,17 @@ Sonora 桌面版采用 **Tauri 2（Windows WebView2 / macOS WKWebView）+ 打包
 * **Windows 10 / 11 (x64)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.0.1_x64-setup.exe`（NSIS 安装包）或 `Sonora_2.0.1_x64_en-US.msi` 双击安装，无需安装 Python 或 FFmpeg。
 * **macOS (Apple Silicon M1/M2/M3/M4)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.0.1_aarch64.dmg`，拖入「应用程序」即可运行。
 
-桌面打包版的配置文件 `.env`、本地模型 `models/`、生成音频 `workspace_audio/` 与日志均自动存放在系统应用数据目录（不会污染安装目录）：
-* **Windows**：`%LOCALAPPDATA%\com.local.sonora\`
-* **macOS**：`~/Library/Application Support/com.local.sonora/`
+**数据存放在哪（源码运行 vs 安装包）**——配置文件、运行期状态、模型与作品分属不同目录，卸载/清理前请对照下表：
+
+| 内容 | 源码运行（`python server.py`） | 安装包 / Tauri 桌面版 |
+|---|---|---|
+| `.env`（API Key，界面保存时权限 0600）、日志 | 仓库根 `.env`；`~/Library/Logs/Sonora.log`（Swift 包装） | `~/Library/Application Support/com.local.sonora/`（macOS）、`%LOCALAPPDATA%\com.local.sonora\`（Windows） |
+| 运行期状态 `studio_state.json`、引擎日志/配置 | `~/Library/Application Support/Sonora/`（macOS）、`%LOCALAPPDATA%\Sonora\`（Windows）、`~/.local/share/sonora/`（Linux） | 同上（`SONORA_DATA_DIR` 指向的目录） |
+| 本地模型 | `~/Music/Sonora/Models/`（若旧目录 `models/` 已有数据则沿用旧目录） | 同左 |
+| 作品与缓存 | `~/Music/Sonora/Projects/`（旧目录 `workspace_audio/` 有数据时沿用） | 同左 |
+| 导出成品 | `~/Music/Sonora/Exports/` | 同左 |
+
+> 可在「引擎与设置 → 偏好 → 存储路径」修改（环境变量 `SONORA_MODELS_DIR` / `SONORA_WORKSPACE_DIR` / `SONORA_EXPORT_DIR` / `SONORA_RUNTIME_DIR` 优先级最高），所有可选环境变量汇总见 [.env.example](.env.example)。
 
 ### 首次启动引导（Day-0）
 
@@ -137,6 +153,9 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 * `127.0.0.1:17869` — 本地音效 Worker（[sfx_engine.py](sfx_engine.py) / [sfx_worker.py](sfx_worker.py)，macOS 独立 `uv` MLX 隔离环境，Windows/Linux 自动复用 `audio.cpp v0.9.8` GGUF）
 * `127.0.0.1:17871` — 独立 `audio.cpp v0.9.8` 增强模型槽位服务（[audiocpp_addons.py](audiocpp_addons.py)，单槽位按需切换 CosyVoice3 / Voice Isolator / Qwen3-ASR / ACE-Step / HeartMuLa / SoulX-Singer / YingMusic-Singer+ / BS-RoFormer，避免多模型常驻挤占内存）
 * `127.0.0.1:17872` — 独立按需懒加载 `llama-server` 本地离线 LLM 服务（[local_llm_engine.py](local_llm_engine.py)，运行 `Qwen3.5-4B-Q4_K_M`，可随时一键卸载释放内存）
+* **本地请求防护**：默认只监听 `127.0.0.1`；后端校验 `Host` 必须是回环地址（测试进程 `testserver` 除外）、写请求的 `Origin` 必须精确命中本机允许来源（`null` 与外部来源一律 403）、按路由上限预检 `Content-Length`；前端 HTML 附带 CSP（`script-src 'self' 'unsafe-inline'` 等）。
+* **会联网的时机（透明说明）**：① 启动约 3 秒后默认请求一次 GitHub 检查新版本（可设 `SONORA_DISABLE_UPDATE_CHECK=1` 关闭）；② 仅在配置了 `GEMINI_API_KEY` 时，调用 Gemini TTS/LLM 或显式选择 Gemini 转写/识别引擎才会把文本或音频发往 Google——本地 Qwen3-ASR 识别失败时**默认不会**自动上传云端，需设置 `SONORA_ALLOW_CLOUD_ASR_FALLBACK=1` 才启用回退；③ 下载模型/引擎时访问 HuggingFace、ModelScope、hf-mirror、gh-proxy 或 GitHub Releases（`SONORA_DOWNLOAD_SOURCE=official` 可只用官方源）；④ 一键更新访问 GitHub。
+* **Tauri 备用端口说明**：当 8788 被非 Sonora 进程占用时外壳会改用临时端口运行，此时受 capability 限制，标题栏拖拽/双击最大化不可用并在界面给出提示；释放 8788 后重启即可恢复。
 
 ---
 
@@ -151,21 +170,38 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 
 ---
 
+## 项目文档 | Documentation
+
+* 架构、进程/端口与安全边界：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+* HTTP API 概览与错误码：[docs/API.md](docs/API.md)
+* 本地模型清单与 SHA-256 校验说明：[docs/MODELS.md](docs/MODELS.md)
+* 故障排查：[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+
 ## 开发与测试 | Development & Tests
 
 ```bash
 # 构建前端（TypeScript 类型检查 + Vite 生产打包）
-cd frontend && npm run build && cd ..
+cd frontend && npm install && npm run build && cd ..
+
+# 前端单元测试（vitest：状态同步/合并、API 错误解析、存储清洗）
+cd frontend && npm test && cd ..
 
 # 运行全部后端单元测试
 .venv/bin/python -m unittest discover -s tests -v
 
-# 后端语法与 Lint 检查
-ruff check --select E4,E7,E9,F server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
+# 后端语法与 Lint 检查（ruff 已加入 requirements-dev.txt：uv pip install --python .venv/bin/python -r requirements-dev.txt）
+.venv/bin/ruff check --select E4,E7,E9,F server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
 .venv/bin/python -m py_compile server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
 
 # Rust / Tauri 2 桌面壳编译、静态检查与测试
+# 注意：Tauri 要求 externalBin 对应文件存在才能通过 cargo 校验，需先放一个占位 sidecar（真实打包前由 build_sidecar.py 覆盖）：
+mkdir -p src-tauri/binaries
+TRIPLE=$(rustc -vV | awk '/^host:/ {print $2}' | tr -d '\r')
+EXT=""; [ "$(uname -s)" = "MINGW"* ] || [ "$OS" = "Windows_NT" ] && EXT=".exe"
+touch "src-tauri/binaries/sonora-backend-${TRIPLE}${EXT}"
 cargo check --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
+
+> 前端 25 个 vitest 用例覆盖抽出的纯函数（`src/lib/state-sync.ts` 合并决策/时间戳/退避、`api.ts` 错误解析、`storage.ts` 清洗与归一化）；`App.tsx` 里的防抖/重试接线与 .tsx 组件未做渲染测试，后端 76+ 用例位于 `tests/test_server.py`。

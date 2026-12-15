@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AlertTriangle,
@@ -48,6 +49,15 @@ import { BrandMark } from './components/BrandMark'
 import { LaunchTransition } from './components/LaunchTransition'
 import { OnboardingModal } from './components/OnboardingModal'
 import { apiGet, apiPost, apiPut } from './lib/api'
+import {
+  MAX_STATE_SAVE_RETRIES,
+  STATE_SAVE_DEBOUNCE_MS,
+  computeBackoffDelayMs,
+  computeStateRichness,
+  decideStateHydration,
+  readLocalSavedAt,
+  writeLocalSavedAt,
+} from './lib/state-sync'
 import { deriveSongTitle, normalizeAudioUrl } from './lib/audio'
 import {
   CASTING_POOL,
@@ -86,16 +96,18 @@ import type {
   WorkspaceTab,
 } from './types'
 import { SheetMusicDrawer } from './components/music/SheetMusicDrawer'
-import { QuickStudioView } from './views/QuickStudioView'
-import { VoiceConvertView } from './views/VoiceConvertView'
-import { LongformView } from './views/LongformView'
-import { VoicesView } from './views/VoicesView'
-import { SfxView } from './views/SfxView'
-import { SongStudioView } from './views/SongStudioView'
-import { SongLyricFixView } from './views/SongLyricFixView'
-import { VocalCoverView } from './views/VocalCoverView'
-import { AdrView } from './views/AdrView'
-import { SettingsView } from './views/SettingsView'
+// Route-level code splitting: each workspace view is loaded on first activation so the cold-start
+// bundle no longer ships all 10 views (abcjs, editors, settings, etc.) up front.
+const QuickStudioView = lazy(() => import('./views/QuickStudioView').then((m) => ({ default: m.QuickStudioView })))
+const VoiceConvertView = lazy(() => import('./views/VoiceConvertView').then((m) => ({ default: m.VoiceConvertView })))
+const LongformView = lazy(() => import('./views/LongformView').then((m) => ({ default: m.LongformView })))
+const VoicesView = lazy(() => import('./views/VoicesView').then((m) => ({ default: m.VoicesView })))
+const SfxView = lazy(() => import('./views/SfxView').then((m) => ({ default: m.SfxView })))
+const SongStudioView = lazy(() => import('./views/SongStudioView').then((m) => ({ default: m.SongStudioView })))
+const SongLyricFixView = lazy(() => import('./views/SongLyricFixView').then((m) => ({ default: m.SongLyricFixView })))
+const VocalCoverView = lazy(() => import('./views/VocalCoverView').then((m) => ({ default: m.VocalCoverView })))
+const AdrView = lazy(() => import('./views/AdrView').then((m) => ({ default: m.AdrView })))
+const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })))
 
 const PLAYBACK_RATES = [0.5, 0.75, 0.85, 1.0, 1.25, 1.5]
 
@@ -108,6 +120,7 @@ const INITIAL_BACKEND: BackendHealth = {
   sfx_ready: false,
   local_llm_ready: false,
 }
+
 
 export function App() {
   const [state, setState] = useState<AppState>(() => loadState())
@@ -348,21 +361,95 @@ export function App() {
   const [stateHydrated, setStateHydrated] = useState(false)
   const [onboardingForceOpen, setOnboardingForceOpen] = useState(false)
   const stateSaveTimerRef = useRef<number | null>(null)
+  const latestStateRef = useRef(state)
+  latestStateRef.current = state
+  // isZhRef is declared later in this component and kept in sync for async callbacks.
+  const dirtyStateRef = useRef<AppState | null>(null)
+  const saveRetryCountRef = useRef(0)
+  const saveRetryTimerRef = useRef<number | null>(null)
+  const saveWarnedRef = useRef(false)
+
+  const pushStateToServer = useCallback((snapshot: AppState, attempt = 0): void => {
+    const savedAt = Date.now()
+    apiPut('/api/state', { state: sanitizeStateForPersist(snapshot), saved_at: savedAt })
+      .then(() => {
+        writeLocalSavedAt(savedAt)
+        saveRetryCountRef.current = 0
+        if (dirtyStateRef.current === snapshot) dirtyStateRef.current = null
+      })
+      .catch(() => {
+        // Keep the pending snapshot and retry with backoff instead of silently dropping the edit.
+        if (!saveWarnedRef.current) {
+          saveWarnedRef.current = true
+          const tid = Date.now()
+          setToast({
+            id: tid,
+            message: isZhRef.current
+              ? '设置同步到本地服务失败，正在自动重试…'
+              : 'Failed to sync settings to the local service; retrying…',
+            tone: 'warning',
+          })
+          window.setTimeout(() => setToast((curr) => (curr?.id === tid ? null : curr)), 3600)
+        }
+        saveRetryCountRef.current += 1
+        if (attempt < MAX_STATE_SAVE_RETRIES && dirtyStateRef.current) {
+          if (saveRetryTimerRef.current) window.clearTimeout(saveRetryTimerRef.current)
+          saveRetryTimerRef.current = window.setTimeout(() => {
+            if (dirtyStateRef.current) pushStateToServer(dirtyStateRef.current, attempt + 1)
+          }, computeBackoffDelayMs(attempt))
+        }
+      })
+  }, [])
 
   // Persist state locally AND sync to server.py PUT /api/state (strictly after initial GET /api/state hydration)
   useEffect(() => {
     saveState(state)
     if (!stateHydratedRef.current) return
+    dirtyStateRef.current = state
     if (stateSaveTimerRef.current) window.clearTimeout(stateSaveTimerRef.current)
     stateSaveTimerRef.current = window.setTimeout(() => {
-      apiPut('/api/state', { state: sanitizeStateForPersist(state) }).catch(() => {
-        // localStorage already persisted; ignore transient offline write errors
-      })
-    }, 450)
+      if (dirtyStateRef.current) pushStateToServer(dirtyStateRef.current)
+    }, STATE_SAVE_DEBOUNCE_MS)
     return () => {
       if (stateSaveTimerRef.current) window.clearTimeout(stateSaveTimerRef.current)
     }
-  }, [state])
+  }, [state, pushStateToServer])
+
+  // Flush any pending debounced save when the window/tab is hidden or closed so an edit made
+  // right before quitting is never lost to the 450ms debounce window.
+  useEffect(() => {
+    const flushPendingState = (): void => {
+      const snapshot = dirtyStateRef.current
+      if (!stateHydratedRef.current || !snapshot) return
+      const savedAt = Date.now()
+      try {
+        saveState(snapshot)
+        writeLocalSavedAt(savedAt)
+        const body = JSON.stringify({ state: sanitizeStateForPersist(snapshot), saved_at: savedAt })
+        void fetch('/api/state', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          keepalive: true,
+        }).catch(() => {})
+        dirtyStateRef.current = null
+      } catch {
+        // localStorage already holds the snapshot; next launch prefers it by saved_at
+      }
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'hidden') flushPendingState()
+    }
+    window.addEventListener('pagehide', flushPendingState)
+    window.addEventListener('beforeunload', flushPendingState)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flushPendingState)
+      window.removeEventListener('beforeunload', flushPendingState)
+      document.removeEventListener('visibilitychange', onVisibility)
+      if (saveRetryTimerRef.current) window.clearTimeout(saveRetryTimerRef.current)
+    }
+  }, [])
 
   const handleSaveTrackTimings = useCallback(
     (trackId: string, timings: LyricTimingLine[], mode: 'asr' | 'estimated') => {
@@ -465,6 +552,109 @@ export function App() {
     }
   }, [player.track])
 
+  const resolveTheme = useCallback((pref: ThemeMode): 'light' | 'dark' => {
+    const mq =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: light)')
+        : null
+    return pref === 'system' ? (mq?.matches ? 'light' : 'dark') : pref === 'light' ? 'light' : 'dark'
+  }, [])
+
+  const commitThemeToDom = useCallback((resolved: 'light' | 'dark') => {
+    const root = document.documentElement
+    root.dataset.theme = resolved
+    root.style.colorScheme = resolved
+    root.classList.toggle('dark', resolved === 'dark')
+    root.classList.toggle('light', resolved === 'light')
+    try {
+      const wk = (
+        window as unknown as {
+          webkit?: { messageHandlers?: { windowAction?: { postMessage: (msg: unknown) => void } } }
+        }
+      ).webkit?.messageHandlers?.windowAction
+      wk?.postMessage({ action: 'setTheme', theme: resolved })
+    } catch {
+      // browser mode
+    }
+  }, [])
+
+  const handleSelectTheme = useCallback(
+    (nextPref: ThemeMode, originEl?: HTMLElement | null) => {
+      const prevResolved =
+        document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+      const nextResolved = resolveTheme(nextPref)
+      const reduceMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      const doc = document as Document & {
+        startViewTransition?: (cb: () => void) => {
+          ready: Promise<void>
+          finished: Promise<void>
+        }
+      }
+
+      if (
+        prevResolved === nextResolved ||
+        reduceMotion ||
+        typeof doc.startViewTransition !== 'function'
+      ) {
+        setState((prev) => ({ ...prev, theme: nextPref }))
+        return
+      }
+
+      const rect = originEl?.getBoundingClientRect()
+      const x = rect ? rect.left + rect.width / 2 : window.innerWidth - 72
+      const y = rect ? rect.top + rect.height / 2 : 28
+      const endRadius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y),
+      )
+
+      const root = document.documentElement
+      root.classList.add('theme-transitioning')
+      let vt: { ready: Promise<void>; finished: Promise<void> }
+      try {
+        vt = doc.startViewTransition(() => {
+          commitThemeToDom(nextResolved)
+          flushSync(() => {
+            setState((prev) => ({ ...prev, theme: nextPref }))
+          })
+        })
+      } catch {
+        root.classList.remove('theme-transitioning')
+        commitThemeToDom(nextResolved)
+        setState((prev) => ({ ...prev, theme: nextPref }))
+        return
+      }
+
+      vt.ready
+        .then(() => {
+          root.animate(
+            {
+              clipPath: [
+                `circle(0px at ${x}px ${y}px)`,
+                `circle(${endRadius}px at ${x}px ${y}px)`,
+              ],
+            },
+            {
+              duration: 500,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              fill: 'forwards',
+              pseudoElement: '::view-transition-new(root)',
+            },
+          )
+        })
+        .catch(() => {})
+      vt.finished
+        .catch(() => {})
+        .finally(() => {
+          root.classList.remove('theme-transitioning')
+        })
+    },
+    [commitThemeToDom, resolveTheme],
+  )
+
   // Theme Engine: dark | light | system (zero-flash, live matchMedia sync)
   useEffect(() => {
     const mq =
@@ -472,31 +662,14 @@ export function App() {
         ? window.matchMedia('(prefers-color-scheme: light)')
         : null
     const applyTheme = () => {
-      const pref: ThemeMode = state.theme || 'dark'
-      const resolved: 'light' | 'dark' =
-        pref === 'system' ? (mq?.matches ? 'light' : 'dark') : pref === 'light' ? 'light' : 'dark'
-      const root = document.documentElement
-      root.dataset.theme = resolved
-      root.style.colorScheme = resolved
-      root.classList.toggle('dark', resolved === 'dark')
-      root.classList.toggle('light', resolved === 'light')
-      try {
-        const wk = (
-          window as unknown as {
-            webkit?: { messageHandlers?: { windowAction?: { postMessage: (msg: unknown) => void } } }
-          }
-        ).webkit?.messageHandlers?.windowAction
-        wk?.postMessage({ action: 'setTheme', theme: resolved })
-      } catch {
-        // browser mode
-      }
+      commitThemeToDom(resolveTheme(state.theme || 'dark'))
     }
     applyTheme()
     if (state.theme === 'system' && mq) {
       mq.addEventListener('change', applyTheme)
       return () => mq.removeEventListener('change', applyTheme)
     }
-  }, [state.theme])
+  }, [state.theme, commitThemeToDom, resolveTheme])
 
   // Sync real GainNode (0%–300%) or HTML5 volume fallback smoothly
   useEffect(() => {
@@ -561,32 +734,37 @@ export function App() {
       state: unknown | null
       recovered_from_legacy?: boolean
       source?: string
+      saved_at?: number
     }>('/api/state')
       .then((res) => {
         if (cancelled) return
         if (res?.ok && res.state && typeof res.state === 'object') {
           const serverState = normalizeAppState(res.state)
-          setState((localCurr) => {
-            const serverRichness =
-              serverState.localBreezeVoices.length * 10 +
-              serverState.quickHistory.length +
-              serverState.vcHistory.length +
-              serverState.sfxHistory.length +
-              serverState.songHistory.length +
-              serverState.coverHistory.length
-            const localRichness =
-              localCurr.localBreezeVoices.length * 10 +
-              localCurr.quickHistory.length +
-              localCurr.vcHistory.length +
-              localCurr.sfxHistory.length +
-              localCurr.songHistory.length +
-              localCurr.coverHistory.length
-            if (res.recovered_from_legacy || serverRichness >= localRichness) {
-              saveState(serverState)
-              return serverState
-            }
-            return localCurr
-          })
+          const localCurr = latestStateRef.current
+          const localSavedAt = readLocalSavedAt()
+          const serverSavedAt = typeof res.saved_at === 'number' && res.saved_at > 0 ? res.saved_at : 0
+          const preferLocal =
+            decideStateHydration({
+              localRichness: computeStateRichness(localCurr),
+              serverRichness: computeStateRichness(serverState),
+              localSavedAt,
+              serverSavedAt,
+              recoveredFromLegacy: Boolean(res.recovered_from_legacy),
+            }) === 'local'
+          if (preferLocal) {
+            dirtyStateRef.current = localCurr
+            writeLocalSavedAt(Date.now())
+            stateHydratedRef.current = true
+            // Previously local-won state was never pushed back; sync it now so server catches up.
+            stateSaveTimerRef.current = window.setTimeout(() => {
+              if (dirtyStateRef.current) pushStateToServer(dirtyStateRef.current)
+            }, 50)
+          } else {
+            writeLocalSavedAt(serverSavedAt || Date.now())
+            stateHydratedRef.current = true
+            if (serverSavedAt <= 0) dirtyStateRef.current = serverState
+            setState(serverState)
+          }
           if (res.recovered_from_legacy) {
             const vCount = serverState.localBreezeVoices.length
             const hCount = serverState.quickHistory.length + serverState.sfxHistory.length
@@ -657,13 +835,24 @@ export function App() {
       return Boolean(target.closest('[data-drag-region], [data-tauri-drag-region]'))
     }
 
+    let tauriDragWarned = false
+    const warnTauriDragUnavailable = () => {
+      if (tauriDragWarned) return
+      tauriDragWarned = true
+      onNotifyRef.current?.(
+        isZhRef.current
+          ? '当前使用备用端口运行，窗口拖拽/双击最大化不可用；请释放 8788 端口后重启 Sonora。'
+          : 'Running on a fallback port: window drag/maximize is unavailable until port 8788 is free.',
+        'warning',
+      )
+    }
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 || !isDragTarget(e.target)) return
       const tauriWin = win.__TAURI__?.window?.getCurrentWindow
       if (typeof tauriWin === 'function') {
         if (e.detail === 1 && !e.target.hasAttribute('data-tauri-drag-region')) {
           e.preventDefault()
-          tauriWin().startDragging().catch(() => {})
+          tauriWin().startDragging().catch(warnTauriDragUnavailable)
         }
         return
       }
@@ -680,7 +869,7 @@ export function App() {
       if (typeof tauriWin === 'function') {
         if (!e.target.hasAttribute('data-tauri-drag-region')) {
           e.preventDefault()
-          tauriWin().toggleMaximize().catch(() => {})
+          tauriWin().toggleMaximize().catch(warnTauriDragUnavailable)
         }
         return
       }
@@ -705,7 +894,7 @@ export function App() {
       setToast({ id, message, tone })
       window.setTimeout(() => {
         setToast((curr) => (curr?.id === id ? null : curr))
-      }, tone === 'error' ? 4800 : 3000)
+      }, tone === 'error' ? 12000 : tone === 'warning' ? 6000 : 3000)
     },
     [],
   )
@@ -1998,7 +2187,7 @@ export function App() {
 
         <nav className="flex-1 px-2.5 py-2 space-y-1 overflow-y-auto flex flex-col">
           {!state.sidebarCompact && (
-            <div className="px-3 pt-1 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#5f6779]">
+            <div className="px-3 pt-1 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#8a93a6]">
               {isZh ? '创作' : 'Create'}
             </div>
           )}
@@ -2039,7 +2228,7 @@ export function App() {
           })}
 
           {!state.sidebarCompact && (
-            <div className="px-3 pt-4 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#5f6779]">
+            <div className="px-3 pt-4 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#8a93a6]">
               {isZh ? '资产' : 'Library'}
             </div>
           )}
@@ -2300,7 +2489,7 @@ export function App() {
                     setState((prev) => ({ ...prev, studioMode: mode }))
                   }}
                   options={[
-                    { value: 'quick', label: isZh ? '快速配音' : 'Quick Studio' },
+                    { value: 'quick', label: isZh ? '文字转语音' : 'Text to Speech' },
                     { value: 'longform', label: isZh ? '长篇剧本' : 'Longform Script' },
                     { value: 'vc', label: isZh ? '原声换声' : 'Voice Swap' },
                     { value: 'adr', label: isZh ? '录音改词' : 'ADR Patch' },
@@ -2467,10 +2656,10 @@ export function App() {
                     aria-checked={active}
                     aria-label={label}
                     title={label}
-                    onClick={() => {
+                    onClick={(e) => {
                       if (!active) {
                         playUiSound('switch', soundEnabled)
-                        setState((prev) => ({ ...prev, theme: opt.id }))
+                        handleSelectTheme(opt.id, e.currentTarget)
                       }
                     }}
                     className={`relative w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
@@ -2484,7 +2673,16 @@ export function App() {
                         className="absolute inset-0 rounded-full bg-[#1e222e] border border-white/[0.11] shadow-[0_1px_4px_rgba(0,0,0,0.4)]"
                       />
                     )}
-                    <Icon className="relative z-10 w-3.5 h-3.5" />
+                    <motion.span
+                      className="relative z-10 inline-flex"
+                      animate={{
+                        scale: active ? 1.06 : 1,
+                        rotate: active ? (opt.id === 'light' ? 24 : opt.id === 'dark' ? -10 : 0) : 0,
+                      }}
+                      transition={BEUI_SPRING_SNAPPY}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                    </motion.span>
                   </button>
                 )
               })}
@@ -2522,6 +2720,13 @@ export function App() {
 
         {/* ACTIVE VIEW STAGE */}
         <main className="flex-1 min-h-0 relative overflow-hidden">
+          <Suspense
+            fallback={
+              <div className="h-full flex items-center justify-center text-ink-muted text-[13px] animate-pulse">
+                {isZh ? '正在加载工作台…' : 'Loading workspace…'}
+              </div>
+            }
+          >
           {state.activeTab === 'studio' && state.studioMode === 'quick' ? (
               <div key="view-quick" className="h-full">
                 <QuickStudioView
@@ -2609,6 +2814,7 @@ export function App() {
                 />
               </div>
             ) : null}
+          </Suspense>
 
           {/* FULL-PANE IMMERSIVE MUSIC PLAYER OVERLAY (keeps active workspace mounted so in-flight generations & drafts are NEVER lost!) */}
           <AnimatePresence>
@@ -2755,7 +2961,7 @@ export function App() {
           setState((prev) => ({ ...prev, lang: prev.lang === 'zh' ? 'en' : 'zh' }))
         }
         onToggleSound={() => setState((prev) => ({ ...prev, uiSound: !prev.uiSound }))}
-        onSelectTheme={(theme) => setState((prev) => ({ ...prev, theme }))}
+        onSelectTheme={(theme) => handleSelectTheme(theme)}
       />
 
       {/* REUSABLE PRODUCTION MODALS */}
@@ -2850,7 +3056,7 @@ export function App() {
                         : 'bg-sky-400'
                 }`}
               />
-              <span className="break-words leading-snug">{toast.message}</span>
+              <span className="break-words leading-snug select-text">{toast.message}</span>
               <button
                 type="button"
                 aria-label={isZh ? '关闭提示' : 'Dismiss notification'}

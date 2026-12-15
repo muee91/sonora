@@ -2799,104 +2799,34 @@ export function SongStudioView({
                       : 'bg-[#0b0d12] border-white/[0.08] focus-within:border-amber-400/45'
                   }`}
                 >
-                  <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                    {attachedSong ? (
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="inline-flex items-center gap-1.5 h-6.5 pl-2.5 pr-1 rounded-full bg-amber-500/15 border border-amber-400/35 text-[11.5px] font-medium text-amber-200 max-w-[280px]">
-                          <Music2 className="w-3 h-3 text-amber-400 shrink-0" />
-                          <span className="truncate">{attachedSongTitle}</span>
-                          {attachedSong.duration > 0 && (
-                            <span className="font-mono-tabular text-[10.5px] opacity-75 shrink-0">
-                              {Math.round(attachedSong.duration)}s
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            aria-label={isZh ? '移除附加歌曲' : 'Detach song'}
-                            onClick={() => {
-                              playUiSound('tap', soundEnabled)
-                              setAttachedSongId(null)
-                              setAgentPlan(null)
-                            }}
-                            className="w-4.5 h-4.5 rounded-full inline-flex items-center justify-center text-amber-200/70 hover:text-amber-100 hover:bg-amber-400/20 cursor-pointer shrink-0"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                        <span className="text-[11px] text-[#7c8497] hidden sm:inline">
-                          {isZh ? '直接说想怎么改这首歌' : 'Tell me how to transform it'}
-                        </span>
-                      </div>
-                    ) : (
-                      <label className="text-[12px] font-medium text-[#9aa1b2]">
-                        {isZh ? '一句话写歌，或拖入/附加已有歌曲改编' : 'Describe a song, or attach a track to remix'}
-                      </label>
-                    )}
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <DropdownMenu sound={soundEnabled}>
-                        <DropdownMenuTrigger>
-                          <button
-                            type="button"
-                            disabled={importingSong}
-                            className="inline-flex items-center gap-1 h-6.5 px-2.5 rounded-full bg-white/[0.04] hover:bg-amber-500/14 border border-white/[0.08] hover:border-amber-400/35 text-[11px] font-medium text-[#d7dce8] hover:text-amber-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                          >
-                            {importingSong ? (
-                              <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
-                            ) : (
-                              <Music2 className="w-3 h-3 text-amber-400" />
-                            )}
-                            <span>{attachedSong ? (isZh ? '换一首' : 'Swap') : isZh ? '附加歌曲' : 'Attach Song'}</span>
-                            <ChevronDown className="w-3 h-3 opacity-70" />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent
-                          align="end"
-                          className="w-64 max-h-72 overflow-y-auto subtle-scroll bg-popover border border-border-strong shadow-2xl"
+                  {attachedSong && (
+                    <div className="shrink-0 flex flex-wrap items-center gap-2 mb-2.5">
+                      <span className="inline-flex items-center gap-1.5 h-7 pl-2.5 pr-1 rounded-full bg-amber-500/15 border border-amber-400/35 text-[11.5px] font-medium text-amber-200 max-w-[280px]">
+                        <Music2 className="w-3 h-3 text-amber-400 shrink-0" />
+                        <span className="truncate">{attachedSongTitle}</span>
+                        {attachedSong.duration > 0 && (
+                          <span className="font-mono-tabular text-[10.5px] opacity-75 shrink-0">
+                            {Math.round(attachedSong.duration)}s
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={isZh ? '移除附加歌曲' : 'Detach song'}
+                          onClick={() => {
+                            playUiSound('tap', soundEnabled)
+                            setAttachedSongId(null)
+                            setAgentPlan(null)
+                          }}
+                          className="w-4.5 h-4.5 rounded-full inline-flex items-center justify-center text-amber-200/70 hover:text-amber-100 hover:bg-amber-400/20 cursor-pointer shrink-0"
                         >
-                          <DropdownMenuItem onSelect={() => triggerLibraryImport('attach')}>
-                            <Upload className="w-3.5 h-3.5 mr-2 text-amber-400 shrink-0" />
-                            <span>{isZh ? '从电脑上传音频…' : 'Upload local audio…'}</span>
-                          </DropdownMenuItem>
-                          {state.songHistory.length > 0 && (
-                            <>
-                              <DropdownMenuSeparator />
-                              {state.songHistory.map((s) => {
-                                const st =
-                                  (s.title || '').trim() ||
-                                  deriveSongTitle(s.lyrics, s.stylePrompt, isZh)
-                                const isSel = attachedSongId === s.id
-                                return (
-                                  <DropdownMenuItem
-                                    key={s.id}
-                                    onSelect={() => {
-                                      playUiSound('switch', soundEnabled)
-                                      setAttachedSongId(s.id)
-                                      setAgentPlan(null)
-                                    }}
-                                  >
-                                    <Music2
-                                      className={`w-3.5 h-3.5 mr-2 shrink-0 ${
-                                        isSel ? 'text-amber-400' : 'text-ink-muted'
-                                      }`}
-                                    />
-                                    <span className={`truncate flex-1 ${isSel ? 'text-status-amber-ink font-medium' : ''}`}>
-                                      {st}
-                                    </span>
-                                    {s.duration > 0 && (
-                                      <span className="ml-2 font-mono-tabular text-[10.5px] text-ink-muted shrink-0">
-                                        {Math.round(s.duration)}s
-                                      </span>
-                                    )}
-                                  </DropdownMenuItem>
-                                )
-                              })}
-                            </>
-                          )}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                      <span className="text-[11px] text-[#7c8497] hidden sm:inline">
+                        {isZh ? '直接说想怎么改这首歌' : 'Tell me how to transform it'}
+                      </span>
                     </div>
-                  </div>
+                  )}
 
                   <textarea
                     rows={5}
@@ -2918,13 +2848,13 @@ export function SongStudioView({
                           ? '说想怎么改这首歌，如：改成大提琴独奏纯音乐 / 提取纯伴奏 / 扒谱 / 把第 3 句改成晴天…'
                           : 'How should we transform this track? e.g. solo cello instrumental, extract backing track, transcribe score…'
                         : isZh
-                          ? '一句话描述你想写的歌，如：深夜加班回家路上听雨的温柔民谣…'
-                          : 'Describe the song in one sentence, e.g. a gentle late-night folk ballad in the rain…'
+                          ? '一句话描述你想写的歌，如：深夜加班回家路上听雨的温柔民谣…（也可拖入已有歌曲改编）'
+                          : 'Describe the song in one sentence, e.g. a gentle late-night folk ballad in the rain… (or drop a track to remix)'
                     }
                     className="w-full lg:flex-1 bg-transparent text-[15px] leading-relaxed text-[#f4f5f8] placeholder:text-[#575f71] focus:outline-none resize-none"
                   />
 
-                  <div className="flex flex-wrap gap-1.5 pt-2.5 border-t border-white/[0.06]">
+                  <div className="shrink-0 flex flex-wrap items-center gap-1.5 pb-2.5 pt-2">
                     {attachedSong ? (
                       (
                         [
@@ -2974,12 +2904,115 @@ export function SongStudioView({
                             playUiSound('switch', soundEnabled)
                             setIdeaBatchIdx((n) => n + 1)
                           }}
-                          className="inline-flex items-center gap-1 h-6.5 px-2.5 rounded-full text-[11px] bg-transparent hover:bg-white/[0.06] border border-dashed border-white/[0.12] hover:border-amber-400/40 text-[#848c9f] hover:text-amber-200 transition-colors cursor-pointer shrink-0"
+                          className="inline-flex items-center gap-1 h-6.5 px-2 rounded-full text-[11px] bg-transparent hover:bg-white/[0.06] text-ink-muted hover:text-amber-200 transition-colors cursor-pointer shrink-0"
                         >
                           <RefreshCw className="w-3 h-3" />
                           <span>{isZh ? '换一批' : 'More'}</span>
                         </button>
                       </>
+                    )}
+                  </div>
+
+                  {/* Composer bottom toolbar: Attach Song (left) + AI 润色 (right) */}
+                  <div className="shrink-0 flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]">
+                    <DropdownMenu sound={soundEnabled}>
+                      <DropdownMenuTrigger>
+                        <button
+                          type="button"
+                          disabled={importingSong}
+                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] hover:border-amber-400/35 text-[12px] font-medium text-[#d7dce8] hover:text-amber-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {importingSong ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                          ) : (
+                            <Plus className="w-3.5 h-3.5 text-amber-400" />
+                          )}
+                          <span>{attachedSong ? (isZh ? '换一首' : 'Swap Track') : isZh ? '附加歌曲' : 'Attach Song'}</span>
+                          <ChevronDown className="w-3 h-3 opacity-70" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent
+                        align="start"
+                        className="w-64 max-h-72 overflow-y-auto subtle-scroll bg-popover border border-border-strong shadow-2xl"
+                      >
+                        <DropdownMenuItem onSelect={() => triggerLibraryImport('attach')}>
+                          <Upload className="w-3.5 h-3.5 mr-2 text-amber-400 shrink-0" />
+                          <span>{isZh ? '从电脑上传音频…' : 'Upload local audio…'}</span>
+                        </DropdownMenuItem>
+                        {state.songHistory.length > 0 && (
+                          <>
+                            <DropdownMenuSeparator />
+                            {state.songHistory.map((s) => {
+                              const st =
+                                (s.title || '').trim() ||
+                                deriveSongTitle(s.lyrics, s.stylePrompt, isZh)
+                              const isSel = attachedSongId === s.id
+                              return (
+                                <DropdownMenuItem
+                                  key={s.id}
+                                  onSelect={() => {
+                                    playUiSound('switch', soundEnabled)
+                                    setAttachedSongId(s.id)
+                                    setAgentPlan(null)
+                                  }}
+                                >
+                                  <Music2
+                                    className={`w-3.5 h-3.5 mr-2 shrink-0 ${
+                                      isSel ? 'text-amber-400' : 'text-ink-muted'
+                                    }`}
+                                  />
+                                  <span className={`truncate flex-1 ${isSel ? 'text-status-amber-ink font-medium' : ''}`}>
+                                    {st}
+                                  </span>
+                                  {s.duration > 0 && (
+                                    <span className="ml-2 font-mono-tabular text-[10.5px] text-ink-muted shrink-0">
+                                      {Math.round(s.duration)}s
+                                    </span>
+                                  )}
+                                </DropdownMenuItem>
+                              )
+                            })}
+                          </>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+
+                    {!attachedSong && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          ref={composerMode === 'simple' ? tuneBtnRef : undefined}
+                          type="button"
+                          aria-haspopup="dialog"
+                          aria-expanded={tuneOpen}
+                          onClick={() => {
+                            playUiSound('tap', soundEnabled)
+                            setTuneOpen((v) => !v)
+                          }}
+                          className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                            tuneOpen || hasCustomTuning
+                              ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
+                              : 'bg-white/[0.04] text-[#d7dce8] border-white/[0.08] hover:bg-white/[0.08] hover:text-white hover:border-white/[0.15]'
+                          }`}
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400/90" />
+                          <span>{isZh ? '编曲微调' : 'Arrangement'}</span>
+                        </button>
+                        <PillButton
+                          variant="secondary"
+                          size="sm"
+                          disabled={aiComposing || generating}
+                          soundEnabled={soundEnabled}
+                          onClick={() => handleAiCompose(simpleIdea, true)}
+                          className="h-8 px-3.5 text-[12px]"
+                        >
+                          {aiComposing ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                          ) : (
+                            <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+                          )}
+                          <span>{isZh ? 'AI 润色' : 'AI Polish'}</span>
+                        </PillButton>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -3072,121 +3105,97 @@ export function SongStudioView({
 
                 {!attachedSong && (
                 <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {(isAceStep || isAceMusic) && (
-                      <Select
-                       
-                        value={language}
-                        onValueChange={(v) =>
-                          setLanguage(v as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto')
-                        }
-                        className="w-[90px] shrink-0"
-                      >
-                        <SelectTrigger
-                          aria-label={isZh ? '歌曲语言' : 'Song Language'}
-                          className="h-8 px-3 gap-1 bg-[#0b0d12] border-white/[0.08] text-[11.5px] text-[#e7eaf2]"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent className="min-w-[132px]">
-                          <SelectItem value="zh">{isZh ? '普通话' : 'Mandarin'}</SelectItem>
-                          <SelectItem value="yue">{isZh ? '粤语' : 'Cantonese'}</SelectItem>
-                          <SelectItem value="en">English</SelectItem>
-                          <SelectItem value="ja">日本語</SelectItem>
-                          <SelectItem value="ko">{isZh ? '韩语' : 'Korean'}</SelectItem>
-                          <SelectItem value="auto">
-                            {isAceMusic
-                              ? isZh
-                                ? '自动 (30 语种)'
-                                : 'Auto (30 langs)'
-                              : isZh
-                                ? '自动语种'
-                                : 'Auto'}
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
-                    )}
-
-                    <div
-                      title={
-                        isZh
-                          ? '带歌词人声建议选择 ≥45s（前 20–30s 常包含吉他/钢琴前奏）；过短片段容易只哼唱不唱词'
-                          : 'Vocal songs work best at ≥45s (allows intro + chorus); shorter lengths often hum without clear lyrics'
+                  {(isAceStep || isAceMusic) && (
+                    <Select
+                      value={language}
+                      onValueChange={(v) =>
+                        setLanguage(v as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto')
                       }
-                      className="inline-flex items-center h-8 rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]"
+                      className="w-[90px] shrink-0"
                     >
-                      {durationOptions.map((sec) => {
-                        const selected = durationSec === sec
-                        return (
-                          <button
-                            key={sec}
-                            type="button"
-                            onClick={() => {
-                              playUiSound('switch', soundEnabled)
-                              setDurationSec(sec)
-                            }}
-                            className={`relative h-full px-2 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer ${
-                              selected
-                                ? 'text-amber-200'
-                                : 'text-[#848c9f] hover:text-white'
-                            }`}
-                          >
-                            {selected && (
-                              <motion.span
-                                layoutId="song-simple-duration-active"
-                                transition={BEUI_SPRING_SNAPPY}
-                                className="absolute inset-0 rounded-full bg-[#1e222e] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]"
-                              />
-                            )}
-                            <span className="relative z-10">{formatDurationChip(sec, isZh)}</span>
-                          </button>
-                        )
-                      })}
-                      <span aria-hidden="true" className="w-px h-3.5 bg-white/[0.12] mx-1 shrink-0" />
-                      <input
-                        type="number"
-                        min={10}
-                        max={maxDurationSec}
-                        step={1}
-                        aria-label={isZh ? '自定义时长秒数' : 'Custom duration seconds'}
-                        value={durationSec > 0 ? durationSec : ''}
-                        onChange={(e) => {
-                          const v = e.target.value.trim()
-                          if (!v) {
-                            if (isAceStep || isAceMusic) setDurationSec(-1)
-                            return
-                          }
-                          const n = Number(v)
-                          if (Number.isFinite(n)) {
-                            setDurationSec(Math.round(Math.max(10, Math.min(maxDurationSec, n)) * 10) / 10)
-                          }
-                        }}
-                        placeholder={isZh ? '秒' : 'sec'}
-                        title={isZh ? `输入 10–${maxDurationSec} 任意秒数（支持小数）` : `Enter any duration 10–${maxDurationSec}s`}
-                        className="w-9 h-full pr-2 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                      />
-                    </div>
-                  </div>
+                      <SelectTrigger
+                        aria-label={isZh ? '歌曲语言' : 'Song Language'}
+                        className="h-8 px-3 gap-1 bg-[#0b0d12] border-white/[0.08] text-[11.5px] text-[#e7eaf2]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="min-w-[132px]">
+                        <SelectItem value="zh">{isZh ? '普通话' : 'Mandarin'}</SelectItem>
+                        <SelectItem value="yue">{isZh ? '粤语' : 'Cantonese'}</SelectItem>
+                        <SelectItem value="en">English</SelectItem>
+                        <SelectItem value="ja">日本語</SelectItem>
+                        <SelectItem value="ko">{isZh ? '韩语' : 'Korean'}</SelectItem>
+                        <SelectItem value="auto">
+                          {isAceMusic
+                            ? isZh
+                              ? '自动 (30 语种)'
+                              : 'Auto (30 langs)'
+                            : isZh
+                              ? '自动语种'
+                              : 'Auto'}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
 
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      ref={composerMode === 'simple' ? tuneBtnRef : undefined}
-                      type="button"
-                      aria-haspopup="dialog"
-                      aria-expanded={tuneOpen}
-                      onClick={() => {
-                        playUiSound('tap', soundEnabled)
-                        setTuneOpen((v) => !v)
+                  <div
+                    title={
+                      isZh
+                        ? '带歌词人声建议选择 ≥45s（前 20–30s 常包含吉他/钢琴前奏）；过短片段容易只哼唱不唱词'
+                        : 'Vocal songs work best at ≥45s (allows intro + chorus); shorter lengths often hum without clear lyrics'
+                    }
+                    className="inline-flex items-center h-8 rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]"
+                  >
+                    {durationOptions.map((sec) => {
+                      const selected = durationSec === sec
+                      return (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => {
+                            playUiSound('switch', soundEnabled)
+                            setDurationSec(sec)
+                          }}
+                          className={`relative h-full px-2 rounded-full font-mono-tabular text-[11px] transition-colors cursor-pointer ${
+                            selected
+                              ? 'text-amber-200'
+                              : 'text-[#848c9f] hover:text-white'
+                          }`}
+                        >
+                          {selected && (
+                            <motion.span
+                              layoutId="song-simple-duration-active"
+                              transition={BEUI_SPRING_SNAPPY}
+                              className="absolute inset-0 rounded-full bg-[#1e222e] border border-white/[0.1] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]"
+                            />
+                          )}
+                          <span className="relative z-10">{formatDurationChip(sec, isZh)}</span>
+                        </button>
+                      )
+                    })}
+                    <span aria-hidden="true" className="w-px h-3.5 bg-white/[0.12] mx-1 shrink-0" />
+                    <input
+                      type="number"
+                      min={10}
+                      max={maxDurationSec}
+                      step={1}
+                      aria-label={isZh ? '自定义时长秒数' : 'Custom duration seconds'}
+                      value={durationSec > 0 ? durationSec : ''}
+                      onChange={(e) => {
+                        const v = e.target.value.trim()
+                        if (!v) {
+                          if (isAceStep || isAceMusic) setDurationSec(-1)
+                          return
+                        }
+                        const n = Number(v)
+                        if (Number.isFinite(n)) {
+                          setDurationSec(Math.round(Math.max(10, Math.min(maxDurationSec, n)) * 10) / 10)
+                        }
                       }}
-                      className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer ${
-                        tuneOpen || hasCustomTuning
-                          ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
-                          : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.07] hover:text-white'
-                      }`}
-                    >
-                      <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400/90" />
-                      <span>{isZh ? '编曲微调' : 'Arrangement'}</span>
-                    </button>
+                      placeholder={isZh ? '秒' : 'sec'}
+                      title={isZh ? `输入 10–${maxDurationSec} 任意秒数（支持小数）` : `Enter any duration 10–${maxDurationSec}s`}
+                      className="w-9 h-full pr-2 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
                   </div>
                 </div>
                 )}
@@ -3229,26 +3238,8 @@ export function SongStudioView({
                   </div>
 
                   <div className="flex items-center gap-2 ml-auto shrink-0">
-                    {!attachedSong && !generating && (
-                      <PillButton
-                        variant="secondary"
-                        size="lg"
-                        disabled={aiComposing || generating}
-                        soundEnabled={soundEnabled}
-                        onClick={() => handleAiCompose(simpleIdea, true)}
-                        className="px-3 xl:px-4 text-[12.5px] xl:text-[13px]"
-                      >
-                        {aiComposing ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                        ) : (
-                          <Wand2 className="w-3.5 h-3.5 text-amber-400" />
-                        )}
-                        <span>{isZh ? 'AI 写词与编曲' : 'AI Draft Lyrics'}</span>
-                      </PillButton>
-                    )}
-
                   {generating ? (
-                    <div className="flex items-center gap-2.5 h-11 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
+                    <div className="flex items-center gap-2.5 h-10 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
                       <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                       <div className="flex flex-col min-w-[132px] pr-1">
                         <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight">
@@ -3290,12 +3281,12 @@ export function SongStudioView({
                   ) : attachedSong ? (
                     <PillButton
                       variant="primary"
-                      size="lg"
+                      size="md"
                       disabled={agentPlanning || !simpleIdea.trim()}
                       sound="spark"
                       soundEnabled={soundEnabled}
                       onClick={() => void handlePlanUnifiedCommand()}
-                      className="min-w-[168px]"
+                      className="h-10 px-5 min-w-[144px] text-[13px]"
                     >
                       {agentPlanning ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -3310,22 +3301,22 @@ export function SongStudioView({
                   ) : (
                     <PillButton
                       variant="primary"
-                      size="lg"
+                      size="md"
                       disabled={aiComposing}
                       sound="spark"
                       soundEnabled={soundEnabled}
                       onClick={handleSimpleDirectGenerate}
-                      className="min-w-0 px-4 xl:min-w-[172px] text-[13px] xl:text-[13.5px]"
+                      className="h-10 px-5 min-w-[148px] text-[13px]"
                     >
-                      <Sparkles className="w-4 h-4" />
+                      <Music2 className="w-4 h-4" />
                       <span>
                         {aiComposing
                           ? isZh
                             ? 'AI 编排中…'
                             : 'Drafting…'
                           : isZh
-                            ? '一键生成歌曲'
-                            : 'Generate Song'}
+                            ? '一键生成'
+                            : 'Generate'}
                       </span>
                       <kbd className="ml-1 font-mono-tabular text-[11px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         ⌘↵
@@ -4355,7 +4346,7 @@ export function SongStudioView({
                 </div>
 
                 {generating ? (
-                  <div className="flex items-center gap-2.5 h-11 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
+                  <div className="flex items-center gap-2.5 h-10 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
                     <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                     <div className="flex flex-col min-w-[132px] pr-1">
                       <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight">
@@ -4397,11 +4388,11 @@ export function SongStudioView({
                 ) : (
                   <PillButton
                     variant="primary"
-                    size="lg"
+                    size="md"
                     sound="spark"
                     soundEnabled={soundEnabled}
                     onClick={() => handleGenerateSong()}
-                    className="min-w-[178px]"
+                    className="h-10 px-5 min-w-[160px] text-[13px]"
                   >
                     <Music2 className="w-4 h-4" />
                     <span>

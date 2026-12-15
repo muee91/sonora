@@ -10,13 +10,30 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('abcjs')) return 'abcjs'
+          if (id.includes('framer-motion') || id.includes('motion-dom') || id.includes('motion-utils')) return 'motion'
+          if (id.includes('lucide-react')) return 'icons'
+          if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) return 'react-vendor'
+          return 'vendor'
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: false,
-    proxy: {
-      '/api': 'http://127.0.0.1:8765',
-      '/demo_audio': 'http://127.0.0.1:8765',
-      '/workspace_audio': 'http://127.0.0.1:8765',
-    },
+    proxy: (() => {
+      const target = process.env.VITE_API_TARGET || 'http://127.0.0.1:8788'
+      return {
+        '/api': target,
+        '/demo_audio': target,
+        '/workspace_audio': target,
+      }
+    })(),
   },
 })

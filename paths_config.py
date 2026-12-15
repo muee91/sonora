@@ -241,19 +241,28 @@ def copy_directory_verified(
 
 
 def unique_export_path(export_dir: Path, filename: str) -> Path:
-    """Create `export_dir` on demand and pick a collision-free filename."""
+    """Create `export_dir` on demand and atomically reserve a collision-free filename.
+
+    Uses O_CREAT|O_EXCL so two concurrent exports with the same title can never resolve to the
+    same path (previous exists()-then-create logic was racy). The caller overwrites the reserved
+    empty placeholder with the real payload.
+    """
     export_dir.mkdir(parents=True, exist_ok=True)
     raw = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", (filename or "sonora_export").strip()).strip(" .")
     if not raw:
         raw = "sonora_export"
     base = Path(raw)
     stem, suffix = base.stem or "sonora_export", base.suffix
-    candidate = export_dir / f"{stem}{suffix}"
-    idx = 2
-    while candidate.exists():
-        candidate = export_dir / f"{stem} ({idx}){suffix}"
-        idx += 1
-    return candidate
+    idx = 1
+    while True:
+        name = f"{stem}{suffix}" if idx == 1 else f"{stem} ({idx}){suffix}"
+        candidate = export_dir / name
+        try:
+            fd = os.open(str(candidate), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            os.close(fd)
+            return candidate
+        except FileExistsError:
+            idx += 1
 
 
 def open_directory_in_os(path: Path) -> None:

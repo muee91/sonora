@@ -54,7 +54,7 @@ import {
 } from '@/components/motion/select'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
-import { apiPost, apiPostForm, downloadAudioFile } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import {
   CASTING_POOL,
@@ -130,6 +130,11 @@ export function QuickStudioView({
   const [cosySpeed, setCosySpeed] = useState<number>(1.0)
   const isCosyVoice3 = state.model === 'cosyvoice3-tts'
   const isBreeze = state.model === 'breeze-tts-2' || isCosyVoice3
+  const speechEngineReady = isCosyVoice3
+    ? Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
+    : state.model === 'breeze-tts-2'
+      ? Boolean(backend.breeze_ready)
+      : Boolean(backend.has_gemini_key)
   const soundEnabled = state.uiSound
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -619,6 +624,31 @@ export function QuickStudioView({
     }
   }
 
+  const handleCancelSynth = () => {
+    synthAbortRef.current?.abort()
+    if (state.model === 'breeze-tts-2') {
+      // Also stop the backend inference; otherwise an immediate retry queues behind the old job.
+      void apiPost('/api/local/breeze/cancel', {}).catch(() => {})
+    }
+  }
+
+  const handleExportTake = async (take: QuickTake, format: 'mp3' | 'wav') => {
+    try {
+      const res = await exportSongWithMetadata({
+        audioUrl: take.audioUrl,
+        format,
+        title: take.voiceName ? `${take.voiceName}-${take.id}` : take.id,
+        fallbackStem: take.id,
+        saveToExportDir: true,
+      })
+      if (res.savedPath) {
+        onNotify(isZh ? `已导出 ${format.toUpperCase()} 到：${res.savedPath}` : `Exported ${format.toUpperCase()} to ${res.savedPath}`, 'success')
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }
+
   const handleGenerate = async () => {
     const cleanText = scriptText.trim()
     if (!cleanText) {
@@ -632,6 +662,19 @@ export function QuickStudioView({
       return
     }
     if (quickMode === 'clone' && !ensureCloneConsent()) {
+      return
+    }
+    if (backend.checked && !speechEngineReady) {
+      onNotify(
+        isZh
+          ? isCosyVoice3
+            ? '本机还没有 CosyVoice3 声音模型。请先到「引擎与设置 → 引擎与模型」下载，或切换到 Breeze-TTS-2 / Gemini 云端。'
+            : isBreeze
+              ? '本机还没有 Breeze-TTS-2 语音模型（约 5.1 GB）。请先到「引擎与设置 → 引擎与模型」下载，或切换到 Gemini 云端。'
+              : '尚未配置 Gemini API Key。请到「引擎与设置 → 引擎与模型」填写，或切换到本地 Breeze-TTS-2。'
+          : 'Speech engine is not ready. Install the model in Settings first.',
+        'error',
+      )
       return
     }
 
@@ -1445,7 +1488,7 @@ export function QuickStudioView({
                           ? '上传或录制参考音后自动识别台词，也可手动修改校对…'
                           : 'Auto-transcribed after upload/recording…'
                       }
-                      className="w-full px-3.5 py-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#e7eaf2] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45 resize-none"
+                      className="w-full px-3.5 py-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#e7eaf2] placeholder:text-[#8a93a6] focus:outline-none focus:border-amber-400/45 resize-none"
                     />
                   </div>
 
@@ -1490,7 +1533,7 @@ export function QuickStudioView({
                       label={
                         isCosyVoice3
                           ? isZh
-                            ? '我确认参考人声为本人声音或已获明确授权（当前 CosyVoice3 为 Apache-2.0 协议，支持合规商用）。'
+                            ? '我确认参考人声为本人声音或已获明确授权（当前 CosyVoice3 为 Apache-2.0 协议，支持合规商用）。参考音频仅保存在本机作品目录，不会上传。'
                             : 'I confirm this reference voice is my own or explicitly authorized (CosyVoice3 is Apache-2.0 licensed).'
                           : isZh
                             ? '我确认参考人声为本人声音或已获明确授权，且知晓 Breeze-TTS-2 权重仅限非商业用途。'
@@ -1540,7 +1583,7 @@ export function QuickStudioView({
                         value={designName}
                         onChange={(e) => setDesignName(e.target.value)}
                         placeholder={isZh ? '例如：深海纪实男声' : 'e.g. Deep Narrator'}
-                        className="w-full h-9 px-4 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                        className="w-full h-9 px-4 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#f4f5f8] placeholder:text-[#8a93a6] focus:outline-none focus:border-amber-400/45"
                       />
                     </div>
                   </div>
@@ -1799,7 +1842,7 @@ export function QuickStudioView({
                           ? '语气 / 情绪指令（可自由写）：例如「语速稍缓，语气平静克制」'
                           : 'Delivery style (free-form): e.g. slow cadence, calm and restrained'
                     }
-                    className="flex-1 min-w-0 h-9 px-4 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#e7eaf2] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                    className="flex-1 min-w-0 h-9 px-4 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#e7eaf2] placeholder:text-[#8a93a6] focus:outline-none focus:border-amber-400/45"
                   />
                   <StylePresetPicker
                     engine={state.model}
@@ -1873,32 +1916,55 @@ export function QuickStudioView({
 
             {/* Generate Row (actionable warning ONLY when engine is not ready; zero duplicate status) */}
             <div className="shrink-0 mt-4 pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
-              <div>
-                {backend.checked &&
-                  ((state.model === 'breeze-tts-2' && !backend.breeze_ready) ||
-                    (isCosyVoice3 && !backend.cosyvoice3_tts_ready && !backend.vc_ready) ||
-                    (!isBreeze && !backend.has_gemini_key)) && (
+              <div className="space-y-1.5">
+                {backend.checked && !speechEngineReady && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSettings(!isBreeze)}
+                    className="inline-flex items-center gap-2 text-[12.5px] text-amber-300 hover:text-amber-200 transition-colors cursor-pointer"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                    <span>
+                      {isCosyVoice3
+                        ? isZh
+                          ? '还缺 CosyVoice3 模型 · 去「引擎与设置 → 引擎与模型」下载 →'
+                          : 'CosyVoice3 missing · Install in Settings →'
+                        : state.model === 'breeze-tts-2'
+                          ? isZh
+                            ? '还缺 Breeze-TTS-2 语音模型（约 5.1 GB）· 前往「引擎与设置 → 引擎与模型」下载 →'
+                            : 'Breeze-TTS-2 model missing (~5.1 GB) · Install in Settings →'
+                          : isZh
+                            ? '还未配置 Gemini API Key · 前往「引擎与设置 → 引擎与模型」填写 →'
+                            : 'Gemini API Key missing · Configure in Settings →'}
+                    </span>
+                  </button>
+                )}
+                {state.model === 'breeze-tts-2' && quickMode !== 'design' && (
+                  <div className="text-[11.5px] text-ink-muted">
+                    {isZh
+                      ? 'Breeze-TTS-2 权重仅限非商业研究使用；商用交付请切换 CosyVoice3 或 Gemini。'
+                      : 'Breeze-TTS-2 weights are non-commercial only; switch to CosyVoice3 or Gemini for commercial work.'}
+                  </div>
+                )}
+                {scriptText.trim().length > 300 && quickMode !== 'design' && (
+                  <div className="flex flex-wrap items-center gap-2 text-[12px] text-amber-300">
+                    <span>
+                      {isZh
+                        ? `台词较长（${scriptText.trim().length} 字），整段合成可能超时或语气变差。`
+                        : `Long script (${scriptText.trim().length} chars) may time out or degrade.`}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => onOpenSettings(!isBreeze)}
-                      className="inline-flex items-center gap-2 text-[12px] text-amber-300 hover:text-amber-200 transition-colors cursor-pointer"
+                      onClick={() => {
+                        playUiSound('tick', soundEnabled)
+                        setState((prev) => ({ ...prev, activeTab: 'studio', studioMode: 'longform' }))
+                      }}
+                      className="underline underline-offset-2 hover:text-amber-200 cursor-pointer"
                     >
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                      <span>
-                        {isCosyVoice3
-                          ? isZh
-                            ? 'CosyVoice3 未安装 · 前往设置下载 →'
-                            : 'Install CosyVoice3 in Settings →'
-                          : isBreeze
-                            ? isZh
-                              ? 'Breeze-TTS-2 未安装 · 前往设置下载 →'
-                              : 'Install Breeze-TTS-2 in Settings →'
-                            : isZh
-                              ? '需配置 GEMINI_API_KEY · 前往设置 →'
-                              : 'Configure GEMINI_API_KEY in Settings →'}
-                      </span>
+                      {isZh ? '去「长篇剧本」自动分段 →' : 'Use Longform Studio →'}
                     </button>
-                  )}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -1941,11 +2007,31 @@ export function QuickStudioView({
                       size="xs"
                       variant="danger"
                       soundEnabled={soundEnabled}
-                      onClick={() => synthAbortRef.current?.abort()}
+                      onClick={handleCancelSynth}
                     >
                       {isZh ? '取消' : 'Cancel'}
                     </PillButton>
                   </div>
+                ) : backend.checked && !speechEngineReady ? (
+                  <PillButton
+                    variant="primary"
+                    size="lg"
+                    sound="spark"
+                    soundEnabled={soundEnabled}
+                    onClick={() => onOpenSettings(!isBreeze)}
+                    className="min-w-[168px]"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>
+                      {isBreeze
+                        ? isZh
+                          ? '先下载配音模型（约 5.1 GB）'
+                          : 'Get the speech model (5.1 GB)'
+                        : isZh
+                          ? '去配置 Gemini Key'
+                          : 'Configure Gemini Key'}
+                    </span>
+                  </PillButton>
                 ) : (
                   <PillButton
                     variant="primary"
@@ -2019,7 +2105,7 @@ export function QuickStudioView({
                   </div>
                   <p className="text-[12px] text-[#767f92] mt-1">
                     {isZh
-                      ? '按 ⌘↵ 立即生成，或点击下方灵感配方一键载入'
+                      ? '① 在左侧输入或粘贴台词  ② 点右下角「生成语音」  ③ 试听后点「下载 MP3」'
                       : 'Press ⌘↵ to synthesize, or pick a starter recipe below'}
                   </p>
                 </div>
@@ -2144,23 +2230,27 @@ export function QuickStudioView({
                                 size="xs"
                                 variant="ghost"
                                 soundEnabled={soundEnabled}
-                                onClick={() =>
-                                  downloadAudioFile(take.audioUrl, `sonora_${take.id}.wav`).catch(
-                                    (err) =>
-                                      onNotify(err instanceof Error ? err.message : String(err), 'error'),
-                                  )
-                                }
+                                onClick={() => void handleExportTake(take, 'mp3')}
                               >
                                 <Download className="w-3 h-3" />
-                                <span>WAV</span>
+                                <span>{isZh ? '下载 MP3' : 'MP3'}</span>
+                              </PillButton>
+                              <PillButton
+                                size="xs"
+                                variant="ghost"
+                                soundEnabled={soundEnabled}
+                                onClick={() => void handleExportTake(take, 'wav')}
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>{isZh ? '下载 WAV' : 'WAV'}</span>
                               </PillButton>
                             </div>
 
                             <button
                               type="button"
                               onClick={() => handleDeleteTake(take.id)}
-                              aria-label="Delete take"
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-[#687082] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                              aria-label={isZh ? '删除这条配音' : 'Delete take'}
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-[#8a93a6] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

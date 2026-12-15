@@ -41,10 +41,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt ruff
 
-      - name: Build frontend (TypeScript + Vite)
+      - name: Build & test frontend (TypeScript + Vite + Vitest)
         working-directory: frontend
         run: |
           npm ci
+          npm test
           npm run build
 
       - name: Backend lint, syntax & unit tests
@@ -58,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -91,3 +92,9 @@ jobs:
 
       - name: Cargo check (src-tauri)
         run: cargo check --manifest-path src-tauri/Cargo.toml
+
+      - name: Cargo clippy (src-tauri)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+      - name: Cargo test (src-tauri)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib

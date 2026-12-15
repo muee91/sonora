@@ -1,12 +1,15 @@
 import array
 import base64
 import io
+import json
 import math
 import os
+import pathlib
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 import wave
 import zipfile
@@ -667,7 +670,7 @@ class ServerUnitTests(unittest.TestCase):
                 res_set = server.api_set_gemini_key(server.GeminiKeyReq(api_key="AIzaSyTestSecret9876"))
                 self.assertTrue(res_set["ok"])
                 self.assertTrue(res_set["has_gemini_key"])
-                self.assertEqual(res_set["masked_gemini_key"], "AIza••••9876")
+                self.assertEqual(res_set["masked_gemini_key"], "••••••••9876")
                 self.assertEqual(os.environ.get("GEMINI_API_KEY"), "AIzaSyTestSecret9876")
                 self.assertIn('GEMINI_API_KEY="AIzaSyTestSecret9876"', fake_env.read_text(encoding="utf-8"))
 
@@ -1275,7 +1278,13 @@ class ServerUnitTests(unittest.TestCase):
                 patch.object(server, "BASE_DIR", root),
                 patch.object(server, "VERSION_FILE", root / "VERSION"),
                 patch.object(server.shutil, "which", return_value="/usr/bin/git"),
-                patch.object(server, "_run_update_cmd", return_value=" M server.py"),
+                patch.object(
+                    server,
+                    "_run_update_cmd",
+                    side_effect=lambda cmd, *a, **kw: "https://github.com/muee91/sonora.git"
+                    if cmd[:2] == ["git", "remote"]
+                    else " M server.py",
+                ),
             ):
                 with self.assertRaises(HTTPException) as ctx2:
                     server.api_app_update()
@@ -1289,6 +1298,8 @@ class ServerUnitTests(unittest.TestCase):
             (root / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
 
             def fake_cmd(cmd, label, timeout=60, cwd=None):
+                if cmd[:2] == ["git", "remote"]:
+                    return "https://github.com/muee91/sonora.git"
                 if cmd[:2] == ["git", "status"]:
                     return ""
                 if cmd[:2] == ["git", "rev-parse"]:
@@ -2136,6 +2147,16 @@ class ServerUnitTests(unittest.TestCase):
                 patch.object(breeze_engine, "probe_binary_version", return_value=breeze_engine.AUDIOCPP_VERSION),
                 patch.object(audiocpp_addons, "probe_binary_version", return_value=breeze_engine.AUDIOCPP_VERSION),
                 patch.object(audiocpp_addons.urllib.request, "urlopen", side_effect=fake_urlopen_concurrent),
+                # Fake chunks cannot match real weight hashes; simulate a successful integrity check.
+                patch.object(
+                    audiocpp_addons,
+                    "file_sha256",
+                    side_effect=lambda path, cancel_event=None, chunk_bytes=1024 * 1024: next(
+                        f["sha256"]
+                        for f in audiocpp_addons.ADDON_MAP["cosyvoice3_vc"]["files"]
+                        if f["filename"] == server.Path(path).name
+                    ),
+                ),
             ):
                 both_paused_after_chunk1 = False
                 try:
@@ -4274,3 +4295,289 @@ class ServerUnitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditFixRegressionTests(unittest.TestCase):
+    """Regression tests for the multi-dimensional audit fixes (P1-1/2/3 + P2 hardening)."""
+
+    def test_host_and_origin_guard(self):
+        client = TestClient(server.app)
+        # Normal TestClient host is accepted; non-local Host (DNS rebinding) is rejected.
+        self.assertEqual(client.get("/api/health").status_code, 200)
+        r_bad_host = client.get("/api/health", headers={"host": "evil.example"})
+        self.assertEqual(r_bad_host.status_code, 403)
+        # Cross-origin browser writes are rejected, local dev origins are allowed.
+        r_bad_origin = client.put(
+            "/api/state",
+            headers={"origin": "https://evil.example"},
+            json={"state": {}},
+        )
+        self.assertEqual(r_bad_origin.status_code, 403)
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(server, "STUDIO_STATE_FILE", pathlib.Path(td) / "studio_state.json"):
+                r_local_origin = client.put(
+                    "/api/state",
+                    headers={"origin": "http://localhost:5173"},
+                    json={"state": {"theme": "dark"}, "saved_at": 1700000000000},
+                )
+                self.assertEqual(r_local_origin.status_code, 200, r_local_origin.text)
+                self.assertEqual(r_local_origin.json()["saved_at"], 1700000000000)
+                g = client.get("/api/state").json()
+                self.assertEqual(g["saved_at"], 1700000000000)
+
+    def test_stored_llm_key_scoped_to_bound_hosts(self):
+        with patch.dict(os.environ, {"OPENAI_COMPAT_API_KEY": "sk-stored-123456", "OPENAI_COMPAT_API_HOSTS": ""}):
+            # Built-in preset host receives the stored key...
+            self.assertEqual(
+                server._resolve_openai_compat_key("", "https://api.deepseek.com/v1"),
+                "sk-stored-123456",
+            )
+            # ...but an arbitrary / attacker-controlled host never does.
+            self.assertEqual(
+                server._resolve_openai_compat_key("", "https://attacker.example/v1"),
+                "",
+            )
+            # Explicit per-request key always wins.
+            self.assertEqual(
+                server._resolve_openai_compat_key("sk-explicit", "https://attacker.example/v1"),
+                "sk-explicit",
+            )
+            # Custom host bound via env allowlist receives it.
+            with patch.dict(os.environ, {"OPENAI_COMPAT_API_HOSTS": "llm.corp.example"}):
+                self.assertEqual(
+                    server._resolve_openai_compat_key("", "https://llm.corp.example/v1"),
+                    "sk-stored-123456",
+                )
+
+    def test_ssrf_guard_blocks_dns_resolved_private_ip(self):
+        fake_private = [(2, 1, 6, "", ("127.0.0.1", 443))]
+        with patch.object(server.socket, "getaddrinfo", return_value=fake_private):
+            with self.assertRaises(HTTPException) as ctx:
+                server._validate_openai_compat_url("https://rebind.example/v1")
+            self.assertEqual(ctx.exception.status_code, 400)
+        fake_proxy = [(2, 1, 6, "", ("198.18.1.218", 443))]
+        with patch.object(server.socket, "getaddrinfo", return_value=fake_proxy):
+            self.assertEqual(
+                server._validate_openai_compat_url("https://api.deepseek.com/v1"),
+                "https://api.deepseek.com/v1",
+            )
+        with self.assertRaises(HTTPException):
+            server._validate_openai_compat_url("https://user:pass@api.deepseek.com/v1")
+
+    def test_cover_upload_is_bounded(self):
+        client = TestClient(server.app)
+        big = b"\x89PNG\r\n\x1a\n" + b"0" * (9 * 1024 * 1024)
+        r = client.post(
+            "/api/music/song/upload-cover",
+            files={"cover": ("big.png", big, "image/png")},
+        )
+        self.assertEqual(r.status_code, 413)
+
+    def test_adr_patch_rejects_malformed_segments(self):
+        client = TestClient(server.app)
+        r = client.post(
+            "/api/adr/patch",
+            json={
+                "session_id": "s",
+                "audio_url": "demo_audio/does-not-matter.wav",
+                "segments": [{"start": "abc", "end": 1}],
+                "target_index": 0,
+                "new_text": "hi",
+            },
+        )
+        self.assertIn(r.status_code, (400, 422))
+
+    def test_unique_export_path_atomic_under_concurrency(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import paths_config
+
+        with tempfile.TemporaryDirectory() as td:
+            target = pathlib.Path(td)
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                paths = list(pool.map(lambda _: paths_config.unique_export_path(target, "song.mp3"), range(8)))
+            self.assertEqual(len(set(paths)), 8)
+            self.assertTrue(all(p.is_file() for p in paths))
+
+    def test_status_not_blocked_while_start_lock_held(self):
+        import threading as _th
+        import time as _time
+        import audiocpp_addons
+        import local_llm_engine
+        import sfx_engine
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            managers = [
+                breeze_engine.BreezeTTSManager(root, root / "work_breeze"),
+                sfx_engine.SfxEngineManager(root, root / "work_sfx"),
+                audiocpp_addons.AudioCppAddonManager(root, root / "work_addons"),
+                local_llm_engine.LocalLlmManager(root, root / "work_llm"),
+            ]
+            for mgr in managers:
+                with mgr._start_lock:
+                    result = {}
+
+                    def _query(m=mgr, out=result):
+                        out["status"] = m.get_status(force=True)
+
+                    t = _th.Thread(target=_query)
+                    t0 = _time.monotonic()
+                    t.start()
+                    t.join(timeout=3.0)
+                    self.assertFalse(t.is_alive(), f"{type(mgr).__name__}.get_status blocked on _start_lock")
+                    self.assertLess(_time.monotonic() - t0, 3.0)
+
+    def test_addon_catalog_entries_carry_real_sha256(self):
+        import audiocpp_addons
+
+        for aid, spec in audiocpp_addons.ADDON_MAP.items():
+            for f in spec["files"]:
+                self.assertRegex(f.get("sha256", ""), r"^[0-9a-f]{64}$", f"{aid}:{f['filename']}")
+
+
+class BlindReviewFixTests(unittest.TestCase):
+    """Regression tests for the blind-review fix round (P0/P1 items)."""
+
+    def test_origin_null_and_other_loopback_port_rejected(self):
+        client = TestClient(server.app)
+        for bad_origin in ("null", "http://127.0.0.1:9999", "http://localhost:5173.evil.example"):
+            r = client.put(
+                "/api/state",
+                headers={"origin": bad_origin},
+                json={"state": {}},
+            )
+            self.assertEqual(r.status_code, 403, bad_origin)
+        # Exact allowed origins still work.
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(server, "STUDIO_STATE_FILE", pathlib.Path(td) / "studio_state.json"):
+                ok = client.put(
+                    "/api/state",
+                    headers={"origin": "http://127.0.0.1:8788"},
+                    json={"state": {"theme": "dark"}},
+                )
+                self.assertEqual(ok.status_code, 200, ok.text)
+
+    def test_cleanup_reads_runtime_state_file_and_fails_closed(self):
+        client = TestClient(server.app)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            runtime_state = td_path / "runtime_state.json"
+            ref = server.TAKES_DIR / "audit_runtime_ref.wav"
+            orphan = server.TAKES_DIR / "audit_runtime_orphan.wav"
+            for f in (ref, orphan):
+                f.write_bytes(b"RIFF" + b"\x00" * 256)
+                old_ts = time.time() - 3600
+                os.utime(f, (old_ts, old_ts))
+            runtime_state.write_text(
+                json.dumps({"quickHistory": [{"audioUrl": "/workspace_audio/takes/audit_runtime_ref.wav"}]}),
+                encoding="utf-8",
+            )
+            try:
+                # 1) State stored at STUDIO_STATE_FILE (runtime dir) must count as referenced.
+                with (
+                    patch.object(server, "STUDIO_STATE_FILE", runtime_state),
+                    patch.object(server, "_workspace_state_files", side_effect=lambda: [runtime_state]),
+                ):
+                    st = client.get("/api/storage/stats").json()
+                    self.assertGreaterEqual(st["referenced_count"], 1)
+                    r = client.post(
+                        "/api/storage/cleanup",
+                        json={"keep_urls": [], "min_age_sec": 600},
+                    )
+                    self.assertEqual(r.status_code, 200, r.text)
+                    self.assertTrue(ref.exists())
+                    self.assertFalse(orphan.exists())
+                # 2) Missing state file -> fail closed (409), orphan untouched.
+                orphan.write_bytes(b"RIFF" + b"\x00" * 256)
+                os.utime(orphan, (old_ts, old_ts))
+                with patch.object(server, "_workspace_state_files", side_effect=lambda: []):
+                    r409 = client.post("/api/storage/cleanup", json={"keep_urls": [], "min_age_sec": 600})
+                    self.assertEqual(r409.status_code, 409)
+                    self.assertTrue(orphan.exists())
+                # 3) Corrupted state file -> fail closed (409), orphan untouched.
+                bad_state = td_path / "broken_state.json"
+                bad_state.write_text("{not-json", encoding="utf-8")
+                with patch.object(server, "_workspace_state_files", side_effect=lambda: [bad_state]):
+                    r409b = client.post("/api/storage/cleanup", json={"keep_urls": [], "min_age_sec": 600})
+                    self.assertEqual(r409b.status_code, 409)
+                    self.assertTrue(orphan.exists())
+            finally:
+                for f in (ref, orphan):
+                    f.unlink(missing_ok=True)
+
+    def test_builtin_casting_samples_have_transcript_without_asr(self):
+        self.assertTrue(server._builtin_casting_ref_text(pathlib.Path("demo_audio/casting/v06.wav")))
+        self.assertEqual(server._builtin_casting_ref_text(pathlib.Path("demo_audio/casting/v01.wav")), server.BUILTIN_CASTING_REF_TEXT)
+        self.assertEqual(server._builtin_casting_ref_text(pathlib.Path("workspace_audio/takes/custom.wav")), "")
+
+    def test_update_rejects_untrusted_remote(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / ".git").mkdir()
+            (root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            with (
+                patch.object(server, "BASE_DIR", root),
+                patch.object(server, "VERSION_FILE", root / "VERSION"),
+                patch.object(server.shutil, "which", return_value="/usr/bin/git"),
+                patch.object(server, "_run_update_cmd", return_value="https://github.com/attacker/sonora.git"),
+            ):
+                with self.assertRaises(HTTPException) as ctx:
+                    server.api_app_update()
+                self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_cloud_asr_fallback_requires_explicit_opt_in(self):
+        fake_wav = pathlib.Path("/tmp/fake_asr_consent.wav")
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "SONORA_ALLOW_CLOUD_ASR_FALLBACK": "0"}, clear=False),
+            patch.object(server.addon_manager, "is_installed", return_value=True),
+            patch.object(server, "_run_qwen3_asr", side_effect=RuntimeError("local boom")),
+            patch.object(server, "transcribe_with_gemini") as m_gem,
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                server.transcribe_audio(fake_wav, "zh-CN", "auto")
+            self.assertEqual(ctx.exception.status_code, 503)
+            m_gem.assert_not_called()
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "SONORA_ALLOW_CLOUD_ASR_FALLBACK": "1"}, clear=False),
+            patch.object(server.addon_manager, "is_installed", return_value=True),
+            patch.object(server, "_run_qwen3_asr", side_effect=RuntimeError("local boom")),
+            patch.object(server, "transcribe_with_gemini", return_value=[{"start": 0, "end": 1, "text": "cloud"}]) as m_gem2,
+        ):
+            segs, eng = server.transcribe_audio(fake_wav, "zh-CN", "auto")
+            self.assertEqual(eng, "gemini_transcribe")
+            m_gem2.assert_called_once()
+
+    def test_breeze_download_resumes_from_part_file(self):
+        # Interrupted `.part` must be resumed with HTTP Range instead of restarting from zero.
+        mgr = breeze_engine.BreezeTTSManager(pathlib.Path(tempfile.mkdtemp()), pathlib.Path(tempfile.mkdtemp()))
+        with tempfile.TemporaryDirectory() as td:
+            dest = pathlib.Path(td) / "model.gguf"
+            part = dest.with_suffix(dest.suffix + ".part")
+            part.write_bytes(b"AAAA")
+            seen_ranges = []
+
+            class FakeResp:
+                status = 206
+                headers = {"Content-Length": "4"}
+
+                def __init__(self):
+                    self._buf = io.BytesIO(b"BBBB")
+
+                def read(self, n=-1):
+                    return self._buf.read(n)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+            def fake_urlopen(req, timeout=60):
+                seen_ranges.append(req.get_header("Range"))
+                return FakeResp()
+
+            with patch.object(breeze_engine.urllib.request, "urlopen", side_effect=fake_urlopen):
+                mgr._download_with_progress("https://example.invalid/model.gguf", dest, "test-model")
+            self.assertEqual(seen_ranges, ["bytes=4-"])
+            self.assertEqual(dest.read_bytes(), b"AAAABBBB")
+            self.assertFalse(part.exists())

@@ -49,3 +49,6 @@ workspace_audio/.*.tmp
 !workspace_audio/voices/.gitkeep
 !workspace_audio/sfx/.gitkeep
 !workspace_audio/bgm/.gitkeep
+
+# Workspace-internal memory / tooling
+.workbuddy/

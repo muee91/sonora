@@ -303,6 +303,9 @@ class LocalLlmManager:
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self._port = self._resolve_port()
         self._lock = threading.RLock()
+        # Lifecycle lock for cold start (llama-server can take up to 90s to load).
+        # Status polling / shutdown only need self._lock so they never wait on startup.
+        self._start_lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
@@ -323,7 +326,7 @@ class LocalLlmManager:
 
     @staticmethod
     def _resolve_port() -> int:
-        raw = os.environ.get("SONORA_LOCAL_LLM_PORT", "").strip()
+        raw = (os.environ.get("SONORA_LOCAL_LLM_PORT") or os.environ.get("LOCAL_LLM_PORT") or "").strip()
         if raw.isdigit() and 1 <= int(raw) <= 65535:
             return int(raw)
         return DEFAULT_LOCAL_LLM_PORT
@@ -963,18 +966,18 @@ class LocalLlmManager:
             pass
 
     def ensure_running(self, startup_timeout: float = 90.0) -> None:
-        with self._lock:
+        with self._start_lock:
             if self.is_running():
                 return
             binary = find_llama_binary(self.base_dir, models_dir=self.models_root)
             if binary is None:
                 raise RuntimeError(
-                    "尚未安装内置 llama-server 引擎。请前往「引擎与设置 → 本地模型管理」一键下载 Qwen3.5-4B。"
+                    "尚未安装内置 llama-server 引擎。请前往「引擎与设置 → 引擎与模型」一键下载 Qwen3.5-4B。"
                 )
             mp = self.model_path()
             if not self.is_model_installed():
                 raise RuntimeError(
-                    "尚未下载 Qwen3.5-4B 离线模型。请前往「引擎与设置 → 本地模型管理」一键下载。"
+                    "尚未下载 Qwen3.5-4B 离线模型。请前往「引擎与设置 → 引擎与模型」一键下载。"
                 )
 
             self.shutdown(fast=True)
@@ -1003,24 +1006,25 @@ class LocalLlmManager:
             ]
             log_fh = open(log_path, "ab")
             try:
-                self._proc = subprocess.Popen(
-                    cmd,
-                    stdout=log_fh,
-                    stderr=subprocess.STDOUT,
-                    cwd=str(binary.parent),
-                    **_subprocess_kwargs(new_group=True),
-                )
+                with self._lock:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=log_fh,
+                        stderr=subprocess.STDOUT,
+                        cwd=str(binary.parent),
+                        **_subprocess_kwargs(new_group=True),
+                    )
+                    self._proc = proc
+                    try:
+                        self._pid_file().write_text(f"{proc.pid}\n", encoding="utf-8")
+                    except OSError:
+                        pass
             finally:
                 log_fh.close()
 
-            try:
-                self._pid_file().write_text(f"{self._proc.pid}\n", encoding="utf-8")
-            except OSError:
-                pass
-
             deadline = time.monotonic() + float(startup_timeout)
             while time.monotonic() < deadline:
-                if self._proc.poll() is not None:
+                if proc.poll() is not None:
                     tail = ""
                     try:
                         tail = log_path.read_text(encoding="utf-8", errors="ignore")[-500:]
@@ -1028,7 +1032,7 @@ class LocalLlmManager:
                         pass
                     self.invalidate_status_cache()
                     raise RuntimeError(
-                        f"llama-server 意外退出（exit {self._proc.returncode}）：{tail}"
+                        f"llama-server 意外退出（exit {proc.returncode}）：{tail}"
                     )
                 try:
                     status, body = self._loopback_request("/health", method="GET", timeout=2.0)

@@ -9,6 +9,7 @@ from collections import deque
 import hashlib
 import http.client
 import json
+import logging
 import os
 import platform
 import re
@@ -26,9 +27,21 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from download_mirrors import resolve_download_urls
 
+logger = logging.getLogger("sonora.breeze")
 IS_WINDOWS = sys.platform == "win32"
 AUDIOCPP_BIN_NAME = "audiocpp_server.exe" if IS_WINDOWS else "audiocpp_server"
 MAX_LOG_BYTES = 2 * 1024 * 1024
+
+
+def _sha256_file(path: Path, chunk_bytes: int = 1024 * 1024) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(chunk_bytes)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str, Any]:
@@ -75,6 +88,9 @@ HF_MODEL_SUBPATH = "Breeze-TTS-2-GGUF/breeze-tts-2-q8_0.gguf"
 HF_MODEL_URL = (
     f"https://huggingface.co/{HF_MODEL_REPO}/resolve/{HF_MODEL_REVISION}/{HF_MODEL_SUBPATH}"
 )
+# Pinned SHA-256 / size of breeze-tts-2-q8_0.gguf at HF_MODEL_REVISION (HuggingFace LFS oid).
+HF_MODEL_SHA256 = "0de52d61560f9f6b2dfeca79f9100f8fce0c2b17c52ec30622e23e150df1ad88"
+HF_MODEL_SIZE_BYTES = 5079668352
 
 DEFAULT_BREEZE_PORT = 17868
 DEFAULT_MODEL_ID = "breeze-tts-2-local"
@@ -416,12 +432,18 @@ class BreezeTTSManager:
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        # Separate lock for cold-start lifecycle: held while spawning/waiting for the
+        # child process to become healthy (up to 45s). get_status()/shutdown() only
+        # take self._lock so status polling is never blocked by a cold start.
+        self._start_lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._port: int = self._resolve_port()
         self._model_id: str = DEFAULT_MODEL_ID
         self._device_info: Optional[dict] = None
         self._probe_started: bool = False
+        self._probe_started_at: float = 0.0
+        self._probe_done: bool = False
         self._pre_upgrade_hook: Optional[Any] = None
         self._before_start_hook: Optional[Any] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
@@ -520,15 +542,23 @@ class BreezeTTSManager:
             pass
 
     def _start_bg_device_probe(self, binary: Path) -> None:
-        if self._probe_started:
+        # Allow periodic retries when a previous probe failed or returned nothing (instead of a
+        # one-shot flag that silently kept the default device hint forever).
+        now = time.monotonic()
+        if self._probe_done or (self._probe_started and (now - self._probe_started_at) < 30.0):
             return
         self._probe_started = True
+        self._probe_started_at = now
 
         def _worker():
-            info = probe_devices(binary)
-            if info.get("devices"):
-                self._device_info = info
-                self._save_cached_device(binary, info)
+            try:
+                info = probe_devices(binary)
+                if info.get("devices"):
+                    self._device_info = info
+                    self._probe_done = True
+                    self._save_cached_device(binary, info)
+            except Exception as exc:
+                logger.debug("Breeze device probe failed: %s", exc)
 
         threading.Thread(target=_worker, daemon=True, name="breeze-device-probe").start()
 
@@ -714,7 +744,7 @@ class BreezeTTSManager:
         before_hook = self._before_start_hook
         if before_hook is not None and not self._external_url():
             before_hook()
-        with self._lock:
+        with self._start_lock:
             ext = self._external_url()
             if ext:
                 try:
@@ -742,12 +772,12 @@ class BreezeTTSManager:
             binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             if not binary:
                 raise RuntimeError(
-                    "audiocpp_server not found. Install it from 'Engines & Models' or set BREEZE_AUDIOCPP_BIN."
+                    "本机尚未安装 Breeze-TTS-2 的推理运行时。请前往「引擎与设置 → 引擎与模型」下载 Breeze-TTS-2。"
                 )
             model = find_breeze_model(self.base_dir, models_dir=self.models_root)
             if not model:
                 raise RuntimeError(
-                    "breeze-tts-2-q8_0.gguf not found. Download it from 'Engines & Models' or set BREEZE_MODEL_PATH."
+                    "本机尚未下载 Breeze-TTS-2 语音模型（约 5.1 GB）。请前往「引擎与设置 → 引擎与模型」下载。"
                 )
 
             mat_model = materialize_gguf_path(model)
@@ -779,30 +809,32 @@ class BreezeTTSManager:
             self._truncate_log_if_large(log_path)
             log_fh = open(log_path, "ab")
             try:
-                self._proc = subprocess.Popen(
-                    [str(binary), "--config", str(cfg_path)],
-                    stdout=log_fh,
-                    stderr=subprocess.STDOUT,
-                    cwd=str(binary.parent),
-                    **_subprocess_kwargs(new_group=True),
-                )
+                with self._lock:
+                    proc = subprocess.Popen(
+                        [str(binary), "--config", str(cfg_path)],
+                        stdout=log_fh,
+                        stderr=subprocess.STDOUT,
+                        cwd=str(binary.parent),
+                        **_subprocess_kwargs(new_group=True),
+                    )
+                    self._proc = proc
+                    try:
+                        self._pid_file().write_text(f"{proc.pid}\n", encoding="utf-8")
+                    except OSError:
+                        pass
             finally:
                 log_fh.close()
-            try:
-                self._pid_file().write_text(f"{self._proc.pid}\n", encoding="utf-8")
-            except OSError:
-                pass
 
             deadline = time.monotonic() + 45.0
             while time.monotonic() < deadline:
-                if self._proc.poll() is not None:
+                if proc.poll() is not None:
                     tail = ""
                     try:
                         tail = log_path.read_text(encoding="utf-8", errors="ignore")[-400:]
                     except OSError:
                         pass
                     self.invalidate_status_cache()
-                    raise RuntimeError(f"audiocpp_server exited early (code {self._proc.returncode}): {tail}")
+                    raise RuntimeError(f"audiocpp_server exited early (code {proc.returncode}): {tail}")
                 try:
                     status, _ = self._loopback_request("/health", method="GET", timeout=2)
                     if status == 200:
@@ -813,7 +845,7 @@ class BreezeTTSManager:
                 time.sleep(0.25)
 
             self.shutdown()
-            raise RuntimeError("audiocpp_server did not become healthy within 45s.")
+            raise RuntimeError("Breeze-TTS-2 语音引擎启动超时（45 秒），请检查内存是否充足后重试。")
 
     def synthesize(
         self,
@@ -840,7 +872,7 @@ class BreezeTTSManager:
                 _, res = self._loopback_request("/v1/audio/speech", payload=payload, method="POST", timeout=timeout)
             except TimeoutError as exc:
                 self.shutdown()
-                raise RuntimeError("Breeze-TTS-2 generation timed out; server was reset.") from exc
+                raise RuntimeError("Breeze-TTS-2 合成超时（文本可能过长），引擎已自动重置；请缩短单段文本或改用「长篇剧本」分段合成。") from exc
 
             b64_audio = res.get("audio")
             if not b64_audio:
@@ -938,15 +970,60 @@ class BreezeTTSManager:
         part = dest.with_suffix(dest.suffix + ".part")
         candidates = resolve_download_urls(url) or [url]
         last_err: Optional[Exception] = None
+
+        def _fmt_mb(v: float) -> str:
+            if v >= 1024.0:
+                return f"{v / 1024.0:.2f} GB"
+            return f"{v:.1f} MB" if v < 100.0 else f"{v:.0f} MB"
+
+        def _report(done_bytes: int, total_bytes: int, speed_mbps: float) -> None:
+            pct = int((done_bytes * 100) / total_bytes) if total_bytes > 0 else 0
+            pct = max(0, min(100, pct))
+            dl_mb = round(done_bytes / (1024.0 * 1024.0), 1)
+            tot_mb = round(total_bytes / (1024.0 * 1024.0), 1)
+            size_str = f"{_fmt_mb(dl_mb)} / {_fmt_mb(tot_mb)}" if tot_mb > 0.0 else _fmt_mb(dl_mb)
+            spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
+            msg = f"正在下载 {stage}… {size_str}{spd_str}"
+            if progress_cb is not None:
+                progress_cb(pct, dl_mb, tot_mb, speed_mbps, msg)
+            else:
+                with self._lock:
+                    self._install_state.update({
+                        "state": "running",
+                        "stage": stage,
+                        "percent": pct,
+                        "downloaded_mb": dl_mb,
+                        "total_mb": tot_mb,
+                        "speed_mbps": speed_mbps,
+                        "message": msg,
+                        "error": "",
+                    })
+                    self.invalidate_status_cache()
+
         for cand_url in candidates:
-            req = urllib.request.Request(cand_url, headers={"User-Agent": "Sonora/2.0"})
+            part_bytes = part.stat().st_size if part.is_file() else 0
+            headers = {"User-Agent": "Sonora/2.0"}
+            if part_bytes > 0:
+                headers["Range"] = f"bytes={part_bytes}-"
+            req = urllib.request.Request(cand_url, headers=headers)
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
-                    total = int(resp.headers.get("Content-Length") or 0)
-                    downloaded = 0
+                    status = int(getattr(resp, "status", 200) or 200)
+                    clen = int(resp.headers.get("Content-Length") or 0)
+                    if status == 206 and part_bytes > 0:
+                        mode = "ab"
+                        downloaded = part_bytes
+                        total = part_bytes + clen if clen > 0 else 0
+                    else:
+                        # Mirror ignored Range or fresh download: restart this candidate from zero.
+                        mode = "wb"
+                        downloaded = 0
+                        total = clen
                     samples: deque = deque()
+                    now0 = time.monotonic()
+                    samples.append((now0, downloaded))
                     last_update = 0.0
-                    with open(part, "wb") as fh:
+                    with open(part, mode) as fh:
                         while True:
                             chunk = resp.read(1024 * 256)
                             if not chunk:
@@ -966,34 +1043,20 @@ class BreezeTTSManager:
                                 db = max(0, samples[-1][1] - samples[0][1])
                                 if dt >= 0.15:
                                     speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
-                            pct = int((downloaded * 100) / total) if total > 0 else 0
-                            dl_mb = round(downloaded / (1024.0 * 1024.0), 1)
-                            tot_mb = round(total / (1024.0 * 1024.0), 1)
-
-                            def _fmt_mb(v: float) -> str:
-                                if v >= 1024.0:
-                                    return f"{v / 1024.0:.2f} GB"
-                                return f"{v:.1f} MB" if v < 100.0 else f"{v:.0f} MB"
-
-                            size_str = f"{_fmt_mb(dl_mb)} / {_fmt_mb(tot_mb)}" if tot_mb > 0.0 else _fmt_mb(dl_mb)
-                            spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
-                            if progress_cb is not None:
-                                progress_cb(pct, dl_mb, tot_mb, speed_mbps, f"正在下载 {stage}… {size_str}{spd_str}")
-                            else:
-                                with self._lock:
-                                    self._install_state.update({
-                                        "state": "running",
-                                        "stage": stage,
-                                        "percent": pct,
-                                        "downloaded_mb": dl_mb,
-                                        "total_mb": tot_mb,
-                                        "speed_mbps": speed_mbps,
-                                        "message": f"正在下载 {stage}… {size_str}{spd_str}",
-                                        "error": "",
-                                    })
-                                    self.invalidate_status_cache()
+                            _report(downloaded, max(total, downloaded), speed_mbps)
+                if total > 0 and downloaded < total:
+                    # Interrupted stream: keep .part so the next attempt resumes via Range.
+                    raise IOError(f"下载未完成（{_fmt_mb(downloaded / 1048576.0)} / {_fmt_mb(total / 1048576.0)}），已保留断点，可重试续传。")
                 os.replace(part, dest)
                 return
+            except urllib.error.HTTPError as exc:
+                if exc.code == 416 and part_bytes > 0:
+                    # Stale/oversized partial file: drop it and retry from scratch.
+                    part.unlink(missing_ok=True)
+                    last_err = exc
+                    continue
+                last_err = exc
+                continue
             except Exception as exc:
                 last_err = exc
                 continue
@@ -1022,6 +1085,45 @@ class BreezeTTSManager:
                     shutil.rmtree(backup, ignore_errors=True)
             else:
                 os.replace(item, dest)
+
+    def _managed_bin_dir(self) -> Path:
+        return (self.models_root / "breeze" / "bin").resolve()
+
+    def _binary_marker(self) -> Path:
+        return self._managed_bin_dir() / ".audiocpp_server.sha256"
+
+    def _record_binary_hash(self, binary: Path) -> None:
+        try:
+            self._binary_marker().write_text(_sha256_file(binary) + "\n", encoding="utf-8")
+        except OSError as exc:
+            logger.warning("Failed to record audiocpp_server hash marker: %s", exc)
+
+    def _binary_reuse_ok(self, existing: Optional[Path]) -> bool:
+        """Reuse an existing managed binary only if its recorded SHA-256 still matches."""
+        if existing is None or not is_binary_at_least(probe_binary_version(existing), AUDIOCPP_VERSION):
+            return False
+        try:
+            resolved = existing.resolve()
+        except OSError:
+            return False
+        if resolved.parent != self._managed_bin_dir():
+            # External override (BREEZE_AUDIOCPP_BIN / PATH): not managed by us; accept with a warning.
+            logger.warning("Using externally supplied audiocpp_server without managed hash: %s", existing)
+            return True
+        marker = self._binary_marker()
+        if not marker.is_file():
+            # Legacy install predating hash markers: trust-on-first-use and record for future checks.
+            self._record_binary_hash(resolved)
+            return True
+        expected = marker.read_text(encoding="utf-8", errors="ignore").strip().lower()
+        try:
+            actual = _sha256_file(resolved)
+        except OSError:
+            return False
+        if actual != expected:
+            logger.warning("Managed audiocpp_server failed SHA-256 integrity check; will reinstall.")
+            return False
+        return True
 
     def _install_audiocpp_binary(self, progress_cb: Optional[Any] = None) -> Path:
         """Download, SHA-256 verify, and atomically stage+swap audiocpp_server v0.9.8 into models/breeze/bin."""
@@ -1065,6 +1167,7 @@ class BreezeTTSManager:
                 tgz_path.unlink(missing_ok=True)
             srv_bin = bin_dir / "audiocpp_server"
             srv_bin.chmod(0o755)
+            self._record_binary_hash(srv_bin)
             return srv_bin
 
         if sys_name == "Windows":
@@ -1108,6 +1211,7 @@ class BreezeTTSManager:
                         raise RuntimeError(f"audiocpp_server.exe not found inside {AUDIOCPP_VERSION} zip.")
                     self._atomic_swap_tree(stage_dir, bin_dir)
                     dl_path.unlink(missing_ok=True)
+                    self._record_binary_hash(bin_dir / "audiocpp_server.exe")
                     return bin_dir / "audiocpp_server.exe"
                 except Exception as exc:
                     dl_path.unlink(missing_ok=True)
@@ -1135,7 +1239,7 @@ class BreezeTTSManager:
         """Ensure audiocpp_server >= v0.9.8 is installed locally, upgrading older v0.9.4 cleanly."""
         with self._infer_lock:
             existing = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
-            if existing is not None and is_binary_at_least(probe_binary_version(existing), AUDIOCPP_VERSION):
+            if self._binary_reuse_ok(existing):
                 return existing
             self._stop_all_before_binary_swap()
             new_bin = self._install_audiocpp_binary(progress_cb=progress_cb)
@@ -1143,18 +1247,41 @@ class BreezeTTSManager:
             self.invalidate_status_cache()
             return new_bin
 
+    def _set_install_progress_message(self, message: str) -> None:
+        with self._lock:
+            self._install_state.update({"state": "running", "message": message})
+            self.invalidate_status_cache()
+
     def _run_install(self) -> None:
         try:
             models_dir = self.models_root / "breeze"
             with self._infer_lock:
                 existing_bin = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
-                if existing_bin is None or not is_binary_at_least(probe_binary_version(existing_bin), AUDIOCPP_VERSION):
+                if not self._binary_reuse_ok(existing_bin):
                     self._stop_all_before_binary_swap()
                     self._install_audiocpp_binary()
 
-            if not find_breeze_model(self.base_dir, models_dir=self.models_root):
-                gguf_path = models_dir / "breeze-tts-2-q8_0.gguf"
+            gguf_path = models_dir / "breeze-tts-2-q8_0.gguf"
+            existing_model = find_breeze_model(self.base_dir, models_dir=self.models_root)
+            model_ok = False
+            if existing_model is not None:
+                try:
+                    same_default_file = existing_model.resolve() == gguf_path.resolve()
+                    # Managed default weight must match the pinned size; verify full SHA-256 when installing.
+                    model_ok = (not same_default_file) or (existing_model.stat().st_size == HF_MODEL_SIZE_BYTES)
+                except OSError:
+                    model_ok = False
+            if not model_ok:
+                if gguf_path.exists():
+                    gguf_path.unlink(missing_ok=True)
                 self._download_with_progress(HF_MODEL_URL, gguf_path, "breeze-tts-2-q8_0.gguf")
+                self._set_install_progress_message("正在校验 Breeze-TTS-2 模型完整性…")
+                digest = _sha256_file(gguf_path)
+                if digest != HF_MODEL_SHA256:
+                    gguf_path.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        "breeze-tts-2 权重 SHA-256 校验失败，文件可能损坏或被替换，已删除。请重试或切换下载线路。"
+                    )
 
             with self._lock:
                 final_mb = float(self._install_state.get("total_mb") or self._install_state.get("downloaded_mb") or 0.0)

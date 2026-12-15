@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,9 +25,20 @@ const DEFAULT_PORT: u16 = 8788;
 const HEALTH_POLL_TIMEOUT_SECS: u64 = 60;
 const HEALTH_POLL_INTERVAL_MS: u64 = 200;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct SidecarState {
     child: Arc<Mutex<Option<Child>>>,
+    /// Port the backend actually listens on for this launch (used to restrict in-app navigation).
+    app_port: Arc<AtomicU16>,
+}
+
+impl Default for SidecarState {
+    fn default() -> Self {
+        Self {
+            child: Arc::new(Mutex::new(None)),
+            app_port: Arc::new(AtomicU16::new(DEFAULT_PORT)),
+        }
+    }
 }
 
 impl SidecarState {
@@ -64,8 +76,12 @@ impl SidecarState {
 
         #[cfg(not(target_os = "windows"))]
         {
+            // The sidecar is spawned in its own process group (process_group(0)); signal the whole
+            // group so ffmpeg / audiocpp_server / llama-server grandchildren are cleaned up even if
+            // the Python backend is wedged and cannot run its lifespan shutdown.
+            let group = format!("-{pid}");
             let _ = Command::new("/bin/kill")
-                .args(["-TERM", &pid.to_string()])
+                .args(["-TERM", &group])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -74,20 +90,30 @@ impl SidecarState {
             let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
                 if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", &group])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
             let _ = child.kill();
             let _ = child.wait();
         }
     }
 }
 
-fn is_local_url(url: &Url) -> bool {
+fn is_local_url_for_port(url: &Url, allowed_port: u16) -> bool {
     match url.scheme() {
-        "tauri" | "about" | "blob" | "data" | "asset" => true,
-        "http" | "https" => matches!(url.host_str(), Some("127.0.0.1") | Some("localhost")),
+        "tauri" | "about" | "blob" | "data" => true,
+        "http" | "https" => {
+            let host_ok = matches!(url.host_str(), Some("127.0.0.1") | Some("localhost"));
+            let port_ok = url.port().unwrap_or(if url.scheme() == "https" { 443 } else { 80 }) == allowed_port;
+            host_ok && port_ok
+        }
         _ => false,
     }
 }
@@ -280,6 +306,14 @@ fn build_sidecar_command(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Put the backend (and every engine / ffmpeg it spawns) in its own process group so the
+        // desktop shell can terminate the whole tree on quit without touching unrelated processes.
+        cmd.process_group(0);
+    }
+
     Ok((cmd, log_path))
 }
 
@@ -324,6 +358,7 @@ fn launch_backend_and_navigate(app: tauri::AppHandle, sidecar_state: SidecarStat
         }
     };
 
+    sidecar_state.app_port.store(port, Ordering::SeqCst);
     let app_url_str = format!("http://127.0.0.1:{port}/?desktop=1");
 
     if already_running {
@@ -415,6 +450,8 @@ pub fn run() {
         .setup(move |app| {
             let nav_handle = app.handle().clone();
             let new_win_handle = app.handle().clone();
+            let nav_port = setup_sidecar.app_port.clone();
+            let new_win_port = setup_sidecar.app_port.clone();
 
             let mut builder = WebviewWindowBuilder::new(
                 app,
@@ -427,17 +464,19 @@ pub fn run() {
             .center()
             .background_color(Color(11, 13, 17, 255))
             .on_navigation(move |url| {
-                if is_local_url(url) {
+                let allowed_port = nav_port.load(Ordering::SeqCst);
+                if is_local_url_for_port(url, allowed_port) {
                     return true;
                 }
                 if matches!(url.scheme(), "http" | "https") {
                     let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
-                    return false;
                 }
-                true
+                // Never let the webview navigate to other local ports or unknown custom schemes.
+                false
             })
             .on_new_window(move |url, _features| {
-                if matches!(url.scheme(), "http" | "https") && !is_local_url(&url) {
+                let allowed_port = new_win_port.load(Ordering::SeqCst);
+                if matches!(url.scheme(), "http" | "https") && !is_local_url_for_port(&url, allowed_port) {
                     let _ = new_win_handle.opener().open_url(url.as_str(), None::<&str>);
                 }
                 NewWindowResponse::Deny
@@ -497,18 +536,26 @@ mod tests {
         ];
         for raw in local_urls {
             let url = Url::parse(raw).expect("valid url");
-            assert!(is_local_url(&url), "expected local URL: {raw}");
+            assert!(is_local_url_for_port(&url, DEFAULT_PORT), "expected local URL: {raw}");
         }
 
         let external_urls = [
             "https://github.com/muee91/sonora",
             "https://aistudio.google.com/apikey",
             "http://example.com/",
+            // Other localhost ports and unknown schemes must not be treated as the app origin.
+            "http://127.0.0.1:9999/",
+            "http://localhost:3000/",
+            "file:///etc/passwd",
+            "custom-scheme://evil/",
         ];
         for raw in external_urls {
             let url = Url::parse(raw).expect("valid url");
-            assert!(!is_local_url(&url), "expected external URL: {raw}");
+            assert!(!is_local_url_for_port(&url, DEFAULT_PORT), "expected external URL: {raw}");
         }
+        let url = Url::parse("http://127.0.0.1:9001/").expect("valid url");
+        assert!(is_local_url_for_port(&url, 9001));
+        assert!(!is_local_url_for_port(&url, 8788));
     }
 
     #[test]

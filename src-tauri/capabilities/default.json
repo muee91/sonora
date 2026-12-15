@@ -7,14 +7,13 @@
   ],
   "remote": {
     "urls": [
-      "http://127.0.0.1:*/*",
-      "http://localhost:*/*"
+      "http://127.0.0.1:8788/*",
+      "http://localhost:8788/*"
     ]
   },
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
-    "core:window:allow-toggle-maximize",
-    "opener:default"
+    "core:window:allow-toggle-maximize"
   ]
 }

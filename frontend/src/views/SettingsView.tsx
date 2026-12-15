@@ -1285,6 +1285,23 @@ export function SettingsView({
     }
   }
 
+  const handleQuickBreezeInstall = async () => {
+    try {
+      playUiSound('spark', soundEnabled)
+      const st = await apiPost<BreezeStatus & { ok?: boolean }>('/api/local/breeze/install')
+      setBreezeLive(st)
+      startBreezeInstallPoll()
+      onNotify(
+        isZh
+          ? '已开始下载 Breeze-TTS-2 语音模型（约 5.1 GB），下方可查看进度'
+          : 'Started downloading Breeze-TTS-2 (~5.1 GB); progress shown below',
+        'success',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }
+
   const handleInstallBundle = async (targets: BundleTarget[], bundleTitle: string) => {
     if (bundleInstalling || targets.length === 0) return
     setBundleInstalling(true)
@@ -1769,13 +1786,13 @@ export function SettingsView({
     }
     setSavingLlmKey(true)
     try {
-      await apiPost('/api/settings/llm-key', { api_key: val })
+      await apiPost('/api/settings/llm-key', { api_key: val, base_url: state.llm.base_url.trim() })
       setLlmKeyDraft('')
       setLlmTestResult(null)
       await refreshHealth()
       playUiSound('success', soundEnabled)
       onNotify(
-        isZh ? '第三方 API Key 已加密保存至本地 .env' : '3rd-party API Key saved to local .env',
+        isZh ? '第三方 API Key 已保存到本机 .env（仅当前用户可读，不会上传）' : '3rd-party API Key saved to local .env (owner-readable only, never uploaded)',
         'success',
       )
     } catch (err) {
@@ -2040,6 +2057,33 @@ export function SettingsView({
       <div className="max-w-5xl mx-auto space-y-4">
           {activeSubTab === 'engines' && (
             <div key="settings-tab-engines" className="space-y-5">
+              {!backend.breeze_ready && (
+                <div className="rounded-2xl border border-amber-400/25 bg-status-amber-bg px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-ink-primary">
+                      {isZh ? '只想做文字转语音 / 配音？' : 'Just need text-to-speech?'}
+                    </div>
+                    <div className="text-[12px] text-ink-muted leading-relaxed mt-0.5">
+                      {isZh
+                        ? '只需下载 Breeze-TTS-2 语音模型（约 5.1 GB，一次性，之后可离线使用），其它模型都可以跳过。'
+                        : 'Download only Breeze-TTS-2 (~5.1 GB, one-time, then offline). Everything else is optional.'}
+                    </div>
+                  </div>
+                  <PillButton
+                    size="sm"
+                    variant="primary"
+                    disabled={breezeLive?.install?.state === 'running'}
+                    soundEnabled={soundEnabled}
+                    onClick={() => void handleQuickBreezeInstall()}
+                  >
+                    <span>
+                      {breezeLive?.install?.state === 'running'
+                        ? isZh ? `下载中 ${breezeLive?.install?.percent ?? 0}%` : `Downloading ${breezeLive?.install?.percent ?? 0}%`
+                        : isZh ? '下载 Breeze-TTS-2（约 5.1 GB）' : 'Download Breeze-TTS-2 (5.1 GB)'}
+                    </span>
+                  </PillButton>
+                </div>
+              )}
               {/* Merged 2-Row Utility Card: Hardware Summary + Download Channel + Starter Bundles */}
               <SystemSetupPanel
                 locale={locale}
@@ -2548,7 +2592,7 @@ export function SettingsView({
                                       onClick={() => setActiveSubTab('engines')}
                                     >
                                       <Download className="w-3 h-3" />
-                                      <span>{isZh ? '前往语音与模型下载' : 'Download in Models'}</span>
+                                      <span>{isZh ? '前往「引擎与模型」下载' : 'Download in Models'}</span>
                                     </PillButton>
                                   )}
                                 </div>

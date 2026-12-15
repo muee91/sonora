@@ -15,6 +15,7 @@ import platform
 import random
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -35,7 +36,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from starlette.background import BackgroundTask
 import uvicorn
 
@@ -198,6 +199,14 @@ def _load_dotenv_file(env_path: Optional[Path] = None) -> None:
     target = env_path or ENV_FILE
     if not target.is_file():
         return
+    if sys.platform != "win32":
+        try:
+            mode = target.stat().st_mode & 0o777
+            if mode & 0o077:
+                os.chmod(target, 0o600)
+                logger.warning("Tightened %s permissions from %o to 600 (may hold API keys).", target, mode)
+        except OSError:
+            pass
     try:
         for raw_line in target.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
@@ -216,9 +225,9 @@ def _mask_secret(val: str) -> str:
     s = (val or "").strip()
     if not s:
         return ""
-    if len(s) <= 8:
-        return "•" * len(s)
-    return f"{s[:4]}••••{s[-4:]}"
+    if len(s) <= 4:
+        return "••••"
+    return f"••••••••{s[-4:]}"
 
 
 def _write_dotenv_key(key_name: str, value: str, env_path: Optional[Path] = None) -> None:
@@ -530,19 +539,48 @@ def _rewrite_media_cmd(cmd: List[str]) -> List[str]:
     return cmd
 
 
-def run_ffmpeg(cmd: List[str], err_prefix: str = "FFmpeg failed", cwd: Optional[str] = None) -> subprocess.CompletedProcess:
-    """Run an FFmpeg/FFprobe subprocess and surface stderr on failure."""
+FFMPEG_DEFAULT_TIMEOUT_SEC = 900
+
+
+def run_ffmpeg(
+    cmd: List[str],
+    err_prefix: str = "FFmpeg failed",
+    cwd: Optional[str] = None,
+    timeout: Optional[float] = FFMPEG_DEFAULT_TIMEOUT_SEC,
+) -> subprocess.CompletedProcess:
+    """Run an FFmpeg/FFprobe subprocess with a hard timeout and surface stderr on failure."""
     real_cmd = _rewrite_media_cmd(cmd)
     try:
-        return subprocess.run(real_cmd, check=True, capture_output=True, text=True, cwd=cwd, **_subprocess_kwargs(text=True))
+        return subprocess.run(
+            real_cmd,
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=cwd,
+            timeout=timeout,
+            **_subprocess_kwargs(text=True),
+        )
     except FileNotFoundError as exc:
         raise HTTPException(
             status_code=503,
             detail=f"{err_prefix}: 未找到 ffmpeg/ffprobe，请先安装 FFmpeg 并确保其在 PATH 中。",
         ) from exc
+    except subprocess.TimeoutExpired as exc:
+        logger.warning("ffmpeg timed out after %ss: %s", timeout, err_prefix)
+        raise HTTPException(
+            status_code=504,
+            detail=f"{err_prefix}: ffmpeg 处理超时（>{timeout}s），已终止该任务。",
+        ) from exc
     except subprocess.CalledProcessError as e:
         tail = (e.stderr or e.stdout or str(e)).strip()[-400:]
-        raise HTTPException(status_code=422, detail=f"{err_prefix}: {tail}")
+        low = tail.lower()
+        if any(tok in low for tok in ("invalid data found", "does not contain any stream", "moov atom not found", "no such file or directory", "end of file")):
+            logger.warning("ffmpeg failed (%s): %s", err_prefix, tail)
+            raise HTTPException(
+                status_code=422,
+                detail="无法解析这个音频/视频文件：请确认文件没有损坏，或换成常见的 WAV / MP3 / M4A / MP4 格式后重试。",
+            )
+        raise HTTPException(status_code=422, detail=f"{err_prefix}: {tail[:200]}")
 
 
 def measure_wav_lufs(wav_path: Path, target_lufs: float = -16.0) -> Optional[float]:
@@ -559,10 +597,14 @@ def measure_wav_lufs(wav_path: Path, target_lufs: float = -16.0) -> Optional[flo
             ],
             capture_output=True,
             text=True,
+            timeout=120,
             **_subprocess_kwargs(text=True),
         )
     except FileNotFoundError:
         logger.warning("ffmpeg not found during loudness probe of %s", wav_path)
+        return None
+    except subprocess.TimeoutExpired:
+        logger.warning("Loudness probe timed out for %s", wav_path.name)
         return None
     if probe.returncode != 0:
         logger.warning("Loudness probe failed for %s: %s", wav_path.name, (probe.stderr or "")[-200:])
@@ -863,6 +905,7 @@ def _find_silence_valley_cut(
             ],
             capture_output=True,
             check=False,
+            timeout=60,
             **_subprocess_kwargs(text=False),
         )
         if proc.returncode != 0 or not tmp_clip.is_file():
@@ -928,6 +971,7 @@ def normalize_wav_loudness(
             [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
             capture_output=True,
             text=True,
+            timeout=300,
             **_subprocess_kwargs(text=True),
         )
         if res.returncode != 0 or not tmp.is_file():
@@ -936,6 +980,9 @@ def normalize_wav_loudness(
         tmp.replace(wav_path)
     except FileNotFoundError:
         logger.warning("ffmpeg not found during normalize_wav_loudness")
+        return None
+    except subprocess.TimeoutExpired:
+        logger.warning("normalize_wav_loudness timed out for %s", wav_path.name)
         return None
     finally:
         tmp.unlink(missing_ok=True)
@@ -961,10 +1008,14 @@ def normalize_sfx_wav(
             [ffmpeg_bin, "-hide_banner", "-i", str(wav_path), "-af", "volumedetect", "-f", "null", "-"],
             capture_output=True,
             text=True,
+            timeout=120,
             **_subprocess_kwargs(text=True),
         )
     except FileNotFoundError:
         logger.warning("ffmpeg not found during normalize_sfx_wav")
+        return None
+    except subprocess.TimeoutExpired:
+        logger.warning("SFX volumedetect timed out for %s", wav_path.name)
         return None
     if vol_probe.returncode != 0:
         logger.warning("SFX volumedetect failed for %s: %s", wav_path.name, (vol_probe.stderr or "")[-200:])
@@ -998,12 +1049,16 @@ def normalize_sfx_wav(
             [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
             capture_output=True,
             text=True,
+            timeout=300,
             **_subprocess_kwargs(text=True),
         )
         if res.returncode != 0 or not tmp.is_file():
             logger.warning("normalize_sfx_wav failed for %s: %s", wav_path.name, (res.stderr or "")[-200:])
             return None
         tmp.replace(wav_path)
+    except subprocess.TimeoutExpired:
+        logger.warning("normalize_sfx_wav timed out for %s", wav_path.name)
+        return None
     finally:
         tmp.unlink(missing_ok=True)
     return round(gain, 2)
@@ -1029,11 +1084,21 @@ BREEZE_MAX_REF_SEC = 30.0
 def get_gemini_key(override: Optional[str] = None) -> str:
     key = (override or os.environ.get("GEMINI_API_KEY") or "").strip()
     if not key:
-        raise HTTPException(status_code=400, detail="GEMINI_API_KEY is not set in environment.")
+        raise HTTPException(status_code=400, detail="尚未配置 Gemini API Key。请前往「引擎与设置 → 引擎与模型」填写 Gemini API Key，或切换到本地引擎。")
     return key
 
 
 _LOOPBACK_HTTP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects on outbound LLM/API calls so auth headers can never follow a hop to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise urllib.error.HTTPError(req.full_url, code, f"Redirect blocked: {newurl}", headers, fp)
+
+
+_NO_REDIRECT_HTTP_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 
 def _is_loopback_host(hostname: Optional[str]) -> bool:
@@ -1050,7 +1115,7 @@ def http_json(
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     parsed_host = urllib.parse.urlparse(url).hostname
-    opener = _LOOPBACK_HTTP_OPENER.open if _is_loopback_host(parsed_host) else urllib.request.urlopen
+    opener = _LOOPBACK_HTTP_OPENER.open if _is_loopback_host(parsed_host) else _NO_REDIRECT_HTTP_OPENER.open
     try:
         with opener(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
@@ -1079,10 +1144,12 @@ def probe_duration(path: Path) -> float:
                 str(path),
             ],
             stderr=subprocess.DEVNULL,
+            timeout=30,
             **_subprocess_kwargs(),
         ).decode().strip()
         return round(float(out), 3)
-    except Exception:
+    except Exception as exc:
+        logger.warning("probe_duration failed for %s: %s (returning 0.0)", path, exc)
         return 0.0
 
 
@@ -1223,7 +1290,7 @@ def validate_engine_voice(
     if vid.startswith("breeze_") or vid == "__custom__":
         raise HTTPException(
             status_code=400,
-            detail=f"Local voice '{vid}' is incompatible with Gemini cloud model '{mdl}'. Switch engine to breeze-tts-2 or cosyvoice3-tts, or choose a Gemini voice.",
+            detail=f"当前选中的是本地声优「{vid}」，不能用于 Gemini 云端模型「{mdl}」。请把引擎切换为 Breeze-TTS-2 / CosyVoice3 本地配音，或改选一个 Gemini 云端声优。",
         )
     if vid.startswith("recipe_"):
         raise HTTPException(
@@ -1270,37 +1337,73 @@ def gemini_tts_call(
     return extract_audio_from_steps(res)
 
 
+_FAKE_IP_PROXY_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _is_disallowed_remote_ip(ip_obj: ipaddress._BaseAddress) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    # Local proxy tools (Clash/Surge TUN fake-IP mode) answer every domain with 198.18.0.0/15;
+    # treat that benchmark range as public so proxied users are not locked out of LLM endpoints.
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _FAKE_IP_PROXY_NET:
+        return False
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_link_local
+        or ip_obj.is_loopback
+        or ip_obj.is_reserved
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+        or (isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.is_site_local)
+    )
+
+
 def _validate_openai_compat_url(raw_url: str) -> str:
-    parsed = urllib.parse.urlparse((raw_url or "").strip())
+    raw = (raw_url or "").strip()
+    parsed = urllib.parse.urlparse(raw)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(status_code=400, detail="Invalid OpenAI-compatible base_url.")
-    host = parsed.hostname.strip().lower()
+    if parsed.username or parsed.password:
+        raise HTTPException(status_code=400, detail="OpenAI-compatible base_url must not embed credentials.")
+    host = parsed.hostname.strip().lower().rstrip(".")
     if _is_loopback_host(host):
-        return raw_url.strip().rstrip("/")
+        return raw.rstrip("/")
     allow_remote = os.environ.get("ALLOW_REMOTE_LLM_BASE_URL") == "1"
     if not allow_remote:
+        # 1) Literal IP hosts: reject private / link-local / reserved ranges immediately.
         try:
             ip_obj = ipaddress.ip_address(host)
-            if (
-                ip_obj.is_private
-                or ip_obj.is_link_local
-                or ip_obj.is_loopback
-                or ip_obj.is_reserved
-                or ip_obj.is_multicast
-                or ip_obj.is_unspecified
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Private or link-local OpenAI-compatible base_url is blocked by SSRF guard.",
-                )
         except ValueError:
-            pass
+            ip_obj = None
+        if ip_obj is not None and _is_disallowed_remote_ip(ip_obj):
+            raise HTTPException(
+                status_code=400,
+                detail="Private or link-local OpenAI-compatible base_url is blocked by SSRF guard.",
+            )
+        # 2) Hostnames: resolve every A/AAAA record and reject any that maps to an internal address
+        #    (defeats DNS rebinding / attacker domains pointing at 127.0.0.1 or 169.254.x.x).
+        if ip_obj is None:
+            try:
+                infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+            except OSError:
+                infos = []
+            for info in infos:
+                addr = info[4][0]
+                try:
+                    resolved_ip = ipaddress.ip_address(str(addr).split("%", 1)[0])
+                except ValueError:
+                    continue
+                if _is_disallowed_remote_ip(resolved_ip):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="OpenAI-compatible base_url resolves to a private or link-local address (blocked by SSRF guard).",
+                    )
         if parsed.scheme != "https":
             raise HTTPException(
                 status_code=400,
                 detail="Remote OpenAI-compatible base_url must use https:// (or localhost/127.0.0.1 for local Ollama/LM Studio).",
             )
-    return raw_url.strip().rstrip("/")
+    return raw.rstrip("/")
 
 
 def _parse_json_response(raw_text: str) -> dict:
@@ -1380,17 +1483,51 @@ def _resolve_gemini_llm_model(raw_model: Optional[str] = None) -> str:
     return DEFAULT_GEMINI_LLM_MODEL
 
 
+# Built-in preset hosts that are allowed to receive the stored OPENAI_COMPAT_API_KEY when
+# the request does not carry an explicit per-request api_key. Custom hosts must be bound
+# explicitly via POST /api/settings/llm-key {api_key, base_url} (persisted to .env as
+# OPENAI_COMPAT_API_HOSTS). This prevents a stored key from being exfiltrated to an
+# attacker-controlled base_url supplied by another local process or a tampered state file.
+_DEFAULT_LLM_KEY_HOSTS = frozenset({
+    "api.deepseek.com",
+    "dashscope.aliyuncs.com",
+    "open.bigmodel.cn",
+    "api.moonshot.cn",
+    "api.siliconflow.cn",
+    "openrouter.ai",
+})
+
+
+def _normalize_url_host(base_url: str) -> str:
+    try:
+        return (urllib.parse.urlparse((base_url or "").strip()).hostname or "").strip().lower().rstrip(".")
+    except Exception:
+        return ""
+
+
+def _stored_llm_key_hosts() -> set:
+    hosts = set(_DEFAULT_LLM_KEY_HOSTS)
+    raw = os.environ.get("OPENAI_COMPAT_API_HOSTS", "")
+    for item in raw.split(","):
+        h = item.strip().lower().rstrip(".")
+        if h and re.fullmatch(r"[a-z0-9.\-:]+", h):
+            hosts.add(h)
+    return hosts
+
+
 def _resolve_openai_compat_key(override: Optional[str] = None, base_url: str = "") -> str:
     cand = (override or "").strip()
     if cand:
         return cand
-    if base_url:
-        try:
-            if _is_loopback_host(urllib.parse.urlparse(base_url).hostname):
-                return ""
-        except Exception:
-            pass
-    return os.environ.get("OPENAI_COMPAT_API_KEY", "").strip()
+    stored = os.environ.get("OPENAI_COMPAT_API_KEY", "").strip()
+    if not stored:
+        return ""
+    host = _normalize_url_host(base_url)
+    if not host or _is_loopback_host(host):
+        return ""
+    if host in _stored_llm_key_hosts():
+        return stored
+    return ""
 
 
 def _resolve_llm_provider(cfg: dict) -> str:
@@ -1418,7 +1555,7 @@ def call_llm_json(
         if not local_llm_manager.is_installed():
             raise HTTPException(
                 status_code=400,
-                detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 本地模型管理」一键下载（2.6 GB，免 Key 离线可用）。",
+                detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载（2.6 GB，免 Key 离线可用）。",
             )
         try:
             return local_llm_manager.chat_json(
@@ -1467,7 +1604,7 @@ def call_llm_json(
     else:
         key = _resolve_gemini_llm_key(cfg.get("api_key"))
         if not key:
-            raise HTTPException(status_code=400, detail="GEMINI_API_KEY is not set in environment.")
+            raise HTTPException(status_code=400, detail="尚未配置 Gemini API Key。请前往「引擎与设置 → 引擎与模型」填写 Gemini API Key，或切换到本地引擎。")
         model = _resolve_gemini_llm_model(cfg.get("model"))
         payload: Dict[str, Any] = {
             "model": model,
@@ -1509,7 +1646,7 @@ def call_llm_text(
         if not local_llm_manager.is_installed():
             raise HTTPException(
                 status_code=400,
-                detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 本地模型管理」一键下载（2.6 GB，免 Key 离线可用）。",
+                detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载（2.6 GB，免 Key 离线可用）。",
             )
         try:
             return local_llm_manager.chat_text(prompt, system_prompt=system_prompt, timeout=120.0)
@@ -1547,7 +1684,7 @@ def call_llm_text(
 
     key = _resolve_gemini_llm_key(cfg.get("api_key"))
     if not key:
-        raise HTTPException(status_code=400, detail="GEMINI_API_KEY is not set in environment.")
+        raise HTTPException(status_code=400, detail="尚未配置 Gemini API Key。请前往「引擎与设置 → 引擎与模型」填写 Gemini API Key，或切换到本地引擎。")
     model = _resolve_gemini_llm_model(cfg.get("model"))
     payload: Dict[str, Any] = {
         "model": model,
@@ -1733,10 +1870,13 @@ def decode_audio_16k_float32(audio_path: Path):
             [ffmpeg_bin, "-v", "error", "-i", str(audio_path), "-ar", "16000", "-ac", "1", "-f", "s16le", "-"],
             capture_output=True,
             check=True,
+            timeout=180,
             **_subprocess_kwargs(),
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=503, detail="未找到 ffmpeg，无法解码音频进行本地识别。") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=504, detail="音频解码超时，请检查文件是否过大或损坏。") from exc
     except subprocess.CalledProcessError as exc:
         tail = (exc.stderr.decode("utf-8", errors="ignore") if exc.stderr else str(exc)).strip()[-300:]
         raise HTTPException(status_code=422, detail=f"Audio decode for ASR failed: {tail}") from exc
@@ -1806,7 +1946,7 @@ def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "a
         if not has_qwen3:
             raise HTTPException(
                 status_code=400,
-                detail="尚未安装本地 Qwen3-ASR + 字级对齐模型，请前往「引擎与设置 → 本地模型管理」一键下载安装。",
+                detail="尚未安装本地 Qwen3-ASR + 字级对齐模型，请前往「引擎与设置 → 引擎与模型」一键下载安装。",
             )
         try:
             return _run_qwen3_asr(audio_path, language), "qwen3_asr"
@@ -1817,16 +1957,24 @@ def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "a
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"Qwen3-ASR 识别失败：{exc}") from exc
 
-    # Local-first auto order: Qwen3-ASR -> Gemini Transcribe
+    # Local-first auto order: Qwen3-ASR -> (opt-in only) Gemini Transcribe.
+    # When a local ASR model is installed but fails, audio is NOT uploaded to the cloud unless
+    # SONORA_ALLOW_CLOUD_ASR_FALLBACK=1 is explicitly set (privacy-sensitive recordings).
     qwen3_err = ""
+    allow_cloud_fallback = os.environ.get("SONORA_ALLOW_CLOUD_ASR_FALLBACK", "0").strip().lower() in ("1", "true", "yes", "on")
     if has_qwen3:
         try:
             return _run_qwen3_asr(audio_path, language), "qwen3_asr"
         except Exception as q_exc:
             qwen3_err = _format_exc_detail(q_exc)
-            logger.warning("Qwen3-ASR failed in auto mode, trying Gemini fallback: %s", qwen3_err)
-            if not has_key:
-                raise HTTPException(status_code=503, detail=f"Qwen3-ASR 识别失败：{qwen3_err}") from q_exc
+            logger.warning("Qwen3-ASR failed in auto mode: %s", qwen3_err)
+            if not has_key or not allow_cloud_fallback:
+                hint = (
+                    "为避免本地录音在未授权情况下上传云端，已停止自动回退。可在 .env 设置 SONORA_ALLOW_CLOUD_ASR_FALLBACK=1 后重试，或在识别引擎里手动选择 Gemini。"
+                    if has_key
+                    else "请检查本地 Qwen3-ASR 模型是否完整，或填写参考台词后重试。"
+                )
+                raise HTTPException(status_code=503, detail=f"本地 Qwen3-ASR 识别失败：{qwen3_err}。{hint}") from q_exc
 
     if has_key:
         try:
@@ -1844,7 +1992,7 @@ def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "a
 
     raise HTTPException(
         status_code=400,
-        detail="尚未安装本地 Qwen3-ASR 识别模型，也未配置 Gemini API Key。请前往「引擎与设置 → 本地模型管理」一键下载 Qwen3-ASR + 对齐，或配置 Gemini API Key。",
+        detail="尚未安装本地 Qwen3-ASR 识别模型，也未配置 Gemini API Key。请前往「引擎与设置 → 引擎与模型」一键下载 Qwen3-ASR + 对齐，或配置 Gemini API Key。",
     )
 
 
@@ -1886,6 +2034,37 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
+
+
+# Built-in casting samples (demo_audio/casting/v01..v09.wav) all narrate this same passage.
+BUILTIN_CASTING_REF_TEXT = (
+    "许长安离开许家村十年，这十年他从送货员做起，后来创办云洲集团。"
+    "这次回来，他只是想看看，自己低调一点，家里人还会不会把他当亲人。"
+)
+_CASTING_PRESET_RE = re.compile(r"^v0[1-9]\.wav$", re.IGNORECASE)
+
+
+def _builtin_casting_ref_text(src: Path) -> str:
+    try:
+        if _CASTING_PRESET_RE.match(src.name) and src.parent.name.lower() == "casting":
+            return BUILTIN_CASTING_REF_TEXT
+    except Exception:
+        pass
+    return ""
+
+
+def _breeze_ready_or_raise() -> None:
+    status = breeze_manager.get_status()
+    missing = []
+    if not status.get("binary_ready"):
+        missing.append("推理运行时 audiocpp_server")
+    if not status.get("model_ready"):
+        missing.append("Breeze-TTS-2 语音模型（约 5.1 GB）")
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail="本机尚未安装" + "、".join(missing) + "。请前往「引擎与设置 → 引擎与模型」下载 Breeze-TTS-2，或在顶部切换为其它已就绪引擎。",
+        )
 
 
 def prepare_breeze_ref(
@@ -1935,17 +2114,24 @@ def prepare_breeze_ref(
             if cached_txt.is_file():
                 resolved_text = cached_txt.read_text(encoding="utf-8", errors="ignore").strip()
             else:
-                try:
-                    segs, _ = transcribe_audio(cached_wav, language, "auto")
-                    resolved_text = " ".join(s["text"].strip() for s in segs if s.get("text")).strip()
-                    if resolved_text:
-                        _atomic_write_bytes(cached_txt, resolved_text.encode("utf-8"))
-                except Exception as exc:
-                    err_detail = _format_exc_detail(exc)
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"无法自动识别参考音频台词（{err_detail}）。请在「参考音频台词」输入框中填写这段音频的原话后再生成。",
-                    ) from exc
+                builtin_text = _builtin_casting_ref_text(src)
+                if builtin_text:
+                    # Built-in casting samples ship with their known transcript so preset synthesis
+                    # works with Breeze alone (no ASR model required).
+                    resolved_text = builtin_text
+                    _atomic_write_bytes(cached_txt, resolved_text.encode("utf-8"))
+                else:
+                    try:
+                        segs, _ = transcribe_audio(cached_wav, language, "auto")
+                        resolved_text = " ".join(s["text"].strip() for s in segs if s.get("text")).strip()
+                        if resolved_text:
+                            _atomic_write_bytes(cached_txt, resolved_text.encode("utf-8"))
+                    except Exception as exc:
+                        logger.warning("Reference audio transcript auto-detection failed: %s", exc)
+                        raise HTTPException(
+                            status_code=400,
+                            detail="无法自动识别这段参考音频的台词：请确认已安装本地 Qwen3-ASR 识别模型（「引擎与设置 → 引擎与模型」），或在「克隆声音」中手动填写参考音频对应的文字后再生成。",
+                        ) from exc
     return cached_wav, resolved_text
 
 
@@ -1964,7 +2150,13 @@ def breeze_tts_call(
     spoken_text = apply_polyphone_fixes(text, polyphone_fixes)
     clean_text, adj_style = adapt_text_for_breeze(spoken_text, style)
     if not clean_text:
-        raise HTTPException(status_code=400, detail="Text is empty after tag processing.")
+        raise HTTPException(status_code=400, detail="台词为空，请先输入要合成的内容。")
+    if len(clean_text) > 900:
+        raise HTTPException(
+            status_code=400,
+            detail="单段台词过长（超过 900 字），整段合成容易超时或语气变差。请改用「长篇剧本」自动分段合成。",
+        )
+    _breeze_ready_or_raise()
     ref_wav, resolved_ref_text = prepare_breeze_ref(ref_audio_url, ref_text, language)
     if ref_wav is not None:
         if not resolved_ref_text.strip():
@@ -2125,10 +2317,28 @@ class ExportMasterReq(BaseModel):
     asr_engine: str = "auto"
 
 
+class AdrSegment(BaseModel):
+    """Validated ADR segment; extra keys (words, ...) are preserved for round-tripping."""
+
+    model_config = {"extra": "allow"}
+
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(gt=0, allow_inf_nan=False)
+    text: str = ""
+    orig_text: str = ""
+    patched: bool = False
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "AdrSegment":
+        if self.end <= self.start:
+            raise ValueError("segment end must be greater than start")
+        return self
+
+
 class AdrPatchReq(BaseModel):
     session_id: str
     audio_url: str
-    segments: List[dict]
+    segments: List[AdrSegment]
     target_index: int
     new_text: str
     engine: Literal["breeze_local", "gemini_api"] = "breeze_local"
@@ -2345,6 +2555,20 @@ def api_app_check_update(force: bool = Query(False)):
     global _UPDATE_CACHE
     can_one_click = (not IS_FROZEN) and (BASE_DIR / ".git").exists() and shutil.which("git") is not None
     current_version = _read_app_version()
+    if os.environ.get("SONORA_DISABLE_UPDATE_CHECK", "0").strip().lower() in ("1", "true", "yes", "on"):
+        return {
+            "ok": False,
+            "disabled": True,
+            "current_version": current_version,
+            "latest_version": "",
+            "has_update": False,
+            "release_url": f"https://github.com/{GITHUB_REPO}/releases",
+            "release_notes": "",
+            "published_at": "",
+            "can_one_click_update": False,
+            "source": "disabled",
+            "error": "",
+        }
     now = time.monotonic()
 
     if not force:
@@ -2404,6 +2628,29 @@ def api_app_update():
                 detail="当前为独立安装包（或非 Git 仓库），请前往 GitHub Release 页面下载新版安装包更新。",
             )
 
+        busy_engines = []
+        if breeze_manager.is_busy():
+            busy_engines.append("Breeze TTS")
+        if addon_manager.is_busy():
+            busy_engines.append("audio.cpp 扩展模型")
+        if sfx_manager.is_busy():
+            busy_engines.append("Stable Audio 音效")
+        if local_llm_manager.is_busy():
+            busy_engines.append("本地大模型")
+        if busy_engines:
+            raise HTTPException(
+                status_code=409,
+                detail=f"当前有任务正在运行（{' / '.join(busy_engines)}），请等待完成或取消后再执行更新。",
+            )
+
+        remote_url = _run_update_cmd(["git", "remote", "get-url", "origin"], "检查远端仓库", timeout=15).strip()
+        expected_repo = GITHUB_REPO.strip().strip("/")
+        if not re.search(rf"(^|[/:]){re.escape(expected_repo)}(?:\.git)?$", remote_url):
+            raise HTTPException(
+                status_code=400,
+                detail=f"origin 远端不是受信任的官方仓库（期望 {expected_repo}，实际 {remote_url or '空'}），已中止一键更新。",
+            )
+
         dirty = _run_update_cmd(
             ["git", "status", "--porcelain", "--untracked-files=no"],
             "检查本地改动",
@@ -2416,7 +2663,7 @@ def api_app_update():
             )
 
         old_version = _read_app_version()
-        old_head = _run_update_cmd(["git", "rev-parse", "HEAD"], "读取当前版本提交", timeout=10)
+        old_head = _run_update_cmd(["git", "rev-parse", "HEAD"], "读取当前版本提交", timeout=10).strip()
         watched_files = (
             BASE_DIR / "requirements.txt",
             BASE_DIR / "scripts" / "macos_shell" / "Main.swift",
@@ -2429,60 +2676,82 @@ def api_app_update():
         _run_update_cmd(["git", "fetch", "origin"], "拉取远端更新 (git fetch)", timeout=60)
         _run_update_cmd(["git", "pull", "--ff-only"], "合并最新代码 (git pull --ff-only)", timeout=60)
 
-        new_head = _run_update_cmd(["git", "rev-parse", "HEAD"], "读取更新后提交", timeout=10)
+        new_head = _run_update_cmd(["git", "rev-parse", "HEAD"], "读取更新后提交", timeout=10).strip()
         new_version = _read_app_version()
         new_hashes = {p: _file_sha256(p) for p in watched_files}
 
         deps_updated = False
-        req_path = BASE_DIR / "requirements.txt"
-        if new_hashes[req_path] != old_hashes[req_path]:
-            uv_bin = _find_uv_binary()
-            if uv_bin:
-                _run_update_cmd(
-                    [uv_bin, "pip", "install", "--python", sys.executable, "-r", str(req_path)],
-                    "更新 Python 依赖",
-                    timeout=180,
-                )
-            else:
-                _run_update_cmd(
-                    [sys.executable, "-m", "pip", "install", "-r", str(req_path)],
-                    "更新 Python 依赖",
-                    timeout=180,
-                )
-            deps_updated = True
-
         frontend_rebuilt = False
-        frontend_dir = BASE_DIR / "frontend"
-        if (
-            old_head != new_head
-            and (frontend_dir / "package.json").is_file()
-            and shutil.which("npm") is not None
-        ):
-            npm_bin = shutil.which("npm")
-            lock_path = frontend_dir / "package-lock.json"
-            if not (frontend_dir / "node_modules").is_dir() or new_hashes[lock_path] != old_hashes[lock_path]:
-                npm_install_cmd = [npm_bin, "ci"] if lock_path.is_file() else [npm_bin, "install"]
-                _run_update_cmd(npm_install_cmd, "安装前端依赖", timeout=180, cwd=frontend_dir)
-            _run_update_cmd([npm_bin, "run", "build"], "构建前端界面", timeout=180, cwd=frontend_dir)
-            frontend_rebuilt = True
-
         app_rebuilt = False
-        app_files_changed = any(
-            new_hashes[p] != old_hashes[p]
-            for p in (BASE_DIR / "scripts" / "macos_shell" / "Main.swift", BASE_DIR / "scripts" / "build_macos_app.py", BASE_DIR / "VERSION")
-        )
-        if app_files_changed and platform.system() == "Darwin" and Path("/Applications/Sonora.app").exists():
-            build_py = sys.executable
-            if importlib.util.find_spec("PIL") is None:
-                sys_py3 = shutil.which("python3")
-                if sys_py3:
-                    build_py = sys_py3
-            _run_update_cmd(
-                [build_py, str(BASE_DIR / "scripts" / "build_macos_app.py")],
-                "重建 /Applications/Sonora.app",
-                timeout=120,
+        try:
+            req_path = BASE_DIR / "requirements.txt"
+            if new_hashes[req_path] != old_hashes[req_path]:
+                uv_bin = _find_uv_binary()
+                if uv_bin:
+                    _run_update_cmd(
+                        [uv_bin, "pip", "install", "--python", sys.executable, "-r", str(req_path)],
+                        "更新 Python 依赖",
+                        timeout=180,
+                    )
+                else:
+                    _run_update_cmd(
+                        [sys.executable, "-m", "pip", "install", "-r", str(req_path)],
+                        "更新 Python 依赖",
+                        timeout=180,
+                    )
+                deps_updated = True
+
+            frontend_dir = BASE_DIR / "frontend"
+            if (
+                old_head != new_head
+                and (frontend_dir / "package.json").is_file()
+                and shutil.which("npm") is not None
+            ):
+                npm_bin = shutil.which("npm")
+                lock_path = frontend_dir / "package-lock.json"
+                if not (frontend_dir / "node_modules").is_dir() or new_hashes[lock_path] != old_hashes[lock_path]:
+                    npm_install_cmd = [npm_bin, "ci"] if lock_path.is_file() else [npm_bin, "install"]
+                    _run_update_cmd(npm_install_cmd, "安装前端依赖", timeout=180, cwd=frontend_dir)
+                _run_update_cmd([npm_bin, "run", "build"], "构建前端界面", timeout=180, cwd=frontend_dir)
+                frontend_rebuilt = True
+
+            app_files_changed = any(
+                new_hashes[p] != old_hashes[p]
+                for p in (BASE_DIR / "scripts" / "macos_shell" / "Main.swift", BASE_DIR / "scripts" / "build_macos_app.py", BASE_DIR / "VERSION")
             )
-            app_rebuilt = True
+            if app_files_changed and platform.system() == "Darwin" and Path("/Applications/Sonora.app").exists():
+                build_py = sys.executable
+                if importlib.util.find_spec("PIL") is None:
+                    sys_py3 = shutil.which("python3")
+                    if sys_py3:
+                        build_py = sys_py3
+                _run_update_cmd(
+                    [build_py, str(BASE_DIR / "scripts" / "build_macos_app.py")],
+                    "重建 /Applications/Sonora.app",
+                    timeout=120,
+                )
+                app_rebuilt = True
+        except Exception as exc:
+            # Roll back so a failed dependency/build step never leaves new backend code with an old frontend/env.
+            if old_head and re.fullmatch(r"[0-9a-fA-F]{7,40}", old_head) and old_head != new_head:
+                rb_ok = False
+                try:
+                    _run_update_cmd(["git", "reset", "--hard", old_head], "回滚到更新前版本", timeout=30)
+                    rb_ok = True
+                except Exception as rb_exc:
+                    logger.error("App update rollback failed (%s); manual recovery: git reset --hard %s", rb_exc, old_head)
+                if rb_ok:
+                    logger.error("App update failed after pull; rolled back to %s: %s", old_head, exc)
+                    raise HTTPException(
+                        status_code=500,
+                        detail="更新在后续步骤失败，已自动回滚到更新前的版本，原环境可继续使用。详情已写入应用日志。",
+                    ) from exc
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"更新失败且自动回滚未成功，请手动执行：git reset --hard {old_head}",
+                ) from exc
+            logger.error("App update failed before pull completed: %s", exc)
+            raise
 
         with _UPDATE_CACHE_LOCK:
             _UPDATE_CACHE = None
@@ -2510,6 +2779,44 @@ def api_app_update():
 
 class StudioStateReq(BaseModel):
     state: Dict[str, Any]
+    # Client-side save timestamp (epoch ms). Stored alongside the state so the frontend can
+    # resolve "local vs server" conflicts by recency instead of guessing from record counts.
+    saved_at: Optional[float] = None
+
+
+def _state_meta_path() -> Path:
+    return STUDIO_STATE_FILE.with_name(STUDIO_STATE_FILE.name + ".meta.json")
+
+
+def _read_state_saved_at() -> int:
+    meta = _state_meta_path()
+    try:
+        if meta.is_file():
+            data = json.loads(meta.read_text(encoding="utf-8"))
+            val = float(data.get("saved_at") or 0)
+            if math.isfinite(val) and val > 0:
+                return int(val)
+    except Exception:
+        pass
+    try:
+        if STUDIO_STATE_FILE.is_file():
+            return int(STUDIO_STATE_FILE.stat().st_mtime * 1000)
+    except OSError:
+        pass
+    return 0
+
+
+def _write_state_saved_at(saved_at: float) -> int:
+    val = saved_at if (math.isfinite(saved_at) and saved_at > 0) else time.time() * 1000.0
+    ts = int(val)
+    try:
+        _atomic_write_bytes(
+            _state_meta_path(),
+            json.dumps({"saved_at": ts, "server_time": int(time.time() * 1000)}).encode("utf-8"),
+        )
+    except OSError as exc:
+        logger.warning("Failed to persist studio state meta: %s", exc)
+    return ts
 
 
 def _score_recovered_state(state: dict, key_name: str, bundle_name: str) -> Tuple[int, int, int, int]:
@@ -2651,6 +2958,7 @@ def api_get_state():
                         "state": scrubbed,
                         "recovered_from_legacy": False,
                         "source": "disk",
+                        "saved_at": _read_state_saved_at(),
                     }
             except Exception as exc:
                 logger.warning("Failed reading %s; attempting legacy recovery: %s", STUDIO_STATE_FILE, exc)
@@ -2660,11 +2968,13 @@ def api_get_state():
             scrubbed, _ = _scrub_state_secrets(recovered, migrate_to_env=True)
             payload = json.dumps(scrubbed, ensure_ascii=False, indent=2).encode("utf-8")
             _atomic_write_bytes(STUDIO_STATE_FILE, payload)
+            meta_ts = _write_state_saved_at(time.time() * 1000.0)
             return {
                 "ok": True,
                 "state": scrubbed,
                 "recovered_from_legacy": True,
                 "source": source,
+                "saved_at": meta_ts,
             }
         return {
             "ok": True,
@@ -2681,13 +2991,18 @@ def api_put_state(req: StudioStateReq):
     payload = json.dumps(clean_state, ensure_ascii=False).encode("utf-8")
     if len(payload) > MAX_STUDIO_STATE_BYTES:
         raise HTTPException(status_code=413, detail="Studio state payload exceeds 20MB limit.")
+    saved_at_in = req.saved_at
+    if saved_at_in is not None and (not math.isfinite(float(saved_at_in)) or float(saved_at_in) <= 0):
+        raise HTTPException(status_code=400, detail="saved_at must be a positive epoch-millisecond timestamp.")
     with _STATE_LOCK:
         _atomic_write_bytes(STUDIO_STATE_FILE, payload)
-    return {"ok": True, "saved_bytes": len(payload)}
+        saved_ts = _write_state_saved_at(float(saved_at_in) if saved_at_in is not None else time.time() * 1000.0)
+    return {"ok": True, "saved_bytes": len(payload), "saved_at": saved_ts}
 
 
 class GeminiKeyReq(BaseModel):
     api_key: str = Field(default="", max_length=512)
+    base_url: str = Field(default="", max_length=512)
 
 
 @app.post("/api/settings/gemini-key")
@@ -2721,16 +3036,30 @@ def api_set_llm_key(req: GeminiKeyReq):
             status_code=400,
             detail="API Key 格式不合法（不能包含空格、引号、换行或 Shell 特殊字符）。",
         )
-    _write_dotenv_key("OPENAI_COMPAT_API_KEY", val)
-    with _ENV_LOCK:
-        if val:
+    bound_host = _normalize_url_host(req.base_url) if (val and getattr(req, "base_url", "")) else ""
+    if bound_host and _is_loopback_host(bound_host):
+        bound_host = ""
+    prev_hosts = [h.strip().lower() for h in os.environ.get("OPENAI_COMPAT_API_HOSTS", "").split(",") if h.strip()]
+    if val:
+        _write_dotenv_key("OPENAI_COMPAT_API_KEY", val)
+        if bound_host:
+            merged = list(dict.fromkeys([*prev_hosts, bound_host]))[-16:]
+            _write_dotenv_key("OPENAI_COMPAT_API_HOSTS", ",".join(merged))
+            with _ENV_LOCK:
+                os.environ["OPENAI_COMPAT_API_HOSTS"] = ",".join(merged)
+        with _ENV_LOCK:
             os.environ["OPENAI_COMPAT_API_KEY"] = val
-        else:
+    else:
+        _write_dotenv_key("OPENAI_COMPAT_API_KEY", "")
+        _write_dotenv_key("OPENAI_COMPAT_API_HOSTS", "")
+        with _ENV_LOCK:
             os.environ.pop("OPENAI_COMPAT_API_KEY", None)
+            os.environ.pop("OPENAI_COMPAT_API_HOSTS", None)
     return {
         "ok": True,
         "has_llm_api_key": bool(val),
         "llm_api_key_masked": _mask_secret(val),
+        "bound_host": bound_host,
     }
 
 
@@ -2804,7 +3133,7 @@ def cosyvoice3_tts_call(
     if not addon_manager.is_installed("cosyvoice3_vc"):
         raise HTTPException(
             status_code=400,
-            detail="CosyVoice3 本地模型尚未安装，请先在「设置 -> 本地模型」中下载 CosyVoice3。",
+            detail="CosyVoice3 本地模型尚未安装，请先在「引擎与设置 → 引擎与模型」中下载 CosyVoice3。",
         )
     ref_url = (ref_audio_url or "").strip()
     if not ref_url:
@@ -2876,41 +3205,49 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
     if eff_model in ("breeze-tts-2", "cosyvoice3-tts"):
         seg_results = []
         turn_paths: List[Path] = []
-        for idx, t in enumerate(req.turns):
-            if eff_model == "cosyvoice3-tts":
-                wav_bytes = cosyvoice3_tts_call(
-                    t.text,
-                    style=t.style,
-                    ref_audio_url=t.ref_audio,
-                    ref_text=t.ref_text,
-                    speed=t.speed if t.speed is not None else 1.0,
-                    seed=t.seed,
-                )
-            else:
-                wav_bytes = breeze_tts_call(
-                    t.text,
-                    t.style,
-                    t.voice_persona,
-                    t.ref_audio,
-                    t.ref_text,
-                    t.language,
-                    t.guidance_scale,
-                    t.seed,
-                    polyphone_fixes=t.polyphone_fixes,
-                )
-            fname = f"turn_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
-            fpath = TAKES_DIR / fname
-            fpath.write_bytes(wav_bytes)
-            _finalize_speech_wav(fpath, tight_rhythm=bool(t.tight_rhythm))
-            seg_results.append({
-                "id": t.id or f"turn_{idx+1}",
-                "audio_url": f"/workspace_audio/takes/{fname}",
-                "duration": probe_duration(fpath),
-            })
-            turn_paths.append(fpath)
-        master_name = f"dialogue_{uuid.uuid4().hex[:8]}.wav"
-        master_path = TAKES_DIR / master_name
-        _stitch_wavs_24k(turn_paths, master_path)
+        master_path: Optional[Path] = None
+        try:
+            for idx, t in enumerate(req.turns):
+                if eff_model == "cosyvoice3-tts":
+                    wav_bytes = cosyvoice3_tts_call(
+                        t.text,
+                        style=t.style,
+                        ref_audio_url=t.ref_audio,
+                        ref_text=t.ref_text,
+                        speed=t.speed if t.speed is not None else 1.0,
+                        seed=t.seed,
+                    )
+                else:
+                    wav_bytes = breeze_tts_call(
+                        t.text,
+                        t.style,
+                        t.voice_persona,
+                        t.ref_audio,
+                        t.ref_text,
+                        t.language,
+                        t.guidance_scale,
+                        t.seed,
+                        polyphone_fixes=t.polyphone_fixes,
+                    )
+                fname = f"turn_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
+                fpath = TAKES_DIR / fname
+                turn_paths.append(fpath)
+                fpath.write_bytes(wav_bytes)
+                _finalize_speech_wav(fpath, tight_rhythm=bool(t.tight_rhythm))
+                seg_results.append({
+                    "id": t.id or f"turn_{idx+1}",
+                    "audio_url": f"/workspace_audio/takes/{fname}",
+                    "duration": probe_duration(fpath),
+                })
+            master_name = f"dialogue_{uuid.uuid4().hex[:8]}.wav"
+            master_path = TAKES_DIR / master_name
+            _stitch_wavs_24k(turn_paths, master_path)
+        except Exception:
+            # Roll back partial outputs so failed multi-turn jobs do not leak orphan WAV files.
+            for pth in [*turn_paths, master_path]:
+                if pth is not None:
+                    pth.unlink(missing_ok=True)
+            raise
         return {
             "ok": True,
             "mode": "per_turn_stitched",
@@ -2967,11 +3304,14 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
         }
 
     # Per-turn synthesis for custom voices (voice_...) or >2 speakers
+    created_turns: List[Path] = []
+
     def synth_turn(idx_turn: Tuple[int, DialogueTurn]) -> Tuple[int, dict, Path]:
         idx, t = idx_turn
         wav_bytes = gemini_tts_call(key, eff_model, t.text, t.style, t.voice_id)
         fname = f"turn_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
         fpath = TAKES_DIR / fname
+        created_turns.append(fpath)
         fpath.write_bytes(wav_bytes)
         normalize_wav_loudness(fpath)
         return idx, {
@@ -2980,14 +3320,21 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
             "duration": probe_duration(fpath),
         }, fpath
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        ordered = sorted(pool.map(synth_turn, enumerate(req.turns)), key=lambda x: x[0])
+    master_path: Optional[Path] = None
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            ordered = sorted(pool.map(synth_turn, enumerate(req.turns)), key=lambda x: x[0])
 
-    seg_results = [item[1] for item in ordered]
-    turn_paths = [item[2] for item in ordered]
-    master_name = f"dialogue_{uuid.uuid4().hex[:8]}.wav"
-    master_path = TAKES_DIR / master_name
-    _stitch_wavs_24k(turn_paths, master_path)
+        seg_results = [item[1] for item in ordered]
+        turn_paths = [item[2] for item in ordered]
+        master_name = f"dialogue_{uuid.uuid4().hex[:8]}.wav"
+        master_path = TAKES_DIR / master_name
+        _stitch_wavs_24k(turn_paths, master_path)
+    except Exception:
+        for pth in [*created_turns, master_path]:
+            if pth is not None:
+                pth.unlink(missing_ok=True)
+        raise
     return {
         "ok": True,
         "mode": "per_turn_stitched",
@@ -3008,31 +3355,38 @@ def api_batch_split(req: BatchSplitReq):
     if eff_model == "breeze-tts-2":
         results = []
         seg_paths: List[Path] = []
-        for idx, seg in enumerate(req.segments):
-            wav_bytes = breeze_tts_call(
-                seg.get("text", ""),
-                seg.get("style", ""),
-                req.voice_persona,
-                req.ref_audio,
-                req.ref_text,
-                req.language,
-                req.guidance_scale,
-                seg.get("seed", req.seed),
-                polyphone_fixes=req.polyphone_fixes,
-            )
-            fname = f"take_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
-            fpath = TAKES_DIR / fname
-            fpath.write_bytes(wav_bytes)
-            _finalize_speech_wav(fpath, tight_rhythm=bool(req.tight_rhythm))
-            results.append({
-                "id": seg.get("id") or f"seg_{idx+1}",
-                "audio_url": f"/workspace_audio/takes/{fname}",
-                "duration": probe_duration(fpath),
-            })
-            seg_paths.append(fpath)
-        master_name = f"batch_{uuid.uuid4().hex[:8]}.wav"
-        master_path = TAKES_DIR / master_name
-        _stitch_wavs_24k(seg_paths, master_path)
+        master_path: Optional[Path] = None
+        try:
+            for idx, seg in enumerate(req.segments):
+                wav_bytes = breeze_tts_call(
+                    seg.get("text", ""),
+                    seg.get("style", ""),
+                    req.voice_persona,
+                    req.ref_audio,
+                    req.ref_text,
+                    req.language,
+                    req.guidance_scale,
+                    seg.get("seed", req.seed),
+                    polyphone_fixes=req.polyphone_fixes,
+                )
+                fname = f"take_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
+                fpath = TAKES_DIR / fname
+                seg_paths.append(fpath)
+                fpath.write_bytes(wav_bytes)
+                _finalize_speech_wav(fpath, tight_rhythm=bool(req.tight_rhythm))
+                results.append({
+                    "id": seg.get("id") or f"seg_{idx+1}",
+                    "audio_url": f"/workspace_audio/takes/{fname}",
+                    "duration": probe_duration(fpath),
+                })
+            master_name = f"batch_{uuid.uuid4().hex[:8]}.wav"
+            master_path = TAKES_DIR / master_name
+            _stitch_wavs_24k(seg_paths, master_path)
+        except Exception:
+            for pth in [*seg_paths, master_path]:
+                if pth is not None:
+                    pth.unlink(missing_ok=True)
+            raise
         return {
             "ok": True,
             "strategy": "breeze_sequential",
@@ -3043,6 +3397,8 @@ def api_batch_split(req: BatchSplitReq):
     key = get_gemini_key()
 
     if req.strategy == "parallel_exact":
+        created_segs: List[Path] = []
+
         def synth_seg(idx_seg: Tuple[int, dict]) -> Tuple[int, dict, Path]:
             idx, seg = idx_seg
             wav_bytes = gemini_tts_call(
@@ -3055,6 +3411,7 @@ def api_batch_split(req: BatchSplitReq):
             )
             fname = f"take_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
             fpath = TAKES_DIR / fname
+            created_segs.append(fpath)
             fpath.write_bytes(wav_bytes)
             normalize_wav_loudness(fpath)
             return idx, {
@@ -3063,14 +3420,21 @@ def api_batch_split(req: BatchSplitReq):
                 "duration": probe_duration(fpath),
             }, fpath
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            ordered = sorted(pool.map(synth_seg, enumerate(req.segments)), key=lambda x: x[0])
+        master_path: Optional[Path] = None
+        try:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                ordered = sorted(pool.map(synth_seg, enumerate(req.segments)), key=lambda x: x[0])
 
-        results = [item[1] for item in ordered]
-        seg_paths = [item[2] for item in ordered]
-        master_name = f"batch_{uuid.uuid4().hex[:8]}.wav"
-        master_path = TAKES_DIR / master_name
-        _stitch_wavs_24k(seg_paths, master_path)
+            results = [item[1] for item in ordered]
+            seg_paths = [item[2] for item in ordered]
+            master_name = f"batch_{uuid.uuid4().hex[:8]}.wav"
+            master_path = TAKES_DIR / master_name
+            _stitch_wavs_24k(seg_paths, master_path)
+        except Exception:
+            for pth in [*created_segs, master_path]:
+                if pth is not None:
+                    pth.unlink(missing_ok=True)
+            raise
         return {
             "ok": True,
             "strategy": "parallel_exact",
@@ -3097,12 +3461,16 @@ def api_batch_split(req: BatchSplitReq):
         }
 
     ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
-    proc = subprocess.run(
-        [ffmpeg_bin, "-i", str(master_path), "-af", "silencedetect=noise=-35dB:d=0.6", "-f", "null", "-"],
-        capture_output=True,
-        text=True,
-        **_subprocess_kwargs(text=True),
-    )
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin, "-i", str(master_path), "-af", "silencedetect=noise=-35dB:d=0.6", "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            **_subprocess_kwargs(text=True),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=504, detail="静音检测超时，已终止分段任务。") from exc
     silences = []
     cur_start = None
     for line in proc.stderr.splitlines():
@@ -4141,8 +4509,13 @@ def api_adr_export_subtitles(req: AdrExportSubtitlesReq):
             txt = str(seg.get("text") or "").strip()
             if not txt:
                 continue
-            s = max(0.0, float(seg.get("start") or 0.0))
-            e = max(s + 0.05, float(seg.get("end") or (s + 1.0)))
+            try:
+                s = max(0.0, float(seg.get("start") or 0.0))
+                e = max(s + 0.05, float(seg.get("end") or (s + 1.0)))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Segment start/end must be numeric.")
+            if s != s or e != e:
+                raise HTTPException(status_code=400, detail="Segment start/end must be finite numbers.")
             blocks.append(f"{idx}\n{fmt_srt_ts(s)} --> {fmt_srt_ts(e)}\n{txt}")
             idx += 1
         return {
@@ -4238,13 +4611,20 @@ def compute_adr_timestamps(
     return out
 
 
+def _safe_seg_dur(seg: Dict[str, Any]) -> float:
+    try:
+        return float(seg["end"]) - float(seg["start"])
+    except (KeyError, TypeError, ValueError):
+        return float("inf")
+
+
 @app.post("/api/adr/patch")
 def api_adr_patch(req: AdrPatchReq):
     src_path = resolve_local_audio(req.audio_url)
     if req.target_index < 0 or req.target_index >= len(req.segments):
         raise HTTPException(status_code=400, detail="Invalid target_index.")
 
-    segs = [dict(s) for s in req.segments]
+    segs = [s.model_dump() for s in req.segments]
     seg = segs[req.target_index]
     total_dur = probe_duration(src_path)
     try:
@@ -4279,7 +4659,7 @@ def api_adr_patch(req: AdrPatchReq):
                 and (s.get("orig_text") or s.get("text") or "").strip()
             ]
             # Prefer longest unpatched segment <= BREEZE_MAX_REF_SEC so audio and transcript match 1:1
-            within_cap = [s for s in candidates if (float(s["end"]) - float(s["start"])) <= BREEZE_MAX_REF_SEC]
+            within_cap = [s for s in candidates if _safe_seg_dur(s) <= BREEZE_MAX_REF_SEC]
             if within_cap:
                 best = max(within_cap, key=lambda x: float(x["end"]) - float(x["start"]))
                 ref_start = max(0.0, float(best["start"]))
@@ -4324,7 +4704,7 @@ def api_adr_patch(req: AdrPatchReq):
                 and not s.get("patched")
                 and (s.get("orig_text") or s.get("text") or "").strip()
             ]
-            within_cap = [s for s in candidates if (float(s["end"]) - float(s["start"])) <= BREEZE_MAX_REF_SEC]
+            within_cap = [s for s in candidates if _safe_seg_dur(s) <= BREEZE_MAX_REF_SEC]
             if within_cap:
                 best = max(within_cap, key=lambda x: float(x["end"]) - float(x["start"]))
                 ref_start = max(0.0, float(best["start"]))
@@ -4705,6 +5085,18 @@ def api_breeze_start():
     return {"ok": True, **breeze_manager.get_status()}
 
 
+@app.post("/api/local/breeze/cancel")
+def api_breeze_cancel():
+    """Abort an in-flight Breeze synthesis by resetting the local engine process."""
+    cancelled = bool(breeze_manager.is_busy())
+    if cancelled:
+        try:
+            breeze_manager.shutdown(fast=True)
+        except Exception as exc:
+            logger.warning("Breeze cancel shutdown failed: %s", exc)
+    return {"ok": True, "cancelled": cancelled}
+
+
 @app.post("/api/local/breeze/unload")
 def api_breeze_unload():
     breeze_manager.unload()
@@ -4962,7 +5354,7 @@ def _llm_raw_request(
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     parsed_host = urllib.parse.urlparse(url).hostname
-    opener = _LOOPBACK_HTTP_OPENER.open if _is_loopback_host(parsed_host) else urllib.request.urlopen
+    opener = _LOOPBACK_HTTP_OPENER.open if _is_loopback_host(parsed_host) else _NO_REDIRECT_HTTP_OPENER.open
     with opener(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
         return json.loads(raw) if raw.strip() else {}
@@ -5143,7 +5535,7 @@ def api_llm_test(req: LlmTestReq):
         if not local_llm_manager.is_installed():
             raise HTTPException(
                 status_code=400,
-                detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「语音与模型」一键下载。",
+                detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载。",
             )
         try:
             reply = local_llm_manager.chat_text("Reply with OK only.", system_prompt="Reply briefly.", timeout=90.0)
@@ -5346,7 +5738,7 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
     if provider == "local_llm" and not has_local_llm:
         raise HTTPException(
             status_code=400,
-            detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 本地模型管理」一键下载（2.6 GB，免 Key 离线可用）。",
+            detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载（2.6 GB，免 Key 离线可用）。",
         )
     if provider not in ("openai_compat", "local_llm") and not has_gemini_key and not has_local_llm:
         raise HTTPException(
@@ -5878,7 +6270,7 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
     if provider == "local_llm" and not has_local_llm:
         raise HTTPException(
             status_code=400,
-            detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 本地模型管理」一键下载。",
+            detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载。",
         )
     if provider not in ("openai_compat", "local_llm") and not has_gemini_key and not has_local_llm:
         raise HTTPException(
@@ -7203,13 +7595,13 @@ async def api_music_cover(
         if not addon_manager.is_installed("soulx_singer_svc"):
             raise HTTPException(
                 status_code=400,
-                detail="尚未安装 SoulX-Singer AI 翻唱模型（含 BS-RoFormer 伴奏分离），请前往「引擎与设置 -> 语音与模型」下载安装。",
+                detail="尚未安装 SoulX-Singer AI 翻唱模型（含 BS-RoFormer 伴奏分离），请前往「引擎与设置 → 引擎与模型」下载安装。",
             )
     else:
         if not addon_manager.is_installed("yingmusic_singer_plus"):
             raise HTTPException(
                 status_code=400,
-                detail="尚未安装 YingMusic-Singer+ 改词翻唱模型（含 BS-RoFormer 伴奏分离），请前往「引擎与设置 -> 语音与模型」下载安装。",
+                detail="尚未安装 YingMusic-Singer+ 改词翻唱模型（含 BS-RoFormer 伴奏分离），请前往「引擎与设置 → 引擎与模型」下载安装。",
             )
         if not (lyrics or "").strip():
             raise HTTPException(status_code=400, detail="改词填词模式需要填写新歌词。")
@@ -7550,7 +7942,7 @@ def api_vc_convert(
     if not addon_manager.is_installed("cosyvoice3_vc"):
         raise HTTPException(
             status_code=400,
-            detail="尚未安装 CosyVoice3 原声换音色模型，请前往「引擎与设置 -> 语音与模型」下载安装。",
+            detail="尚未安装 CosyVoice3 原声换音色模型，请前往「引擎与设置 → 引擎与模型」下载安装。",
         )
     if speed < 0.5 or speed > 2.0:
         raise HTTPException(status_code=400, detail="语速倍率 speed 需在 0.5 到 2.0 之间。")
@@ -7642,8 +8034,8 @@ def api_vc_convert(
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         out_wav.write_bytes(wav_bytes)
+        # Single-pass loudness normalization; following _match_wav_rms performs the final gain trim.
         normalize_wav_loudness(out_wav, target_lufs=-14.0)
-        normalize_wav_loudness(out_wav)
         _match_wav_rms(out_wav, vc_input, max_gain_db=9.0)
         _ensure_speech_lead_in_wav(out_wav, min_lead_ms=150)
     except Exception:
@@ -7693,7 +8085,7 @@ def api_audio_denoise(req: DenoiseAudioReq):
     if req.mode == "voice_isolator" and not addon_manager.is_installed("voice_isolator"):
         raise HTTPException(
             status_code=400,
-            detail="尚未安装 Voice Isolator 48kHz 降噪模型，请前往「引擎与设置 -> 语音与模型」下载安装。",
+            detail="尚未安装 Voice Isolator 48kHz 降噪模型，请前往「引擎与设置 → 引擎与模型」下载安装。",
         )
 
     engine = "ffmpeg"
@@ -8149,6 +8541,83 @@ async def _track_heavy_activity_middleware(request: Request, call_next):
             _touch_heavy_activity(slot)
 
 
+_UI_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' blob: data:; "
+    "font-src 'self' data:; "
+    "connect-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; "
+    "worker-src 'self' blob:; "
+    "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+)
+
+
+def _host_header_is_local(host_header: str, client_host: str = "") -> bool:
+    raw = (host_header or "").strip().lower()
+    if not raw:
+        return False
+    if raw.startswith("["):
+        end = raw.find("]")
+        hostpart = raw[1:end] if end > 0 else ""
+    else:
+        parts = raw.split(":")
+        hostpart = parts[0] if len(parts) == 2 else raw
+    if hostpart in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    # "testserver" is the in-process FastAPI TestClient host; allow it only for the in-process
+    # test client connection so a real local process cannot rely on it.
+    return hostpart == "testserver" and (client_host or "").strip().lower() == "testclient"
+
+
+def _allowed_write_origins() -> set:
+    origins = {o.strip().rstrip("/").lower() for o in allowed_origins if o.strip()}
+    # Local Vite dev server (npm run dev proxies /api to this backend, keeping the dev Origin).
+    origins.update({"http://127.0.0.1:5173", "http://localhost:5173"})
+    return origins
+
+
+@app.middleware("http")
+async def _local_request_guard_middleware(request, call_next):
+    """Reject DNS-rebinding Host headers and cross-site browser writes (CSRF) against the local API."""
+    client_host = getattr(getattr(request, "client", None), "host", "") or ""
+    if not _host_header_is_local(request.headers.get("host", ""), client_host):
+        return Response(
+            content='{"detail":"Forbidden: non-local Host header."}',
+            status_code=403,
+            media_type="application/json",
+        )
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            # Exact scheme://host[:port] allowlist; "null" (sandboxed iframe / data: / file:) is rejected.
+            normalized = origin.rstrip("/").lower()
+            if normalized not in _allowed_write_origins():
+                return Response(
+                    content='{"detail":"Forbidden: cross-origin write request."}',
+                    status_code=403,
+                    media_type="application/json",
+                )
+        # Reject oversize bodies from Content-Length before Starlette spools multipart data to disk.
+        raw_len = (request.headers.get("content-length") or "").strip()
+        if raw_len.isdigit():
+            path = request.url.path or ""
+            if path.endswith("/upload-cover"):
+                limit = 9 * 1024 * 1024
+            elif path in ("/api/adr/import", "/api/vc/convert"):
+                limit = 520 * 1024 * 1024
+            else:
+                limit = 64 * 1024 * 1024
+            if int(raw_len) > limit:
+                return Response(
+                    content='{"detail":"上传内容超过大小上限，已拒绝请求。"}',
+                    status_code=413,
+                    media_type="application/json",
+                )
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def _no_cache_ui_assets(request, call_next):
     response = await call_next(request)
@@ -8157,8 +8626,12 @@ async def _no_cache_ui_assets(request, call_next):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+        response.headers["Content-Security-Policy"] = _UI_CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
     elif path.startswith("/assets/"):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
 
@@ -8343,7 +8816,25 @@ def api_system_profile():
     return _detect_system_profile()
 
 
-def _collect_referenced_workspace_paths(extra_urls: Optional[List[str]] = None) -> set[Path]:
+def _workspace_state_files() -> List[Path]:
+    """State files that may reference workspace audio: runtime STUDIO_STATE_FILE + legacy WORK_DIR copy."""
+    out: List[Path] = []
+    seen: set[Path] = set()
+    for cand in (STUDIO_STATE_FILE, WORK_DIR / "studio_state.json"):
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved in seen or not cand.is_file():
+            continue
+        seen.add(resolved)
+        out.append(cand)
+    return out
+
+
+def _collect_referenced_workspace_paths_with_status(
+    extra_urls: Optional[List[str]] = None,
+) -> Tuple[set[Path], List[Path], List[str]]:
     from urllib.parse import unquote
 
     work_root = WORK_DIR.resolve()
@@ -8374,19 +8865,27 @@ def _collect_referenced_workspace_paths(extra_urls: Optional[List[str]] = None) 
             for v in node:
                 _walk(v)
 
-    state_file = WORK_DIR / "studio_state.json"
-    if state_file.is_file():
+    state_files = _workspace_state_files()
+    errors: List[str] = []
+    for state_file in state_files:
         try:
             parsed = json.loads(state_file.read_text(encoding="utf-8"))
+            if not isinstance(parsed, (dict, list)):
+                raise ValueError("状态文件顶层不是对象")
             _walk(parsed)
-        except Exception:
-            pass
+        except Exception as exc:
+            errors.append(f"{state_file}: {exc}")
 
     if extra_urls:
         for u in extra_urls:
             if isinstance(u, str):
                 _add_candidate(u)
 
+    return refs, state_files, errors
+
+
+def _collect_referenced_workspace_paths(extra_urls: Optional[List[str]] = None) -> set[Path]:
+    refs, _, _ = _collect_referenced_workspace_paths_with_status(extra_urls=extra_urls)
     return refs
 
 
@@ -8505,6 +9004,19 @@ class StorageCleanupRequest(BaseModel):
 @app.post("/api/storage/cleanup")
 def api_storage_cleanup(req: StorageCleanupRequest):
     work_root = WORK_DIR.resolve()
+    # Fail closed: never delete workspace audio unless the persisted studio state could be read
+    # and parsed, otherwise in-use projects would be misclassified as orphans.
+    _, state_files, state_errors = _collect_referenced_workspace_paths_with_status(extra_urls=req.keep_urls)
+    if state_errors:
+        raise HTTPException(
+            status_code=409,
+            detail="状态文件（studio_state.json）无法解析，已取消清理以避免误删在用作品。请修复或恢复状态文件后重试。",
+        )
+    if not state_files:
+        raise HTTPException(
+            status_code=409,
+            detail="尚未找到已保存的工作台状态（studio_state.json），已取消清理以避免误删作品。请先打开一次工作台并生成一条记录后再试。",
+        )
     scan = _scan_workspace_storage(extra_urls=req.keep_urls, min_age_sec=req.min_age_sec)
     targets: List[Path] = scan.pop("_orphan_paths", [])
     deleted_count = 0
@@ -8651,23 +9163,40 @@ def api_storage_paths_update(req: StoragePathsUpdateReq):
                 status_code=409,
                 detail=f"当前有任务正在运行（{' / '.join(busy_engines)}），请等待完成或取消后再迁移目录。",
             )
-        if changing_models:
-            for mgr in (breeze_manager, addon_manager, sfx_manager, local_llm_manager):
+        created_targets: List[Path] = []
+        try:
+            if changing_models:
+                for mgr in (breeze_manager, addon_manager, sfx_manager, local_llm_manager):
+                    try:
+                        mgr.unload()
+                    except Exception as exc:
+                        logger.warning("Unload before storage migration failed for %s: %s", type(mgr).__name__, exc)
+                models_target_was_new = (not next_models.exists()) or (next_models.is_dir() and not any(next_models.iterdir()))
                 try:
-                    mgr.unload()
+                    cnt, nbytes = copy_directory_verified(MODELS_DIR, next_models, label="模型目录")
+                    if models_target_was_new and cnt > 0:
+                        created_targets.append(next_models)
+                    migrated["models"] = {"files": cnt, "gb": round(nbytes / (1024 ** 3), 2), "backup_dir": str(MODELS_DIR)}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if changing_workspace:
+                ws_target_was_new = (not next_workspace.exists()) or (next_workspace.is_dir() and not any(next_workspace.iterdir()))
+                try:
+                    cnt, nbytes = copy_directory_verified(WORK_DIR, next_workspace, label="作品目录")
+                    if ws_target_was_new and cnt > 0:
+                        created_targets.append(next_workspace)
+                    migrated["workspace"] = {"files": cnt, "mb": round(nbytes / (1024 ** 2), 1), "backup_dir": str(WORK_DIR)}
+                except (ValueError, RuntimeError, OSError) as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except HTTPException:
+            # Roll back copies we created in this request so a failed two-directory migration
+            # does not leave tens of GB of unmanaged partial data behind.
+            for created in created_targets:
+                try:
+                    shutil.rmtree(created, ignore_errors=True)
                 except Exception:
                     pass
-            try:
-                cnt, nbytes = copy_directory_verified(MODELS_DIR, next_models, label="模型目录")
-                migrated["models"] = {"files": cnt, "gb": round(nbytes / (1024 ** 3), 2), "backup_dir": str(MODELS_DIR)}
-            except (ValueError, RuntimeError, OSError) as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if changing_workspace:
-            try:
-                cnt, nbytes = copy_directory_verified(WORK_DIR, next_workspace, label="作品目录")
-                migrated["workspace"] = {"files": cnt, "mb": round(nbytes / (1024 ** 2), 1), "backup_dir": str(WORK_DIR)}
-            except (ValueError, RuntimeError, OSError) as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise
 
     if req.models_dir is not None and resolved["models_source"] != "env":
         if next_models == resolved["default_models_dir"]:
@@ -8745,12 +9274,20 @@ async def api_music_song_upload_cover(cover: UploadFile = File(...)):
             ext = ".jpg"
         else:
             raise HTTPException(status_code=400, detail="仅支持 PNG / JPG / WebP 格式的封面图片。")
-    raw = await cover.read()
+    max_bytes = 8 * 1024 * 1024
+    chunks: List[bytes] = []
+    total = 0
+    while True:
+        chunk = await cover.read(256 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail="封面图片不能超过 8 MB。")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     if not raw:
         raise HTTPException(status_code=400, detail="上传的封面图片为空。")
-    max_bytes = 8 * 1024 * 1024
-    if len(raw) > max_bytes:
-        raise HTTPException(status_code=413, detail="封面图片不能超过 8 MB。")
     # Minimal magic-byte validation to reject non-image payloads
     is_png = raw.startswith(b"\x89PNG\r\n\x1a\n")
     is_jpg = raw.startswith(b"\xff\xd8\xff")
@@ -8947,7 +9484,11 @@ def api_music_song_export(req: SongExportReq):
         )
         if should_save_local:
             dest = unique_export_path(USER_EXPORT_DIR, f"{stem}.{fmt}")
-            shutil.copy2(out_path, dest)
+            try:
+                shutil.copy2(out_path, dest)
+            except Exception:
+                dest.unlink(missing_ok=True)
+                raise
             shutil.rmtree(tmp_dir, ignore_errors=True)
             return {
                 "ok": True,

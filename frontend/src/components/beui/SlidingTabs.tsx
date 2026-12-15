@@ -40,9 +40,9 @@ export function SlidingTabs<T extends string>({
       : size === 'sm'
         ? 'h-8 text-[12px] px-3'
         : size === 'lg'
-          ? 'h-[34px] text-[11.5px] px-3'
+          ? 'h-8 text-[12px] px-3'
           : 'h-9 text-[13px] px-3.5'
-  const padCls = size === 'lg' ? 'p-1 h-11' : 'p-0.5'
+  const padCls = size === 'lg' ? 'p-1 h-10' : 'p-0.5'
   const outerRadius = variant === 'segmented' ? 'rounded-lg' : 'rounded-full'
   const itemRadius = variant === 'segmented' ? 'rounded-md' : 'rounded-full'
 

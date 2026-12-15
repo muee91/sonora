@@ -11,8 +11,10 @@ import atexit
 import base64
 import binascii
 from collections import deque
+import hashlib
 import http.client
 import json
+import logging
 import math
 import os
 import re
@@ -40,6 +42,8 @@ from breeze_engine import (
     probe_binary_version,
     probe_devices,
 )
+
+logger = logging.getLogger("sonora.audiocpp")
 
 DEFAULT_ADDON_PORT = 17871
 MAX_CONCURRENT_DOWNLOADS = 3
@@ -108,6 +112,20 @@ class _DownloadCancelled(Exception):
     """Internal signal raised when an individual addon download is paused/cancelled."""
 
 
+def file_sha256(path: Path, cancel_event: Optional[threading.Event] = None, chunk_bytes: int = 1024 * 1024) -> str:
+    """Stream a file through SHA-256 (supports cooperative cancellation for multi-GB weights)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _DownloadCancelled()
+            chunk = fh.read(chunk_bytes)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _fmt_size_mb(v: float) -> str:
     val = max(0.0, float(v))
     if val >= 1024.0:
@@ -130,6 +148,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "cosyvoice3-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/CosyVoice3-GGUF/cosyvoice3-q8_0.gguf",
                 "size_bytes": 2257658336,
+                "sha256": "d13bd731ead92d6d514d5749d9b59ea1b3ae735569fa46978250caaf5c983133",
             }
         ],
     },
@@ -148,6 +167,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "voice-isolator-offline-f32.gguf",
                 "url": "https://huggingface.co/Etherll/voice-isolator-GGUF/resolve/main/voice-isolator-offline-f32.gguf",
                 "size_bytes": 256289664,
+                "sha256": "2ad7c614f2a1b8258f314167a62e124683c2a28511b0c5b17cda4625fde9ca54",
             }
         ],
     },
@@ -166,11 +186,13 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "qwen3-asr-0.6b-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf",
                 "size_bytes": 1151279968,
+                "sha256": "5c53bbb9a6b2ade85c16c290c560658ca18b78a23c323378528f1f945683fcbe",
             },
             {
                 "filename": "qwen3-forced-aligner-0.6b-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Qwen3-ForcedAligner-0.6B-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf",
                 "size_bytes": 1142622368,
+                "sha256": "d37d7be5f34ee71a495fe7f391267f1cab88e91b7b7b257df07061eecdea936e",
                 "shared_addon_dir": "qwen3_asr",
             },
         ],
@@ -190,11 +212,13 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "qwen3-asr-1.7b-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Qwen3-ASR-1.7B-GGUF/qwen3-asr-1.7b-q8_0.gguf",
                 "size_bytes": 2473017600,
+                "sha256": "3bc2462eca3a3a8f56abcd860d0943ffdc0546547dde55a9d08589607d6f3936",
             },
             {
                 "filename": "qwen3-forced-aligner-0.6b-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Qwen3-ForcedAligner-0.6B-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf",
                 "size_bytes": 1142622368,
+                "sha256": "d37d7be5f34ee71a495fe7f391267f1cab88e91b7b7b257df07061eecdea936e",
                 "shared_addon_dir": "qwen3_asr",
             },
         ],
@@ -214,6 +238,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "ace-step-1.5-turbo-bf16.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-bf16.gguf",
                 "size_bytes": 10090406336,
+                "sha256": "7aa8cc911bb7e47647bba619cf25afc22a42e35c568a102cd9a3b28a54b94013",
             }
         ],
     },
@@ -232,6 +257,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "heartmula-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/HeartMuLa-GGUF/heartmula-q8_0.gguf",
                 "size_bytes": 7659762592,
+                "sha256": "5c3e42171ec012ba7420e3841e2a36e68e36177863b5e76793393afecd10cfbd",
             }
         ],
     },
@@ -250,11 +276,13 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "soulx-singer-svc-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/SoulX-Singer-GGUF/resolve/main/SoulX-Singer-SVC-GGUF/soulx-singer-svc-q8_0.gguf",
                 "size_bytes": 1593903776,
+                "sha256": "1ed47055d338ddaadd7951fd8e19057fb9c367725c91e21b1b3761515db39bbb",
             },
             {
                 "filename": "bs-roformer-ep368-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/BS-RoFormer-ep368-GGUF/bs-roformer-ep368-q8_0.gguf",
                 "size_bytes": 172533760,
+                "sha256": "c3d3fc0ebf20a21f6dec38df66f919c892efed680dd006de367ec462611200bc",
                 "shared_addon_dir": "soulx_singer_svc",
             },
         ],
@@ -274,11 +302,13 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "yingmusic-singer-plus-f16.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/YingMusic-Singer-Plus-GGUF/yingmusic-singer-plus-f16.gguf",
                 "size_bytes": 1869101408,
+                "sha256": "49e4d29ff8f5c71490073811c5ee56c9ac5d77d11f4d567057ccd5d3fe4526de",
             },
             {
                 "filename": "bs-roformer-ep368-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/BS-RoFormer-ep368-GGUF/bs-roformer-ep368-q8_0.gguf",
                 "size_bytes": 172533760,
+                "sha256": "c3d3fc0ebf20a21f6dec38df66f919c892efed680dd006de367ec462611200bc",
                 "shared_addon_dir": "soulx_singer_svc",
             },
         ],
@@ -298,6 +328,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "ace-step-1.5-turbo-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-q8_0.gguf",
                 "size_bytes": 6185468096,
+                "sha256": "1f0015f81c10a1182531e6207c7aeaa060b8cad3470a2f88daa3cb74ed636e63",
             }
         ],
     },
@@ -316,6 +347,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "ace-music-v1-flash-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/resolve/main/ace-music-v1-flash-q8_0.gguf",
                 "size_bytes": 6772986560,
+                "sha256": "ba4214d5165a7868c36971936d96da79d521d120c6bbadaa79bf7952400ea485",
             }
         ],
     },
@@ -334,6 +366,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "ace-music-v1-flash-q4_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/resolve/main/ace-music-v1-flash-q4_0.gguf",
                 "size_bytes": 4889678528,
+                "sha256": "6c29a9a25f1f4f4d303f36437f0a7055d4ecffcedb7d6a8885d61370fb66b9b3",
             }
         ],
     },
@@ -352,6 +385,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "bs-roformer-sw-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/BS-RoFormer-SW-GGUF/bs-roformer-sw-q8_0.gguf",
                 "size_bytes": 188281088,
+                "sha256": "eaaa4319db0d486f228beb277849055f02fac20c51338b411d9f2aca97618c1c",
             }
         ],
     },
@@ -370,6 +404,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "sheetsage2-orig.gguf",
                 "url": "https://huggingface.co/audio-cpp/SheetSage2-GGUF/resolve/main/sheetsage2-orig.gguf",
                 "size_bytes": 2708224256,
+                "sha256": "d858bfdf5ac7be16261ac6ee38754d6fca502149131b44a5262b4039fb72876e",
             }
         ],
     },
@@ -388,31 +423,37 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "yue2-3b-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/yue2-3b-q8_0.gguf",
                 "size_bytes": 4264195616,
+                "sha256": "52be345b5155bf9ef0b2411e7df8d1d2b8e13b6d977a2f70c35612ec69b1f591",
             },
             {
                 "filename": "yue2-vae-f16.gguf",
                 "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/yue2-vae-f16.gguf",
                 "size_bytes": 265218656,
+                "sha256": "d4f4a05d8f291ae820cd1e43609da3fa91b56465810091a2b08c3350b751719d",
             },
             {
                 "filename": "sidecars/yue2-model-config.json",
                 "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/sidecars/yue2-model-config.json",
                 "size_bytes": 959,
+                "sha256": "ad3477bbef890bf98ae196c1e4b44779494a6231c4ab66f32708eabadf265329",
             },
             {
                 "filename": "sidecars/yue2-generation-config.json",
                 "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/sidecars/yue2-generation-config.json",
                 "size_bytes": 466,
+                "sha256": "203830cebde6e3644eb291925362990d198e66c3b6006cd11f1aaa21904bcc61",
             },
             {
                 "filename": "sidecars/yue2-qwen.tiktoken",
                 "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/sidecars/yue2-qwen.tiktoken",
                 "size_bytes": 2561218,
+                "sha256": "b2b1b8dfb5cc5f024bafc373121c6aba3f66f9a5a0269e243470a1de16a33186",
             },
             {
                 "filename": "sidecars/yue2-vae-config.json",
                 "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/sidecars/yue2-vae-config.json",
                 "size_bytes": 1378,
+                "sha256": "f0191bb9694009956de44e0c361a6f1334760be4c8f848e599bde242a54a0970",
             },
         ],
     },
@@ -431,6 +472,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "filename": "mulacover-q8_0.gguf",
                 "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/MuLaCover-GGUF/mulacover-q8_0.gguf",
                 "size_bytes": 8220378496,
+                "sha256": "5daca50ce959c63dcfef3be1e3a7cd855eee753a91cab1a3475da1af781e4518",
             }
         ],
     },
@@ -660,6 +702,9 @@ class AudioCppAddonManager:
         self.breeze_manager = breeze_manager
         self._port = self._resolve_port()
         self._lock = threading.RLock()
+        # Cold-start lifecycle lock (spawning audiocpp_server can wait up to 20s).
+        # get_status()/shutdown() only take self._lock so status polling stays responsive.
+        self._start_lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self._file_dl_locks_guard = threading.Lock()
         self._file_dl_locks: Dict[str, threading.Lock] = {}
@@ -1107,7 +1152,7 @@ class AudioCppAddonManager:
         if req in ASR_MODEL_IDS:
             if not self.is_installed(req):
                 label = ADDON_MAP[req]["label_zh"]
-                raise ValueError(f"尚未安装 {label}，请前往「引擎与设置 -> 语音与模型」下载安装。")
+                raise ValueError(f"尚未安装 {label}，请前往「引擎与设置 → 引擎与模型」下载安装。")
             return req
         pref = self.get_asr_model()
         if self.is_installed(pref):
@@ -1115,7 +1160,7 @@ class AudioCppAddonManager:
         for alt in ASR_MODEL_IDS:
             if self.is_installed(alt):
                 return alt
-        raise ValueError("尚未安装本地 Qwen3-ASR + 字级对齐模型，请前往「引擎与设置 -> 本地模型管理」一键下载安装。")
+        raise ValueError("尚未安装本地 Qwen3-ASR + 字级对齐模型，请前往「引擎与设置 → 引擎与模型」一键下载安装。")
 
     def get_cover_model(self) -> str:
         val = str(self._read_prefs().get("cover_model") or "").strip()
@@ -1133,7 +1178,7 @@ class AudioCppAddonManager:
         if req in COVER_MODEL_IDS:
             if not self.is_installed(req):
                 label = ADDON_MAP[req]["label_zh"]
-                raise ValueError(f"尚未安装 {label}，请前往「引擎与设置 -> 语音与模型」下载安装。")
+                raise ValueError(f"尚未安装 {label}，请前往「引擎与设置 → 引擎与模型」下载安装。")
             return req
         pref = self.get_cover_model()
         if self.is_installed(pref):
@@ -1159,7 +1204,7 @@ class AudioCppAddonManager:
         if req in SONG_MODEL_IDS:
             if not self.is_installed(req):
                 label = ADDON_MAP[req]["label_zh"]
-                raise ValueError(f"尚未安装 {label}，请前往「引擎与设置 -> 语音与模型」下载安装。")
+                raise ValueError(f"尚未安装 {label}，请前往「引擎与设置 → 引擎与模型」下载安装。")
             return req
         if req not in ("", "auto"):
             raise ValueError(f"Unsupported song model: {req}")
@@ -1876,9 +1921,25 @@ class AudioCppAddonManager:
             for fspec, dest in zip(spec["files"], file_paths):
                 if cancel_ev.is_set():
                     raise _DownloadCancelled()
-                if dest.is_file() and dest.stat().st_size > 0:
+                expected_sha = str(fspec.get("sha256") or "").strip().lower()
+                expected_size = int(fspec.get("size_bytes") or 0)
+
+                def _dest_valid(path: Path) -> bool:
+                    if not path.is_file() or path.stat().st_size <= 0:
+                        return False
+                    if expected_sha:
+                        if expected_size and path.stat().st_size != expected_size:
+                            return False
+                        return file_sha256(path, cancel_event=cancel_ev) == expected_sha
+                    return True
+
+                if _dest_valid(dest):
                     offset += dest.stat().st_size
                     continue
+                if dest.exists():
+                    # Size matched (or hash absent) but content failed integrity check -> re-download.
+                    logger.warning("Model file failed integrity check, re-downloading: %s", dest.name)
+                    dest.unlink(missing_ok=True)
                 got = self._download_file_with_progress(
                     fspec["url"],
                     dest,
@@ -1887,8 +1948,24 @@ class AudioCppAddonManager:
                     offset,
                     grand_total,
                     cancel_event=cancel_ev,
-                    expected_bytes=int(fspec["size_bytes"]),
+                    expected_bytes=expected_size,
                 )
+                if expected_sha and file_sha256(dest, cancel_event=cancel_ev) != expected_sha:
+                    dest.unlink(missing_ok=True)
+                    logger.warning("SHA-256 mismatch after download, retrying once: %s", dest.name)
+                    got = self._download_file_with_progress(
+                        fspec["url"],
+                        dest,
+                        addon_id,
+                        label,
+                        offset,
+                        grand_total,
+                        cancel_event=cancel_ev,
+                        expected_bytes=expected_size,
+                    )
+                    if file_sha256(dest, cancel_event=cancel_ev) != expected_sha:
+                        dest.unlink(missing_ok=True)
+                        raise RuntimeError(f"{fspec['filename']} SHA-256 校验失败，文件可能损坏或被替换，请重试。")
                 offset += got
 
             final_mb = self._addon_size_mb(addon_id)
@@ -2002,7 +2079,7 @@ class AudioCppAddonManager:
             before_hook = self._before_start_hook
             if before_hook is not None:
                 before_hook()
-        with self._lock:
+        with self._start_lock:
             if self.is_running():
                 return
             binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
@@ -2038,29 +2115,31 @@ class AudioCppAddonManager:
                 pass
             log_fh = open(log_path, "ab")
             try:
-                self._proc = subprocess.Popen(
-                    [str(binary), "--config", str(cfg_path)],
-                    cwd=str(binary.parent),
-                    stdout=log_fh,
-                    stderr=subprocess.STDOUT,
-                    **_subprocess_kwargs(new_group=True),
-                )
+                with self._lock:
+                    proc = subprocess.Popen(
+                        [str(binary), "--config", str(cfg_path)],
+                        cwd=str(binary.parent),
+                        stdout=log_fh,
+                        stderr=subprocess.STDOUT,
+                        **_subprocess_kwargs(new_group=True),
+                    )
+                    self._proc = proc
+                    try:
+                        self._pid_file().write_text(str(proc.pid), encoding="utf-8")
+                    except OSError:
+                        pass
             finally:
                 log_fh.close()
-            try:
-                self._pid_file().write_text(str(self._proc.pid), encoding="utf-8")
-            except OSError:
-                pass
 
             deadline = time.monotonic() + 20.0
             while time.monotonic() < deadline:
-                if self._proc.poll() is not None:
+                if proc.poll() is not None:
                     tail = ""
                     try:
                         tail = log_path.read_text(encoding="utf-8", errors="ignore")[-400:]
                     except OSError:
                         pass
-                    raise RuntimeError(f"audio.cpp 扩展服务启动失败 (exit {self._proc.returncode}): {tail}")
+                    raise RuntimeError(f"audio.cpp 扩展服务启动失败 (exit {proc.returncode}): {tail}")
                 if self.is_running():
                     self._loaded_model_id = ""
                     self.invalidate_status_cache()
@@ -2072,7 +2151,7 @@ class AudioCppAddonManager:
     def _ensure_addon_loaded(self, addon_id: str) -> str:
         spec = ADDON_MAP[addon_id]
         if not self.is_installed(addon_id):
-            raise RuntimeError(f"尚未安装 {spec['label_zh']}，请前往「引擎与设置 -> 语音与模型」下载安装。")
+            raise RuntimeError(f"尚未安装 {spec['label_zh']}，请前往「引擎与设置 → 引擎与模型」下载安装。")
         self._ensure_server_running(heavy=addon_id not in LIGHTWEIGHT_ADDON_IDS)
         model_id = spec["server_model_id"]
         if self._loaded_model_id == model_id:
@@ -2748,13 +2827,17 @@ class AudioCppAddonManager:
         if ffmpeg_fn is not None:
             ffmpeg_fn(args, err_prefix=err_prefix)
             return
-        proc = subprocess.run(
-            args,
-            capture_output=True,
-            text=True,
-            check=False,
-            **_subprocess_kwargs(text=True),
-        )
+        try:
+            proc = subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=600,
+                **_subprocess_kwargs(text=True),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"{err_prefix}: ffmpeg timed out (>600s)") from exc
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-300:]
             raise RuntimeError(f"{err_prefix}: {tail}")

@@ -28,6 +28,7 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "medium",
         "repo_id": "mlx-community/stable-audio-3-medium",
+        "revision": "834efd1f09288051f1b58e05de705ca298863da8",
         "gguf_filename": "stable-audio-3-medium-q8_0.gguf",
         "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf",
         "gguf_size_bytes": 3582601408,
@@ -48,6 +49,7 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "small-sfx",
         "repo_id": "mlx-community/stable-audio-3-small-sfx",
+        "revision": "ca6c38718d27cd2b446a4661c8851f1f3d0a3870",
         "gguf_filename": "stable-audio-3-small-sfx-q8_0.gguf",
         "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-q8_0.gguf",
         "gguf_size_bytes": 1683576512,
@@ -68,6 +70,7 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "small-music",
         "repo_id": "mlx-community/stable-audio-3-small-music",
+        "revision": "48bf34ca57d6f5a2e37282602066210dc6ff3eac",
         "gguf_filename": "stable-audio-3-small-music-q8_0.gguf",
         "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-q8_0.gguf",
         "gguf_size_bytes": 1683576608,
@@ -339,7 +342,13 @@ def _scan_hf_repo_snapshot(repo_id: str) -> Tuple[Optional[Path], float, float]:
     if not snaps_dir.is_dir():
         return None, 0.0, 0.0
     apple_si = is_apple_silicon()
-    for snap in sorted(snaps_dir.iterdir(), reverse=True):
+    pinned_rev = str((SFX_MODEL_MAP.get(repo_id) or {}).get("revision") or "").strip()
+    snap_dirs = list(snaps_dir.iterdir())
+    if pinned_rev:
+        pinned_dir = snaps_dir / pinned_rev
+        if pinned_dir.is_dir():
+            snap_dirs = [pinned_dir] + [d for d in snap_dirs if d.name != pinned_rev]
+    for snap in sorted(snap_dirs, key=lambda d: (0 if d.name == pinned_rev else 1, d.name), reverse=False):
         if not snap.is_dir():
             continue
         if apple_si:
@@ -416,6 +425,9 @@ class SfxEngineManager:
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.addon_manager = addon_manager
         self._lock = threading.RLock()
+        # Cold-start lifecycle lock (worker boot + optional warmup can take up to 30-180s).
+        # get_status()/unload() only take self._lock so polling never waits on startup.
+        self._start_lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._port: int = self._resolve_port()
@@ -776,7 +788,7 @@ class SfxEngineManager:
         before_hook = self._before_start_hook
         if before_hook is not None:
             before_hook()
-        with self._lock:
+        with self._start_lock:
             active_mid = self.get_active_model_id()
             active_repo = self.get_active_repo_id()
             health = self._probe_worker_health()
@@ -807,42 +819,44 @@ class SfxEngineManager:
                 sfx_out_dir.mkdir(parents=True, exist_ok=True)
                 log_fh = open(log_file, "a", encoding="utf-8")
                 try:
-                    self._proc = subprocess.Popen(
-                        [
-                            str(py),
-                            str(worker_script),
-                            "--host",
-                            "127.0.0.1",
-                            "--port",
-                            str(self._port),
-                            "--model",
-                            active_repo,
-                            "--allowed-out-dir",
-                            str(sfx_out_dir),
-                        ],
-                        cwd=str(self.base_dir),
-                        stdout=log_fh,
-                        stderr=subprocess.STDOUT,
-                        env=env,
-                        **_subprocess_kwargs(new_group=True),
-                    )
+                    with self._lock:
+                        proc = subprocess.Popen(
+                            [
+                                str(py),
+                                str(worker_script),
+                                "--host",
+                                "127.0.0.1",
+                                "--port",
+                                str(self._port),
+                                "--model",
+                                active_repo,
+                                "--allowed-out-dir",
+                                str(sfx_out_dir),
+                            ],
+                            cwd=str(self.base_dir),
+                            stdout=log_fh,
+                            stderr=subprocess.STDOUT,
+                            env=env,
+                            **_subprocess_kwargs(new_group=True),
+                        )
+                        self._proc = proc
+                        try:
+                            self._pid_file().write_text(str(proc.pid), encoding="utf-8")
+                        except Exception:
+                            pass
                 finally:
                     log_fh.close()
-                try:
-                    self._pid_file().write_text(str(self._proc.pid), encoding="utf-8")
-                except Exception:
-                    pass
 
                 deadline = time.time() + 30.0
                 while time.time() < deadline:
-                    if self._proc.poll() is not None:
+                    if proc.poll() is not None:
                         tail = ""
                         try:
                             tail = log_file.read_text(encoding="utf-8", errors="ignore")[-400:]
                         except Exception:
                             pass
                         self.invalidate_status_cache()
-                        raise RuntimeError(f"SFX 引擎启动失败（进程退出 {self._proc.returncode}）：{tail}")
+                        raise RuntimeError(f"SFX 引擎启动失败（进程退出 {proc.returncode}）：{tail}")
                     health = self._probe_worker_health()
                     if health is not None:
                         break
@@ -1095,7 +1109,18 @@ class SfxEngineManager:
 
     @staticmethod
     def _run_install_cmd(cmd: List[str], step_label: str, env: Optional[dict] = None) -> None:
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False, **_subprocess_kwargs(text=True))
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+                timeout=900,
+                **_subprocess_kwargs(text=True),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"{step_label}超时（>900s），已终止。") from exc
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-400:]
             raise RuntimeError(f"{step_label}失败：{tail}")
@@ -1286,9 +1311,11 @@ class SfxEngineManager:
                 watcher = threading.Thread(target=_watch_blobs, daemon=True, name=f"sfx-dl-watch-{mid}")
                 watcher.start()
                 try:
+                    pinned_rev = str((SFX_MODEL_MAP.get(mid) or {}).get("revision") or "").strip()
+                    rev_arg = f", revision={pinned_rev!r}" if pinned_rev else ""
                     dl_code = (
                         "from huggingface_hub import snapshot_download; "
-                        f"snapshot_download({repo_id!r})"
+                        f"snapshot_download({repo_id!r}{rev_arg})"
                     )
                     dl_env = os.environ.copy()
                     dl_env["HF_HUB_DISABLE_XET"] = "1"

@@ -1019,3 +1019,16 @@ html[data-theme='light'] [class~='bg-emerald-400'] {
 .sonora-abc-paper svg .abcjs-subtitle {
   fill: var(--ink-primary);
 }
+
+/* Theme switch circular ripple via View Transitions API */
+html.theme-transitioning::view-transition-old(root),
+html.theme-transitioning::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html.theme-transitioning::view-transition-old(root) {
+  z-index: 1;
+}
+html.theme-transitioning::view-transition-new(root) {
+  z-index: 2;
+}

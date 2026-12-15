@@ -10,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-async function parseErrorDetail(res: Response): Promise<string> {
+export async function parseErrorDetail(res: Response): Promise<string> {
   const ct = res.headers.get('content-type') || ''
   try {
     if (ct.includes('application/json')) {
