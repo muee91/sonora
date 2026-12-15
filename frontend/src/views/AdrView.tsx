@@ -79,6 +79,9 @@ export function AdrView({
   const chunksRef = useRef<Blob[]>([])
   const recTimerRef = useRef<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // Persisted ADR sessions can outlive their source audio (older cleanup / folder move). Detect a
+  // missing file up front so the UI offers re-import instead of logging 404s and raw player errors.
+  const [sessionAudioMissing, setSessionAudioMissing] = useState(false)
 
   const stopMicResources = () => {
     if (recTimerRef.current) {
@@ -157,6 +160,39 @@ export function AdrView({
     )
   }
 
+  useEffect(() => {
+    const url = adrSession
+      ? normalizeAudioUrl(adrSession.patchedAudioUrl || adrSession.workingAudioUrl)
+      : ''
+    if (!url) {
+      setSessionAudioMissing(false)
+      return
+    }
+    let cancelled = false
+    setSessionAudioMissing(false)
+    fetch(url, { method: 'HEAD', cache: 'no-store' })
+      .then((res) => {
+        if (!cancelled && (res.status === 404 || res.status === 410)) setSessionAudioMissing(true)
+      })
+      .catch(() => {
+        // Network failures leave the normal player error path in charge.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [adrSession?.sessionId, adrSession?.workingAudioUrl, adrSession?.patchedAudioUrl])
+
+  const ensureSessionAudio = (): boolean => {
+    if (!sessionAudioMissing) return true
+    onNotify(
+      isZh
+        ? '源音频文件已不存在（可能已被清理或移动），请重新导入音频。'
+        : 'The source audio file is missing (removed or moved). Re-import the audio first.',
+      'warning',
+    )
+    return false
+  }
+
   const handleUndo = () => {
     if (!adrSession || undoStack.length === 0) return
     const last = undoStack[undoStack.length - 1]
@@ -179,6 +215,7 @@ export function AdrView({
 
   const handleCutRange = async (cutStart: number, cutEnd: number, label: string) => {
     if (!adrSession || cuttingBusy) return
+    if (!ensureSessionAudio()) return
     const baseAudioUrl = adrSession.patchedAudioUrl || adrSession.workingAudioUrl
     setCuttingBusy(true)
     playUiSound('tap', soundEnabled)
@@ -226,6 +263,7 @@ export function AdrView({
 
   const handleTrimSilences = async () => {
     if (!adrSession || isTrimmingSilences || cuttingBusy) return
+    if (!ensureSessionAudio()) return
     const baseAudioUrl = adrSession.patchedAudioUrl || adrSession.workingAudioUrl
     setIsTrimmingSilences(true)
     playUiSound('tap', soundEnabled)
@@ -440,6 +478,7 @@ export function AdrView({
 
   const handleDenoise = async () => {
     if (!adrSession || isDenoising) return
+    if (!ensureSessionAudio()) return
     if (patchedCount > 0) {
       const ok = await confirmDialog({
         title: isZh ? '重新执行人声降噪' : 'Apply Vocal Denoise',
@@ -513,6 +552,7 @@ export function AdrView({
 
   const handleMasterPlayPause = (modeOverride?: AdrMonitorMode) => {
     if (!adrSession) return
+    if (!ensureSessionAudio()) return
     const mode = modeOverride ?? monitorMode
     const id = `adr-master-${adrSession.sessionId}-${mode}`
     if (player.track?.id === id) {
@@ -524,6 +564,7 @@ export function AdrView({
 
   const handleMasterSeek = (sec: number) => {
     if (!adrSession) return
+    if (!ensureSessionAudio()) return
     if (isMasterActive) {
       onSeek(sec)
     } else {
@@ -533,6 +574,7 @@ export function AdrView({
 
   const handlePlaySegment = (seg: AdrSegment) => {
     if (!adrSession) return
+    if (!ensureSessionAudio()) return
     const trackId = `adr-seg-${adrSession.sessionId}-${seg.id}`
     if (player.track?.id === trackId) {
       onTogglePlay()
@@ -587,6 +629,7 @@ export function AdrView({
 
   const handlePatchSegment = async (seg: AdrSegment, targetIndex: number) => {
     if (!adrSession) return
+    if (!ensureSessionAudio()) return
     if (Object.values(patchingMap).some(Boolean)) {
       onNotify(
         isZh ? '上一句正在补录拼接中，请稍候完成后再补下一句' : 'Another segment is patching — please wait a moment',
@@ -700,6 +743,7 @@ export function AdrView({
 
   const handleExportMaster = async () => {
     if (!adrSession || !activeMasterUrl) return
+    if (!ensureSessionAudio()) return
     try {
       playUiSound('tap', soundEnabled)
       const fname = `sonora_adr_${adrSession.sessionId}_${monitorMode}.wav`
@@ -750,6 +794,7 @@ export function AdrView({
 
   const handleSeekWord = (startSec: number) => {
     if (!adrSession) return
+    if (!ensureSessionAudio()) return
     playUiSound('tick', soundEnabled)
     if (isMasterActive) {
       onSeek(startSec)
@@ -774,6 +819,51 @@ export function AdrView({
           e.target.value = ''
         }}
       />
+
+      {sessionAudioMissing && adrSession && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-status-rose-border bg-status-rose-bg px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-status-rose-ink">
+              {isZh ? '上次「录音改词」的源音频文件已不存在' : 'Source audio for the last ADR session is missing'}
+            </div>
+            <div className="text-[12px] text-ink-secondary mt-0.5 leading-relaxed">
+              {isZh
+                ? '它可能在此前的存储清理或目录移动中被移除，当前无法播放、补录或导出音频。分句文本仍保留，请重新导入音频或清除这条失效会话。'
+                : 'It may have been removed by an earlier storage cleanup or folder move. Playback, patching and audio export are unavailable — re-import the audio or clear this stale session.'}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <PillButton
+              size="xs"
+              variant="primary"
+              soundEnabled={soundEnabled}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload className="w-3 h-3" />
+              <span>{isZh ? '重新导入音频' : 'Re-import audio'}</span>
+            </PillButton>
+            <PillButton
+              size="xs"
+              variant="ghost"
+              soundEnabled={soundEnabled}
+              onClick={() => {
+                playUiSound('tap', soundEnabled)
+                stopMicResources()
+                setUndoStack([])
+                setCutSelection(null)
+                setAdrSession(null)
+                setMonitorMode('patched')
+              }}
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>{isZh ? '清除失效会话' : 'Clear session'}</span>
+            </PillButton>
+          </div>
+        </div>
+      )}
 
       <ConcentricCard
         level="outer"

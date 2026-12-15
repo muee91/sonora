@@ -112,6 +112,25 @@ const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ de
 
 const PLAYBACK_RATES = [0.5, 0.75, 0.85, 1.0, 1.25, 1.5]
 
+/** Map DOMException media errors to localized, actionable copy (WebKit reports "The operation is not supported."). */
+function playbackErrorMessage(err: unknown, isZh: boolean): string {
+  const name =
+    err && typeof err === 'object' && 'name' in err
+      ? String((err as { name?: unknown }).name || '')
+      : ''
+  if (name === 'AbortError') return ''
+  if (name === 'NotAllowedError') {
+    return isZh ? '浏览器阻止了音频播放，请再点一次播放按钮。' : 'Playback was blocked by the browser — click Play again.'
+  }
+  if (name === 'NotSupportedError') {
+    return isZh
+      ? '音频文件不存在、已被清理或格式不受支持。'
+      : 'Audio file is missing, was removed, or is unsupported.'
+  }
+  const raw = err instanceof Error ? err.message : String(err)
+  return isZh ? `播放失败：${raw}` : `Playback failed: ${raw}`
+}
+
 const INITIAL_BACKEND: BackendHealth = {
   ok: true,
   checked: false,
@@ -976,7 +995,14 @@ export function App() {
     const onPlay = () => setPlayer((p) => ({ ...p, isPlaying: true, error: null }))
     const onPause = () => setPlayer((p) => ({ ...p, isPlaying: false }))
     const onError = () => {
-      const msg = isZhRef.current ? '音频加载或播放失败' : 'Audio playback failed'
+      const msg =
+        audio.error?.code === 4
+          ? isZhRef.current
+            ? '音频文件不存在或格式不受支持（可能已被清理或移动）'
+            : 'Audio file missing or unsupported (it may have been removed or moved)'
+          : isZhRef.current
+            ? '音频加载或播放失败'
+            : 'Audio playback failed'
       setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
       onNotifyRef.current(msg, 'error')
     }
@@ -1225,8 +1251,11 @@ export function App() {
             audio.currentTime = startAt
           }
           audio.play().catch((err) => {
-            if (err?.name === 'AbortError') return
-            const msg = err instanceof Error ? err.message : String(err)
+            // AbortError is a superseded seek; NotSupportedError is reported via the audio 'error'
+            // listener with localized copy — never surface raw WebKit English messages.
+            if (err?.name === 'AbortError' || err?.name === 'NotSupportedError') return
+            const msg = playbackErrorMessage(err, isZhRef.current)
+            if (!msg) return
             setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
             onNotify(msg, 'error')
           })
@@ -1484,9 +1513,9 @@ export function App() {
         audio.currentTime = track.startTime ?? 0
       }
       audio.play().catch((err) => {
-        if (err?.name !== 'AbortError') {
-          onNotify(err instanceof Error ? err.message : String(err), 'error')
-        }
+        if (err?.name === 'AbortError' || err?.name === 'NotSupportedError') return
+        const msg = playbackErrorMessage(err, isZhRef.current)
+        if (msg) onNotify(msg, 'error')
       })
     } else {
       audio.pause()
