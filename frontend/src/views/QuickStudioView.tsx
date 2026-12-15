@@ -52,6 +52,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/motion/select'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { apiPost, apiPostForm, exportSongWithMetadata } from '../lib/api'
@@ -633,7 +639,7 @@ export function QuickStudioView({
     }
   }
 
-  const handleExportTake = async (take: QuickTake, format: 'mp3' | 'wav') => {
+  const handleExportTake = async (take: QuickTake, format: 'mp3' | 'wav' | 'flac') => {
     try {
       const res = await exportSongWithMetadata({
         audioUrl: take.audioUrl,
@@ -2134,36 +2140,52 @@ export function QuickStudioView({
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2 mb-2.5">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-[13px] font-semibold text-[#f4f5f8]">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-[13.5px] font-semibold text-ink-primary truncate">
                                   {take.voiceName}
                                 </span>
                                 {idx === 0 && (
-                                  <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-lg bg-amber-400/15 text-amber-300 border border-amber-400/25">
+                                  <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-lg bg-amber-400/15 text-amber-300 border border-amber-400/25 shrink-0">
                                     LATEST
                                   </span>
                                 )}
-                                <span className="font-mono-tabular text-[10.5px] text-[#7c8497]">
-                                  {take.model === 'cosyvoice3-tts'
-                                    ? 'CosyVoice3 · Apache-2.0'
-                                    : take.model === 'breeze-tts-2'
-                                      ? take.guidanceScale == null
-                                        ? 'Breeze · Auto'
-                                        : `Breeze · CFG ${take.guidanceScale.toFixed(1)}`
-                                      : 'Gemini 3.8'}
-                                  {take.seed != null ? ` · #${take.seed}` : ''}
-                                </span>
                               </div>
-                              <p className="text-[12.5px] text-[#a5acc0] mt-1 line-clamp-2 leading-relaxed">
+                              <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap mt-1 font-mono-tabular text-[11px] text-ink-muted">
+                                {[
+                                  take.model === 'cosyvoice3-tts'
+                                    ? 'CosyVoice3'
+                                    : take.model === 'breeze-tts-2'
+                                      ? 'Breeze'
+                                      : 'Gemini 3.8',
+                                  take.model === 'breeze-tts-2'
+                                    ? take.guidanceScale == null
+                                      ? 'Auto'
+                                      : `CFG ${take.guidanceScale.toFixed(1)}`
+                                    : '',
+                                  take.model === 'cosyvoice3-tts' ? 'Apache-2.0' : '',
+                                  Number.isFinite(take.duration)
+                                    ? `${take.duration.toFixed(take.duration < 10 ? 1 : 0)}s`
+                                    : '',
+                                  take.seed != null ? `#${take.seed}` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .map((seg, segIdx, arr) => (
+                                    <span key={`${seg}-${segIdx}`} className="whitespace-nowrap">
+                                      {seg}
+                                      {segIdx < arr.length - 1 ? ' ·' : ''}
+                                    </span>
+                                  ))}
+                              </div>
+                              <p className="text-[12px] text-[#9ea5b6] mt-1.5 line-clamp-2 leading-relaxed">
                                 “{take.text}”
                               </p>
                             </div>
-                          {take.createdAt && take.createdAt !== '历史' && (
-                            <span className="font-mono-tabular text-[11px] text-[#687082] shrink-0">
-                              {take.createdAt}
-                            </span>
-                          )}
+                            {take.createdAt && take.createdAt !== '历史' && (
+                              <span className="font-mono-tabular text-[11px] text-ink-muted shrink-0 whitespace-nowrap">
+                                {take.createdAt}
+                              </span>
+                            )}
                           </div>
 
                           <WaveformPlayer
@@ -2202,22 +2224,28 @@ export function QuickStudioView({
                             }
                           />
 
-                          <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-white/[0.06] flex-wrap">
-                            <div className="flex items-center gap-1 flex-wrap">
+                          <div className="flex items-center justify-between gap-1 mt-3 pt-2.5 border-t border-border-subtle">
+                            <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto subtle-scroll">
                               <PillButton
                                 size="xs"
-                                variant={take.isSaved ? 'emerald' : 'ghost'}
+                                variant="ghost"
                                 soundEnabled={soundEnabled}
+                                title={
+                                  take.isSaved
+                                    ? isZh ? '已保存至声优库' : 'Saved to voice library'
+                                    : isZh ? '保存为可复用声优' : 'Save as reusable voice'
+                                }
+                                className="px-2 text-[11px] gap-1 whitespace-nowrap shrink-0"
                                 onClick={() => handleSaveTakeToVoices(take)}
                               >
                                 {take.isSaved ? (
                                   <>
-                                    <BookmarkCheck className="w-3 h-3" />
+                                    <BookmarkCheck className="w-3 h-3 text-emerald-400 shrink-0" />
                                     <span>{isZh ? '已存声优' : 'Saved'}</span>
                                   </>
                                 ) : (
                                   <>
-                                    <BookmarkPlus className="w-3 h-3" />
+                                    <BookmarkPlus className="w-3 h-3 text-amber-400 shrink-0" />
                                     <span>{isZh ? '存为声优' : 'Save Voice'}</span>
                                   </>
                                 )}
@@ -2226,36 +2254,56 @@ export function QuickStudioView({
                                 size="xs"
                                 variant="ghost"
                                 soundEnabled={soundEnabled}
+                                title={isZh ? '复用声优、台词与参数' : 'Reuse voice, script & params'}
+                                className="px-2 text-[11px] gap-1 whitespace-nowrap shrink-0"
                                 onClick={() => handleReuseTake(take)}
                               >
-                                <RefreshCw className="w-3 h-3" />
+                                <RefreshCw className="w-3 h-3 text-amber-400 shrink-0" />
                                 <span>{isZh ? '复用' : 'Reuse'}</span>
                               </PillButton>
-                              <PillButton
-                                size="xs"
-                                variant="ghost"
-                                soundEnabled={soundEnabled}
-                                onClick={() => void handleExportTake(take, 'mp3')}
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>{txt(COPY.actions.downloadMp3, isZh)}</span>
-                              </PillButton>
-                              <PillButton
-                                size="xs"
-                                variant="ghost"
-                                soundEnabled={soundEnabled}
-                                onClick={() => void handleExportTake(take, 'wav')}
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>{txt(COPY.actions.downloadWav, isZh)}</span>
-                              </PillButton>
+                              <DropdownMenu sound={soundEnabled}>
+                                <DropdownMenuTrigger>
+                                  <PillButton
+                                    size="xs"
+                                    variant="ghost"
+                                    soundEnabled={soundEnabled}
+                                    aria-label={`${txt(COPY.actions.export, isZh)} ${take.voiceName}`}
+                                    title={isZh ? '导出 WAV / MP3 / FLAC' : 'Export WAV / MP3 / FLAC'}
+                                    className="px-2 text-[11px] gap-1 whitespace-nowrap shrink-0"
+                                  >
+                                    <Download className="w-3 h-3 shrink-0" />
+                                    <span>{txt(COPY.actions.export, isZh)}</span>
+                                  </PillButton>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                                  {(
+                                    [
+                                      { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
+                                      { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
+                                      { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
+                                    ]
+                                  ).map((opt) => (
+                                    <DropdownMenuItem
+                                      key={opt.fmt}
+                                      onSelect={() => {
+                                        playUiSound('tap', soundEnabled)
+                                        void handleExportTake(take, opt.fmt)
+                                      }}
+                                    >
+                                      <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                                      <span>{opt.label}</span>
+                                    </DropdownMenuItem>
+                                  ))}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             </div>
 
                             <button
                               type="button"
                               onClick={() => handleDeleteTake(take.id)}
                               aria-label={txt(COPY.a11y.deleteTake, isZh)}
-                              className="w-8 h-8 rounded-full flex items-center justify-center text-[#8a93a6] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                              title={txt(COPY.a11y.deleteTake, isZh)}
+                              className="ml-auto shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

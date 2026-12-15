@@ -52,6 +52,38 @@ function seededState(extra = {}) {
     voicesTab: 'mine',
     sfx: { trackType: 'sfx' },
     sidebarCompact: false,
+    // One result card per workspace so the unified card header/action bar is scanned too.
+    quickHistory: [
+      {
+        id: 'take_audit_1',
+        text: '有些故事，不需要大声宣讲，时间会替它说话。',
+        style: '语速稍缓，语气平静克制',
+        voiceId: 'breeze_preset_02',
+        voiceName: '清亮沉静青年',
+        model: 'breeze-tts-2',
+        audioUrl: '/demo_audio/casting/v02.wav',
+        duration: 3.9,
+        createdAt: '今天 10:17',
+        guidanceScale: 2.5,
+        seed: 1024,
+        isSaved: false,
+      },
+    ],
+    songHistory: [
+      {
+        id: 'song-1700000000000',
+        title: '暖光缓缓',
+        modelId: 'ace_music',
+        language: 'zh',
+        duration: 180,
+        stylePrompt: 'warm healing Chinese pop folk ballad, clear female vocal, guitar',
+        lyrics: '[verse]\n清晨的风 穿过小巷 把昨夜雨 轻轻吹干\n你抬起头 看见微光 落在肩上 像一句晚安',
+        audioUrl: '/demo_audio/takes/01_part1.wav',
+        createdAt: '今天 10:17',
+        bpm: 84,
+        keyscale: 'C major',
+      },
+    ],
     ...extra,
   }
 }

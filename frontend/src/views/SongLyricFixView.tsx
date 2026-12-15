@@ -35,7 +35,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import { apiPost, apiPostForm, exportSongWithMetadata } from '../lib/api'
-import { COPY, txt } from '../lib/copy'
+import { COPY, fmt, txt } from '../lib/copy'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import {
   deriveSongTitle,
@@ -1346,6 +1346,7 @@ export function SongLyricFixView({
                         </span>
                         <input
                           type="text"
+                          aria-label={fmt(txt(COPY.a11y.lyricLineEdit, isZh), { index: lIdx + 1 })}
                           autoFocus
                           value={editVal}
                           onChange={(e) => {

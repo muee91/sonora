@@ -104,6 +104,10 @@ export const COPY = {
     save: e('保存', 'Save'),
     downloadMp3: e('下载 MP3', 'Download MP3'),
     downloadWav: e('下载 WAV', 'Download WAV'),
+    export: e('导出', 'Export'),
+    exportWav: e('WAV（无损 · 文字标签）', 'WAV (lossless · tags)'),
+    exportMp3: e('MP3 320k（含封面）', 'MP3 320k (cover)'),
+    exportFlac: e('FLAC（无损 · 含封面）', 'FLAC (lossless · cover)'),
     loadingWorkspace: e('正在加载工作台…', 'Loading workspace…'),
   },
   quick: {
@@ -232,6 +236,7 @@ export const COPY = {
     storageExports: e('默认导出目录', 'Default export folder'),
     songStylePrompt: e('风格与编曲描述', 'Style and arrangement prompt'),
     lyricsInput: e('歌词内容', 'Lyrics'),
+    lyricLineEdit: e('编辑第 {index} 句歌词', 'Edit lyric line {index}'),
     sfxPrompt: e('音效描述', 'SFX prompt'),
     bpm: e('每分钟节拍数 (BPM)', 'Tempo (BPM)'),
     bpmField: e('BPM 数值', 'BPM value'),

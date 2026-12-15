@@ -12,7 +12,7 @@
 | 规则引擎 | `axe-core 4.14.1`，标签：`wcag2a, wcag2aa, wcag21a, wcag21aa, wcag22aa, best-practice` |
 | 主题 | 深色、浅色各完整跑一遍（种子状态 `theme=dark` / `theme=light`） |
 | 只读保障 | 非 GET API 请求全部桩为 `{ok:true}`；`GET /api/state` 桩为空状态；页面用独立 localStorage 种子状态，**不读写用户真实工作台状态** |
-| 覆盖界面 | 13 个主视图（见下表）+ 全新配置的首次引导弹窗 + 命令面板（⌘K） |
+| 覆盖界面 | 13 个主视图（见下表，种子状态内置 1 条配音结果卡与 1 条歌曲历史卡）+ 全新配置的首次引导弹窗 + 命令面板（⌘K） |
 | 交互实测 | 真实键盘 `Tab` / `Shift+Tab` / `Escape` 事件、初始焦点、焦点陷阱、Toast 实时播报区文本、axe 对比度计算 |
 
 ### 复现命令
@@ -30,7 +30,7 @@ npm run a11y:audit -- --theme light --out /tmp/a11y-light.json
 ## 2. 汇总结果（深色 / 浅色均为 0 违规）
 
 - **axe 违规节点数：深色 0 / 浅色 0**（13 个视图 + 首次引导 + 命令面板）。
-- **无名称交互控件：0 / 485（深色）、0 / 485（浅色）**；所有 `tablist` 均有可访问名称。
+- **无名称交互控件：0 / 506（深色）、0 / 506（浅色）**；所有 `tablist` 均有可访问名称。
 - **首次引导**：`role="dialog"`、`aria-modal="true"`、`aria-label="Sonora 首次启动向导"`、标题 `h2`「欢迎使用 Sonora · 声澜」；初始焦点在「开始做第一条配音」；连续 14 次 `Tab` + 4 次 `Shift+Tab` 焦点始终留在弹窗内（`focusStayedInside=True`）；`Escape` 可关闭（`closedByEscape=True`）。
 - **命令面板**：打开后焦点进入对话框，6 次 `Tab` 保持在弹窗内，`Escape` 关闭（`stayedInsideDialog=True`, `closedByEscape=True`）。
 - **Toast 读屏播报**：点击「检查更新」触发提示后，常驻状态区 `role=status`、`aria-live=polite`、`aria-atomic=true`，文本为：`当前已是最新版本 v2.0.1`；错误态另用 `role=alert`（`aria-live=assertive`）。
@@ -39,13 +39,13 @@ npm run a11y:audit -- --theme light --out /tmp/a11y-light.json
 
 | 视图 | 深色 axe 违规 | 深色 无名控件/总数 | 浅色 axe 违规 | 浅色 无名控件/总数 |
 |---|---:|---:|---:|---:|
-| `studio/quick` | 0 | 0/37 | 0 | 0/37 |
+| `studio/quick` | 0 | 0/44 | 0 | 0/44 |
 | `studio/longform` | 0 | 0/58 | 0 | 0/58 |
 | `studio/vc` | 0 | 0/24 | 0 | 0/24 |
 | `studio/adr` | 0 | 0/21 | 0 | 0/21 |
-| `song/song` | 0 | 0/51 | 0 | 0/51 |
+| `song/song` | 0 | 0/61 | 0 | 0/61 |
 | `song/cover` | 0 | 0/29 | 0 | 0/29 |
-| `song/lyric_fix` | 0 | 0/20 | 0 | 0/20 |
+| `song/lyric_fix` | 0 | 0/24 | 0 | 0/24 |
 | `sfx/sfx` | 0 | 0/38 | 0 | 0/38 |
 | `voices/mine` | 0 | 0/16 | 0 | 0/16 |
 | `voices/builtin` | 0 | 0/85 | 0 | 0/85 |
