@@ -6710,7 +6710,7 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
             status_code=400,
             detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」配置 DeepSeek / OpenAI 兼容接口、Gemini API Key 或下载离线 Qwen3.5-4B。",
         )
-    target_new_lines = max(3, min(28, round(added_sec / 4.2)))
+    target_new_lines = max(3, min(28, round(added_sec / 3.6)))
     zh_rule = (
         " For Chinese lyrics, avoid mixing English acronyms (like FM/DJ/VIP) unless they already appear in the original lyrics."
         if str(req.language or "").lower().startswith("zh")
@@ -6745,7 +6745,8 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
             "is only ONE [outro] at the very end). Use lowercase bracketed section tags ([verse], [pre-chorus], "
             "[chorus], [bridge], [outro]). Seamlessly append enough structured sections (e.g. [verse], [pre-chorus], "
             f"[chorus], [bridge], [chorus], [outro]) totaling ~{target_new_lines} concise lines (4-10 syllables each) "
-            f"to fill ~{added_sec} seconds naturally without looping or repeating filler lines. Repeating an established "
+            f"to fill ~{added_sec} seconds naturally without looping or repeating filler lines. "
+            "End with ONE short [outro] of 2-4 concise lines max (never more than 4 lines). Repeating an established "
             f"[chorus] once is encouraged for melodic continuity.{zh_rule} "
             f"Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
@@ -7518,6 +7519,8 @@ async def api_music_song(req: MusicSongReq):
             eff_rp_end = req.repainting_end
             eff_rp_mode = req.repaint_mode
             eff_rp_strength = req.repaint_strength
+            extend_seam_out: Optional[float] = None
+            extend_target_out: Optional[float] = None
             if song_src is not None and is_ace_step and req.route == "extend":
                 orig_dur = probe_duration(song_src) or 0.0
                 if orig_dur >= 355.0:
@@ -7527,6 +7530,18 @@ async def api_music_song(req: MusicSongReq):
                 target_dur = round(
                     max(eff_rp_start + 15.0, min(360.0, float(req.duration_sec if req.duration_sec > 0 else orig_dur + 90.0))),
                     2,
+                )
+                extend_seam_out = round(eff_rp_start, 2)
+                extend_target_out = round(target_dur, 2)
+                logger.info(
+                    "[song/extend] model=%s orig=%.2fs seam=%.2fs target=%.2fs steps=%s cfg=%s lines=%d",
+                    used_model,
+                    orig_dur,
+                    extend_seam_out,
+                    extend_target_out,
+                    req.num_inference_steps,
+                    req.guidance_scale,
+                    len([ln for ln in lyrics.splitlines() if ln.strip() and not ln.strip().startswith("[")]),
                 )
                 trim_at = round(min(orig_dur, eff_rp_start + 0.5), 2)
                 fade_start = round(max(eff_rp_start, trim_at - 0.25), 2)
@@ -7726,6 +7741,9 @@ async def api_music_song(req: MusicSongReq):
             }
             if (is_yue2 or is_ace_music) and abc_score_out:
                 payload_out["abc_score"] = abc_score_out
+            if extend_seam_out is not None and extend_target_out is not None:
+                payload_out["extend_seam_sec"] = extend_seam_out
+                payload_out["extend_target_sec"] = extend_target_out
             return payload_out
         except Exception:
             out_wav.unlink(missing_ok=True)

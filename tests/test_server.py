@@ -4552,6 +4552,7 @@ class ServerUnitTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         self.assertIn("[outro]\n日出以后", res.json()["extended_lyrics"])
         self.assertIn("~28 concise lines", captured["sys_prompt"])
+        self.assertIn("never more than 4 lines", captured["sys_prompt"])
         self.assertIn("FM/DJ/VIP", captured["sys_prompt"])
 
 

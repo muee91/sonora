@@ -893,17 +893,17 @@ export function SongStudioView({
     const addedLines = Math.max(0, countSungLines(lyrics) - countSungLines(keptOrig))
     let base = seam + 48
     if (extendGoal === 'outro') {
-      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * tempoScale + 8) : 32)
+      base = seam + (addedLines > 0 ? Math.round(addedLines * 3.6 * tempoScale + 8) : 32)
     } else if (extendGoal === 'section') {
-      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * tempoScale + 10) : 48)
+      base = seam + (addedLines > 0 ? Math.round(addedLines * 3.6 * tempoScale + 8) : 48)
     } else if (extendGoal === 'full') {
       // Natural full-song continuation (no hardcoded 04:00.0 ceiling):
       // add ~96s scaled gently by BPM when drafting, or match drafted line count directly.
       const naturalAdd = Math.max(72, Math.min(116, Math.round(96 * tempoScale)))
-      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * tempoScale + 12) : naturalAdd)
+      base = seam + (addedLines > 0 ? Math.round(addedLines * 3.6 * tempoScale + 10) : naturalAdd)
     } else {
       if (addedLines > 0) {
-        base = seam + Math.round(addedLines * 4.2 * tempoScale + 10)
+        base = seam + Math.round(addedLines * 3.6 * tempoScale + 8)
       } else {
         base = seam + (origDur < 150 ? 64 : 48)
       }
@@ -3935,6 +3935,7 @@ export function SongStudioView({
                               setSourceSongName('')
                               setSourceSongDuration(0)
                               setSourceOrigLyrics('')
+                              setExtendManualOffset(0)
                               setExtendTuneOpen(false)
                               setExtendDraftPending(false)
                               setRepaintManualRange(false)
@@ -4105,7 +4106,13 @@ export function SongStudioView({
                             {formatTimecode(extendTargetSec)}
                           </span>
                           {extendManualOffset !== 0 && (
-                            <span className="ml-1.5 text-[10.5px] text-ink-muted">
+                            <span
+                              className={`ml-1.5 text-[10.5px] ${
+                                Math.abs(extendManualOffset) >= 30
+                                  ? 'text-amber-600 dark:text-amber-300 font-medium'
+                                  : 'text-ink-muted'
+                              }`}
+                            >
                               ({extendManualOffset > 0 ? '+' : ''}
                               {extendManualOffset}s)
                             </span>
@@ -4206,6 +4213,7 @@ export function SongStudioView({
                             onClick={() => {
                               playUiSound('tick', soundEnabled)
                               setRepaintStart(Number(sourceVocalGaps.longestInterlude!.start.toFixed(1)))
+                              setExtendManualOffset(0)
                             }}
                             className="font-medium text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
                           >
@@ -4244,6 +4252,7 @@ export function SongStudioView({
                                         setRepaintStart(
                                           Number(Math.min(sourceVocalGaps.lastMatchedEnd!, maxAllowed).toFixed(1)),
                                         )
+                                        setExtendManualOffset(0)
                                       }}
                                       className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
                                         Math.abs(repaintStart - sourceVocalGaps.lastMatchedEnd) <= 0.4
@@ -4262,6 +4271,7 @@ export function SongStudioView({
                                       onClick={() => {
                                         playUiSound('tick', soundEnabled)
                                         setRepaintStart(Math.max(0, Number((sourceSongDuration - 2).toFixed(1))))
+                                        setExtendManualOffset(0)
                                       }}
                                       className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
                                         Math.abs(repaintStart - (sourceSongDuration - 2)) <= 0.4
