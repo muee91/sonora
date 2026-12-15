@@ -5800,7 +5800,7 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         "3) `bpm`: integer between 64 and 168 (for gentle Mandarin ballads, prefer 78-94 BPM unless the user explicitly asks for very slow or fast). "
         "4) `keyscale`: standard musical key like 'C major', 'G major', 'A minor', 'D minor', 'F major', 'E minor'. "
         "5) `timesignature`: one of '4', '3', '6', '2'. "
-        f"6) `duration_sec`: recommended integer duration between 30 and {max_dur_sec} (typically 60, 90, 120, 180, or 240)."
+        f"6) `duration_sec`: realistic integer duration in seconds between 30 and {max_dur_sec} estimated naturally from the lyric line count, intro/outro phrasing, and BPM (avoid defaulting lazily to round 180 unless the lyrics truly fit ~3 minutes)."
     )
     user_prompt = (
         f"Song idea: {idea}\n"

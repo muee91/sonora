@@ -1561,12 +1561,6 @@ export function SongStudioView({
           if (res.keyscale) setKeyscale(String(res.keyscale))
           if (res.timesignature) setTimesignature(String(res.timesignature))
         }
-        if (res.duration_sec != null && Number.isFinite(Number(res.duration_sec))) {
-          const d = Number(res.duration_sec)
-          if (d > 0) {
-            setDurationSec(Math.round(Math.max(10, Math.min(maxDurationSec, d)) * 10) / 10)
-          }
-        }
         if (switchToCustom) {
         userPickedModeRef.current = true
         setComposerMode('custom')
@@ -1961,9 +1955,14 @@ export function SongStudioView({
         timesignature: drafted.timesignature || '',
         route: 'text2music',
         durationSec:
-          drafted.duration_sec != null && Number.isFinite(Number(drafted.duration_sec))
-            ? Number(drafted.duration_sec)
-            : durationSec,
+          durationSec > 0
+            ? durationSec
+            : !isAceStep &&
+                drafted.duration_sec != null &&
+                Number.isFinite(Number(drafted.duration_sec)) &&
+                Number(drafted.duration_sec) > 0
+              ? Number(drafted.duration_sec)
+              : -1,
       })
     }
   }, [
