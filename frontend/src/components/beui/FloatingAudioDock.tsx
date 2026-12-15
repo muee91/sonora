@@ -223,9 +223,9 @@ export function FloatingAudioDock({
           className="absolute bottom-4 inset-x-0 z-40 px-5 sm:px-7 pointer-events-none"
         >
           <div
-            className={`mx-auto w-full pointer-events-auto flex items-center gap-3 rounded-full bg-popover/95 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_22px_54px_-14px_rgba(0,0,0,0.82)] transition-[max-width,height,padding] duration-300 ${
+            className={`group/dock mx-auto w-full pointer-events-auto flex items-center gap-3 rounded-full bg-popover/95 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_22px_54px_-14px_rgba(0,0,0,0.82)] transition-[max-width,height,padding] duration-300 ${
               minimalMode
-                ? `max-w-[1160px] ${hasSections ? 'h-[66px]' : 'h-[58px]'} px-5`
+                ? 'max-w-[1160px] h-[56px] px-5'
                 : 'max-w-[1360px] h-[60px] pl-2.5 pr-2.5 overflow-hidden'
             }`}
           >
@@ -272,11 +272,13 @@ export function FloatingAudioDock({
               </span>
 
               <div className="relative flex-1 min-w-0 flex flex-col justify-center">
-                {/* Floating hover tooltip displaying section name + timestamp */}
+                {/* Floating hover tooltip displaying section name + timestamp (clears floating section bar by 8px!) */}
                 {minimalMode && hoverRatio !== null && hoverTimeSec !== null && (
                   <div
                     style={{ left: `${Math.min(94, Math.max(6, hoverRatio * 100))}%` }}
-                    className="pointer-events-none absolute -top-7 -translate-x-1/2 z-50 px-2 py-0.5 rounded-full bg-popover/95 border border-border-strong shadow-lg text-[10.5px] font-medium text-ink-primary whitespace-nowrap flex items-center gap-1.5"
+                    className={`pointer-events-none absolute -translate-x-1/2 z-50 px-2 py-0.5 rounded-full bg-popover/95 border border-border-strong shadow-lg text-[10.5px] font-medium text-ink-primary whitespace-nowrap flex items-center gap-1.5 ${
+                      hasSections ? 'bottom-[calc(100%+52px)]' : 'bottom-[calc(100%+18px)]'
+                    }`}
                   >
                     {hoveredSection && (
                       <span
@@ -291,43 +293,45 @@ export function FloatingAudioDock({
                   </div>
                 )}
 
-                {/* Colored song structure navigation bar */}
+                {/* Hover-revealed floating song structure bar (pb-[20px] clears dock border by ~8px with unbroken hover bridge) */}
                 {hasSections && (
-                  <div className="relative w-full h-[14px] mb-1 flex items-center gap-[2px] select-none">
-                    {sections.map((sec) => {
-                      const pct = ((sec.end - sec.start) / effectiveDuration) * 100
-                      const isCur = effectiveCurrentTime >= sec.start && effectiveCurrentTime < sec.end
-                      const isHov = hoveredSection?.id === sec.id
-                      return (
-                        <button
-                          key={sec.id}
-                          type="button"
-                          title={`${sec.label} · ${fmtWholeTime(sec.start)}`}
-                          onClick={() => {
-                            playUiSound('tick', soundEnabled)
-                            dispatchSeek(sec.start)
-                            if (!effectivePlaying) dispatchTogglePlay()
-                          }}
-                          style={{
-                            width: `${pct}%`,
-                            backgroundColor: isCur || isHov ? sec.barColor : sec.bandColor,
-                          }}
-                          className={`relative h-full rounded-[4px] overflow-hidden flex items-center justify-center px-1 cursor-pointer transition-[filter,transform,background-color] duration-150 ${
-                            isCur
-                              ? 'text-[#090b10] font-semibold'
-                              : isHov
-                                ? 'text-[#090b10] font-medium'
-                                : 'text-ink-primary/80 hover:brightness-110'
-                          }`}
-                        >
-                          {pct >= 7.5 && (
-                            <span className="text-[9.5px] leading-none truncate">
-                              {sec.label}
-                            </span>
-                          )}
-                        </button>
-                      )
-                    })}
+                  <div className="absolute inset-x-0 bottom-full pb-[20px] z-40 opacity-0 translate-y-1.5 pointer-events-none group-hover/dock:opacity-100 group-hover/dock:translate-y-0 group-hover/dock:pointer-events-auto group-focus-within/dock:opacity-100 group-focus-within/dock:translate-y-0 group-focus-within/dock:pointer-events-auto transition-[opacity,transform] duration-200 ease-out">
+                    <div className="w-full h-[24px] p-1 rounded-full bg-popover/92 backdrop-blur-xl border border-border-default shadow-[0_10px_28px_-10px_rgba(0,0,0,0.45)] flex items-center gap-[3px] select-none">
+                      {sections.map((sec) => {
+                        const pct = ((sec.end - sec.start) / effectiveDuration) * 100
+                        const isCur = effectiveCurrentTime >= sec.start && effectiveCurrentTime < sec.end
+                        const isHov = hoveredSection?.id === sec.id
+                        return (
+                          <button
+                            key={sec.id}
+                            type="button"
+                            title={`${sec.label} · ${fmtWholeTime(sec.start)}`}
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              dispatchSeek(sec.start)
+                              if (!effectivePlaying) dispatchTogglePlay()
+                            }}
+                            style={{
+                              width: `${pct}%`,
+                              backgroundColor: isCur || isHov ? sec.barColor : sec.bandColor,
+                            }}
+                            className={`relative h-full rounded-full overflow-hidden flex items-center justify-center px-1.5 cursor-pointer transition-[filter,background-color] duration-150 ${
+                              isCur
+                                ? 'text-[#090b10] font-semibold'
+                                : isHov
+                                  ? 'text-[#090b10] font-medium'
+                                  : 'text-ink-primary/80 hover:brightness-110'
+                            }`}
+                          >
+                            {pct >= 7.5 && (
+                              <span className="text-[9.5px] leading-none truncate">
+                                {sec.label}
+                              </span>
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
                   </div>
                 )}
 

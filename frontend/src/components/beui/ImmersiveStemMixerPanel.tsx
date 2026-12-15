@@ -1,4 +1,5 @@
 import { memo, useRef } from 'react'
+import { motion } from 'framer-motion'
 import { Loader2, Sparkles, Volume2, VolumeX } from 'lucide-react'
 import { computeEffectiveStemGain, type MixerStemState } from '../../lib/stem-mixer-engine'
 import type { Locale } from '../../types'
@@ -265,7 +266,7 @@ export const ImmersiveStemMixerPanel = memo(function ImmersiveStemMixerPanel({
   }
 
   return (
-    <div className="h-full flex flex-col justify-center w-full max-w-[680px] px-1 sm:px-4 pt-4 pb-10 lg:py-6 space-y-6">
+    <div className="h-full flex flex-col justify-center w-full max-w-[720px] px-1 sm:px-3 pt-4 pb-10 lg:py-6 space-y-6">
       {/* Open borderless active lyric headline (matches lyrics sanctuary seamlessly) */}
       {activeLyricText && (
         <button
@@ -371,7 +372,7 @@ export const ImmersiveStemMixerPanel = memo(function ImmersiveStemMixerPanel({
             loading ? 'opacity-45 pointer-events-none' : ''
           }`}
         >
-          {channelMeta.map((meta) => {
+          {channelMeta.map((meta, idx) => {
             const st = channels.find((c) => c.id === meta.id) ?? {
               id: meta.id,
               volume: 1,
@@ -384,8 +385,15 @@ export const ImmersiveStemMixerPanel = memo(function ImmersiveStemMixerPanel({
             const pct = Math.round(st.volume * 100)
 
             return (
-              <div
+              <motion.div
                 key={meta.id}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: 0.24,
+                  delay: Math.min(idx * 0.03, 0.18),
+                  ease: [0.22, 1, 0.36, 1],
+                }}
                 className={`flex items-center gap-4 py-3.5 transition-opacity ${
                   silenced ? 'opacity-55 hover:opacity-85' : 'opacity-100'
                 }`}
@@ -457,7 +465,7 @@ export const ImmersiveStemMixerPanel = memo(function ImmersiveStemMixerPanel({
                     S
                   </button>
                 </div>
-              </div>
+              </motion.div>
             )
           })}
         </div>

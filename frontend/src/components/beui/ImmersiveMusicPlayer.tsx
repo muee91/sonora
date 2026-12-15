@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
+import { AnimatePresence, motion } from 'framer-motion'
 import {
   Copy,
   Disc3,
@@ -544,7 +544,7 @@ export function ImmersiveMusicPlayer({
       }
     })
 
-    // Defer heavy fetch + decodeAudioData past the opening animation frame so the switch feels instantaneous.
+    // Defer heavy fetch + decodeAudioData past the mixer entrance animation (260ms) so opening runs at 60fps.
     const kickoffTimer = window.setTimeout(() => {
       if (ctrl.signal.aborted) return
       const wasMainPlaying = playerRef.current.isPlaying
@@ -585,7 +585,7 @@ export function ImmersiveMusicPlayer({
           engine.dispose()
           if (mixerEngineRef.current === engine) mixerEngineRef.current = null
         })
-    }, 45)
+    }, 280)
 
     return () => {
       window.clearTimeout(kickoffTimer)
@@ -743,10 +743,8 @@ export function ImmersiveMusicPlayer({
     })
   }, [])
 
-  useEffect(() => {
-    if (activeLineIdx < 0 || activeLineIdx === lastScrolledLineRef.current) return
-    lastScrolledLineRef.current = activeLineIdx
-    if (Date.now() < manualScrollUntilRef.current) return
+  const scrollToActiveLine = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    if (activeLineIdx < 0) return
     const container = scrollContainerRef.current
     const el = lineRefs.current[activeLineIdx]
     if (!container || !el) return
@@ -754,8 +752,19 @@ export function ImmersiveMusicPlayer({
       0,
       el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2,
     )
-    container.scrollTo({ top: targetTop, behavior: 'smooth' })
+    container.scrollTo({ top: targetTop, behavior })
   }, [activeLineIdx])
+
+  useEffect(() => {
+    if (mixerOpen) {
+      lastScrolledLineRef.current = -1
+      return
+    }
+    if (activeLineIdx < 0 || activeLineIdx === lastScrolledLineRef.current) return
+    lastScrolledLineRef.current = activeLineIdx
+    if (Date.now() < manualScrollUntilRef.current) return
+    scrollToActiveLine('smooth')
+  }, [activeLineIdx, mixerOpen, scrollToActiveLine])
 
   if (!track) return null
 
@@ -923,7 +932,7 @@ export function ImmersiveMusicPlayer({
       {/* Dynamic Cover-Extracted Aurora Mesh Background (pulses subtly with audio energy!) */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0 overflow-hidden transition-transform duration-100"
+        className="pointer-events-none absolute inset-0 overflow-hidden will-change-transform"
         style={{ transform: 'scale(calc(1 + var(--aurora-energy, 0) * 0.14))' }}
       >
         <motion.div
@@ -953,9 +962,9 @@ export function ImmersiveMusicPlayer({
               ? { duration: 18, repeat: Infinity, ease: 'easeInOut' }
               : { duration: 0.9, ease: 'easeOut' }
           }
-          className="absolute right-[-120px] top-[-90px] w-[520px] h-[520px] rounded-full blur-[84px] will-change-transform opacity-25 dark:opacity-44 transition-opacity duration-700"
+          className="absolute right-[-2%] top-[12%] w-[560px] h-[560px] rounded-full blur-[84px] will-change-transform opacity-32 dark:opacity-50 transition-opacity duration-700"
           style={{
-            background: `radial-gradient(circle, rgba(${coverPalette[1]}, 0.56) 0%, rgba(${coverPalette[1]}, 0.12) 50%, transparent 76%)`,
+            background: `radial-gradient(circle, rgba(${coverPalette[1]}, 0.56) 0%, rgba(${coverPalette[1]}, 0.16) 48%, transparent 76%)`,
           }}
         />
         <motion.div
@@ -1156,11 +1165,11 @@ export function ImmersiveMusicPlayer({
       </div>
 
       {/* Pure Open Sanctuary Stage (cinema-flush spacing!) */}
-      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-6 sm:px-10 lg:px-14 xl:px-20 pt-10 pb-36 lg:pb-24">
+      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-6 sm:px-10 lg:px-12 xl:px-16 pt-10 pb-36 lg:pb-24">
         <div
-          className={`max-w-[1460px] mx-auto h-full min-h-0 ${
+          className={`max-w-[1360px] mx-auto h-full min-h-0 ${
             hasLyrics || mixerOpen
-              ? 'grid grid-cols-1 lg:grid-cols-[minmax(300px,0.78fr)_minmax(0,1.42fr)] gap-10 lg:gap-14 xl:gap-20 items-center'
+              ? 'grid grid-cols-1 lg:grid-cols-[minmax(320px,0.88fr)_minmax(0,1.12fr)] gap-10 lg:gap-14 xl:gap-16 items-center'
               : 'flex flex-col items-center justify-center'
           }`}
         >
@@ -1174,8 +1183,8 @@ export function ImmersiveMusicPlayer({
                 title={isZh ? '点击切换「专辑封套 / 半抽黑胶」' : 'Click to toggle sleeve / vinyl'}
                 className={`group relative shrink-0 cursor-pointer transition-[width,height,transform] duration-500 ${
                   hasLyrics || mixerOpen
-                    ? 'w-56 h-56 sm:w-64 sm:h-64 xl:w-[304px] xl:h-[304px]'
-                    : 'w-64 h-64 sm:w-72 sm:h-72 xl:w-[340px] xl:h-[340px]'
+                    ? 'w-56 h-56 sm:w-64 sm:h-64 xl:w-[328px] xl:h-[328px]'
+                    : 'w-64 h-64 sm:w-72 sm:h-72 xl:w-[360px] xl:h-[360px]'
                 } ${displayPlaying ? 'scale-100' : 'scale-[0.96]'}`}
               >
                 <div
@@ -1236,8 +1245,8 @@ export function ImmersiveMusicPlayer({
             <div
               className={`relative flex items-center justify-center shrink-0 transition-transform duration-700 ${
                 hasLyrics || mixerOpen
-                  ? 'w-56 h-56 sm:w-64 sm:h-64 xl:w-[304px] xl:h-[304px]'
-                  : 'w-64 h-64 sm:w-72 sm:h-72 xl:w-[340px] xl:h-[340px]'
+                  ? 'w-56 h-56 sm:w-64 sm:h-64 xl:w-[328px] xl:h-[328px]'
+                  : 'w-64 h-64 sm:w-72 sm:h-72 xl:w-[360px] xl:h-[360px]'
               } ${displayPlaying ? 'scale-100' : 'scale-[0.96]'}`}
             >
               {/* Soft ground shadow */}
@@ -1467,46 +1476,69 @@ export function ImmersiveMusicPlayer({
             </div>
           </div>
 
-          {/* RIGHT SANCTUARY: Seamless Switch between Synced Lyrics & Open Borderless Stem Mixer */}
+          {/* RIGHT SANCTUARY: Animated Switch between Synced Lyrics & Open Borderless Stem Mixer */}
           {(hasLyrics || mixerOpen) && (
             <div className="lg:h-full lg:min-h-0 flex flex-col min-w-0">
-              {mixerOpen ? (
-                <ImmersiveStemMixerPanel
-                  locale={locale}
-                  soundEnabled={soundEnabled}
-                  channels={mixerChannels}
-                  channelMeta={channelMeta}
-                  loading={mixerLoading}
-                  loadProgress={mixerLoadProgress}
-                  loadError={mixerLoadError}
-                  activeLyricText={activeLyricText}
-                  meterRefs={meterRefs}
-                  canSeparate={Boolean(matchedSong && onSeparateSong && !matchedSong.instrumental)}
-                  stems6Ready={stems6Ready}
-                  isSeparating={isSeparating}
-                  onSeparate={
-                    matchedSong && onSeparateSong
-                      ? (mode) => onSeparateSong(matchedSong.id, mode)
-                      : undefined
+              <AnimatePresence
+                mode="wait"
+                initial={false}
+                onExitComplete={() => {
+                  if (!mixerOpen && Date.now() >= manualScrollUntilRef.current) {
+                    window.requestAnimationFrame(() => scrollToActiveLine('auto'))
                   }
-                  onChangeChannel={handleChangeMixerChannel}
-                  onApplyPreset={handleApplyMixerPreset}
-                  onBackToLyrics={() => {
-                    playUiSound('switch', soundEnabled)
-                    setMixerOpen(false)
-                  }}
-                />
-              ) : (
-              <div
-                ref={scrollContainerRef}
-                onWheel={() => {
-                  manualScrollUntilRef.current = Date.now() + 4000
                 }}
-                onTouchStart={() => {
-                  manualScrollUntilRef.current = Date.now() + 4000
-                }}
-                className="relative flex-1 min-h-0 lg:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-10 lg:py-[24vh] pl-2 pr-4 sm:pr-8 space-y-6 lg:[mask-image:linear-gradient(to_bottom,transparent_0%,black_16%,black_82%,transparent_100%)]"
               >
+                {mixerOpen ? (
+                  <motion.div
+                    key="mixer-view"
+                    initial={{ opacity: 0, y: 18, scale: 0.984 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 14, scale: 0.984 }}
+                    transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                    className="lg:h-full lg:min-h-0 flex flex-col min-w-0 will-change-transform"
+                  >
+                    <ImmersiveStemMixerPanel
+                      locale={locale}
+                      soundEnabled={soundEnabled}
+                      channels={mixerChannels}
+                      channelMeta={channelMeta}
+                      loading={mixerLoading}
+                      loadProgress={mixerLoadProgress}
+                      loadError={mixerLoadError}
+                      activeLyricText={activeLyricText}
+                      meterRefs={meterRefs}
+                      canSeparate={Boolean(matchedSong && onSeparateSong && !matchedSong.instrumental)}
+                      stems6Ready={stems6Ready}
+                      isSeparating={isSeparating}
+                      onSeparate={
+                        matchedSong && onSeparateSong
+                          ? (mode) => onSeparateSong(matchedSong.id, mode)
+                          : undefined
+                      }
+                      onChangeChannel={handleChangeMixerChannel}
+                      onApplyPreset={handleApplyMixerPreset}
+                      onBackToLyrics={() => {
+                        playUiSound('switch', soundEnabled)
+                        setMixerOpen(false)
+                      }}
+                    />
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key="lyrics-view"
+                    initial={{ opacity: 0, y: 12, scale: 0.988 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -10, scale: 0.988 }}
+                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                    ref={scrollContainerRef}
+                    onWheel={() => {
+                      manualScrollUntilRef.current = Date.now() + 4000
+                    }}
+                    onTouchStart={() => {
+                      manualScrollUntilRef.current = Date.now() + 4000
+                    }}
+                    className="relative flex-1 min-h-0 lg:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-10 lg:py-[24vh] pl-2 pr-2 sm:pr-4 space-y-6 will-change-transform lg:[mask-image:linear-gradient(to_bottom,transparent_0%,black_16%,black_82%,transparent_100%)]"
+                  >
                 {isInIntro && (
                   <div className="flex items-center gap-2 text-[12px] text-ink-muted pb-1">
                     <span
@@ -1548,17 +1580,19 @@ export function ImmersiveMusicPlayer({
 
                   const lineProgress =
                     isActive && timing && timing.end > timing.start
-                      ? Math.max(
-                          0,
-                          Math.min(
-                            100,
-                            ((displayCurrentTime - timing.start) / (timing.end - timing.start)) * 100,
-                          ),
-                        )
+                      ? Math.round(
+                          Math.max(
+                            0,
+                            Math.min(
+                              100,
+                              ((displayCurrentTime - timing.start) / (timing.end - timing.start)) * 100,
+                            ),
+                          ) / 2,
+                        ) * 2
                       : null
 
                   return (
-                    <div key={`line-${idx}`} className="group flex items-center justify-between gap-6">
+                    <div key={`line-${idx}`} className="group flex items-center justify-between gap-4">
                       <button
                         ref={(el) => {
                           lineRefs.current[li] = el
@@ -1584,51 +1618,59 @@ export function ImmersiveMusicPlayer({
                         style={
                           lineProgress !== null
                             ? {
-                                backgroundImage: `linear-gradient(90deg, var(--ink-primary) 0%, var(--ink-primary) ${lineProgress.toFixed(1)}%, color-mix(in srgb, var(--ink-primary) 42%, transparent) ${Math.min(100, lineProgress + 14).toFixed(1)}%, color-mix(in srgb, var(--ink-primary) 38%, transparent) 100%)`,
+                                backgroundImage: `linear-gradient(90deg, var(--ink-primary) 0%, var(--ink-primary) ${lineProgress}%, color-mix(in srgb, var(--ink-primary) 42%, transparent) ${Math.min(100, lineProgress + 14)}%, color-mix(in srgb, var(--ink-primary) 38%, transparent) 100%)`,
                                 WebkitBackgroundClip: 'text',
                                 backgroundClip: 'text',
                                 WebkitTextFillColor: 'transparent',
                               }
                             : undefined
                         }
-                        className={`flex-1 min-w-0 text-left leading-[1.48] tracking-[-0.015em] origin-left transition-[opacity,transform,color] duration-500 ease-out cursor-pointer ${sizeCls} ${opacityCls} ${
+                        className={`flex-1 min-w-0 pr-2 text-left leading-[1.48] tracking-[-0.015em] origin-left transition-[opacity,transform] duration-500 ease-out cursor-pointer ${sizeCls} ${opacityCls} ${
                           isActive ? 'scale-[1.015]' : 'scale-100'
                         }`}
                       >
                         {entry.text}
                       </button>
 
-                      {/* Non-overlapping hover actions in their own dedicated flex slot */}
-                      <div className="shrink-0 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
-                        <button
-                          type="button"
-                          title={isZh ? '生成金句海报' : 'Create lyric poster'}
-                          aria-label={isZh ? '生成金句海报' : 'Create lyric poster'}
-                          onClick={() => {
-                            playUiSound('pop', soundEnabled)
-                            setPosterInitialIdx(li)
-                            setPosterModalOpen(true)
-                          }}
-                          className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
-                        >
-                          <ImageDown className="w-3.5 h-3.5" />
-                        </button>
-                        {onFixLyrics && (
+                      {/* Quiet Swiss right-margin anchor: subtle timestamp + hover-reveal actions */}
+                      <div className="relative shrink-0 flex items-center gap-1.5">
+                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
                           <button
                             type="button"
-                            title={isZh ? '修改这一句' : 'Fix this line'}
-                            aria-label={isZh ? '修改这一句' : 'Fix this line'}
+                            title={isZh ? '生成金句海报' : 'Create lyric poster'}
+                            aria-label={isZh ? '生成金句海报' : 'Create lyric poster'}
                             onClick={() => {
-                              playUiSound('switch', soundEnabled)
-                              onFixLyrics(li)
+                              playUiSound('pop', soundEnabled)
+                              setPosterInitialIdx(li)
+                              setPosterModalOpen(true)
                             }}
                             className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
                           >
-                            <PenLine className="w-3.5 h-3.5" />
+                            <ImageDown className="w-3.5 h-3.5" />
                           </button>
-                        )}
+                          {onFixLyrics && (
+                            <button
+                              type="button"
+                              title={isZh ? '修改这一句' : 'Fix this line'}
+                              aria-label={isZh ? '修改这一句' : 'Fix this line'}
+                              onClick={() => {
+                                playUiSound('switch', soundEnabled)
+                                onFixLyrics(li)
+                              }}
+                              className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
+                            >
+                              <PenLine className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                         {timing && (
-                          <span className="font-mono-tabular text-[11px] text-ink-muted w-12 text-right select-none">
+                          <span
+                            className={`font-mono-tabular text-[11px] w-11 text-right select-none transition-opacity duration-300 ${
+                              isActive
+                                ? 'text-amber-500/85 dark:text-amber-300/85 opacity-100'
+                                : 'text-ink-muted opacity-25 group-hover:opacity-85'
+                            }`}
+                          >
                             {formatTimecode(timing.start)}
                           </span>
                         )}
@@ -1638,8 +1680,9 @@ export function ImmersiveMusicPlayer({
                 })}
 
                 <div className="h-[18vh]" aria-hidden />
-              </div>
-              )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           )}
         </div>

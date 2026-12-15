@@ -70,9 +70,17 @@ export function createAudioSpaceChain(ctx: AudioContext): AudioSpaceChain {
   const dryGain = ctx.createGain()
   const wetGain = ctx.createGain()
   const convolver = ctx.createConvolver()
-  const roomIr = buildImpulseResponse(ctx, 0.95, 2.8, 0.24)
-  const liveIr = buildImpulseResponse(ctx, 1.9, 2.1, 0.34)
-  convolver.buffer = roomIr
+  // Lazily synthesize IRs only when reverb modes are selected (avoids main-thread FFT stall on mount).
+  let roomIr: AudioBuffer | null = null
+  let liveIr: AudioBuffer | null = null
+  const ensureRoomIr = () => {
+    if (!roomIr) roomIr = buildImpulseResponse(ctx, 0.95, 2.8, 0.24)
+    return roomIr
+  }
+  const ensureLiveIr = () => {
+    if (!liveIr) liveIr = buildImpulseResponse(ctx, 1.9, 2.1, 0.34)
+    return liveIr
+  }
 
   const output = ctx.createGain()
 
@@ -106,14 +114,16 @@ export function createAudioSpaceChain(ctx: AudioContext): AudioSpaceChain {
       ramp(dryGain.gain, 0.96)
       ramp(wetGain.gain, 0.0)
     } else if (mode === 'room') {
-      if (convolver.buffer !== roomIr) convolver.buffer = roomIr
+      const ir = ensureRoomIr()
+      if (convolver.buffer !== ir) convolver.buffer = ir
       ramp(lowShelf.gain, 1.2)
       ramp(highShelf.gain, -1.6)
       ramp(presence.gain, 0.4)
       ramp(dryGain.gain, 0.88)
       ramp(wetGain.gain, 0.22)
     } else {
-      if (convolver.buffer !== liveIr) convolver.buffer = liveIr
+      const ir = ensureLiveIr()
+      if (convolver.buffer !== ir) convolver.buffer = ir
       ramp(lowShelf.gain, 1.6)
       ramp(highShelf.gain, 0.8)
       ramp(presence.gain, 1.4)
