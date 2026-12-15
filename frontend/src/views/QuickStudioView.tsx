@@ -1933,8 +1933,8 @@ export function QuickStudioView({
             )}
 
             {/* Generate Row (actionable warning ONLY when engine is not ready; zero duplicate status) */}
-            <div className="shrink-0 mt-4 pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-1.5">
+            <div className="shrink-0 mt-4 pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
+              <div className="space-y-1.5 min-w-0 flex-1">
                 {backend.checked && !speechEngineReady && (
                   <button
                     type="button"
@@ -1957,11 +1957,6 @@ export function QuickStudioView({
                     </span>
                   </button>
                 )}
-                {state.model === 'breeze-tts-2' && quickMode !== 'design' && (
-                  <div className="text-[11.5px] text-ink-muted">
-                    {txt(COPY.engines.breeze.licenseNotice, isZh)}
-                  </div>
-                )}
                 {scriptText.trim().length > 300 && quickMode !== 'design' && (
                   <div className="flex flex-wrap items-center gap-2 text-[12px] text-amber-300">
                     <span>
@@ -1983,7 +1978,7 @@ export function QuickStudioView({
                 )}
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap ml-auto shrink-0">
                 {quickMode === 'design' && !isSynthesizing && (
                   <PillButton
                     variant="secondary"

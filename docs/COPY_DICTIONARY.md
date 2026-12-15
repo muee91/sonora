@@ -68,7 +68,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 
 | 键 | 中文 | 说明 |
 |---|---|---|
-| `engines.breeze.name` | Breeze-TTS-2 | 权重许可：**仅非商研究**（`licenseShort`）；界面必须保留 `licenseNotice` 提示 |
+| `engines.breeze.name` | Breeze-TTS-2 | 权重许可：**仅非商研究**（`licenseShort`）；授权说明在模型页展示，配音台不再重复提示 |
 | `engines.cosyvoice3.name` | CosyVoice3 | Apache-2.0 可商用 |
 | `engines.gemini.name` | Gemini 云端 | 需配置 Gemini API Key |
 | `downloadSources.auto` | 自动选择 | 按网络选择最快源 |

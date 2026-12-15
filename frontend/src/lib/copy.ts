@@ -78,10 +78,6 @@ export const COPY = {
     breeze: {
       name: e('Breeze-TTS-2', 'Breeze-TTS-2'),
       licenseShort: e('仅非商研究', 'Non-commercial research only'),
-      licenseNotice: e(
-        'Breeze-TTS-2 权重仅限非商业研究使用；商用交付请切换 CosyVoice3 或 Gemini。',
-        'Breeze-TTS-2 weights are non-commercial only; switch to CosyVoice3 or Gemini for commercial work.',
-      ),
     },
     cosyvoice3: {
       name: e('CosyVoice3', 'CosyVoice3'),
