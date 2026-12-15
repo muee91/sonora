@@ -66,6 +66,7 @@ import {
   BEUI_SPRING_TACTILE,
   ConcentricCard,
   PillButton,
+  SaveSingerVoiceModal,
   SlidingTabs,
   WaveformPlayer,
   WaveformRangeSelector,
@@ -648,6 +649,12 @@ export function SongStudioView({
   const lyricsRef = useRef<HTMLTextAreaElement>(null)
   const sourceFileInputRef = useRef<HTMLInputElement>(null)
   const libraryImportInputRef = useRef<HTMLInputElement>(null)
+  const [singerModalTarget, setSingerModalTarget] = useState<{
+    name: string
+    vocalsUrl: string
+    lang?: string
+    duration?: number
+  } | null>(null)
   const pendingImportActionRef = useRef<'none' | 'attach' | 'revoice' | 'instrumental' | 'instrumental6' | 'score'>('none')
   const pendingRevoiceItemRef = useRef<{
     item: SongHistoryItem
@@ -4953,6 +4960,29 @@ export function SongStudioView({
                                       {isZh ? '拆 6 轨分轨' : 'Split 6 Stems'}
                                     </DropdownMenuItem>
                                   )}
+                                  {(() => {
+                                    const vocUrl =
+                                      item.vocalsUrl ||
+                                      item.stems?.find((s) => s.id === 'vocals')?.url ||
+                                      ''
+                                    if (!vocUrl) return null
+                                    return (
+                                      <DropdownMenuItem
+                                        onSelect={() => {
+                                          playUiSound('pop', soundEnabled)
+                                          setSingerModalTarget({
+                                            name: isZh ? `${displayTitle} · 主唱` : `${displayTitle} · Vocal`,
+                                            vocalsUrl: vocUrl,
+                                            lang: item.language,
+                                            duration: item.duration,
+                                          })
+                                        }}
+                                      >
+                                        <Mic2 className="w-3.5 h-3.5 mr-2 text-rose-400" />
+                                        {isZh ? '提取为声优歌手' : 'Save as Singer Voice'}
+                                      </DropdownMenuItem>
+                                    )
+                                  })()}
                                   <DropdownMenuItem
                                     onSelect={() => {
                                       userPickedModeRef.current = true
@@ -5154,6 +5184,29 @@ export function SongStudioView({
       </div>
 
       {tuningPopover}
+      <SaveSingerVoiceModal
+        open={Boolean(singerModalTarget)}
+        locale={locale}
+        soundEnabled={soundEnabled}
+        defaultName={singerModalTarget?.name || ''}
+        vocalsUrl={singerModalTarget?.vocalsUrl || ''}
+        lang={singerModalTarget?.lang}
+        duration={singerModalTarget?.duration}
+        onClose={() => setSingerModalTarget(null)}
+        onNotify={onNotify}
+        onSaved={(voice, range) => {
+          setState((prev) => ({
+            ...prev,
+            localBreezeVoices: [voice, ...prev.localBreezeVoices].slice(0, 60),
+          }))
+          onNotify(
+            isZh
+              ? `已保存歌手音色「${voice.name}」（截取 ${range.startSec.toFixed(0)}s–${range.endSec.toFixed(0)}s），可在 AI 翻唱、ACE-Step 参考音色及配音台使用`
+              : `Saved singer voice "${voice.name}" (${range.startSec.toFixed(0)}s–${range.endSec.toFixed(0)}s)`,
+            'success',
+          )
+        }}
+      />
     </div>
   )
 }

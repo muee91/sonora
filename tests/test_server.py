@@ -4848,4 +4848,125 @@ class BlindReviewFixTests(unittest.TestCase):
         self.assertIn("filename*=UTF-8''", cd)
         self.assertIn("%E5%B9%BF%E6%92%AD%E5%89%A7", cd)
 
+    def test_voice_pack_export_import_and_security(self):
+        import asyncio
+        import io
+        import json
+        import math
+        import struct
+        import wave
+        import zipfile
+
+        # Create a 3-second reference WAV inside VOICES_DIR
+        src_wav = server.VOICES_DIR / "test_pack_src.wav"
+        server.VOICES_DIR.mkdir(parents=True, exist_ok=True)
+        sr = 24000
+        frames = bytearray()
+        for i in range(sr * 3):
+            pcm = int(0.35 * 32767 * math.sin(2.0 * math.pi * 330.0 * i / sr))
+            frames.extend(struct.pack("<h", pcm))
+        with wave.open(str(src_wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(bytes(frames))
+
+        resp = server.api_voices_export_pack(
+            server.VoiceExportPackReq(
+                voice={
+                    "name": "测试音色包",
+                    "lang": "zh-CN",
+                    "gender": "female",
+                    "refAudio": f"/workspace_audio/voices/{src_wav.name}",
+                    "refText": "你好世界",
+                    "source": "singer",
+                }
+            )
+        )
+        pack_bytes = pathlib.Path(resp.path).read_bytes()
+        self.assertIn("filename*=UTF-8''", resp.headers["content-disposition"])
+
+        imp = asyncio.run(
+            server.api_voices_import_pack(
+                UploadFile(filename="test.sonora-voice", file=io.BytesIO(pack_bytes))
+            )
+        )
+        self.assertTrue(imp["ok"])
+        self.assertEqual(imp["voice"]["name"], "测试音色包")
+        self.assertEqual(imp["voice"]["source"], "singer")
+        self.assertGreaterEqual(imp["voice"]["dur"], 2.5)
+
+        # Reject zip with path traversal
+        bad_zip_buf = io.BytesIO()
+        with zipfile.ZipFile(bad_zip_buf, "w") as zf:
+            zf.writestr("../evil.wav", b"nope")
+        bad_zip_buf.seek(0)
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(
+                server.api_voices_import_pack(
+                    UploadFile(filename="bad.sonora-voice", file=bad_zip_buf)
+                )
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        # Reject zip with mismatched SHA-256
+        tampered_buf = io.BytesIO()
+        with zipfile.ZipFile(tampered_buf, "w") as zf:
+            zf.writestr(
+                "manifest.json",
+                json.dumps(
+                    {
+                        "format": "sonora-voice",
+                        "version": 1,
+                        "name": "篡改",
+                        "audio_file": "ref.flac",
+                        "audio_sha256": "0" * 64,
+                    }
+                ),
+            )
+            zf.writestr("ref.flac", b"fake")
+        tampered_buf.seek(0)
+        with self.assertRaises(HTTPException) as ctx2:
+            asyncio.run(
+                server.api_voices_import_pack(
+                    UploadFile(filename="tampered.sonora-voice", file=tampered_buf)
+                )
+            )
+        self.assertEqual(ctx2.exception.status_code, 400)
+
+    def test_save_song_as_voice_extracts_active_window(self):
+        import math
+        import struct
+        import wave
+
+        voc_wav = server.SONGS_DIR / "test_vocals_extract.wav"
+        server.SONGS_DIR.mkdir(parents=True, exist_ok=True)
+        sr = 24000
+        frames = bytearray()
+        for i in range(sr * 20):
+            t = i / sr
+            amp = 0.0 if t < 5.0 else 0.35
+            pcm = int(amp * 32767 * math.sin(2.0 * math.pi * 260.0 * t))
+            frames.extend(struct.pack("<h", pcm))
+        with wave.open(str(voc_wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(bytes(frames))
+
+        with patch.object(server.addon_manager, "is_installed", return_value=False):
+            res = server.api_music_song_save_as_voice(
+                server.SaveSongVoiceReq(
+                    vocals_url=f"/workspace_audio/songs/{voc_wav.name}",
+                    name="测试主唱",
+                    lang="zh-CN",
+                )
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["voice"]["source"], "singer")
+        self.assertEqual(res["voice"]["name"], "测试主唱")
+        self.assertGreaterEqual(res["start_sec"], 3.0)
+        self.assertGreaterEqual(res["voice"]["dur"], 10.0)
+
+
 

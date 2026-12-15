@@ -4234,6 +4234,182 @@ def api_voice_replicate(
             p.unlink(missing_ok=True)
 
 
+class VoiceExportPackReq(BaseModel):
+    voice: Dict[str, Any]
+
+
+@app.post("/api/voices/export-pack")
+def api_voices_export_pack(req: VoiceExportPackReq):
+    """Export a local voice (metadata + lossless 24kHz FLAC reference audio) as a .sonora-voice pack."""
+    v = req.voice or {}
+    name = str(v.get("name") or "").strip()[:80]
+    if not name:
+        raise HTTPException(status_code=400, detail="音色名称不能为空。")
+    ref_url = str(v.get("refAudio") or v.get("ref_audio") or v.get("previewAudio") or "").strip()
+    if not ref_url:
+        raise HTTPException(status_code=400, detail="该音色缺少本地参考音频，建议改用纯文字分享码。")
+    src_path = resolve_local_audio(ref_url)
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="sonora_vpack_"))
+    try:
+        flac_path = tmp_dir / "ref.flac"
+        run_ffmpeg(
+            ["ffmpeg", "-y", "-i", str(src_path), "-ar", "24000", "-ac", "1", "-c:a", "flac", "-compression_level", "6", str(flac_path)],
+            err_prefix="Failed to encode voice pack audio",
+        )
+        audio_bytes = flac_path.read_bytes()
+        if not audio_bytes:
+            raise HTTPException(status_code=500, detail="编码后的参考音频为空。")
+        audio_sha = hashlib.sha256(audio_bytes).hexdigest()
+        dur = round(probe_duration(flac_path) or float(v.get("dur") or 0.0), 2)
+
+        manifest = {
+            "format": "sonora-voice",
+            "version": 1,
+            "name": name,
+            "lang": str(v.get("lang") or "zh-CN")[:24],
+            "gender": str(v.get("gender") or "neutral") if str(v.get("gender") or "neutral") in ("male", "female", "neutral") else "neutral",
+            "desc": str(v.get("desc") or "")[:300],
+            "persona": str(v.get("persona") or "")[:400],
+            "group": str(v.get("group") or "")[:40],
+            "moodTag": str(v.get("moodTag") or "")[:40],
+            "refText": str(v.get("refText") or "")[:800],
+            "source": str(v.get("source") or "clone")[:24],
+            "dur": dur,
+            "audio_file": "ref.flac",
+            "audio_sha256": audio_sha,
+            "created_at": int(time.time()),
+        }
+        pack_path = tmp_dir / "voice.sonora-voice"
+        with zipfile.ZipFile(pack_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+            zf.write(flac_path, "ref.flac")
+
+        stem = _safe_export_stem(name, "sonora_voice")
+        headers = _build_download_headers(stem, "sonora-voice", "sonora_voice")
+        return FileResponse(
+            pack_path,
+            media_type="application/octet-stream",
+            headers=headers,
+            background=BackgroundTask(shutil.rmtree, tmp_dir, True),
+        )
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+@app.post("/api/voices/import-pack")
+async def api_voices_import_pack(file: UploadFile = File(...)):
+    """Import a .sonora-voice zip pack with path-traversal, zip-bomb, and SHA-256 verification."""
+    max_upload = 12 * 1024 * 1024
+    max_uncompressed = 25 * 1024 * 1024
+    chunks: List[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(256 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_upload:
+            raise HTTPException(status_code=413, detail="音色包文件不能超过 12 MB。")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    if not raw:
+        raise HTTPException(status_code=400, detail="上传的音色包为空。")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="sonora_vimp_"))
+    try:
+        pack_path = tmp_dir / "in.sonora-voice"
+        pack_path.write_bytes(raw)
+        try:
+            zf = zipfile.ZipFile(pack_path, "r")
+        except zipfile.BadZipFile as exc:
+            raise HTTPException(status_code=400, detail="无效的 .sonora-voice 音色包文件。") from exc
+
+        with zf:
+            infos = zf.infolist()
+            if len(infos) == 0 or len(infos) > 8:
+                raise HTTPException(status_code=400, detail="音色包结构异常（文件数量超出限制）。")
+            total_uncompressed = 0
+            for info in infos:
+                nm = info.filename
+                if nm.startswith("/") or "\\" in nm or ".." in Path(nm).parts:
+                    raise HTTPException(status_code=400, detail="音色包包含非法路径。")
+                total_uncompressed += info.file_size
+                if total_uncompressed > max_uncompressed:
+                    raise HTTPException(status_code=413, detail="音色包解压体积超出限制。")
+            if "manifest.json" not in zf.namelist():
+                raise HTTPException(status_code=400, detail="音色包缺少 manifest.json。")
+            try:
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="manifest.json 解析失败。") from exc
+            if not isinstance(manifest, dict) or manifest.get("format") != "sonora-voice" or int(manifest.get("version") or 0) != 1:
+                raise HTTPException(status_code=400, detail="不支持的音色包格式或版本。")
+            audio_entry = str(manifest.get("audio_file") or "ref.flac")
+            if audio_entry not in zf.namelist() or Path(audio_entry).suffix.lower() not in (".flac", ".wav", ".mp3", ".ogg", ".m4a"):
+                raise HTTPException(status_code=400, detail="音色包缺少有效的参考音频。")
+            audio_bytes = zf.read(audio_entry)
+            expected_sha = str(manifest.get("audio_sha256") or "").strip().lower()
+            actual_sha = hashlib.sha256(audio_bytes).hexdigest()
+            if expected_sha and actual_sha != expected_sha:
+                raise HTTPException(status_code=400, detail="音色包音频 SHA-256 校验失败，文件可能已损坏或被篡改。")
+
+            raw_audio = tmp_dir / f"raw{Path(audio_entry).suffix.lower()}"
+            raw_audio.write_bytes(audio_bytes)
+            sid = uuid.uuid4().hex[:8]
+            VOICES_DIR.mkdir(parents=True, exist_ok=True)
+            out_wav = VOICES_DIR / f"imp_{sid}.wav"
+            try:
+                convert_to_24k_mono(raw_audio, out_wav)
+                dur = probe_duration(out_wav)
+                if dur < 1.0:
+                    raise HTTPException(status_code=400, detail="音色包参考音频过短（需 >= 1 秒）。")
+                if dur > 30.5:
+                    trimmed = tmp_dir / "trim.wav"
+                    run_ffmpeg(
+                        ["ffmpeg", "-y", "-i", str(out_wav), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(trimmed)],
+                        err_prefix="Failed to trim imported voice audio",
+                    )
+                    shutil.move(str(trimmed), str(out_wav))
+                    dur = probe_duration(out_wav)
+            except HTTPException:
+                out_wav.unlink(missing_ok=True)
+                raise
+            except Exception as exc:
+                out_wav.unlink(missing_ok=True)
+                raise HTTPException(status_code=400, detail=f"音色音频解码失败：{exc}") from exc
+
+        gender = str(manifest.get("gender") or "neutral")
+        if gender not in ("male", "female", "neutral"):
+            gender = "neutral"
+        src_kind = str(manifest.get("source") or "clone")
+        if src_kind not in ("clone", "design", "remix", "saved_take", "singer"):
+            src_kind = "clone"
+        url = f"/workspace_audio/voices/{out_wav.name}"
+        return {
+            "ok": True,
+            "voice": {
+                "id": f"voice_imp_{sid}",
+                "name": str(manifest.get("name") or "导入音色").strip()[:80] or "导入音色",
+                "lang": str(manifest.get("lang") or "zh-CN")[:24],
+                "gender": gender,
+                "refAudio": url,
+                "previewAudio": url,
+                "refText": str(manifest.get("refText") or "")[:800],
+                "desc": str(manifest.get("desc") or "")[:300],
+                "persona": str(manifest.get("persona") or "")[:400],
+                "group": str(manifest.get("group") or "")[:40] or None,
+                "moodTag": str(manifest.get("moodTag") or "")[:40] or None,
+                "source": src_kind,
+                "dur": round(dur, 2),
+                "createdAt": time.strftime("%Y-%m-%d"),
+            },
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 @app.post("/api/qa/audit")
 def api_qa_audit(req: QaReq):
     audio_path = resolve_local_audio(req.audio_url)
@@ -6534,6 +6710,134 @@ def api_music_song_separate(req: SongSeparateReq):
         }
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _pick_best_vocal_window(wav_path: Path, target_sec: float = 16.0) -> Tuple[float, float]:
+    """Scan a vocals stem in 1s RMS buckets to pick the cleanest active singing window."""
+    dur = probe_duration(wav_path) or 0.0
+    if dur <= 0:
+        return (0.0, 0.0)
+    win_len = max(3.0, min(target_sec, dur, 26.0))
+    if dur <= win_len + 1.0:
+        return (0.0, round(dur, 2))
+    tmp_dir = Path(tempfile.mkdtemp(prefix="sonora_vscan_"))
+    try:
+        mono_8k = tmp_dir / "scan.wav"
+        run_ffmpeg(
+            ["ffmpeg", "-y", "-i", str(wav_path), "-ar", "8000", "-ac", "1", "-c:a", "pcm_s16le", str(mono_8k)],
+            err_prefix="Failed to scan vocals stem",
+        )
+        with wave.open(str(mono_8k), "rb") as wf:
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        samples = array.array("h")
+        samples.frombytes(raw)
+        if not samples:
+            return (0.0, round(win_len, 2))
+        sec_rms: List[float] = []
+        n_secs = max(1, len(samples) // sr)
+        for s in range(n_secs):
+            chunk = samples[s * sr : (s + 1) * sr]
+            if not chunk:
+                sec_rms.append(0.0)
+                continue
+            acc = sum(float(x) * float(x) for x in chunk)
+            sec_rms.append(math.sqrt(acc / len(chunk)))
+        w = max(1, min(int(round(win_len)), len(sec_rms)))
+        # Skip the first 10% (often silent/breath intro) when enough song length exists.
+        start_min = int(n_secs * 0.08) if n_secs > w + 10 else 0
+        start_max = max(start_min, len(sec_rms) - w)
+        best_start = start_min
+        best_score = -1.0
+        for st in range(start_min, start_max + 1):
+            slice_e = sec_rms[st : st + w]
+            mean_e = sum(slice_e) / len(slice_e)
+            quiet_penalty = sum(1 for e in slice_e if e < 450.0) * 180.0
+            score = mean_e - quiet_penalty
+            if score > best_score:
+                best_score = score
+                best_start = st
+        end_t = min(dur, float(best_start) + win_len)
+        return (round(float(best_start), 2), round(end_t, 2))
+    except Exception:
+        s0 = min(max(0.0, dur * 0.2), max(0.0, dur - win_len))
+        return (round(s0, 2), round(min(dur, s0 + win_len), 2))
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class SaveSongVoiceReq(BaseModel):
+    vocals_url: str = Field(..., min_length=1, max_length=512)
+    name: str = Field(..., min_length=1, max_length=80)
+    lang: str = "zh-CN"
+    start_sec: Optional[float] = Field(default=None, ge=0.0)
+    end_sec: Optional[float] = Field(default=None, ge=0.0)
+
+
+@app.post("/api/music/song/save-as-voice")
+def api_music_song_save_as_voice(req: SaveSongVoiceReq):
+    """Extract a clean solo vocal clip from a separated song's vocals stem and save it to VOICES_DIR."""
+    vocals_path = resolve_local_audio(req.vocals_url.strip())
+    total_dur = probe_duration(vocals_path) or 0.0
+    if total_dur < 2.0:
+        raise HTTPException(status_code=400, detail="人声干声时长过短，无法提取歌手音色。")
+
+    if req.start_sec is not None and req.end_sec is not None and req.end_sec > req.start_sec + 2.0:
+        s_sec = max(0.0, min(total_dur - 2.0, float(req.start_sec)))
+        e_sec = min(total_dur, float(req.end_sec), s_sec + 28.0)
+    else:
+        s_sec, e_sec = _pick_best_vocal_window(vocals_path, target_sec=16.0)
+
+    clip_dur = max(2.0, e_sec - s_sec)
+    sid = uuid.uuid4().hex[:8]
+    VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    out_wav = VOICES_DIR / f"singer_{sid}.wav"
+    try:
+        run_ffmpeg(
+            [
+                "ffmpeg", "-y",
+                "-ss", f"{s_sec:.3f}",
+                "-t", f"{clip_dur:.3f}",
+                "-i", str(vocals_path),
+                "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+                str(out_wav),
+            ],
+            err_prefix="Failed to extract singer vocal clip",
+        )
+        normalize_wav_loudness(out_wav, target_lufs=-16.0)
+    except Exception:
+        out_wav.unlink(missing_ok=True)
+        raise
+
+    # Best-effort local-only Qwen3-ASR transcription (never triggers paid cloud API silently).
+    ref_text = ""
+    if addon_manager.is_installed("qwen3_asr"):
+        try:
+            segs, _ = transcribe_audio(out_wav, req.lang or "zh-CN", "qwen3_asr")
+            ref_text = "".join(str(s.get("text") or "") for s in segs).strip()[:500]
+        except Exception:
+            ref_text = ""
+
+    final_dur = round(probe_duration(out_wav) or clip_dur, 2)
+    url = f"/workspace_audio/voices/{out_wav.name}"
+    return {
+        "ok": True,
+        "voice": {
+            "id": f"voice_singer_{sid}",
+            "name": req.name.strip()[:80],
+            "lang": (req.lang or "zh-CN").strip()[:24],
+            "gender": "neutral",
+            "refAudio": url,
+            "previewAudio": url,
+            "refText": ref_text,
+            "desc": f"提取自人声干声（{s_sec:.0f}s–{e_sec:.0f}s）",
+            "source": "singer",
+            "dur": final_dur,
+            "createdAt": time.strftime("%Y-%m-%d"),
+        },
+        "start_sec": round(s_sec, 2),
+        "end_sec": round(e_sec, 2),
+    }
 
 
 class ScoreTranscribeReq(BaseModel):

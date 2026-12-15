@@ -710,7 +710,10 @@ function normalizeLocalVoice(raw: Record<string, unknown>, idx: number): AppStat
     denoised: Boolean(raw.denoised),
     denoiseStrength: raw.denoiseStrength === 'strong' ? 'strong' : 'standard',
     source:
-      raw.source === 'design' || raw.source === 'remix' || raw.source === 'saved_take'
+      raw.source === 'design' ||
+      raw.source === 'remix' ||
+      raw.source === 'saved_take' ||
+      raw.source === 'singer'
         ? raw.source
         : 'clone',
     createdAt: raw.createdAt ? String(raw.createdAt) : undefined,

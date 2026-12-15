@@ -3019,6 +3019,12 @@ export function App() {
                   }
                   onSelectSong={handleSelectSongFromPlayer}
                   onUpdateSongMeta={handleUpdateSongMeta}
+                  onSaveLocalVoice={(voice) =>
+                    setState((prev) => ({
+                      ...prev,
+                      localBreezeVoices: [voice, ...prev.localBreezeVoices].slice(0, 60),
+                    }))
+                  }
                   volume={state.playbackVolume}
                   muted={isMuted}
                   stems6Ready={Boolean(backend.stems_6_ready)}

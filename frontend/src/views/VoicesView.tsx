@@ -4,15 +4,19 @@ import {
   AudioLines,
   Check,
   Cloud,
+  Copy,
+  Download,
   Filter,
   ListPlus,
   Loader2,
   Pencil,
   RefreshCw,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Upload,
   UserPlus,
   Wand2,
   X,
@@ -27,7 +31,8 @@ import {
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
-import { apiDelete, apiGet, apiPost } from '../lib/api'
+import { apiDelete, apiGet, apiPost, apiPostBlob, apiPostForm, downloadBlob } from '../lib/api'
+import { decodeVoiceShareCode, encodeVoiceShareCode } from '../lib/voice-share'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { normalizeAudioUrl } from '../lib/audio'
@@ -114,6 +119,16 @@ export function VoicesView({
 
   // Audition-first Remix Modal state
   const [remixSource, setRemixSource] = useState<UnifiedVoiceCard | null>(null)
+  // Share / Import Voice state (short code SONORA-V1 + offline .sonora-voice pack)
+  const [shareTarget, setShareTarget] = useState<UnifiedVoiceCard | null>(null)
+  const [shareCodeText, setShareCodeText] = useState('')
+  const [shareExporting, setShareExporting] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importTab, setImportTab] = useState<'code' | 'pack'>('code')
+  const [importCodeInput, setImportCodeInput] = useState('')
+  const [importConsent, setImportConsent] = useState(false)
+  const [importingPack, setImportingPack] = useState(false)
+  const packInputRef = useRef<HTMLInputElement>(null)
   const [remixName, setRemixName] = useState('')
   const [remixAge, setRemixAge] = useState<RemixAge>('same')
   const [remixWarmth, setRemixWarmth] = useState<RemixWarmth>('warmer')
@@ -141,19 +156,23 @@ export function VoicesView({
     const genericDescs = new Set(['工作台保存', '文字造音保存', '本地克隆参考音色', 'Saved take'])
     for (const lv of state.localBreezeVoices) {
       const sourceLabel =
-        lv.source === 'remix'
+        lv.source === 'singer'
           ? isZh
-            ? '微调'
-            : 'Remix'
-          : lv.source === 'design'
+            ? '歌手'
+            : 'Singer'
+          : lv.source === 'remix'
             ? isZh
-              ? '造音'
-              : 'Design'
-            : lv.denoised
+              ? '微调'
+              : 'Remix'
+            : lv.source === 'design'
               ? isZh
-                ? '已降噪'
-                : 'Denoised'
-              : ''
+                ? '造音'
+                : 'Design'
+              : lv.denoised
+                ? isZh
+                  ? '已降噪'
+                  : 'Denoised'
+                : ''
       const cleanDesc =
         lv.desc && !genericDescs.has(lv.desc.trim())
           ? lv.desc
@@ -161,7 +180,14 @@ export function VoicesView({
       list.push({
         id: lv.id,
         name: lv.name,
-        code: lv.source === 'remix' ? 'RX' : lv.source === 'design' ? 'DS' : 'CL',
+        code:
+          lv.source === 'singer'
+            ? 'SG'
+            : lv.source === 'remix'
+              ? 'RX'
+              : lv.source === 'design'
+                ? 'DS'
+                : 'CL',
         badge: sourceLabel,
         category: 'mine',
         compatibility: 'breeze',
@@ -169,7 +195,12 @@ export function VoicesView({
         lang: lv.lang || 'zh-CN',
         gender: lv.gender || 'neutral',
         desc: cleanDesc,
-        accentColor: lv.source === 'remix' ? '#f59e0b' : '#10b981',
+        accentColor:
+          lv.source === 'singer'
+            ? '#f43f5e'
+            : lv.source === 'remix'
+              ? '#f59e0b'
+              : '#10b981',
         tags: [],
         duration: lv.dur || 6.0,
         previewAudio: lv.previewAudio || lv.refAudio,
@@ -496,6 +527,121 @@ export function VoicesView({
     }
   }
 
+  const openShareModal = (voice: UnifiedVoiceCard) => {
+    const rawLocal = state.localBreezeVoices.find((v) => v.id === voice.id)
+    try {
+      const code = encodeVoiceShareCode({
+        name: voice.name,
+        lang: voice.lang,
+        gender: (rawLocal?.gender || (voice.gender === 'male' || voice.gender === 'female' ? voice.gender : 'neutral')),
+        desc: rawLocal?.desc || voice.desc,
+        persona: rawLocal?.persona || voice.persona,
+        group: rawLocal?.group || voice.group,
+        moodTag: rawLocal?.moodTag || voice.moodTag,
+        refText: rawLocal?.refText || voice.refText,
+        source: rawLocal?.source || 'design',
+      })
+      setShareCodeText(code)
+    } catch {
+      setShareCodeText('')
+    }
+    setShareTarget(voice)
+    playUiSound('pop', soundEnabled)
+  }
+
+  const handleExportVoicePack = async (voice: UnifiedVoiceCard) => {
+    const rawLocal = state.localBreezeVoices.find((v) => v.id === voice.id)
+    if (!rawLocal?.refAudio) {
+      onNotify(
+        isZh ? '该音色没有本地参考音频，请使用文字分享码。' : 'No local reference audio; use share code.',
+        'warning',
+      )
+      return
+    }
+    setShareExporting(true)
+    playUiSound('tap', soundEnabled)
+    try {
+      const { blob, filename } = await apiPostBlob('/api/voices/export-pack', { voice: rawLocal })
+      const fname = filename || `${voice.name}.sonora-voice`
+      await downloadBlob(blob, fname)
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh ? `已导出音色包 ${fname}（含无损参考音频）` : `Exported voice pack ${fname}`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setShareExporting(false)
+    }
+  }
+
+  const handleImportShareCode = () => {
+    try {
+      const data = decodeVoiceShareCode(importCodeInput)
+      const newVoice: LocalVoice = {
+        id: `voice_code_${Date.now()}`,
+        name: data.name,
+        lang: data.lang,
+        gender: data.gender || 'neutral',
+        refAudio: '',
+        refText: data.refText || '',
+        desc: data.desc || data.persona || (isZh ? '通过分享码导入' : 'Imported via share code'),
+        persona: data.persona || '',
+        group: data.group,
+        moodTag: data.moodTag,
+        source: data.source === 'clone' || data.source === 'singer' ? 'design' : data.source || 'design',
+        createdAt: new Date().toISOString().slice(0, 10),
+      }
+      setState((prev) => ({
+        ...prev,
+        voicesTab: 'mine',
+        localBreezeVoices: [newVoice, ...prev.localBreezeVoices].slice(0, 60),
+      }))
+      setImportCodeInput('')
+      setImportOpen(false)
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh
+          ? `已导入「${newVoice.name}」设定（如需克隆干声，请导入 .sonora-voice 音色包）`
+          : `Imported voice profile "${newVoice.name}"`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'warning')
+    }
+  }
+
+  const handleImportVoicePackFile = async (file: File) => {
+    if (!importConsent) {
+      onNotify(isZh ? '请先勾选授权使用确认。' : 'Please confirm authorization first.', 'warning')
+      return
+    }
+    setImportingPack(true)
+    playUiSound('spark', soundEnabled)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const res = await apiPostForm<{ ok: boolean; voice: LocalVoice }>('/api/voices/import-pack', fd)
+      setState((prev) => ({
+        ...prev,
+        voicesTab: 'mine',
+        localBreezeVoices: [res.voice, ...prev.localBreezeVoices].slice(0, 60),
+      }))
+      setImportOpen(false)
+      setImportConsent(false)
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh ? `已导入音色包「${res.voice.name}」（含无损参考音频，可直接使用）` : `Imported "${res.voice.name}"`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setImportingPack(false)
+    }
+  }
+
   const openRemixModal = (voice: UnifiedVoiceCard) => {
     playUiSound('pop', soundEnabled)
     setRemixSource(voice)
@@ -768,6 +914,20 @@ export function VoicesView({
               </PillButton>
             </>
           )}
+
+          <PillButton
+            variant="secondary"
+            size="sm"
+            soundEnabled={soundEnabled}
+            onClick={() => {
+              playUiSound('pop', soundEnabled)
+              setImportTab('code')
+              setImportOpen(true)
+            }}
+          >
+            <Upload className="w-3.5 h-3.5 text-amber-400" />
+            <span>{isZh ? '导入音色' : 'Import'}</span>
+          </PillButton>
 
           <div className="inline-flex items-center gap-2.5 h-8 px-2.5 rounded-full text-[12px] font-medium text-ink-secondary select-none">
             <Filter className="w-3.5 h-3.5 text-ink-muted" />
@@ -1121,6 +1281,18 @@ export function VoicesView({
                             <SlidersHorizontal className="w-3 h-3 text-amber-300" />
                             <span>{isZh ? '微调' : 'Remix'}</span>
                           </PillButton>
+                        )}
+
+                        {voice.kind === 'local_saved' && (
+                          <button
+                            type="button"
+                            onClick={() => openShareModal(voice)}
+                            aria-label={isZh ? '分享音色' : 'Share voice'}
+                            title={isZh ? '分享码 / 导出音色包' : 'Share code / export pack'}
+                            className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                          </button>
                         )}
 
                         {voice.canDelete && (
@@ -1512,6 +1684,222 @@ export function VoicesView({
                     </PillButton>
                   </div>
                 </div>
+              </ConcentricCard>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {/* Share Voice Modal (Short Code + Offline .sonora-voice Pack) */}
+      <AnimatePresence>
+        {shareTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setShareTarget(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md"
+            >
+              <ConcentricCard className="p-5 space-y-4 bg-surface-card border border-border-strong shadow-2xl">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-[15px] font-semibold text-ink-primary">
+                      {isZh ? `分享「${shareTarget.name}」` : `Share "${shareTarget.name}"`}
+                    </h3>
+                    <p className="text-[11.5px] text-ink-muted mt-0.5">
+                      {isZh
+                        ? '文字分享码适合设计/参数；克隆音色推荐导出 .sonora-voice 音色包'
+                        : 'Text codes share parameters; .sonora-voice packs bundle lossless audio'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShareTarget(null)}
+                    aria-label={isZh ? '关闭' : 'Close'}
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-[12px] font-medium text-ink-secondary">
+                    {isZh ? '短分享码（纯文字 · 微信秒传）' : 'Share Code (Text only)'}
+                  </div>
+                  <textarea
+                    readOnly
+                    rows={3}
+                    value={shareCodeText}
+                    className="w-full p-2.5 rounded-xl bg-surface-inner border border-border-default font-mono-tabular text-[11px] text-ink-secondary break-all resize-none focus:outline-none"
+                  />
+                  <div className="flex items-center gap-2">
+                    <PillButton
+                      size="xs"
+                      variant="secondary"
+                      soundEnabled={soundEnabled}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(shareCodeText).catch(() => {})
+                        playUiSound('success', soundEnabled)
+                        onNotify(isZh ? '已复制分享码到剪贴板' : 'Copied share code', 'success')
+                      }}
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{isZh ? '复制分享码' : 'Copy Code'}</span>
+                    </PillButton>
+                    {shareTarget.refAudio && (
+                      <PillButton
+                        size="xs"
+                        variant="primary"
+                        disabled={shareExporting}
+                        soundEnabled={soundEnabled}
+                        onClick={() => void handleExportVoicePack(shareTarget)}
+                      >
+                        {shareExporting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isZh ? '导出 .sonora-voice 音色包' : 'Export .sonora-voice'}</span>
+                      </PillButton>
+                    )}
+                  </div>
+                </div>
+              </ConcentricCard>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Import Voice Modal */}
+      <AnimatePresence>
+        {importOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setImportOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md"
+            >
+              <ConcentricCard className="p-5 space-y-4 bg-surface-card border border-border-strong shadow-2xl">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-[15px] font-semibold text-ink-primary">
+                      {isZh ? '导入音色' : 'Import Voice'}
+                    </h3>
+                    <p className="text-[11.5px] text-ink-muted mt-0.5">
+                      {isZh ? '支持 SONORA-V1 短分享码或离线 .sonora-voice 音色包' : 'Paste a SONORA-V1 code or load a .sonora-voice pack'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setImportOpen(false)}
+                    aria-label={isZh ? '关闭' : 'Close'}
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setImportTab('code')}
+                    className={`h-7 px-3 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
+                      importTab === 'code'
+                        ? 'bg-amber-400/18 text-amber-400'
+                        : 'text-ink-muted hover:text-ink-primary bg-surface-inner'
+                    }`}
+                  >
+                    {isZh ? '分享码' : 'Share Code'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportTab('pack')}
+                    className={`h-7 px-3 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
+                      importTab === 'pack'
+                        ? 'bg-amber-400/18 text-amber-400'
+                        : 'text-ink-muted hover:text-ink-primary bg-surface-inner'
+                    }`}
+                  >
+                    {isZh ? '.sonora-voice 音色包' : '.sonora-voice Pack'}
+                  </button>
+                </div>
+
+                {importTab === 'code' ? (
+                  <div className="space-y-3">
+                    <textarea
+                      rows={4}
+                      value={importCodeInput}
+                      onChange={(e) => setImportCodeInput(e.target.value)}
+                      placeholder={isZh ? '粘贴以 SONORA-V1. 开头的分享码…' : 'Paste SONORA-V1. share code…'}
+                      className="w-full p-3 rounded-xl bg-surface-inner border border-border-default font-mono-tabular text-[11.5px] text-ink-primary placeholder:text-ink-muted/60 resize-none focus:outline-none focus:border-amber-400/55"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <PillButton size="sm" variant="ghost" soundEnabled={soundEnabled} onClick={() => setImportOpen(false)}>
+                        {isZh ? '取消' : 'Cancel'}
+                      </PillButton>
+                      <PillButton size="sm" variant="primary" soundEnabled={soundEnabled} onClick={handleImportShareCode}>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{isZh ? '解析并导入' : 'Import Code'}</span>
+                      </PillButton>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <input
+                      ref={packInputRef}
+                      type="file"
+                      accept=".sonora-voice,.zip"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (f) void handleImportVoicePackFile(f)
+                        e.target.value = ''
+                      }}
+                    />
+                    <label className="flex items-start gap-2.5 text-[11.5px] text-ink-secondary cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={importConsent}
+                        onChange={(e) => setImportConsent(e.target.checked)}
+                        className="mt-0.5 accent-amber-500"
+                      />
+                      <span>
+                        {isZh
+                          ? '我确认已获得该音色音频的合法授权，仅用于合规创作。'
+                          : 'I confirm I have authorization to use this voice audio.'}
+                      </span>
+                    </label>
+                    <div className="flex justify-end gap-2 pt-1">
+                      <PillButton size="sm" variant="ghost" soundEnabled={soundEnabled} onClick={() => setImportOpen(false)}>
+                        {isZh ? '取消' : 'Cancel'}
+                      </PillButton>
+                      <PillButton
+                        size="sm"
+                        variant="primary"
+                        disabled={importingPack || !importConsent}
+                        soundEnabled={soundEnabled}
+                        onClick={() => packInputRef.current?.click()}
+                      >
+                        {importingPack ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                        <span>{importingPack ? (isZh ? '校验导入中…' : 'Importing…') : isZh ? '选择音色包文件' : 'Choose Pack File'}</span>
+                      </PillButton>
+                    </div>
+                  </div>
+                )}
               </ConcentricCard>
             </motion.div>
           </motion.div>

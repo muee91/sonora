@@ -8,6 +8,7 @@ import {
   ImagePlus,
   ListMusic,
   Loader2,
+  Mic2,
   MoreHorizontal,
   Pause,
   PenLine,
@@ -41,10 +42,11 @@ import {
   type SongSectionBand,
 } from '../../lib/player-visuals'
 import { StemMixerEngine, type MixerStemState } from '../../lib/stem-mixer-engine'
-import type { AbLoopRange, Locale, LyricTimingLine, NotifyAction, PlayerState, SongHistoryItem } from '../../types'
+import type { AbLoopRange, LocalVoice, Locale, LyricTimingLine, NotifyAction, PlayerState, SongHistoryItem } from '../../types'
 import type { ExternalTransportState } from './FloatingAudioDock'
 import { ImmersiveStemMixerPanel, type MixerChannelInfo } from './ImmersiveStemMixerPanel'
 import { PillButton } from './PillButton'
+import { SaveSingerVoiceModal } from './SaveSingerVoiceModal'
 import { BEUI_SPRING_SNAPPY, BEUI_SPRING_TACTILE } from './springs'
 import { playUiSound } from './uiSound'
 
@@ -89,6 +91,7 @@ export interface ImmersiveMusicPlayerProps {
     },
   ) => void
   onOpenScore?: () => void
+  onSaveLocalVoice?: (voice: LocalVoice) => void
   volume?: number
   muted?: boolean
   stems6Ready?: boolean
@@ -163,6 +166,7 @@ export function ImmersiveMusicPlayer({
   onFixLyrics,
   onUpdateSongMeta,
   onOpenScore,
+  onSaveLocalVoice,
   volume = 1,
   muted = false,
   stems6Ready = false,
@@ -185,6 +189,7 @@ export function ImmersiveMusicPlayer({
     [songs, track?.id, track?.url],
   )
   const [playlistOpen, setPlaylistOpen] = useState(false)
+  const [singerModalOpen, setSingerModalOpen] = useState(false)
   const [mixerOpen, setMixerOpen] = useState(false)
   const [mixerEngaged, setMixerEngaged] = useState(false)
   const [coverPalette, setCoverPalette] = useState<CoverPalette>(DEFAULT_COVER_PALETTE)
@@ -955,9 +960,9 @@ export function ImmersiveMusicPlayer({
         <div className="absolute inset-0 bg-gradient-to-b from-surface-canvas/25 via-transparent to-surface-canvas/55" />
       </div>
 
-      {/* Whisper-quiet floating controls (Back lives cleanly in transparent topbar!) */}
-      <div className="pointer-events-none absolute top-14 right-6 sm:right-9 z-20 flex items-center gap-1">
-        <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-popover/45 backdrop-blur-xl border border-border-subtle/60 p-1">
+      {/* Whisper-quiet borderless floating controls (Back lives cleanly in transparent topbar!) */}
+      <div className="pointer-events-none absolute top-[62px] right-6 sm:right-10 z-20 flex items-center gap-1">
+        <div className="pointer-events-auto flex items-center gap-1">
           <button
             type="button"
             aria-pressed={mixerOpen}
@@ -1038,6 +1043,18 @@ export function ImmersiveMusicPlayer({
                     <span>{isZh ? '编辑歌曲信息' : 'Edit Song Info'}</span>
                   </DropdownMenuItem>
                 )}
+                {onSaveLocalVoice &&
+                  Boolean(matchedSong?.vocalsUrl || matchedSong?.stems?.some((s) => s.id === 'vocals')) && (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        playUiSound('pop', soundEnabled)
+                        setSingerModalOpen(true)
+                      }}
+                    >
+                      <Mic2 className="w-3.5 h-3.5 mr-2 text-rose-400" />
+                      <span>{isZh ? '提取为声优歌手' : 'Save as Singer Voice'}</span>
+                    </DropdownMenuItem>
+                  )}
                 {hasLyrics && onUpdateSongMeta && <DropdownMenuSeparator />}
                 {hasLyrics && onRequestAlign && (
                   <DropdownMenuItem
@@ -1111,20 +1128,18 @@ export function ImmersiveMusicPlayer({
         </div>
       </div>
 
-      {/* Pure Open Sanctuary Stage (zero outer card borders!) */}
-      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-6 sm:px-10 pt-14 pb-36 lg:pb-24">
+      {/* Pure Open Sanctuary Stage (wider balanced grid eliminates right-side dead void!) */}
+      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-6 sm:px-10 lg:px-14 xl:px-20 pt-14 pb-36 lg:pb-24">
         <div
-          className={`max-w-[1280px] mx-auto h-full min-h-0 ${
+          className={`max-w-[1460px] mx-auto h-full min-h-0 ${
             hasLyrics || mixerOpen
-              ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center'
+              ? 'grid grid-cols-1 lg:grid-cols-[minmax(300px,0.78fr)_minmax(0,1.42fr)] gap-10 lg:gap-14 xl:gap-20 items-center'
               : 'flex flex-col items-center justify-center'
           }`}
         >
           {/* FOCAL ARTWORK: Custom Album Cover Sleeve OR Classic Obsidian Vinyl LP */}
           <div
-            className={`${
-              hasLyrics || mixerOpen ? 'lg:col-span-5' : ''
-            } flex flex-col items-center justify-center text-center py-4 lg:py-0`}
+            className="flex flex-col items-center justify-center text-center py-4 lg:py-0"
           >
             {(matchedSong?.coverUrl || track.coverUrl) ? (
               <div
@@ -1344,9 +1359,9 @@ export function ImmersiveMusicPlayer({
             </div>
           </div>
 
-          {/* RIGHT SANCTUARY: Seamless Switch between Synced Lyrics & Live 6-Stem Mixer */}
+          {/* RIGHT SANCTUARY: Seamless Switch between Synced Lyrics & Open Borderless Stem Mixer */}
           {(hasLyrics || mixerOpen) && (
-            <div className="lg:col-span-7 lg:h-full lg:min-h-0 flex flex-col">
+            <div className="lg:h-full lg:min-h-0 flex flex-col min-w-0">
               {mixerOpen ? (
                 <ImmersiveStemMixerPanel
                   locale={locale}
@@ -1382,7 +1397,7 @@ export function ImmersiveMusicPlayer({
                 onTouchStart={() => {
                   manualScrollUntilRef.current = Date.now() + 4000
                 }}
-                className="relative flex-1 min-h-0 lg:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-10 lg:py-[24vh] px-1 sm:px-4 space-y-5 lg:[mask-image:linear-gradient(to_bottom,transparent_0%,black_16%,black_82%,transparent_100%)]"
+                className="relative flex-1 min-h-0 lg:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-10 lg:py-[24vh] pl-2 pr-4 sm:pr-8 space-y-6 lg:[mask-image:linear-gradient(to_bottom,transparent_0%,black_16%,black_82%,transparent_100%)]"
               >
                 {isInIntro && (
                   <div className="flex items-center gap-2 text-[12px] text-ink-muted pb-1">
@@ -1420,11 +1435,11 @@ export function ImmersiveMusicPlayer({
                           ? 'opacity-32 hover:opacity-90'
                           : 'opacity-20 hover:opacity-90'
                   const sizeCls = isActive
-                    ? 'text-[24px] sm:text-[27px] xl:text-[31px] font-semibold text-ink-primary'
-                    : 'text-[19px] sm:text-[21px] xl:text-[22px] font-medium text-ink-primary'
+                    ? 'text-[28px] sm:text-[32px] xl:text-[38px] font-semibold tracking-[-0.025em] text-ink-primary'
+                    : 'text-[21px] sm:text-[23px] xl:text-[26px] font-medium text-ink-primary'
 
                   return (
-                    <div key={`line-${idx}`} className="group flex items-center justify-between gap-4">
+                    <div key={`line-${idx}`} className="group flex items-center justify-between gap-6">
                       <button
                         ref={(el) => {
                           lineRefs.current[li] = el
@@ -1795,6 +1810,36 @@ export function ImmersiveMusicPlayer({
           </PillButton>
         </div>
       </Drawer>
+      {matchedSong && onSaveLocalVoice && (
+        <SaveSingerVoiceModal
+          open={singerModalOpen}
+          locale={locale}
+          soundEnabled={soundEnabled}
+          defaultName={
+            isZh
+              ? `${deriveSongTitle(matchedSong.lyrics, matchedSong.stylePrompt, isZh, matchedSong.title)} · 主唱`
+              : `${deriveSongTitle(matchedSong.lyrics, matchedSong.stylePrompt, isZh, matchedSong.title)} · Vocal`
+          }
+          vocalsUrl={
+            matchedSong.vocalsUrl ||
+            matchedSong.stems?.find((s) => s.id === 'vocals')?.url ||
+            ''
+          }
+          lang={matchedSong.language}
+          duration={matchedSong.duration}
+          onClose={() => setSingerModalOpen(false)}
+          onNotify={(msg, tone) => onNotify?.(msg, tone)}
+          onSaved={(voice, range) => {
+            onSaveLocalVoice(voice)
+            onNotify?.(
+              isZh
+                ? `已保存歌手音色「${voice.name}」（截取 ${range.startSec.toFixed(0)}s–${range.endSec.toFixed(0)}s），可在 AI 翻唱、ACE-Step 参考音色及配音台使用`
+                : `Saved singer voice "${voice.name}"`,
+              'success',
+            )
+          }}
+        />
+      )}
     </motion.div>
   )
 }

@@ -432,7 +432,7 @@ export interface LocalVoice {
   persona?: string
   denoised?: boolean
   denoiseStrength?: 'standard' | 'strong'
-  source?: 'clone' | 'design' | 'remix' | 'saved_take'
+  source?: 'clone' | 'design' | 'remix' | 'saved_take' | 'singer'
   group?: string
   moodTag?: string
   createdAt?: string

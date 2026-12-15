@@ -12,6 +12,7 @@ export { ConfirmDialog, type ConfirmDialogProps } from './ConfirmDialog'
 export { ReplicateModal, type ReplicateModalProps } from './ReplicateModal'
 export { ExportModal, type ExportModalProps } from './ExportModal'
 export { NewProjectModal, type NewProjectModalProps } from './NewProjectModal'
+export { SaveSingerVoiceModal, type SaveSingerVoiceModalProps } from './SaveSingerVoiceModal'
 export { playUiSound, type UiSoundKind } from './uiSound'
 export {
   BEUI_SPRING_SNAPPY,
