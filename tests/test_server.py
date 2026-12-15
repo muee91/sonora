@@ -3886,6 +3886,27 @@ class ServerUnitTests(unittest.TestCase):
             "[verse]\n走在百油马路上\n走在百油马路上\n百油马路和虫逢\n把今天的疲惫放进路旁\n听着 old song 慢慢走",
         )
 
+        # 3c) Natural song duration estimator scales with lyric length & BPM instead of flat 180s
+        short_lyr = "[verse]\n晚风轻轻吹过\n街灯缓缓亮起\n[chorus]\n别怕夜色漫长\n温暖就在身旁"
+        long_lyr = (
+            "[verse]\n" + "\n".join(["路灯把影子拉得很长", "细雨落在肩上像一句晚安", "最后一班车开往远方", "我抱着疲惫慢慢走回家"])
+            + "\n[chorus]\n" + "\n".join(["就让雨轻轻唱", "洗去今天的慌张", "木吉他声音在风里摇晃", "原来平凡的路也有温柔光"])
+            + "\n[verse]\n" + "\n".join(["便利店的灯还亮着暖黄", "热咖啡的雾模糊玻璃窗", "谁也在深夜为生活奔忙", "我们都没说却彼此体谅"])
+            + "\n[chorus]\n" + "\n".join(["就让雨轻轻唱", "洗去今天的慌张", "木吉他声音在风里摇晃", "原来平凡的路也有温柔光"])
+            + "\n[bridge]\n" + "\n".join(["明天的难题先放一放", "此刻雨声替我把心安放", "一步一步踩着微弱水光", "家就在前方不远的地方"])
+            + "\n[outro]\n" + "\n".join(["细雨还在唱轻轻地唱", "晚安这座城晚安我的窗"])
+        )
+        d_short = server._estimate_natural_song_duration_sec(short_lyr, bpm=92)
+        d_fast = server._estimate_natural_song_duration_sec(long_lyr, bpm=116)
+        d_slow = server._estimate_natural_song_duration_sec(long_lyr, bpm=72)
+        self.assertLess(d_short, 90)
+        self.assertGreater(d_fast, d_short)
+        self.assertGreater(d_slow, d_fast)
+        self.assertNotEqual(d_fast, 180)
+        self.assertNotEqual(d_slow, 180)
+        d_inst = server._estimate_natural_song_duration_sec("", instrumental=True, style_prompt="warm acoustic guitar")
+        self.assertEqual(d_inst, 105)
+
         # 4) /api/music/song/align-lyrics calls run_qwen3_asr directly and returns per-line matched flags
         with (
             patch.object(server.addon_manager, "is_any_asr_installed", return_value=True),
@@ -4235,7 +4256,7 @@ class ServerUnitTests(unittest.TestCase):
         src_wav.write_bytes(wav_bytes)
         created = []
         try:
-            def fake_6stem(audio_path, out_dir):
+            def fake_6stem(audio_path, out_dir, ffmpeg_fn=None):
                 out_dir.mkdir(parents=True, exist_ok=True)
                 stems = {}
                 for sid in ("vocals", "drums", "bass", "guitar", "piano", "other"):
@@ -4258,6 +4279,36 @@ class ServerUnitTests(unittest.TestCase):
                 p = server.SONGS_DIR / st["url"].split("/")[-1]
                 self.assertTrue(p.is_file())
                 created.append(p)
+
+            # Verify real separate_stems_6_bs_roformer resamples 48kHz input to 44.1kHz stereo
+            # (RoFormer rejects 48kHz) and deletes the temporary mix_44k.wav afterwards.
+            src_48k = server.SONGS_DIR / f"test_48k_{uuid.uuid4().hex[:6]}.wav"
+            buf_48 = io.BytesIO()
+            with wave.open(buf_48, "wb") as wf48:
+                wf48.setnchannels(2)
+                wf48.setsampwidth(2)
+                wf48.setframerate(48000)
+                wf48.writeframes(b"\x00\x00" * 9600)
+            src_48k.write_bytes(buf_48.getvalue())
+            created.append(src_48k)
+            seen_sr = []
+
+            def fake_loopback(path, payload=None, method="POST", timeout=300):
+                sent_audio = pathlib.Path(payload["request"]["audio"])
+                with wave.open(str(sent_audio), "rb") as wchk:
+                    seen_sr.append((wchk.getframerate(), wchk.getnchannels()))
+                return 200, {"named_audio_outputs": [{"id": "vocals", "audio": base64.b64encode(wav_bytes).decode()}]}
+
+            with tempfile.TemporaryDirectory() as sep_td:
+                sep_out = pathlib.Path(sep_td)
+                with (
+                    patch.object(server.addon_manager, "_ensure_addon_loaded", return_value="addon-bs-roformer-6stem"),
+                    patch.object(server.addon_manager, "_loopback_request", side_effect=fake_loopback),
+                ):
+                    stems_real = server.addon_manager.separate_stems_6_bs_roformer(src_48k, sep_out, ffmpeg_fn=server.run_ffmpeg)
+                self.assertEqual(seen_sr, [(44100, 2)])
+                self.assertIn("vocals", stems_real)
+                self.assertFalse((sep_out / "mix_44k.wav").exists())
         finally:
             src_wav.unlink(missing_ok=True)
             for p in created:

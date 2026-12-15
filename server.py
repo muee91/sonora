@@ -5826,9 +5826,19 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
     ts_raw = str(parsed.get("timesignature") or "4").strip()
     ts_out = ts_raw[0] if ts_raw and ts_raw[0] in ("2", "3", "4", "6") else "4"
     try:
-        dur_out = max(30, min(max_dur_sec, int(parsed.get("duration_sec") or 120)))
+        llm_dur = int(parsed.get("duration_sec") or 0)
     except Exception:
-        dur_out = 120
+        llm_dur = 0
+    if inst_mode and 30 <= llm_dur <= max_dur_sec and llm_dur != 180:
+        dur_out = llm_dur
+    else:
+        dur_out = _estimate_natural_song_duration_sec(
+            lyrics_out,
+            bpm=bpm_out,
+            instrumental=inst_mode,
+            style_prompt=style_out,
+            max_dur_sec=max_dur_sec,
+        )
 
     return {
         "ok": True,
@@ -5921,6 +5931,55 @@ def _tokenize_lyric_text(text: str) -> List[str]:
         if tok:
             tokens.append(tok)
     return tokens
+
+
+def _estimate_natural_song_duration_sec(
+    lyrics: str,
+    *,
+    bpm: Optional[float] = None,
+    instrumental: bool = False,
+    style_prompt: str = "",
+    max_dur_sec: int = 600,
+) -> int:
+    """Estimate a realistic song duration (seconds) from lyric density, sections, and BPM.
+
+    Used as the Auto duration source for engines like ACE Music V1 Flash whose binary
+    contract requires a concrete positive duration_sec (instead of accepting -1), and to
+    avoid LLM compose outputs clustering lazily around a flat 180s.
+    """
+    if instrumental:
+        sp = (style_prompt or "").lower()
+        if any(k in sp for k in ("jingle", "stinger", "short loop", "intro cue", "短片", "片头")):
+            return max(30, min(max_dur_sec, 45))
+        if any(k in sp for k in ("epic", "symphon", "orchestr", "cinematic", "交响", "史诗", "配乐")):
+            return max(30, min(max_dur_sec, 145))
+        return max(30, min(max_dur_sec, 105))
+
+    clean = _lyrics_for_singing(_lyrics_for_display(lyrics))
+    raw_lines = [ln.strip() for ln in clean.splitlines() if ln.strip()]
+    section_tags = [
+        ln.strip("[] ").lower()
+        for ln in raw_lines
+        if ln.startswith("[") and ln.endswith("]")
+    ]
+    lyric_lines = [ln for ln in raw_lines if not (ln.startswith("[") and ln.endswith("]"))]
+    if not lyric_lines:
+        return max(30, min(max_dur_sec, 95))
+
+    cjk_chars = sum(len(re.findall(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", ln)) for ln in lyric_lines)
+    ascii_words = sum(len(re.findall(r"[A-Za-z0-9]+", ln)) for ln in lyric_lines)
+    syllables = cjk_chars + ascii_words * 1.5
+
+    eff_bpm = max(60.0, min(160.0, float(bpm) if bpm and bpm > 0 else 90.0))
+    # Sublinear tempo scaling: faster pop packs more syllables per bar than slow ballads.
+    tempo_scale = max(0.75, min(1.30, (92.0 / eff_bpm) ** 0.65))
+    singing_sec = syllables * 0.42 * tempo_scale
+    line_pause_sec = len(lyric_lines) * 1.0 * tempo_scale
+    has_bridge = any("bridge" in tag for tag in section_tags)
+    num_sections = max(1, len(section_tags))
+    structure_sec = 10.0 + 12.0 + max(0, num_sections - 1) * 4.0 + (8.0 if has_bridge else 0.0)
+    est = int(round(singing_sec + line_pause_sec + structure_sec))
+    return max(30, min(max_dur_sec, est))
 
 
 def _estimate_lyric_timings(lines: List[str], duration: float) -> List[Dict[str, Any]]:
@@ -6349,7 +6408,7 @@ def api_music_song_separate(req: SongSeparateReq):
     try:
         if use_6stem:
             try:
-                stem_paths = addon_manager.separate_stems_6_bs_roformer(src_path, out_dir=tmp_dir)
+                stem_paths = addon_manager.separate_stems_6_bs_roformer(src_path, out_dir=tmp_dir, ffmpeg_fn=run_ffmpeg)
             except RuntimeError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -7043,10 +7102,23 @@ async def api_music_song(req: MusicSongReq):
                 )
             elif is_ace_music:
                 ace_meta: Dict[str, Any] = {}
+                ace_music_dur = (
+                    req.duration_sec
+                    if req.duration_sec > 0
+                    else float(
+                        _estimate_natural_song_duration_sec(
+                            lyrics,
+                            bpm=req.bpm,
+                            instrumental=req.instrumental,
+                            style_prompt=style_prompt,
+                            max_dur_sec=600,
+                        )
+                    )
+                )
                 wav_bytes, sr = addon_manager.generate_song_ace_music(
                     lyrics=sing_lyrics,
                     style_prompt=style_prompt,
-                    duration_sec=req.duration_sec,
+                    duration_sec=ace_music_dur,
                     language=req.language or "auto",
                     instrumental=req.instrumental,
                     generate_score=req.generate_score,

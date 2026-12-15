@@ -3394,10 +3394,12 @@ class AudioCppAddonManager:
         self,
         audio_path: Path,
         out_dir: Path,
+        ffmpeg_fn: Optional[Any] = None,
         timeout: int = 300,
     ) -> Dict[str, Path]:
         """Split an audio file into 6 stems (vocals, drums, bass, guitar, piano, other) using BS-RoFormer SW."""
         out_dir.mkdir(parents=True, exist_ok=True)
+        wav_44k = out_dir / "mix_44k.wav"
         self.reset_task_cancel()
         with self._infer_lock:
             self._set_task_state(
@@ -3407,9 +3409,21 @@ class AudioCppAddonManager:
                 step=1,
                 total_steps=2,
                 percent=22,
-                stage="1/2 · 加载 BS-RoFormer SW 6 轨分轨模型…",
+                stage="1/2 · 准备 44.1kHz 音频并加载 BS-RoFormer SW 6 轨分轨模型…",
             )
             try:
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                # BS-RoFormer requires 44.1kHz stereo input (ACE-Step / ACE Music output 48kHz).
+                self._run_ffmpeg_helper(
+                    [
+                        "ffmpeg", "-y", "-i", str(audio_path),
+                        "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                        str(wav_44k),
+                    ],
+                    ffmpeg_fn,
+                    "BS-RoFormer 6-Stem 44.1kHz preparation failed",
+                )
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
                 model_id = self._ensure_addon_loaded("bs_roformer_6stem")
@@ -3427,7 +3441,7 @@ class AudioCppAddonManager:
                 payload = {
                     "model": model_id,
                     "request": {
-                        "audio": str(audio_path.resolve()),
+                        "audio": str(wav_44k.resolve()),
                     },
                 }
                 try:
@@ -3455,6 +3469,7 @@ class AudioCppAddonManager:
                     raise RuntimeError("BS-RoFormer 6-Stem 未返回有效的分轨音频数据。")
                 return stems
             finally:
+                wav_44k.unlink(missing_ok=True)
                 self._clear_task_state()
 
     def synthesize_tts_cosyvoice3(
