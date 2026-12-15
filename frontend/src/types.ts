@@ -564,11 +564,6 @@ export interface SongStemItem {
   url: string
 }
 
-export interface AbLoopRange {
-  a: number | null
-  b: number | null
-}
-
 export interface CoverHistoryItem {
   id: string
   audioUrl: string
@@ -591,11 +586,6 @@ export interface CoverHistoryItem {
   duration: number
   elapsedSec?: number
   createdAt: string
-}
-
-export interface AbLoopRange {
-  a: number | null
-  b: number | null
 }
 
 export interface AdrWord {

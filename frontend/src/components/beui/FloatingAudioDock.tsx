@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Disc3, Pause, Play, Repeat2, X } from 'lucide-react'
+import { Disc3, Pause, Play, X } from 'lucide-react'
 import { MuteToggle } from '@/components/motion/mute-toggle'
 import {
   decodeWaveformPeaks,
@@ -9,7 +9,7 @@ import {
 } from '../../lib/audio'
 import { COPY, txt } from '../../lib/copy'
 import type { SongSectionBand } from '../../lib/player-visuals'
-import type { AbLoopRange, Locale, PlayerState } from '../../types'
+import type { Locale, PlayerState } from '../../types'
 import { BEUI_SPRING_SHEET, BEUI_SPRING_TACTILE } from './springs'
 import { playUiSound } from './uiSound'
 
@@ -35,8 +35,6 @@ export interface FloatingAudioDockProps {
   onDismiss: () => void
   playerViewOpen?: boolean
   onTogglePlayerView?: () => void
-  abLoop?: AbLoopRange
-  onToggleAbLoop?: () => void
   minimalMode?: boolean
   sections?: SongSectionBand[]
   accentRgb?: string
@@ -82,8 +80,6 @@ export function FloatingAudioDock({
   onDismiss,
   playerViewOpen = false,
   onTogglePlayerView,
-  abLoop,
-  onToggleAbLoop,
   minimalMode = false,
   sections = [],
   accentRgb,
@@ -369,18 +365,10 @@ export function FloatingAudioDock({
                     const pos = (i + 0.5) / peaks.length
                     const played = pos <= activeRatio
                     const hovered = hoverRatio !== null && pos <= hoverRatio
-                    const inAb =
-                      effectiveDuration > 0 &&
-                      abLoop?.a != null &&
-                      abLoop?.b != null &&
-                      pos >= abLoop.a / effectiveDuration &&
-                      pos <= abLoop.b / effectiveDuration
                     return (
                       <div
                         key={i}
-                        className={`flex-1 min-w-0 h-full flex items-center justify-center pointer-events-none ${
-                          inAb ? 'bg-amber-400/15' : ''
-                        }`}
+                        className="flex-1 min-w-0 h-full flex items-center justify-center pointer-events-none"
                       >
                         <span
                           style={{
@@ -392,11 +380,9 @@ export function FloatingAudioDock({
                               ? playedBarStyle
                                 ? ''
                                 : 'bg-amber-400'
-                              : inAb
-                                ? 'bg-amber-300/70'
-                                : hovered
-                                  ? 'bg-amber-300/55'
-                                  : 'bg-black/15 dark:bg-white/[0.18]'
+                              : hovered
+                                ? 'bg-amber-300/55'
+                                : 'bg-black/15 dark:bg-white/[0.18]'
                           }`}
                         />
                       </div>
@@ -414,28 +400,6 @@ export function FloatingAudioDock({
 
             {/* Clean uniform h-8 ghost controls (zero nested pill-in-pill soup) */}
             <div className="flex items-center gap-0.5 shrink-0">
-              {minimalMode && onToggleAbLoop && (
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.94 }}
-                  transition={BEUI_SPRING_TACTILE}
-                  onClick={() => {
-                    playUiSound('tick', soundEnabled)
-                    onToggleAbLoop()
-                  }}
-                  title={isZh ? 'A-B 区间循环' : 'A-B Loop'}
-                  aria-label={isZh ? 'A-B 区间循环' : 'A-B Loop'}
-                  className={`inline-flex items-center gap-1 h-8 px-2 rounded-full text-[11px] font-medium transition-colors cursor-pointer shrink-0 no-drag ${
-                    abLoop?.a != null
-                      ? 'bg-status-amber-bg text-status-amber-ink'
-                      : 'text-ink-muted hover:text-ink-primary hover:bg-surface-hover'
-                  }`}
-                >
-                  <Repeat2 className="w-3.5 h-3.5" />
-                  <span>{abLoop?.a != null && abLoop?.b == null ? 'A·' : 'A-B'}</span>
-                </motion.button>
-              )}
-
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.94 }}

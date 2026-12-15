@@ -16,7 +16,6 @@ import {
   RefreshCw,
   Repeat,
   Repeat1,
-  Repeat2,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -42,7 +41,7 @@ import {
   type SongSectionBand,
 } from '../../lib/player-visuals'
 import { StemMixerEngine, type MixerStemState } from '../../lib/stem-mixer-engine'
-import type { AbLoopRange, LocalVoice, Locale, LyricTimingLine, NotifyAction, PlayerState, SongHistoryItem } from '../../types'
+import type { LocalVoice, Locale, LyricTimingLine, NotifyAction, PlayerState, SongHistoryItem } from '../../types'
 import type { ExternalTransportState } from './FloatingAudioDock'
 import { ImmersiveStemMixerPanel, type MixerChannelInfo } from './ImmersiveStemMixerPanel'
 import { PillButton } from './PillButton'
@@ -64,8 +63,6 @@ export interface ImmersiveMusicPlayerProps {
   onNextSong: () => void
   isAligning?: boolean
   defaultCoverUrl?: string
-  abLoop?: AbLoopRange
-  onToggleAbLoop?: () => void
   onCycleRate?: () => void
   onRequestAlign?: (
     opts: {
@@ -160,8 +157,6 @@ export function ImmersiveMusicPlayer({
   onNextSong,
   isAligning = false,
   defaultCoverUrl,
-  abLoop,
-  onToggleAbLoop,
   onRequestAlign,
   onFixLyrics,
   onUpdateSongMeta,
@@ -210,8 +205,6 @@ export function ImmersiveMusicPlayer({
   const meterRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const playerRef = useRef(player)
   playerRef.current = player
-  const abLoopRef = useRef(abLoop)
-  abLoopRef.current = abLoop
   const volumeRef = useRef({ volume, muted })
   volumeRef.current = { volume, muted }
   const onPauseMainAudioRef = useRef(onPauseMainAudio)
@@ -623,14 +616,7 @@ export function ImmersiveMusicPlayer({
         }
         if (now - lastUiUpdate >= 200) {
           lastUiUpdate = now
-          const cur = eng.getCurrentTime()
-          const lp = abLoopRef.current
-          if (lp?.a != null && lp?.b != null && lp.b > lp.a + 0.2 && cur >= lp.b && eng.getIsPlaying()) {
-            eng.seek(lp.a)
-            setMixerTime(lp.a)
-          } else {
-            setMixerTime(cur)
-          }
+          setMixerTime(eng.getCurrentTime())
           setMixerPlaying(eng.getIsPlaying())
         }
       }
@@ -1280,8 +1266,8 @@ export function ImmersiveMusicPlayer({
               )}
             </div>
 
-            {/* Unified Primary Transport (directly under artwork — zero split-eye friction!) */}
-            <div className="mt-6 inline-flex items-center gap-3">
+            {/* Unified Primary Transport (Play/Pause dead-center under artwork) */}
+            <div className="relative mt-6 inline-flex items-center justify-center gap-3">
               <button
                 type="button"
                 title={playOrderLabel}
@@ -1290,7 +1276,7 @@ export function ImmersiveMusicPlayer({
                   playUiSound('switch', soundEnabled)
                   onCyclePlayOrder()
                 }}
-                className="w-9 h-9 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
+                className="absolute right-full mr-3 w-9 h-9 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-500 dark:hover:text-amber-300 hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 <PlayOrderIcon className="w-4 h-4" />
               </button>
@@ -1339,22 +1325,6 @@ export function ImmersiveMusicPlayer({
                 className="w-10 h-10 rounded-full inline-flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
               >
                 <SkipForward className="w-[18px] h-[18px]" />
-              </button>
-              <button
-                type="button"
-                title={isZh ? 'A-B 区间循环' : 'A-B Loop'}
-                aria-label={isZh ? 'A-B 区间循环' : 'A-B Loop'}
-                onClick={() => {
-                  playUiSound('tick', soundEnabled)
-                  onToggleAbLoop?.()
-                }}
-                className={`w-9 h-9 rounded-full inline-flex items-center justify-center text-[11px] font-medium transition-colors cursor-pointer ${
-                  abLoop?.a != null
-                    ? 'bg-status-amber-bg text-status-amber-ink'
-                    : 'text-ink-muted hover:text-ink-primary hover:bg-surface-hover'
-                }`}
-              >
-                <Repeat2 className="w-4 h-4" />
               </button>
             </div>
           </div>

@@ -77,7 +77,6 @@ import {
   saveState,
 } from './lib/storage'
 import type {
-  AbLoopRange,
   AdrSession,
   AppState,
   AudioTrack,
@@ -369,9 +368,6 @@ export function App() {
     error: null,
   })
   const [playerViewOpen, setPlayerViewOpen] = useState(false)
-  const [abLoop, setAbLoop] = useState<AbLoopRange>({ a: null, b: null })
-  const abLoopRef = useRef<AbLoopRange>({ a: null, b: null })
-  abLoopRef.current = abLoop
   const [playOrder, setPlayOrder] = useState<'list' | 'single' | 'shuffle'>('list')
   const playOrderRef = useRef<'list' | 'single' | 'shuffle'>('list')
   playOrderRef.current = playOrder
@@ -969,17 +965,6 @@ export function App() {
     const onTimeUpdate = () => {
       lastAudioActiveAtRef.current = Date.now()
       const track = activeTrackRef.current
-      const loop = abLoopRef.current
-      if (
-        loop.a != null &&
-        loop.b != null &&
-        loop.b > loop.a + 0.2 &&
-        audio.currentTime >= loop.b
-      ) {
-        audio.currentTime = loop.a
-        setPlayer((p) => ({ ...p, currentTime: loop.a ?? audio.currentTime }))
-        return
-      }
       if (track?.stopAt != null && audio.currentTime >= track.stopAt) {
         audio.pause()
         setPlayer((p) => ({
@@ -1167,11 +1152,6 @@ export function App() {
         const pos = Math.min(buffer.duration, curWp.offsetAtStart + elapsed)
         lastAudioActiveAtRef.current = Date.now()
 
-        const loop = abLoopRef.current
-        if (loop.a != null && loop.b != null && loop.b > loop.a + 0.2 && pos >= loop.b) {
-          void startWebAudioNode(buffer, loop.a)
-          return
-        }
         const tr = activeTrackRef.current
         if (tr?.stopAt != null && pos >= tr.stopAt) {
           stopWebAudioPlayback()
@@ -1234,9 +1214,6 @@ export function App() {
 
       const currentSrcHref = audio.src ? new URL(audio.src, window.location.origin).href : ''
       const targetHref = new URL(url, window.location.origin).href
-      if (currentSrcHref !== targetHref) {
-        setAbLoop({ a: null, b: null })
-      }
       const sameSrc = currentSrcHref === targetHref && audio.readyState >= 1
 
       const startHtmlAudio = () => {
@@ -1677,7 +1654,6 @@ export function App() {
       audio.currentTime = 0
     }
     activeTrackRef.current = null
-    setAbLoop({ a: null, b: null })
     setPlayer((prev) => ({ ...prev, track: null, isPlaying: false, currentTime: 0, error: null }))
   }, [stopWebAudioPlayback])
 
@@ -1722,34 +1698,6 @@ export function App() {
     }
     setPlayer((prev) => ({ ...prev, playbackRate: nextRate }))
   }, [player.playbackRate, stopWebAudioPlayback])
-
-  const onToggleAbLoop = useCallback(() => {
-    const audio = audioElRef.current
-    if (!audio || !activeTrackRef.current) return
-    const t = Number(audio.currentTime.toFixed(2))
-    setAbLoop((prev) => {
-      if (prev.a == null) {
-        onNotify(isZh ? `已设 A 点 ${t.toFixed(1)}s，再点一次设 B 点` : `A point set at ${t.toFixed(1)}s`)
-        return { a: t, b: null }
-      }
-      if (prev.b == null) {
-        if (Math.abs(t - prev.a) < 0.25) {
-          onNotify(isZh ? 'A-B 区间需大于 0.25 秒' : 'A-B span must be >= 0.25s', 'warning')
-          return prev
-        }
-        const a = Math.min(prev.a, t)
-        const b = Math.max(prev.a, t)
-        audio.currentTime = a
-        onNotify(
-          isZh ? `A-B 循环已开启 (${a.toFixed(1)}s – ${b.toFixed(1)}s)` : `A-B loop active (${a.toFixed(1)}s – ${b.toFixed(1)}s)`,
-          'success',
-        )
-        return { a, b }
-      }
-      onNotify(isZh ? '已关闭 A-B 循环' : 'A-B loop cleared')
-      return { a: null, b: null }
-    })
-  }, [isZh, onNotify])
 
   // Real Backend APIs: /api/health, /api/voices/cloud, /api/app/check-update
   const refreshCloudVoices = useCallback(
@@ -1801,7 +1749,7 @@ export function App() {
     return () => window.clearTimeout(updateTimer)
   }, []) // run once on boot
 
-  // Global Keyboard Shortcuts: ⌘K Command Palette, ⌘1-6 Tabs, Space play/pause, ←/→ seek, L A-B loop
+  // Global Keyboard Shortcuts: ⌘K Command Palette, ⌘1-6 Tabs, Space play/pause, ←/→ seek
   useEffect(() => {
     const TAB_KEYS: Record<string, WorkspaceTab> = {
       '1': 'studio',
@@ -1854,15 +1802,12 @@ export function App() {
             const nextT = Math.max(0, dur > 0 ? Math.min(dur, audio.currentTime + delta) : audio.currentTime + delta)
             onSeek(nextT)
           }
-        } else if (e.code === 'KeyL' && !e.shiftKey) {
-          e.preventDefault()
-          onToggleAbLoop()
         }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [soundEnabled, onTogglePlay, onSeek, onToggleAbLoop])
+  }, [soundEnabled, onTogglePlay, onSeek])
 
   const activeProject = useMemo(
     () => state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0],
@@ -3054,8 +2999,6 @@ export function App() {
                   }}
                   onPrevSong={() => handleStepSong(-1)}
                   onNextSong={() => handleStepSong(1)}
-                  abLoop={abLoop}
-                  onToggleAbLoop={onToggleAbLoop}
                   onCycleRate={onCycleRate}
                   onFixLyrics={(lineIdx) => {
                     const t = player.track
@@ -3127,8 +3070,6 @@ export function App() {
           onTogglePlay={onTogglePlay}
           onSeek={onSeek}
           onCycleRate={onCycleRate}
-          abLoop={abLoop}
-          onToggleAbLoop={onToggleAbLoop}
           onDismiss={onStopPlayback}
         />
       </div>

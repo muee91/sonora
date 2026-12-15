@@ -493,8 +493,8 @@ export function CommandPalette({
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 border-t border-border-subtle bg-surface-recessed/70 text-[11px] text-ink-muted">
               <span>
                 {isZh
-                  ? `${modKey}1-6 切工作区 · Space 播放 · ←/→ 快退进 · L 设 A-B 循环`
-                  : `${modKey}1-6 Tabs · Space Play · ←/→ Seek · L A-B Loop`}
+                  ? `${modKey}1-6 切工作区 · Space 播放 · ←/→ 快退进`
+                  : `${modKey}1-6 Tabs · Space Play · ←/→ Seek`}
               </span>
               <div className="flex items-center gap-3 font-mono-tabular">
                 <span>↑↓ {isZh ? '选择' : 'Navigate'}</span>
