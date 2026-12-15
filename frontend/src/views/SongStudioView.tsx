@@ -837,12 +837,18 @@ export function SongStudioView({
   const extendTargetSec = useMemo(() => {
     const seam = Math.max(0, repaintStart)
     const origDur = sourceSongDuration || 120
-    const bpmNum = Math.max(SONG_BPM_MIN, Math.min(SONG_BPM_MAX, Number(bpm) || SONG_BPM_DEFAULT))
-    const tempoScale = Math.max(0.65, Math.min(1.45, 100 / bpmNum))
-    const addedLines = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
+    const parsedBpm = bpm.trim() ? Number(bpm) : NaN
+    const bpmNum = Number.isFinite(parsedBpm)
+      ? Math.max(SONG_BPM_MIN, Math.min(SONG_BPM_MAX, parsedBpm))
+      : null
+    // Neutral 1.0 scale when BPM is Auto (avoid shrinking estimates by 100/120 = 0.833!)
+    const tempoScale = bpmNum != null ? Math.max(0.65, Math.min(1.45, 100 / bpmNum)) : 1.0
+    const srcForExtend = sourceSongId ? state.songHistory.find((s) => s.id === sourceSongId) : undefined
+    const keptOrig = trimLyricsToSeam(sourceOrigLyrics, srcForExtend?.lyricTimings, seam).trimmed
+    const addedLines = Math.max(0, countSungLines(lyrics) - countSungLines(keptOrig))
     let base = seam + 48
     if (extendGoal === 'outro') {
-      base = seam + 32
+      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * tempoScale + 8) : 32)
     } else if (extendGoal === 'section') {
       base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * tempoScale + 10) : 48)
     } else if (extendGoal === 'full') {
@@ -859,7 +865,7 @@ export function SongStudioView({
     }
     const minTarget = Math.min(360, Math.round(seam + 20))
     return Math.max(minTarget, Math.min(360, Math.round(base + extendManualOffset)))
-  }, [extendGoal, extendManualOffset, repaintStart, sourceSongDuration, lyrics, sourceOrigLyrics, bpm])
+  }, [extendGoal, extendManualOffset, repaintStart, sourceSongDuration, sourceSongId, state.songHistory, lyrics, sourceOrigLyrics, bpm])
   const [keyscale, setKeyscale] = useState<string>('')
   const [timesignature, setTimesignature] = useState<string>('')
   const [negativePrompt, setNegativePrompt] = useState<string>('')
@@ -888,16 +894,17 @@ export function SongStudioView({
   const [styleExpanded, setStyleExpanded] = useState(false)
 
   useEffect(() => {
-    if (!lyricsExpanded || !isActiveView) return
+    if ((!lyricsExpanded && !styleExpanded) || !isActiveView) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
         setLyricsExpanded(false)
+        setStyleExpanded(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [lyricsExpanded, isActiveView])
+  }, [lyricsExpanded, styleExpanded, isActiveView])
   const [switchingEngine, setSwitchingEngine] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [aiDraftTitle, setAiDraftTitle] = useState('')
@@ -1046,6 +1053,7 @@ export function SongStudioView({
         userPickedModeRef.current = true
         setComposerMode('custom')
         setLyricsExpanded(false)
+        setStyleExpanded(false)
         setSourceSongId(item.id)
         setSourceSongUrl(normalizeAudioUrl(item.audioUrl))
         setSourceSongName(title)
@@ -1352,6 +1360,7 @@ export function SongStudioView({
         userPickedModeRef.current = true
         setComposerMode('custom')
         setLyricsExpanded(false)
+        setStyleExpanded(false)
         setSourceSongId(target.id)
         setSourceSongUrl(normalizeAudioUrl(target.audioUrl))
         setSourceSongName(
@@ -2530,7 +2539,7 @@ export function SongStudioView({
                 />
               </div>
 
-              <div className="space-y-1.5">
+              <div className={`flex flex-col gap-1.5 ${styleExpanded ? 'lg:flex-1 lg:min-h-0' : ''}`}>
                 <div className="text-[11px] text-[#8d95a7]">
                   {isZh ? '思考循环深度 (Loop Depth)' : 'Loop Depth'}
                 </div>
@@ -2550,7 +2559,7 @@ export function SongStudioView({
                 />
               </div>
 
-              <div className="space-y-1.5">
+              <div className={`flex flex-col gap-1.5 ${styleExpanded ? 'lg:flex-1 lg:min-h-0' : ''}`}>
                 <div className="text-[11px] text-[#8d95a7]">
                   {isZh ? '采样器 (Sampler)' : 'Sampler'}
                 </div>
@@ -2891,7 +2900,10 @@ export function SongStudioView({
                     value={composerMode}
                     onChange={(next) => {
                       userPickedModeRef.current = true
-                      if (next === 'simple') setLyricsExpanded(false)
+                      if (next === 'simple') {
+                        setLyricsExpanded(false)
+                        setStyleExpanded(false)
+                      }
                       setComposerMode(next)
                     }}
                     activeTextClassName="text-amber-200"
@@ -3518,10 +3530,14 @@ export function SongStudioView({
               animate={{ opacity: 1, height: 'auto' }}
               exit={{ opacity: 0, height: 0 }}
               transition={BEUI_SPRING_SHEET}
-              className="shrink-0 overflow-hidden"
+              className={`overflow-hidden ${styleExpanded ? 'lg:flex-1 lg:min-h-0 flex flex-col' : 'shrink-0'}`}
             >
-            <div className="pb-2.5 xl:pb-3">
-            <ConcentricCard level="outer" padding="none" className="shrink-0 p-3.5 xl:p-4 space-y-2">
+            <div className={`pb-2.5 xl:pb-3 ${styleExpanded ? 'lg:flex-1 lg:min-h-0 flex flex-col' : ''}`}>
+            <ConcentricCard
+              level="outer"
+              padding="none"
+              className={`p-3.5 xl:p-4 space-y-2 ${styleExpanded ? 'lg:flex-1 lg:min-h-0 flex flex-col' : 'shrink-0'}`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <SlidingTabs<'simple' | 'custom'>
@@ -3532,7 +3548,10 @@ export function SongStudioView({
                     value={composerMode}
                     onChange={(next) => {
                       userPickedModeRef.current = true
-                      if (next === 'simple') setLyricsExpanded(false)
+                      if (next === 'simple') {
+                        setLyricsExpanded(false)
+                        setStyleExpanded(false)
+                      }
                       setComposerMode(next)
                     }}
                     activeTextClassName="text-amber-200"
@@ -3605,7 +3624,7 @@ export function SongStudioView({
                 )}
               </div>
 
-              <div className="space-y-1.5">
+              <div className={`flex flex-col gap-1.5 ${styleExpanded ? 'lg:flex-1 lg:min-h-0' : ''}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11.5px] font-medium text-[#9aa1b2]">
                     {isZh ? '风格与编曲描述' : 'Style & Arrangement'}
@@ -3713,9 +3732,11 @@ export function SongStudioView({
                 </div>
                 <motion.div
                   initial={false}
-                  animate={{ height: styleExpanded ? 148 : isAceStep && effectiveRoute !== 'text2music' ? 48 : 56 }}
+                  animate={{ height: styleExpanded ? 'auto' : isAceStep && effectiveRoute !== 'text2music' ? 48 : 56 }}
                   transition={BEUI_SPRING_SHEET}
-                  className="overflow-hidden rounded-2xl bg-[#0b0d12] border border-white/[0.09] focus-within:border-amber-400/45 transition-colors"
+                  className={`overflow-hidden rounded-2xl bg-[#0b0d12] border border-white/[0.09] focus-within:border-amber-400/45 transition-colors ${
+                    styleExpanded ? 'flex-1 min-h-[140px]' : ''
+                  }`}
                 >
                   <textarea
                     aria-label={txt(COPY.a11y.songStylePrompt, isZh)}
@@ -4567,12 +4588,22 @@ export function SongStudioView({
             )}
             </AnimatePresence>
 
-            {/* CARD 2: LYRICS COMPOSER (expands flush to bottom edge) */}
+            {/* CARD 2: LYRICS COMPOSER (expands flush to bottom edge; body collapses when Style is expanded) */}
             <ConcentricCard
               level="outer"
               padding="none"
-              className="lg:flex-1 lg:min-h-0 flex flex-col p-3.5 xl:p-4"
+              className={`flex flex-col p-3.5 xl:p-4 ${styleExpanded ? 'shrink-0 py-2.5 xl:py-3' : 'lg:flex-1 lg:min-h-0'}`}
             >
+              <AnimatePresence initial={false}>
+              {!styleExpanded && (
+              <motion.div
+                key="song-lyrics-body"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={BEUI_SPRING_SHEET}
+                className="flex flex-col lg:flex-1 lg:min-h-0 overflow-hidden"
+              >
               <div className="shrink-0 flex items-center justify-between gap-2 mb-1.5">
                 <div className="flex items-center gap-2">
                   <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
@@ -4659,7 +4690,12 @@ export function SongStudioView({
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">
                       {(() => {
-                        const addedN = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
+                        const keptOrig = trimLyricsToSeam(
+                          sourceOrigLyrics,
+                          sourceSongItem?.lyricTimings,
+                          repaintStart,
+                        ).trimmed
+                        const addedN = Math.max(0, countSungLines(lyrics) - countSungLines(keptOrig))
                         const renamedOutro = /\[outro[^\]]*\]/i.test(sourceOrigLyrics)
                         return isZh
                           ? `已 AI 草拟 ${addedN} 行后段歌词${renamedOutro ? '（原 [outro] 已改为 [refrain]）' : ''}，确认后点「确认续写加长」`
@@ -4706,8 +4742,11 @@ export function SongStudioView({
                   />
                 )}
               </div>
+              </motion.div>
+              )}
+              </AnimatePresence>
 
-              <div className="shrink-0 pt-2.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+              <div className={`shrink-0 flex flex-wrap items-center justify-between gap-3 ${styleExpanded ? 'pt-0 border-t-0' : 'pt-2.5 border-t border-white/[0.06]'}`}>
                 <div className="flex items-center gap-2 flex-wrap">
                   {bothSongEnginesReady ? (
                     <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
@@ -5239,6 +5278,7 @@ export function SongStudioView({
                                   } else {
                                     userPickedModeRef.current = true
                                     setLyricsExpanded(false)
+        setStyleExpanded(false)
                                     setComposerMode('simple')
                                     setAttachedSongId(item.id)
                                     setAgentPlan(null)
