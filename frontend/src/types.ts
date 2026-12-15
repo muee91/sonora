@@ -808,6 +808,11 @@ export interface ArenaCandidate {
   local?: boolean
 }
 
+export interface NotifyAction {
+  label: string
+  onClick: () => void
+}
+
 export interface SharedViewProps {
   locale: Locale
   state: AppState
@@ -824,7 +829,11 @@ export interface SharedViewProps {
   onTogglePlay: () => void
   onSeek: (time: number) => void
   onStopPlayback: () => void
-  onNotify: (message: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
+  onNotify: (
+    message: string,
+    tone?: 'default' | 'success' | 'warning' | 'error',
+    action?: NotifyAction,
+  ) => void
   confirmDialog: (opts: ConfirmOptions) => Promise<boolean>
   onOpenSettings: (focusKey?: boolean) => void
   onOpenReplicate: () => void

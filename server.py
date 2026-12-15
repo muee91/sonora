@@ -52,6 +52,7 @@ from paths_config import (
     ensure_non_overlapping,
     open_directory_in_os,
     pick_directory_dialog,
+    reveal_file_in_os,
     resolve_runtime_dir,
     resolve_storage_paths,
     save_paths_config,
@@ -9375,6 +9376,36 @@ def api_storage_open_folder(req: StorageFolderReq):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"打开目录失败：{exc}") from exc
     return {"ok": True, "path": str(target_path)}
+
+
+class RevealFileReq(BaseModel):
+    path: str = Field(..., min_length=1, max_length=2048)
+
+
+@app.post("/api/storage/reveal-file")
+def api_storage_reveal_file(req: RevealFileReq):
+    raw = req.path.strip()
+    if not raw or "\x00" in raw:
+        raise HTTPException(status_code=400, detail="无效的文件路径。")
+    target = Path(raw).expanduser().resolve()
+    resolved = resolve_storage_paths(config_dir=DATA_DIR, is_frozen=IS_FROZEN)
+    allowed_roots = [
+        p.resolve()
+        for p in (resolved["export_dir"], resolved["workspace_dir"], USER_EXPORT_DIR, RUNTIME_DIR)
+    ]
+    if not any(target == root or target.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(status_code=403, detail="出于安全限制，仅允许定位导出目录或作品目录内的文件。")
+    try:
+        if target.is_file():
+            reveal_file_in_os(target)
+            return {"ok": True, "path": str(target), "revealed": True}
+        parent = target if target.is_dir() else target.parent
+        if parent.is_dir() and any(parent == root or parent.is_relative_to(root) for root in allowed_roots):
+            open_directory_in_os(parent)
+            return {"ok": True, "path": str(parent), "revealed": False}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"打开目录失败：{exc}") from exc
+    raise HTTPException(status_code=404, detail="目标文件或所在目录不存在。")
 
 
 @app.post("/api/storage/pick-folder")

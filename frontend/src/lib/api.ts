@@ -203,6 +203,23 @@ export async function downloadBlob(blob: Blob, filename: string): Promise<void> 
   window.setTimeout(() => URL.revokeObjectURL(objUrl), 1000)
 }
 
+export function safeFileStem(name: string | undefined, fallback: string): string {
+  const cleaned = (name || '')
+    .trim()
+    .slice(0, 100)
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+    .replace(/^[ .]+|[ .]+$/g, '')
+  return cleaned || fallback
+}
+
+export async function revealExportedPath(savedPath?: string): Promise<void> {
+  if (savedPath && savedPath.trim()) {
+    await apiPost('/api/storage/reveal-file', { path: savedPath.trim() })
+    return
+  }
+  await apiPost('/api/storage/open-folder', { target: 'exports' })
+}
+
 export async function downloadAudioFile(url: string, filename: string): Promise<void> {
   const normalized = url.startsWith('http') || url.startsWith('/') || url.startsWith('blob:')
     ? url

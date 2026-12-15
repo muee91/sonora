@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest'
+import { isPlayerTrackStillPresent } from '../playback'
+
+const sampleHistory = {
+  songHistory: [{ id: 'song_1' }],
+  quickHistory: [{ id: 'tk_1' }],
+  sfxHistory: [{ id: 'sfx_1' }],
+  coverHistory: [{ id: 'cv_1' }],
+  vcHistory: [{ id: 'vc_1' }],
+}
+
+describe('isPlayerTrackStillPresent', () => {
+  it('keeps song stems and ephemeral song previews while stopping stems of deleted songs', () => {
+    expect(isPlayerTrackStillPresent({ id: 'song_1', source: 'song' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'song-stem-song_1-vocals', source: 'song' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'song-stem-song_1-drums', source: 'song' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'song-stem-song_deleted-vocals', source: 'song' }, sampleHistory)).toBe(false)
+    expect(isPlayerTrackStillPresent({ id: 'song-repaint-preview', source: 'song' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'fix_preview_1797331000', source: 'song' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'song_deleted', source: 'song' }, sampleHistory)).toBe(false)
+  })
+
+  it('prevents prefix collisions when checking stem ids', () => {
+    const h = { ...sampleHistory, songHistory: [{ id: 'song_10' }] }
+    expect(isPlayerTrackStillPresent({ id: 'song-stem-song_1-vocals', source: 'song' }, h)).toBe(false)
+    expect(isPlayerTrackStillPresent({ id: 'song-stem-song_10-vocals', source: 'song' }, h)).toBe(true)
+  })
+
+  it('keeps cover mix/stems/source preview while stopping deleted covers', () => {
+    expect(isPlayerTrackStillPresent({ id: 'cover-cv_1-mix', source: 'cover' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'cover-cv_1-vocals', source: 'cover' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'cover-source-preview', source: 'cover' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'cover-cv_gone-mix', source: 'cover' }, sampleHistory)).toBe(false)
+  })
+
+  it('keeps vc A/B/source preview while stopping deleted vc items', () => {
+    expect(isPlayerTrackStillPresent({ id: 'vc_1-source', source: 'vc' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'vc_1-converted', source: 'vc' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'vc-source-preview', source: 'vc' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'vc_gone-converted', source: 'vc' }, sampleHistory)).toBe(false)
+  })
+
+  it('checks quick, sfx, and non-history sources directly', () => {
+    expect(isPlayerTrackStillPresent({ id: 'tk_1', source: 'quick' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'tk_gone', source: 'quick' }, sampleHistory)).toBe(false)
+    expect(isPlayerTrackStillPresent({ id: 'sfx_1', source: 'sfx' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'sfx_gone', source: 'sfx' }, sampleHistory)).toBe(false)
+    expect(isPlayerTrackStillPresent({ id: 'voice-aud-1', source: 'voice' }, sampleHistory)).toBe(true)
+    expect(isPlayerTrackStillPresent({ id: 'adr-1', source: 'adr' }, sampleHistory)).toBe(true)
+  })
+})

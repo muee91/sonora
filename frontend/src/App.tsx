@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   AudioLines,
   Download,
+  FolderOpen,
   Monitor,
   Moon,
   Music2,
@@ -49,6 +50,7 @@ import { BrandMark } from './components/BrandMark'
 import { LaunchTransition } from './components/LaunchTransition'
 import { OnboardingModal } from './components/OnboardingModal'
 import { apiGet, apiPost, apiPut } from './lib/api'
+import { isPlayerTrackStillPresent } from './lib/playback'
 import { COPY, txt } from './lib/copy'
 import {
   MAX_STATE_SAVE_RETRIES,
@@ -83,6 +85,7 @@ import type {
   ConfirmOptions,
   IncomingSongFixPayload,
   LyricTimingLine,
+  NotifyAction,
   PlayerState,
   Project,
   QuickVoiceMode,
@@ -373,6 +376,7 @@ export function App() {
     id: number
     message: string
     tone: 'default' | 'success' | 'warning' | 'error'
+    action?: NotifyAction
   } | null>(null)
 
   const isZh = state.lang === 'zh'
@@ -909,12 +913,18 @@ export function App() {
   }, [])
 
   const onNotify = useCallback(
-    (message: string, tone: 'default' | 'success' | 'warning' | 'error' = 'default') => {
+    (
+      message: string,
+      tone: 'default' | 'success' | 'warning' | 'error' = 'default',
+      action?: NotifyAction,
+    ) => {
       const id = Date.now()
-      setToast({ id, message, tone })
+      setToast({ id, message, tone, action })
+      const durationMs =
+        tone === 'error' ? 12000 : tone === 'warning' ? 6000 : action ? 8000 : 3000
       window.setTimeout(() => {
         setToast((curr) => (curr?.id === id ? null : curr))
-      }, tone === 'error' ? 12000 : tone === 'warning' ? 6000 : 3000)
+      }, durationMs)
     },
     [],
   )
@@ -1579,22 +1589,11 @@ export function App() {
 
   // Deleting a history entry must also stop playback if that entry is currently in the dock;
   // otherwise the already-loaded audio element/WebAudio graph keeps playing a "deleted" track.
+  // Derived sub-tracks (song stems, cover stems, VC A/B) and ephemeral previews are handled cleanly.
   useEffect(() => {
     const tr = player.track
     if (!tr) return
-    const stillExists =
-      tr.source === 'song'
-        ? state.songHistory.some((s) => s.id === tr.id)
-        : tr.source === 'quick'
-          ? state.quickHistory.some((t) => t.id === tr.id)
-          : tr.source === 'sfx'
-            ? state.sfxHistory.some((t) => t.id === tr.id)
-            : tr.source === 'cover'
-              ? state.coverHistory.some((c) => c.id === tr.id)
-              : tr.source === 'vc'
-                ? state.vcHistory.some((v) => v.id === tr.id)
-                : true
-    if (!stillExists) onStopPlayback()
+    if (!isPlayerTrackStillPresent(tr, state)) onStopPlayback()
   }, [
     player.track,
     state.songHistory,
@@ -3138,6 +3137,20 @@ export function App() {
                 }`}
               />
               <span className="break-words leading-snug select-text">{toast.message}</span>
+              {toast.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const act = toast.action
+                    setToast(null)
+                    act?.onClick()
+                  }}
+                  className="inline-flex items-center gap-1 h-6 px-2 rounded-lg text-[11.5px] font-medium whitespace-nowrap shrink-0 bg-white/[0.1] hover:bg-white/[0.18] border border-white/[0.14] text-current transition-colors cursor-pointer"
+                >
+                  <FolderOpen className="w-3 h-3 shrink-0" />
+                  <span>{toast.action.label}</span>
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={isZh ? '关闭提示' : 'Dismiss notification'}

@@ -34,7 +34,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
-import { apiPost, apiPostForm, exportSongWithMetadata } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath } from '../lib/api'
 import { COPY, fmt, txt } from '../lib/copy'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import {
@@ -1222,6 +1222,16 @@ export function SongLyricFixView({
                                     ? `已导出 ${opt.fmt.toUpperCase()}`
                                     : `Exported ${opt.fmt.toUpperCase()}`,
                                 'success',
+                                res.savedPath
+                                  ? {
+                                      label: isZh ? '在访达中显示' : 'Show in Finder',
+                                      onClick: () => {
+                                        revealExportedPath(res.savedPath).catch((err) =>
+                                          onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                        )
+                                      },
+                                    }
+                                  : undefined,
                               ),
                             )
                             .catch((e) => onNotify(String(e), 'error'))

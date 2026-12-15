@@ -60,7 +60,7 @@ import {
 } from '@/components/motion/dropdown-menu'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
-import { apiPost, apiPostForm, exportSongWithMetadata } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath } from '../lib/api'
 import { COPY, fmt, txt } from '../lib/copy'
 import { normalizeAudioUrl } from '../lib/audio'
 import {
@@ -652,6 +652,14 @@ export function QuickStudioView({
         onNotify(
           fmt(txt(COPY.quick.exported, isZh), { format: format.toUpperCase(), path: res.savedPath }),
           'success',
+          {
+            label: isZh ? '在访达中显示' : 'Show in Finder',
+            onClick: () => {
+              revealExportedPath(res.savedPath).catch((err) =>
+                onNotify(err instanceof Error ? err.message : String(err), 'error'),
+              )
+            },
+          },
         )
       }
     } catch (err) {

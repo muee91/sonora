@@ -4767,3 +4767,37 @@ class BlindReviewFixTests(unittest.TestCase):
             self.assertEqual(seen_ranges, ["bytes=4-"])
             self.assertEqual(dest.read_bytes(), b"AAAABBBB")
             self.assertFalse(part.exists())
+
+    def test_storage_reveal_file_whitelist_and_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            export_dir = pathlib.Path(td) / "exports"
+            export_dir.mkdir()
+            song_file = export_dir / "霓虹海风.mp3"
+            song_file.write_bytes(b"ID3")
+            missing_file = export_dir / "gone.mp3"
+
+            with (
+                patch.object(server, "USER_EXPORT_DIR", export_dir),
+                patch.object(server, "resolve_storage_paths", return_value={
+                    "models_dir": pathlib.Path(td) / "models",
+                    "workspace_dir": pathlib.Path(td) / "workspace",
+                    "export_dir": export_dir,
+                }),
+                patch.object(server, "reveal_file_in_os") as m_reveal,
+                patch.object(server, "open_directory_in_os") as m_open,
+            ):
+                with self.assertRaises(HTTPException) as ctx:
+                    server.api_storage_reveal_file(server.RevealFileReq(path="/etc/passwd"))
+                self.assertEqual(ctx.exception.status_code, 403)
+                m_reveal.assert_not_called()
+
+                res_ok = server.api_storage_reveal_file(server.RevealFileReq(path=str(song_file)))
+                self.assertTrue(res_ok["ok"])
+                self.assertTrue(res_ok["revealed"])
+                m_reveal.assert_called_once_with(song_file.resolve())
+
+                res_fb = server.api_storage_reveal_file(server.RevealFileReq(path=str(missing_file)))
+                self.assertTrue(res_fb["ok"])
+                self.assertFalse(res_fb["revealed"])
+                m_open.assert_called_once_with(export_dir.resolve())
+

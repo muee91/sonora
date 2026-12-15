@@ -279,6 +279,23 @@ def open_directory_in_os(path: Path) -> None:
         subprocess.Popen(["xdg-open", target])
 
 
+def reveal_file_in_os(path: Path) -> None:
+    """Reveal a specific file in Finder / Explorer (falling back to opening its parent folder)."""
+    resolved = path.resolve()
+    import subprocess
+
+    if resolved.is_file():
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(resolved)])
+            return
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", f"/select,{resolved}"])
+            return
+        subprocess.Popen(["xdg-open", str(resolved.parent)])
+        return
+    open_directory_in_os(resolved if resolved.is_dir() else resolved.parent)
+
+
 def pick_directory_dialog(prompt: str = "选择文件夹") -> Optional[str]:
     """Open a native OS folder picker dialog; returns absolute path string or None if cancelled."""
     import subprocess

@@ -27,9 +27,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
-import { apiPostForm, downloadBlob, exportSongWithMetadata } from '../../lib/api'
+import { apiPostForm, downloadBlob, exportSongWithMetadata, revealExportedPath } from '../../lib/api'
 import { deriveSongTitle, formatTimecode, normalizeAudioUrl, stripLyricPronunciationHints } from '../../lib/audio'
-import type { AbLoopRange, Locale, LyricTimingLine, PlayerState, SongHistoryItem } from '../../types'
+import type { AbLoopRange, Locale, LyricTimingLine, NotifyAction, PlayerState, SongHistoryItem } from '../../types'
 import { PillButton } from './PillButton'
 import { BEUI_SPRING_SNAPPY } from './springs'
 import { playUiSound } from './uiSound'
@@ -75,7 +75,11 @@ export interface ImmersiveMusicPlayerProps {
     },
   ) => void
   onOpenScore?: () => void
-  onNotify?: (msg: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
+  onNotify?: (
+    msg: string,
+    tone?: 'default' | 'success' | 'warning' | 'error',
+    action?: NotifyAction,
+  ) => void
   onClose: () => void
 }
 
@@ -438,6 +442,16 @@ export function ImmersiveMusicPlayer({
             ? `已导出 ${format.toUpperCase()}`
             : `Exported ${format.toUpperCase()}`,
         'success',
+        res.savedPath
+          ? {
+              label: isZh ? '在访达中显示' : 'Show in Finder',
+              onClick: () => {
+                revealExportedPath(res.savedPath).catch((err) =>
+                  onNotify?.(err instanceof Error ? err.message : String(err), 'error'),
+                )
+              },
+            }
+          : undefined,
       )
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : String(err), 'error')

@@ -7,6 +7,7 @@ import {
   Disc3,
   Download,
   FileMusic,
+  FolderOpen,
   Loader2,
   Maximize2,
   Mic2,
@@ -70,7 +71,7 @@ import {
   WaveformRangeSelector,
   playUiSound,
 } from '../components/beui'
-import { apiPost, apiPostForm, downloadAudioFile, exportSongWithMetadata } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, txt } from '../lib/copy'
 import {
   deriveSongTitle,
@@ -4837,6 +4838,19 @@ export function SongStudioView({
                                                   ? `已导出 ${opt.fmt.toUpperCase()}`
                                                   : `Exported ${opt.fmt.toUpperCase()}`,
                                               'success',
+                                              res.savedPath
+                                                ? {
+                                                    label: isZh ? '在访达中显示' : 'Show in Finder',
+                                                    onClick: () => {
+                                                      revealExportedPath(res.savedPath).catch((err) =>
+                                                        onNotify(
+                                                          err instanceof Error ? err.message : String(err),
+                                                          'error',
+                                                        ),
+                                                      )
+                                                    },
+                                                  }
+                                                : undefined,
                                             ),
                                           )
                                           .catch((err) =>
@@ -4848,6 +4862,21 @@ export function SongStudioView({
                                       <span>{isZh ? opt.zh : opt.en}</span>
                                     </DropdownMenuItem>
                                   ))}
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    onSelect={() => {
+                                      playUiSound('tap', soundEnabled)
+                                      revealExportedPath().catch((err) =>
+                                        onNotify(
+                                          err instanceof Error ? err.message : String(err),
+                                          'error',
+                                        ),
+                                      )
+                                    }}
+                                  >
+                                    <FolderOpen className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                                    <span>{isZh ? '打开导出文件夹' : 'Open Export Folder'}</span>
+                                  </DropdownMenuItem>
                                 </DropdownMenuContent>
                               </DropdownMenu>
                               <DropdownMenu sound={soundEnabled}>
@@ -4980,85 +5009,138 @@ export function SongStudioView({
                             </div>
                           </div>
 
-                          {((item.stems && item.stems.length > 0) || (item.vocalsUrl && item.instrumentalUrl)) && (
-                            <div className="mt-2 pt-2 border-t border-border-subtle flex flex-wrap items-center gap-2 text-[11px]">
-                              <span className="text-ink-muted font-medium">
-                                {isZh ? '分轨：' : 'Stems:'}
-                              </span>
-                              {(item.stems && item.stems.length > 0
+                          {((item.stems && item.stems.length > 0) || (item.vocalsUrl && item.instrumentalUrl)) && (() => {
+                            const stemList =
+                              item.stems && item.stems.length > 0
                                 ? item.stems.map((st) => ({
                                     key: st.id,
                                     label: isZh ? st.label_zh : st.label_en,
                                     url: st.url,
-                                    fname: `sonora_${item.id}_${st.id}.wav`,
                                   }))
                                 : [
                                     {
                                       key: 'vocals',
                                       label: isZh ? '人声干声' : 'Vocals',
                                       url: item.vocalsUrl || '',
-                                      fname: `sonora_${item.id}_vocals.wav`,
                                     },
                                     {
                                       key: 'inst',
                                       label: isZh ? '纯伴奏' : 'Instrumental',
                                       url: item.instrumentalUrl || '',
-                                      fname: `sonora_${item.id}_instrumental.wav`,
                                     },
                                   ]
-                              ).map((st) => {
-                                const stId = `song-stem-${item.id}-${st.key}`
-                                const stPlaying = player.track?.id === stId && player.isPlaying
-                                return (
-                                  <div
-                                    key={st.key}
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-recessed border border-border-subtle"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (player.track?.id === stId) {
-                                          onTogglePlay()
-                                        } else {
-                                          onPlayTrack({
-                                            id: stId,
-                                            url: st.url,
-                                            title: `${deriveSongTitle(item.lyrics, item.stylePrompt, isZh, item.title)} · ${st.label}`,
-                                            subtitle: st.label,
-                                            duration: item.duration,
-                                            source: 'song',
-                                          })
-                                        }
-                                      }}
-                                      className="inline-flex items-center gap-1 text-ink-primary hover:text-amber-300 cursor-pointer"
-                                    >
-                                      {stPlaying ? (
-                                        <Pause className="w-3 h-3 fill-current text-amber-400" />
-                                      ) : (
-                                        <Play className="w-3 h-3 fill-current text-amber-400" />
-                                      )}
-                                      <span>{st.label}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        downloadAudioFile(st.url, st.fname).catch((err) =>
-                                          onNotify(
-                                            err instanceof Error ? err.message : String(err),
-                                            'error',
-                                          ),
-                                        )
-                                      }
-                                      title={isZh ? `下载 ${st.label} WAV` : `Download ${st.label}`}
-                                      className="p-0.5 text-ink-muted hover:text-ink-primary cursor-pointer"
-                                    >
-                                      <Download className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          )}
+                            const safeTitle = safeFileStem(displayTitle, item.id)
+                            return (
+                              <div className="mt-2.5 pt-2.5 border-t border-border-subtle space-y-2 text-[11px]">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-ink-muted font-medium">
+                                    {isZh ? `分轨 · ${stemList.length} 轨` : `Stems · ${stemList.length}`}
+                                  </span>
+                                </div>
+                                <div
+                                  className={`grid gap-1.5 ${
+                                    stemList.length <= 2 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'
+                                  }`}
+                                >
+                                  {stemList.map((st) => {
+                                    const stId = `song-stem-${item.id}-${st.key}`
+                                    const stPlaying = player.track?.id === stId && player.isPlaying
+                                    const stActive = player.track?.id === stId
+                                    const stemTitle = `${displayTitle} - ${st.label}`
+                                    return (
+                                      <div
+                                        key={st.key}
+                                        className={`h-8 flex items-center justify-between gap-1 pl-2.5 pr-1.5 rounded-lg border transition-colors ${
+                                          stActive
+                                            ? 'bg-amber-400/[0.08] border-amber-400/45'
+                                            : 'bg-surface-recessed border-border-subtle hover:border-border-strong'
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (player.track?.id === stId) {
+                                              onTogglePlay()
+                                            } else {
+                                              onPlayTrack({
+                                                id: stId,
+                                                url: st.url,
+                                                title: `${displayTitle} · ${st.label}`,
+                                                subtitle: st.label,
+                                                duration: item.duration,
+                                                source: 'song',
+                                              })
+                                            }
+                                          }}
+                                          className="min-w-0 flex-1 inline-flex items-center gap-1.5 text-ink-primary hover:text-amber-300 cursor-pointer"
+                                        >
+                                          {stPlaying ? (
+                                            <Pause className="w-3 h-3 shrink-0 fill-current text-amber-400" />
+                                          ) : (
+                                            <Play className="w-3 h-3 shrink-0 fill-current text-amber-400" />
+                                          )}
+                                          <span className="truncate">{st.label}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label={isZh ? `导出 ${stemTitle} WAV` : `Export ${stemTitle} WAV`}
+                                          onClick={() => {
+                                            playUiSound('tap', soundEnabled)
+                                            exportSongWithMetadata({
+                                              audioUrl: st.url,
+                                              format: 'wav',
+                                              title: stemTitle,
+                                              artist: item.artist,
+                                              album: item.album,
+                                              year: item.year,
+                                              genre: item.genre,
+                                              comment: item.comment,
+                                              fallbackStem: `${safeTitle} - ${st.label}`,
+                                            })
+                                              .then((res) =>
+                                                onNotify(
+                                                  res.savedPath
+                                                    ? isZh
+                                                      ? `已保存分轨 ${res.filename || `${safeTitle} - ${st.label}.wav`}`
+                                                      : `Saved stem ${res.filename || `${safeTitle} - ${st.label}.wav`}`
+                                                    : isZh
+                                                      ? `已导出 ${res.filename || `${safeTitle} - ${st.label}.wav`}`
+                                                      : `Exported ${res.filename || `${safeTitle} - ${st.label}.wav`}`,
+                                                  'success',
+                                                  res.savedPath
+                                                    ? {
+                                                        label: isZh ? '在访达中显示' : 'Show in Finder',
+                                                        onClick: () => {
+                                                          revealExportedPath(res.savedPath).catch((err) =>
+                                                            onNotify(
+                                                              err instanceof Error ? err.message : String(err),
+                                                              'error',
+                                                            ),
+                                                          )
+                                                        },
+                                                      }
+                                                    : undefined,
+                                                ),
+                                              )
+                                              .catch((err) =>
+                                                onNotify(
+                                                  err instanceof Error ? err.message : String(err),
+                                                  'error',
+                                                ),
+                                              )
+                                          }}
+                                          title={isZh ? `导出 ${stemTitle}.wav` : `Export ${stemTitle}.wav`}
+                                          className="w-6 h-6 shrink-0 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer transition-colors"
+                                        >
+                                          <Download className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            )
+                          })()}
                           </div>
                         </motion.div>
                       )
