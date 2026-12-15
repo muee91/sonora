@@ -837,17 +837,20 @@ export function SongStudioView({
   const extendTargetSec = useMemo(() => {
     const seam = Math.max(0, repaintStart)
     const origDur = sourceSongDuration || 120
+    const bpmNum = Math.max(68, Math.min(155, Number(bpm) || 100))
+    const addedLines = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
     let base = seam + 48
     if (extendGoal === 'outro') {
       base = seam + 32
     } else if (extendGoal === 'section') {
-      base = seam + 48
+      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * (100 / bpmNum) + 10) : 48)
     } else if (extendGoal === 'full') {
-      base = Math.max(seam + 68, 240)
+      // Natural full-song continuation (no hardcoded 04:00.0 ceiling):
+      // add ~96s scaled gently by BPM when drafting, or match drafted line count directly.
+      const naturalAdd = Math.max(72, Math.min(116, Math.round(96 * (100 / bpmNum))))
+      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * (100 / bpmNum) + 12) : naturalAdd)
     } else {
-      const addedLines = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
       if (addedLines > 0) {
-        const bpmNum = Math.max(68, Math.min(155, Number(bpm) || 100))
         base = seam + Math.round(addedLines * 4.2 * (100 / bpmNum) + 10)
       } else {
         base = seam + (origDur < 150 ? 64 : 48)
@@ -3512,8 +3515,8 @@ export function SongStudioView({
               transition={BEUI_SPRING_SHEET}
               className="shrink-0 overflow-hidden"
             >
-            <div className="pb-2.5 xl:pb-4">
-            <ConcentricCard level="outer" padding="none" className="shrink-0 p-3.5 xl:p-5 space-y-2 xl:space-y-2.5">
+            <div className="pb-2.5 xl:pb-3">
+            <ConcentricCard level="outer" padding="none" className="shrink-0 p-3.5 xl:p-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <SlidingTabs<'simple' | 'custom'>
@@ -3705,7 +3708,7 @@ export function SongStudioView({
                 </div>
                 <motion.div
                   initial={false}
-                  animate={{ height: styleExpanded ? 148 : 56 }}
+                  animate={{ height: styleExpanded ? 148 : isAceStep && effectiveRoute !== 'text2music' ? 42 : 56 }}
                   transition={BEUI_SPRING_SHEET}
                   className="overflow-hidden rounded-2xl bg-[#0b0d12] border border-white/[0.09] focus-within:border-amber-400/45 transition-colors"
                 >
@@ -3749,7 +3752,7 @@ export function SongStudioView({
                     const file = e.dataTransfer.files?.[0]
                     if (file) handleUploadSourceSong(file)
                   }}
-                  className={`px-3.5 py-2.5 rounded-2xl border transition-colors space-y-2.5 ${
+                  className={`px-3.5 py-2 rounded-2xl border transition-colors space-y-1.5 ${
                     draggingSource
                       ? 'bg-amber-500/10 border-amber-400/50 border-dashed'
                       : 'bg-[#0b0d12] border-white/[0.08]'
@@ -3961,7 +3964,7 @@ export function SongStudioView({
 
                   {/* Calm 3-row Extend Panel: Summary + Waveform + Collapsible Details */}
                   {effectiveRoute === 'extend' && sourceSongUrl && (
-                    <div className="space-y-2 pt-1.5 border-t border-border-subtle">
+                    <div className="space-y-1.5 pt-1 border-t border-border-subtle">
                       {/* Row 2: concise summary + preview + collapsible tune toggle */}
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="font-mono-tabular text-[12px] text-ink-secondary">
@@ -4550,9 +4553,9 @@ export function SongStudioView({
             <ConcentricCard
               level="outer"
               padding="none"
-              className="lg:flex-1 lg:min-h-0 flex flex-col p-3.5 xl:p-5"
+              className="lg:flex-1 lg:min-h-0 flex flex-col p-3.5 xl:p-4"
             >
-              <div className="shrink-0 flex items-center justify-between gap-2 mb-2">
+              <div className="shrink-0 flex items-center justify-between gap-2 mb-1.5">
                 <div className="flex items-center gap-2">
                   <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                     {isZh ? '歌词编排' : 'Lyrics'}
@@ -4615,7 +4618,7 @@ export function SongStudioView({
                   </motion.button>
                 </div>
               </div>
-              <div className="shrink-0 flex items-center gap-1.5 flex-wrap mb-2.5">
+              <div className="shrink-0 flex items-center gap-1.5 flex-wrap mb-1.5">
                 {STRUCTURE_TAGS.map((item) => (
                   <motion.button
                     key={item.tag}
@@ -4657,7 +4660,7 @@ export function SongStudioView({
                 </div>
               )}
 
-              <div className="lg:flex-1 lg:min-h-[96px] xl:min-h-[156px] flex flex-col rounded-2xl bg-[#0b0d12] border border-white/[0.08] focus-within:border-amber-400/45 transition-colors p-3 xl:p-3.5 mb-2.5 xl:mb-3">
+              <div className="lg:flex-1 lg:min-h-[84px] xl:min-h-[104px] 2xl:min-h-[156px] flex flex-col rounded-2xl bg-[#0b0d12] border border-white/[0.08] focus-within:border-amber-400/45 transition-colors p-3 mb-2">
                 {supportsInstrumental && instrumental ? (
                   <div className="flex-1 flex flex-col items-center justify-center text-center py-6 text-[#7c8497] space-y-1.5">
                     <Music2 className="w-6 h-6 text-amber-400/60" />
@@ -4681,12 +4684,12 @@ export function SongStudioView({
                       setLyrics(e.target.value)
                     }}
                     placeholder={isZh ? DEFAULT_LYRICS_ZH : DEFAULT_LYRICS_EN}
-                    className="w-full lg:flex-1 lg:min-h-[82px] xl:min-h-[132px] bg-transparent text-[14px] xl:text-[14.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#7c8599] focus:outline-none resize-none"
+                    className="w-full lg:flex-1 lg:min-h-[68px] xl:min-h-[84px] 2xl:min-h-[132px] bg-transparent text-[14px] xl:text-[14.5px] leading-relaxed text-[#f4f5f8] placeholder:text-[#7c8599] focus:outline-none resize-none"
                   />
                 )}
               </div>
 
-              <div className="shrink-0 pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+              <div className="shrink-0 pt-2.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 flex-wrap">
                   {bothSongEnginesReady ? (
                     <SlidingTabs<'ace_step' | 'ace_step_q8' | 'ace_music' | 'ace_music_q4'>
