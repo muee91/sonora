@@ -774,8 +774,9 @@ export function SongStudioView({
   const [repaintMode, setRepaintMode] = useState<RepaintMode>('aggressive')
   const [repaintStrength, setRepaintStrength] = useState<number>(0.85)
   const [repaintManualRange, setRepaintManualRange] = useState(false)
-  const [extendGoal, setExtendGoal] = useState<ExtendGoal>('auto')
+  const [extendGoal, setExtendGoal] = useState<ExtendGoal>('section')
   const [extendManualOffset, setExtendManualOffset] = useState<number>(0)
+  const [extendTuneOpen, setExtendTuneOpen] = useState<boolean>(false)
   const [sourceOrigLyrics, setSourceOrigLyrics] = useState<string>('')
   const [extendingLyrics, setExtendingLyrics] = useState<boolean>(false)
   const [extendDraftPending, setExtendDraftPending] = useState<boolean>(false)
@@ -2602,7 +2603,7 @@ export function SongStudioView({
     setLyricsExpanded(false)
     setSourceSongId(item.id)
     setSourceSongUrl(normalizeAudioUrl(item.audioUrl))
-    setSourceSongName(item.stylePrompt.slice(0, 24) || (isZh ? '已生成歌曲' : 'Generated Song'))
+    setSourceSongName(deriveSongTitle(item.lyrics, item.stylePrompt, isZh, item.title))
     setSourceSongDuration(item.duration || 0)
     setSourceOrigLyrics('')
     setBpm('')
@@ -2642,8 +2643,9 @@ export function SongStudioView({
     if (targetRoute === 'extend') {
       const orig = Math.round(item.duration || 120)
       setSourceOrigLyrics(item.lyrics && item.lyrics !== '[Instrumental]' ? item.lyrics : '')
-      setExtendGoal('auto')
+      setExtendGoal('section')
       setExtendManualOffset(0)
+      setExtendTuneOpen(false)
       const matchedTimings = (item.lyricTimings || []).filter(
         (t) => t.matched !== false && Number.isFinite(t.end),
       )
@@ -3531,6 +3533,7 @@ export function SongStudioView({
                         setRepaintEnd(Math.min(20, maxDur))
                       }
                       setExtendDraftPending(false)
+                      setExtendTuneOpen(false)
                       setRoute(nextRoute)
                     }}
                     activeTextClassName="text-amber-200"
@@ -3756,7 +3759,7 @@ export function SongStudioView({
                           </span>
                           {sourceSongDuration > 0 && (
                             <span className="font-mono-tabular text-[10.5px] text-[#7c8497] shrink-0">
-                              {Math.round(sourceSongDuration)}s
+                              {formatTimecode(sourceSongDuration)}
                             </span>
                           )}
                           <button
@@ -3776,6 +3779,8 @@ export function SongStudioView({
                               setSourceSongName('')
                               setSourceSongDuration(0)
                               setSourceOrigLyrics('')
+                              setExtendTuneOpen(false)
+                              setExtendDraftPending(false)
                               setRepaintManualRange(false)
                             }}
                             className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[#7c8497] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer shrink-0"
@@ -3796,13 +3801,12 @@ export function SongStudioView({
                     </div>
 
                     {effectiveRoute === 'extend' ? (
-                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      <div className="flex items-center gap-1 shrink-0 p-0.5 rounded-full bg-surface-inner border border-border-default">
                         {(
                           [
-                            { id: 'auto', zh: '按词自动', en: 'Auto' },
                             { id: 'section', zh: '续写一段', en: 'Add Section' },
-                            { id: 'full', zh: '扩成完整版', en: 'Full (~4m)' },
                             { id: 'outro', zh: '自然收尾', en: 'Outro' },
+                            { id: 'full', zh: '扩成完整版', en: 'Full' },
                           ] as const
                         ).map((g) => (
                           <button
@@ -3813,60 +3817,15 @@ export function SongStudioView({
                               setExtendGoal(g.id)
                               setExtendManualOffset(0)
                             }}
-                            className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
-                              extendGoal === g.id
-                                ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
-                                : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white'
+                            className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                              extendGoal === g.id || (extendGoal === 'auto' && g.id === 'section')
+                                ? 'bg-status-amber-bg text-status-amber-ink shadow-xs'
+                                : 'text-ink-secondary hover:text-ink-primary'
                             }`}
                           >
                             {isZh ? g.zh : g.en}
                           </button>
                         ))}
-                        <button
-                          type="button"
-                          disabled={extendingLyrics || instrumental || !lyrics.trim()}
-                          onClick={async () => {
-                            if (extendingLyrics || instrumental || !lyrics.trim()) return
-                            setExtendingLyrics(true)
-                            playUiSound('tap', soundEnabled)
-                            try {
-                              const res = await apiPost<{ ok: boolean; extended_lyrics: string }>(
-                                '/api/music/song/extend-lyrics',
-                                {
-                                  lyrics,
-                                  style_prompt: stylePrompt,
-                                  orig_duration: repaintStart > 0 ? repaintStart : sourceSongDuration || 120,
-                                  target_duration: extendTargetSec,
-                                  language: language || 'zh',
-                                  goal: extendGoal,
-                                  llm_provider: state.llm.provider,
-                                  llm_model: state.llm.model,
-                                  llm_base_url: state.llm.base_url,
-                                  llm_api_key: state.llm.api_key || '',
-                                  llm: state.llm,
-                                },
-                              )
-                              if (res.extended_lyrics) {
-                                setLyrics(res.extended_lyrics)
-                                setExtendDraftPending(true)
-                                playUiSound('success', soundEnabled)
-                                onNotify(
-                                  isZh
-                                    ? '已草拟后段歌词，请确认或微调后再点「确认续写加长」'
-                                    : 'Lyrics drafted — review & click Confirm Extend',
-                                  'success',
-                                )
-                              }
-                            } catch (err) {
-                              onNotify(err instanceof Error ? err.message : String(err), 'error')
-                            } finally {
-                              setExtendingLyrics(false)
-                            }
-                          }}
-                          className="h-6 px-3 rounded-full bg-status-amber-bg hover:brightness-110 border border-status-amber-border text-[11px] font-medium text-status-amber-ink transition-colors cursor-pointer disabled:opacity-45"
-                        >
-                          {extendingLyrics ? (isZh ? '续词中…' : 'Extending…') : isZh ? 'AI 续词' : 'AI Extend Lyrics'}
-                        </button>
                       </div>
                     ) : effectiveRoute === 'cover' ? (
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -3975,14 +3934,28 @@ export function SongStudioView({
                     </div>
                   )}
 
-                  {/* Suno/Udio-style Waveform Seam Selector when source song loaded in extend mode */}
+                  {/* Calm 3-row Extend Panel: Summary + Waveform + Collapsible Details */}
                   {effectiveRoute === 'extend' && sourceSongUrl && (
-                    <div className="space-y-2 pt-1">
+                    <div className="space-y-2 pt-1.5 border-t border-border-subtle">
+                      {/* Row 2: concise summary + preview + collapsible tune toggle */}
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full bg-emerald-500/14 border border-emerald-400/30 font-mono-tabular text-[11px] text-emerald-200">
-                            {isZh ? `从 ${formatTimecode(repaintStart)} 开始续写` : `Extend from ${formatTimecode(repaintStart)}`}
+                        <span className="font-mono-tabular text-[12px] text-ink-secondary">
+                          {isZh ? '从 ' : 'From '}
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                            {formatTimecode(repaintStart)}
                           </span>
+                          {isZh ? ' 续写 → 预计 ' : ' → '}
+                          <span className="font-semibold text-ink-primary">
+                            {formatTimecode(extendTargetSec)}
+                          </span>
+                          {extendManualOffset !== 0 && (
+                            <span className="ml-1.5 text-[10.5px] text-ink-muted">
+                              ({extendManualOffset > 0 ? '+' : ''}
+                              {extendManualOffset}s)
+                            </span>
+                          )}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => {
@@ -4002,165 +3975,33 @@ export function SongStudioView({
                                 previewStart,
                               )
                             }}
-                            className="h-6 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-[11px] text-[#d7dce8] transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 h-6.5 px-2.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[11px] font-medium text-ink-primary transition-colors cursor-pointer"
                           >
-                            {isZh ? '试听衔接' : 'Preview Seam'}
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono-tabular text-[11px] text-[#8d95a7]">
-                            {isZh ? `预计总长 ${formatTimecode(extendTargetSec)}` : `Est. ${formatTimecode(extendTargetSec)}`}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              playUiSound('tick', soundEnabled)
-                              setExtendManualOffset((v) => v - 15)
-                            }}
-                            className="h-5 px-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] font-mono-tabular text-[10px] text-[#9ea5b6] cursor-pointer"
-                          >
-                            -15s
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                            <span>{isZh ? '试听衔接' : 'Preview'}</span>
                           </button>
                           <button
                             type="button"
+                            aria-expanded={extendTuneOpen}
                             onClick={() => {
                               playUiSound('tick', soundEnabled)
-                              setExtendManualOffset((v) => v + 15)
+                              setExtendTuneOpen((v) => !v)
                             }}
-                            className="h-5 px-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] font-mono-tabular text-[10px] text-[#9ea5b6] cursor-pointer"
+                            className={`inline-flex items-center gap-1 h-6.5 px-2.5 rounded-full border text-[11px] font-medium transition-colors cursor-pointer ${
+                              extendTuneOpen || extendManualOffset !== 0
+                                ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                                : 'bg-transparent border-border-default text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
+                            }`}
                           >
-                            +15s
+                            <span>{isZh ? '微调' : 'Adjust'}</span>
+                            <ChevronDown
+                              className={`w-3 h-3 transition-transform duration-200 ${extendTuneOpen ? 'rotate-180' : ''}`}
+                            />
                           </button>
                         </div>
                       </div>
-                      {(() => {
-                        const addedCount = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
-                        const srcFromAceMusic =
-                          sourceSongItem?.modelId === 'ace_music' || sourceSongItem?.modelId === 'ace_music_q4'
-                        if (instrumental && !srcFromAceMusic) return null
-                        return (
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {!instrumental && sourceOrigLyrics.trim() && (
-                              <span
-                                className={`inline-flex items-center h-5 px-2 rounded-full text-[10.5px] ${
-                                  addedCount > 0
-                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
-                                    : 'bg-status-amber-bg text-status-amber-ink border border-status-amber-border'
-                                }`}
-                              >
-                                {addedCount > 0
-                                  ? isZh
-                                    ? `已新增 ${addedCount} 行歌词`
-                                    : `+${addedCount} new lines`
-                                  : hasLlm
-                                    ? isZh
-                                      ? '未新增歌词 · 点主按钮先 AI 续词预览'
-                                      : 'No new lyrics · click primary button to draft first'
-                                    : isZh
-                                      ? '未新增歌词 · 建议先补写后半段'
-                                      : 'No new lyrics · consider adding lines'}
-                              </span>
-                            )}
-                            {srcFromAceMusic && (
-                              <span className="inline-flex items-center h-5 px-2 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10.5px] text-ink-muted">
-                                {isZh
-                                  ? '原曲来自 ACE Music · 续写使用 ACE-Step 1.5'
-                                  : 'Source: ACE Music · extended with ACE-Step 1.5'}
-                              </span>
-                            )}
-                            {((sourceVocalGaps.tailGapSec != null && sourceVocalGaps.tailGapSec >= 8) ||
-                              sourceVocalGaps.longestInterlude != null) && (
-                              <span className="inline-flex items-center h-5 px-2 rounded-full bg-white/[0.04] border border-white/[0.08] font-mono-tabular text-[10.5px] text-ink-muted">
-                                {[
-                                  sourceVocalGaps.tailGapSec != null && sourceVocalGaps.tailGapSec >= 8
-                                    ? isZh
-                                      ? `原曲尾奏 ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
-                                      : `Outro tail ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
-                                    : '',
-                                  sourceVocalGaps.longestInterlude
-                                    ? isZh
-                                      ? `中段 ${formatTimecode(sourceVocalGaps.longestInterlude.start)}–${formatTimecode(sourceVocalGaps.longestInterlude.end)} 无词 ${Math.round(sourceVocalGaps.longestInterlude.dur)}s`
-                                      : `Interlude ${formatTimecode(sourceVocalGaps.longestInterlude.start)}–${formatTimecode(sourceVocalGaps.longestInterlude.end)} (${Math.round(sourceVocalGaps.longestInterlude.dur)}s)`
-                                    : '',
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </span>
-                            )}
-                          </div>
-                        )
-                      })()}
-                      {(sourceVocalGaps.lastMatchedEnd != null || sourceSongDuration > 4 || repaintSections.length > 0) && (
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[11px] text-[#8d95a7] shrink-0">
-                            {isZh ? '快捷衔接点' : 'Quick seam'}
-                          </span>
-                          {sourceVocalGaps.lastMatchedEnd != null && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                playUiSound('tick', soundEnabled)
-                                const maxAllowed = Math.max(0, (sourceSongDuration || 60) - 2)
-                                setRepaintStart(Number(Math.min(sourceVocalGaps.lastMatchedEnd!, maxAllowed).toFixed(1)))
-                              }}
-                              className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
-                                Math.abs(repaintStart - sourceVocalGaps.lastMatchedEnd) <= 0.4
-                                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                                  : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-emerald-400/35'
-                              }`}
-                            >
-                              {isZh
-                                ? `最后一句人声后 · ${formatTimecode(sourceVocalGaps.lastMatchedEnd)}`
-                                : `After last vocal · ${formatTimecode(sourceVocalGaps.lastMatchedEnd)}`}
-                            </button>
-                          )}
-                          {sourceSongDuration > 4 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                playUiSound('tick', soundEnabled)
-                                setRepaintStart(Math.max(0, Number((sourceSongDuration - 2).toFixed(1))))
-                              }}
-                              className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
-                                Math.abs(repaintStart - (sourceSongDuration - 2)) <= 0.4
-                                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                                  : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-emerald-400/35'
-                              }`}
-                            >
-                              {isZh
-                                ? `原曲结尾前 2s · ${formatTimecode(Math.max(0, sourceSongDuration - 2))}`
-                                : `Near end · ${formatTimecode(Math.max(0, sourceSongDuration - 2))}`}
-                            </button>
-                          )}
-                          {repaintSections
-                            .filter(
-                              (sec) =>
-                                sourceVocalGaps.lastMatchedEnd == null ||
-                                Math.abs(sec.end - sourceVocalGaps.lastMatchedEnd) > 0.5,
-                            )
-                            .map((sec) => {
-                            const snapEnd = Number(sec.end.toFixed(1))
-                            const active = Math.abs(repaintStart - snapEnd) <= 0.3
-                            return (
-                              <button
-                                key={sec.id}
-                                type="button"
-                                onClick={() => {
-                                  playUiSound('tick', soundEnabled)
-                                  setRepaintStart(snapEnd)
-                                }}
-                                className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
-                                  active
-                                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                                    : 'bg-white/[0.04] border-white/[0.08] text-[#9ea5b6] hover:text-white hover:border-emerald-400/35'
-                                }`}
-                              >
-                                {`${sec.label}${isZh ? '结束' : ' end'} · ${formatTimecode(snapEnd)}`}
-                              </button>
-                            )
-                          })}
-                        </div>
-                      )}
+
+                      {/* Row 3: Waveform selector as the hero control */}
                       <WaveformRangeSelector
                         isZh={isZh}
                         accent="emerald"
@@ -4194,6 +4035,233 @@ export function SongStudioView({
                           )
                         }}
                       />
+
+                      {/* Single-line calm hint only when the source song has a long mid-song vocal-free gap */}
+                      {sourceVocalGaps.longestInterlude && sourceVocalGaps.longestInterlude.dur >= 15 && (
+                        <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-ink-muted px-0.5">
+                          <span>
+                            {isZh
+                              ? `中段 ${formatTimecode(sourceVocalGaps.longestInterlude.start)}–${formatTimecode(sourceVocalGaps.longestInterlude.end)} 无词 ${Math.round(sourceVocalGaps.longestInterlude.dur)}s`
+                              : `${Math.round(sourceVocalGaps.longestInterlude.dur)}s instrumental break at ${formatTimecode(sourceVocalGaps.longestInterlude.start)}–${formatTimecode(sourceVocalGaps.longestInterlude.end)}`}
+                          </span>
+                          <span className="text-border-strong">·</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setRepaintStart(Number(sourceVocalGaps.longestInterlude!.start.toFixed(1)))
+                            }}
+                            className="font-medium text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                          >
+                            {isZh
+                              ? `从 ${formatTimecode(sourceVocalGaps.longestInterlude.start)} 直接接`
+                              : `Extend from ${formatTimecode(sourceVocalGaps.longestInterlude.start)}`}
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Progressive-disclosure drawer for advanced seam & duration controls */}
+                      <AnimatePresence initial={false}>
+                        {extendTuneOpen && (
+                          <motion.div
+                            key="extend-tune-drawer"
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                            className="overflow-hidden"
+                          >
+                            <div className="mt-1 pt-2.5 border-t border-border-subtle space-y-2.5">
+                              {(sourceVocalGaps.lastMatchedEnd != null ||
+                                sourceSongDuration > 4 ||
+                                repaintSections.length > 0) && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[11px] text-ink-muted shrink-0 mr-0.5">
+                                    {isZh ? '跳转衔接点' : 'Jump seam'}
+                                  </span>
+                                  {sourceVocalGaps.lastMatchedEnd != null && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        playUiSound('tick', soundEnabled)
+                                        const maxAllowed = Math.max(0, (sourceSongDuration || 60) - 2)
+                                        setRepaintStart(
+                                          Number(Math.min(sourceVocalGaps.lastMatchedEnd!, maxAllowed).toFixed(1)),
+                                        )
+                                      }}
+                                      className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                                        Math.abs(repaintStart - sourceVocalGaps.lastMatchedEnd) <= 0.4
+                                          ? 'bg-emerald-500/18 border-emerald-500/40 text-emerald-700 dark:text-emerald-200'
+                                          : 'bg-surface-inner border-border-default text-ink-secondary hover:text-ink-primary'
+                                      }`}
+                                    >
+                                      {isZh
+                                        ? `最后一句后 · ${formatTimecode(sourceVocalGaps.lastMatchedEnd)}`
+                                        : `After vocals · ${formatTimecode(sourceVocalGaps.lastMatchedEnd)}`}
+                                    </button>
+                                  )}
+                                  {sourceSongDuration > 4 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        playUiSound('tick', soundEnabled)
+                                        setRepaintStart(Math.max(0, Number((sourceSongDuration - 2).toFixed(1))))
+                                      }}
+                                      className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                                        Math.abs(repaintStart - (sourceSongDuration - 2)) <= 0.4
+                                          ? 'bg-emerald-500/18 border-emerald-500/40 text-emerald-700 dark:text-emerald-200'
+                                          : 'bg-surface-inner border-border-default text-ink-secondary hover:text-ink-primary'
+                                      }`}
+                                    >
+                                      {isZh
+                                        ? `结尾前 2s · ${formatTimecode(Math.max(0, sourceSongDuration - 2))}`
+                                        : `Near end · ${formatTimecode(Math.max(0, sourceSongDuration - 2))}`}
+                                    </button>
+                                  )}
+                                  {repaintSections
+                                    .filter(
+                                      (sec) =>
+                                        sourceVocalGaps.lastMatchedEnd == null ||
+                                        Math.abs(sec.end - sourceVocalGaps.lastMatchedEnd) > 0.5,
+                                    )
+                                    .map((sec) => {
+                                      const snapEnd = Number(sec.end.toFixed(1))
+                                      const active = Math.abs(repaintStart - snapEnd) <= 0.3
+                                      return (
+                                        <button
+                                          key={sec.id}
+                                          type="button"
+                                          onClick={() => {
+                                            playUiSound('tick', soundEnabled)
+                                            setRepaintStart(snapEnd)
+                                          }}
+                                          className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                                            active
+                                              ? 'bg-emerald-500/18 border-emerald-500/40 text-emerald-700 dark:text-emerald-200'
+                                              : 'bg-surface-inner border-border-default text-ink-secondary hover:text-ink-primary'
+                                          }`}
+                                        >
+                                          {`${sec.label}${isZh ? '结束' : ' end'} · ${formatTimecode(snapEnd)}`}
+                                        </button>
+                                      )
+                                    })}
+                                </div>
+                              )}
+
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] text-ink-muted mr-0.5">
+                                    {isZh ? '总长微调' : 'Length'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playUiSound('tick', soundEnabled)
+                                      setExtendManualOffset((v) => v - 15)
+                                    }}
+                                    className="h-6 px-2 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default font-mono-tabular text-[11px] text-ink-secondary hover:text-ink-primary cursor-pointer"
+                                  >
+                                    -15s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playUiSound('tick', soundEnabled)
+                                      setExtendManualOffset((v) => v + 15)
+                                    }}
+                                    className="h-6 px-2 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default font-mono-tabular text-[11px] text-ink-secondary hover:text-ink-primary cursor-pointer"
+                                  >
+                                    +15s
+                                  </button>
+                                  {extendManualOffset !== 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        playUiSound('tick', soundEnabled)
+                                        setExtendManualOffset(0)
+                                      }}
+                                      className="text-[11px] text-ink-muted hover:text-ink-primary underline cursor-pointer ml-1"
+                                    >
+                                      {isZh ? '重置' : 'Reset'}
+                                    </button>
+                                  )}
+                                </div>
+
+                                {!instrumental && (
+                                  <button
+                                    type="button"
+                                    disabled={extendingLyrics || !lyrics.trim()}
+                                    onClick={async () => {
+                                      if (extendingLyrics || !lyrics.trim()) return
+                                      setExtendingLyrics(true)
+                                      playUiSound('tap', soundEnabled)
+                                      try {
+                                        const baseLyrics = sourceOrigLyrics.trim() || lyrics
+                                        const res = await apiPost<{ ok: boolean; extended_lyrics: string }>(
+                                          '/api/music/song/extend-lyrics',
+                                          {
+                                            lyrics: baseLyrics,
+                                            style_prompt: stylePrompt,
+                                            orig_duration: repaintStart > 0 ? repaintStart : sourceSongDuration || 120,
+                                            target_duration: extendTargetSec,
+                                            language: language || 'zh',
+                                            goal: extendGoal,
+                                            llm_provider: state.llm.provider,
+                                            llm_model: state.llm.model,
+                                            llm_base_url: state.llm.base_url,
+                                            llm_api_key: state.llm.api_key || '',
+                                            llm: state.llm,
+                                          },
+                                        )
+                                        if (res.extended_lyrics) {
+                                          setLyrics(res.extended_lyrics)
+                                          setExtendDraftPending(true)
+                                          playUiSound('success', soundEnabled)
+                                          onNotify(
+                                            isZh
+                                              ? '已重新草拟后段歌词，请确认后再点「确认续写加长」'
+                                              : 'Re-drafted extended lyrics — review before rendering',
+                                            'success',
+                                          )
+                                        }
+                                      } catch (err) {
+                                        onNotify(err instanceof Error ? err.message : String(err), 'error')
+                                      } finally {
+                                        setExtendingLyrics(false)
+                                      }
+                                    }}
+                                    className="text-[11px] font-medium text-status-amber-ink hover:underline cursor-pointer disabled:opacity-45"
+                                  >
+                                    {extendingLyrics ? (isZh ? '续词中…' : 'Drafting…') : isZh ? '重新 AI 续词' : 'Re-draft lyrics'}
+                                  </button>
+                                )}
+                              </div>
+
+                              {(sourceSongItem?.modelId === 'ace_music' ||
+                                sourceSongItem?.modelId === 'ace_music_q4' ||
+                                (sourceVocalGaps.tailGapSec != null && sourceVocalGaps.tailGapSec >= 8)) && (
+                                <p className="text-[11px] text-ink-muted leading-relaxed">
+                                  {[
+                                    sourceVocalGaps.tailGapSec != null && sourceVocalGaps.tailGapSec >= 8
+                                      ? isZh
+                                        ? `原曲尾奏 ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
+                                        : `Outro tail ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
+                                      : '',
+                                    sourceSongItem?.modelId === 'ace_music' ||
+                                    sourceSongItem?.modelId === 'ace_music_q4'
+                                      ? isZh
+                                        ? '原曲来自 ACE Music，续写由 ACE-Step 1.5 完成'
+                                        : 'Source: ACE Music, extended with ACE-Step 1.5'
+                                      : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              )}
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                     </div>
                   )}
 
