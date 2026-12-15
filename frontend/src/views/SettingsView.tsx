@@ -4728,7 +4728,7 @@ export function SettingsView({
                   {onOpenOnboarding && (
                     <div className="px-5 py-3 flex items-center justify-between gap-4">
                       <div className="text-[13.5px] font-medium text-ink-primary">
-                        {isZh ? '首次启动引导' : 'Setup Wizard'}
+                        {isZh ? '欢迎引导' : 'Setup Wizard'}
                       </div>
                       <PillButton
                         size="xs"
@@ -4740,7 +4740,7 @@ export function SettingsView({
                         }}
                       >
                         <Sparkles className="w-3 h-3" />
-                        <span>{isZh ? '重新打开' : 'Replay'}</span>
+                        <span>{isZh ? '重新查看欢迎引导' : 'Replay Welcome Guide'}</span>
                       </PillButton>
                     </div>
                   )}
@@ -5096,6 +5096,21 @@ export function SettingsView({
                 onOneClickUpdate={handleOneClickUpdate}
                 onResetDemo={handleResetDemo}
               />
+              {onOpenOnboarding && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiSound('switch', soundEnabled)
+                      onOpenOnboarding()
+                    }}
+                    className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[12px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                    <span>{isZh ? '重新查看欢迎引导' : 'Replay Welcome Guide'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
       </div>

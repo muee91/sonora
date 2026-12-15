@@ -1573,7 +1573,7 @@ export function LongformView({
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setInspectorOpen(false)}
-              className="xl:hidden fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
+              className="xl:hidden fixed inset-0 z-30 bg-black/45 backdrop-blur-[2px]"
             />
             <motion.aside
               initial={{ x: 340, opacity: 0 }}
@@ -1581,7 +1581,11 @@ export function LongformView({
               exit={{ x: 340, opacity: 0 }}
               transition={BEUI_SPRING_SHEET}
               style={{ width: inspectorWidth }}
-              className="fixed xl:static right-0 top-0 bottom-0 max-w-[88vw] shrink-0 h-full border-l border-border-subtle bg-surface-card backdrop-blur-2xl shadow-2xl xl:shadow-none flex flex-col z-50 xl:z-20"
+              className={`fixed xl:static right-0 top-0 max-w-[88vw] shrink-0 border-l border-border-subtle bg-surface-card backdrop-blur-2xl shadow-2xl xl:shadow-none flex flex-col z-[35] xl:z-20 ${
+                player.track
+                  ? 'bottom-[98px] xl:bottom-0 xl:h-full rounded-bl-2xl border-b xl:rounded-none xl:border-b-0'
+                  : 'bottom-0 h-full'
+              }`}
             >
             {/* Drag-to-resize left handle */}
             <div
