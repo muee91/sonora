@@ -258,6 +258,14 @@ export function ImmersiveMusicPlayer({
   const [coverError, setCoverError] = useState('')
   const coverInputRef = useRef<HTMLInputElement>(null)
   const [copiedFlash, setCopiedFlash] = useState(false)
+  const [sweepAnchor, setSweepAnchor] = useState<{ key: string; offsetSec: number }>({
+    key: '',
+    offsetSec: 0,
+  })
+  const sweepNonceRef = useRef(0)
+  const seekPendingRef = useRef(false)
+  const prevActiveLineRef = useRef<number>(-1)
+  const prevSweepTimeRef = useRef<number>(0)
   const [localTimings, setLocalTimings] = useState<LyricTimingLine[] | null>(
     track?.lyricTimings ?? null,
   )
@@ -736,6 +744,7 @@ export function ImmersiveMusicPlayer({
 
   const handleUnifiedSeek = useCallback(
     (t: number) => {
+      seekPendingRef.current = true
       if (mixerReady) handleMixerSeek(t)
       else onSeek(t)
     },
@@ -788,6 +797,25 @@ export function ImmersiveMusicPlayer({
       return next
     })
   }, [])
+
+  // Reset CSS lyric sweep animation ONLY on active-line change or user seek/jump (never on 200ms ticks!).
+  useEffect(() => {
+    const timing = activeLineIdx >= 0 ? effectiveTimings[activeLineIdx] : undefined
+    const jumped = seekPendingRef.current || Math.abs(displayCurrentTime - prevSweepTimeRef.current) > 1.2
+    prevSweepTimeRef.current = displayCurrentTime
+    if (activeLineIdx !== prevActiveLineRef.current || jumped) {
+      seekPendingRef.current = false
+      prevActiveLineRef.current = activeLineIdx
+      sweepNonceRef.current += 1
+      if (timing) {
+        const elapsed = Math.max(0, displayCurrentTime - timing.start)
+        setSweepAnchor({
+          key: `${track?.id || ''}-${activeLineIdx}-${sweepNonceRef.current}`,
+          offsetSec: elapsed,
+        })
+      }
+    }
+  }, [activeLineIdx, displayCurrentTime, effectiveTimings, track?.id])
 
   const scrollToActiveLine = useCallback((behavior: ScrollBehavior = 'smooth') => {
     if (activeLineIdx < 0) return
@@ -1620,22 +1648,15 @@ export function ImmersiveMusicPlayer({
                         : dist === 2
                           ? 'opacity-32 hover:opacity-90'
                           : 'opacity-20 hover:opacity-90'
-                  const sizeCls = isActive
-                    ? 'text-[28px] sm:text-[32px] xl:text-[38px] font-semibold tracking-[-0.025em] text-ink-primary'
-                    : 'text-[21px] sm:text-[23px] xl:text-[26px] font-medium text-ink-primary'
-
-                  const lineProgress =
+                  const sizeCls =
+                    'text-[22px] sm:text-[25px] xl:text-[28px] font-semibold tracking-[-0.02em] text-ink-primary'
+                  const rate = Math.max(0.5, player.playbackRate || 1)
+                  const sweepDurSec =
                     isActive && timing && timing.end > timing.start
-                      ? Math.round(
-                          Math.max(
-                            0,
-                            Math.min(
-                              100,
-                              ((displayCurrentTime - timing.start) / (timing.end - timing.start)) * 100,
-                            ),
-                          ) / 2,
-                        ) * 2
-                      : null
+                      ? Math.max(0.4, (timing.end - timing.start) / rate)
+                      : 0
+                  const sweepActive = Boolean(isActive && sweepDurSec > 0 && sweepAnchor.key)
+                  const sweepDelaySec = Math.max(0, sweepAnchor.offsetSec / rate)
 
                   return (
                     <div key={`line-${idx}`} className="group flex items-center justify-between gap-4">
@@ -1661,21 +1682,25 @@ export function ImmersiveMusicPlayer({
                             handleUnifiedTogglePlay()
                           }
                         }}
-                        style={
-                          lineProgress !== null
-                            ? {
-                                backgroundImage: `linear-gradient(90deg, var(--ink-primary) 0%, var(--ink-primary) ${lineProgress}%, color-mix(in srgb, var(--ink-primary) 42%, transparent) ${Math.min(100, lineProgress + 14)}%, color-mix(in srgb, var(--ink-primary) 38%, transparent) 100%)`,
-                                WebkitBackgroundClip: 'text',
-                                backgroundClip: 'text',
-                                WebkitTextFillColor: 'transparent',
-                              }
-                            : undefined
-                        }
-                        className={`flex-1 min-w-0 pr-2 text-left leading-[1.48] tracking-[-0.015em] origin-left transition-[opacity,transform] duration-500 ease-out cursor-pointer ${sizeCls} ${opacityCls} ${
-                          isActive ? 'scale-[1.015]' : 'scale-100'
+                        className={`flex-1 min-w-0 max-w-[82%] pr-3 text-left leading-[1.46] origin-left will-change-transform transition-[opacity,transform] duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${sizeCls} ${opacityCls} ${
+                          isActive ? 'scale-[1.16]' : 'scale-100'
                         }`}
                       >
-                        {entry.text}
+                        {sweepActive ? (
+                          <span
+                            key={sweepAnchor.key}
+                            className="lyric-sweep-active inline"
+                            style={{
+                              animationDuration: `${sweepDurSec.toFixed(3)}s`,
+                              animationDelay: `-${sweepDelaySec.toFixed(3)}s`,
+                              animationPlayState: displayPlaying ? 'running' : 'paused',
+                            }}
+                          >
+                            {entry.text}
+                          </span>
+                        ) : (
+                          <span>{entry.text}</span>
+                        )}
                       </button>
 
                       {/* Quiet Swiss right-margin anchor: subtle timestamp + hover-reveal actions */}

@@ -1046,3 +1046,30 @@ html[data-theme='light'] [class~='text-amber-500'],
 html[data-theme='light'] [class*='text-amber-500/'] {
   color: #a14a08 !important;
 }
+
+/* 60/120fps GPU-driven lyric sweep (no React tick jitter, pauses seamlessly via animation-play-state) */
+@keyframes sonora-lyric-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+.lyric-sweep-active {
+  background-image: linear-gradient(
+    90deg,
+    var(--ink-primary) 0%,
+    var(--ink-primary) 45%,
+    color-mix(in srgb, var(--ink-primary) 34%, transparent) 55%,
+    color-mix(in srgb, var(--ink-primary) 34%, transparent) 100%
+  );
+  background-size: 220% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation-name: sonora-lyric-sweep;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
