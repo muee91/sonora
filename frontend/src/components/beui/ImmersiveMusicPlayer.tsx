@@ -499,23 +499,26 @@ export function ImmersiveMusicPlayer({
     return displayCurrentTime + 0.15 < firstSung.start
   }, [effectiveTimings, displayCurrentTime, hasPartialMatchedFilter])
 
-  // Stem mixer lifecycle: kept alive per track once engaged so switching 歌词 <-> 调音台 is 0ms instant
-  // and custom mixes (e.g. KTV 去人声) keep playing seamlessly while reading synced lyrics!
+  // Stem mixer lifecycle:
+  // 1) Gently pre-decode stems 1-by-1 in background after entering the player (for tracks <= 6 min),
+  //    so clicking 调音台 is typically 0ms instant with ZERO progress bar or stutter.
+  // 2) If user clicks 调音台 before pre-decode finishes, seamlessly attach to the same in-flight load.
+  // 3) Once engaged, engine stays alive per track so switching 歌词 <-> 调音台 keeps custom mixes playing.
+  const preloadCtrlRef = useRef<AbortController | null>(null)
+  const audioSpaceRef = useRef<AudioSpaceMode>(audioSpace)
+  audioSpaceRef.current = audioSpace
+
   useEffect(() => {
     setMixerEngaged(false)
-  }, [track?.id])
+    setMixerReady(false)
+    setMixerPlaying(false)
+    setMixerLoading(false)
+    setMixerLoadError('')
+    setMixerLoadProgress({ loaded: 0, total: 0 })
+    if (channelMeta.length === 0 || !track?.id) return
 
-  useEffect(() => {
-    if (mixerOpen && channelMeta.length > 0 && !mixerEngaged) {
-      setMixerEngaged(true)
-    }
-  }, [mixerOpen, channelMeta.length, mixerEngaged])
-
-  useEffect(() => {
-    if (!mixerEngaged || channelMeta.length === 0 || !track?.id) {
-      return
-    }
     const ctrl = new AbortController()
+    preloadCtrlRef.current = ctrl
     const engine = new StemMixerEngine()
     mixerEngineRef.current = engine
     const initialStates: MixerStemState[] = channelMeta.map((c) => ({
@@ -525,11 +528,8 @@ export function ImmersiveMusicPlayer({
       solo: false,
     }))
     setMixerChannels(initialStates)
-    setMixerLoading(true)
-    setMixerLoadError('')
-    setMixerLoadProgress({ loaded: 0, total: channelMeta.length })
-    setMixerReady(false)
     engine.applyStates(initialStates)
+    engine.setSpaceMode(audioSpaceRef.current)
     engine.setRate(playerRef.current.playbackRate || 1)
     engine.setMasterVolume(volumeRef.current.muted ? 0 : volumeRef.current.volume)
 
@@ -544,52 +544,27 @@ export function ImmersiveMusicPlayer({
       }
     })
 
-    // Defer heavy fetch + decodeAudioData past the mixer entrance animation (260ms) so opening runs at 60fps.
-    const kickoffTimer = window.setTimeout(() => {
-      if (ctrl.signal.aborted) return
-      const wasMainPlaying = playerRef.current.isPlaying
-      const handoffTime = playerRef.current.currentTime
-      engine
-        .load(
-          channelMeta.map((c) => ({ id: c.id, url: c.url })),
-          ctrl.signal,
-          (loaded, total) => setMixerLoadProgress({ loaded, total }),
-        )
-        .then((dur) => {
-          if (ctrl.signal.aborted) {
-            engine.dispose()
-            return
-          }
-          onPauseMainAudioRef.current?.()
-          mixerActiveRef.current = true
-          setMixerDuration(dur)
-          setMixerTime(Math.min(dur, handoffTime))
-          setMixerLoading(false)
-          setMixerReady(true)
-          if (wasMainPlaying) {
-            void engine.play(handoffTime)
-            setMixerPlaying(true)
-          } else {
-            engine.seek(handoffTime)
-            setMixerPlaying(false)
-          }
-        })
-        .catch((err) => {
-          if (ctrl.signal.aborted || err?.name === 'AbortError') return
-          setMixerLoading(false)
-          setMixerLoadError(
-            isZh
-              ? `加载分轨失败：${err instanceof Error ? err.message : String(err)}`
-              : `Failed to load stems: ${err instanceof Error ? err.message : String(err)}`,
-          )
-          engine.dispose()
-          if (mixerEngineRef.current === engine) mixerEngineRef.current = null
-        })
-    }, 280)
+    // Only auto-prewarm tracks <= 6 min, starting quietly after player entrance finishes.
+    const durGuess = track.duration || 0
+    const preloadTimer =
+      durGuess <= 360
+        ? window.setTimeout(() => {
+            if (ctrl.signal.aborted || mixerActiveRef.current) return
+            void engine
+              .load(
+                channelMeta.map((c) => ({ id: c.id, url: c.url })),
+                ctrl.signal,
+              )
+              .catch(() => {
+                // Silent prewarm failure is retried/surfaced when user explicitly opens the mixer.
+              })
+          }, 1200)
+        : 0
 
     return () => {
-      window.clearTimeout(kickoffTimer)
+      if (preloadTimer) window.clearTimeout(preloadTimer)
       ctrl.abort()
+      preloadCtrlRef.current = null
       const wasActive = mixerActiveRef.current
       const resumeAt = engine.getCurrentTime()
       const shouldResume = engine.getIsPlaying()
@@ -603,6 +578,77 @@ export function ImmersiveMusicPlayer({
       if (wasActive) {
         onResumeMainAudioAtRef.current?.(resumeAt, shouldResume)
       }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelSignature, track?.id])
+
+  useEffect(() => {
+    if (mixerOpen && channelMeta.length > 0 && !mixerEngaged) {
+      setMixerEngaged(true)
+    }
+  }, [mixerOpen, channelMeta.length, mixerEngaged])
+
+  useEffect(() => {
+    if (!mixerEngaged || channelMeta.length === 0 || !track?.id) return
+    const engine = mixerEngineRef.current
+    const ctrl = preloadCtrlRef.current
+    if (!engine || !ctrl || mixerActiveRef.current) return
+
+    let cancelled = false
+    const handoff = (dur: number) => {
+      if (cancelled || ctrl.signal.aborted) return
+      const wasMainPlaying = playerRef.current.isPlaying
+      const handoffTime = playerRef.current.currentTime
+      onPauseMainAudioRef.current?.()
+      mixerActiveRef.current = true
+      setMixerDuration(dur)
+      setMixerTime(Math.min(dur, handoffTime))
+      setMixerLoading(false)
+      setMixerReady(true)
+      if (wasMainPlaying) {
+        void engine.play(handoffTime)
+        setMixerPlaying(true)
+      } else {
+        engine.seek(handoffTime)
+        setMixerPlaying(false)
+      }
+    }
+
+    if (engine.isLoaded()) {
+      handoff(engine.getDuration())
+      return
+    }
+
+    setMixerLoading(true)
+    setMixerLoadError('')
+    engine.setProgressListener((loaded, total) => {
+      if (!cancelled) setMixerLoadProgress({ loaded, total })
+    })
+
+    // If user clicked 调音台 before the 1.2s prewarm timer fired, start loading right after the 260ms entrance animation.
+    const kickoffTimer = window.setTimeout(() => {
+      if (cancelled || ctrl.signal.aborted) return
+      engine
+        .load(
+          channelMeta.map((c) => ({ id: c.id, url: c.url })),
+          ctrl.signal,
+        )
+        .then(handoff)
+        .catch((err) => {
+          if (cancelled || ctrl.signal.aborted || err?.name === 'AbortError') return
+          setMixerLoading(false)
+          setMixerLoadError(
+            isZh
+              ? `加载分轨失败：${err instanceof Error ? err.message : String(err)}`
+              : `Failed to load stems: ${err instanceof Error ? err.message : String(err)}`,
+          )
+        })
+    }, 280)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(kickoffTimer)
+      engine.setProgressListener(null)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mixerEngaged, channelSignature, track?.id])

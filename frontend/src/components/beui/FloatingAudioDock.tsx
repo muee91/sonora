@@ -223,7 +223,7 @@ export function FloatingAudioDock({
           className="absolute bottom-4 inset-x-0 z-40 px-5 sm:px-7 pointer-events-none"
         >
           <div
-            className={`group/dock mx-auto w-full pointer-events-auto flex items-center gap-3 rounded-full bg-popover/95 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_22px_54px_-14px_rgba(0,0,0,0.82)] transition-[max-width,height,padding] duration-300 ${
+            className={`group/dock mx-auto w-full pointer-events-auto flex items-center gap-3 rounded-full bg-popover/95 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_22px_54px_-14px_rgba(0,0,0,0.82)] transition-colors duration-200 ${
               minimalMode
                 ? 'max-w-[1160px] h-[56px] px-5'
                 : 'max-w-[1360px] h-[60px] pl-2.5 pr-2.5 overflow-hidden'

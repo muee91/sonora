@@ -58,9 +58,24 @@ export class StemMixerEngine {
   private endCallback: (() => void) | null = null
   private endFiredForRun = false
   private disposed = false
+  private loaded = false
+  private loadPromise: Promise<number> | null = null
+  private progressCb: ((loaded: number, total: number) => void) | null = null
+  private progressState = { loaded: 0, total: 0 }
 
   onEnded(cb: (() => void) | null) {
     this.endCallback = cb
+  }
+
+  isLoaded(): boolean {
+    return this.loaded
+  }
+
+  setProgressListener(cb: ((loaded: number, total: number) => void) | null) {
+    this.progressCb = cb
+    if (cb && this.progressState.total > 0) {
+      cb(this.progressState.loaded, this.progressState.total)
+    }
   }
 
   getDuration(): number {
@@ -89,9 +104,25 @@ export class StemMixerEngine {
     signal: AbortSignal,
     onProgress?: (loaded: number, total: number) => void,
   ): Promise<number> {
+    if (onProgress) this.setProgressListener(onProgress)
+    if (this.loaded) return this.duration
+    if (this.loadPromise) return this.loadPromise
+    this.loadPromise = this._loadInternal(stems, signal)
+    try {
+      return await this.loadPromise
+    } finally {
+      this.loadPromise = null
+    }
+  }
+
+  private async _loadInternal(
+    stems: MixerStemSpec[],
+    signal: AbortSignal,
+  ): Promise<number> {
     this.stopSources()
     this.nodes.clear()
     this.duration = 0
+    this.loaded = false
 
     const Ctx =
       window.AudioContext ||
@@ -113,27 +144,25 @@ export class StemMixerEngine {
     }
 
     let loaded = 0
-    onProgress?.(0, stems.length)
-    // Decode in gentle batches of 2 with macrotask yields so UI transitions stay smooth at 60fps.
+    this.progressState = { loaded: 0, total: stems.length }
+    this.progressCb?.(0, stems.length)
+    // Decode sequentially (1 stem at a time) with a frame yield between each 30MB WAV
+    // so main-thread memory/GC spikes never stall UI animations.
     const results: Array<{ id: string; buffer: AudioBuffer }> = []
-    for (let i = 0; i < stems.length; i += 2) {
+    for (let i = 0; i < stems.length; i += 1) {
       if (signal.aborted || this.disposed) throw new DOMException('Aborted', 'AbortError')
-      const batch = stems.slice(i, i + 2)
-      const batchOut = await Promise.all(
-        batch.map(async (spec) => {
-          const res = await fetch(normalizeAudioUrl(spec.url), { signal })
-          if (!res.ok) throw new Error(`HTTP ${res.status} (${spec.id})`)
-          const arr = await res.arrayBuffer()
-          if (signal.aborted || this.disposed) throw new DOMException('Aborted', 'AbortError')
-          const buffer = await this.ctx!.decodeAudioData(arr)
-          loaded += 1
-          onProgress?.(loaded, stems.length)
-          return { id: spec.id, buffer }
-        }),
-      )
-      results.push(...batchOut)
-      if (i + 2 < stems.length) {
-        await new Promise((resolve) => window.setTimeout(resolve, 0))
+      const spec = stems[i]
+      const res = await fetch(normalizeAudioUrl(spec.url), { signal })
+      if (!res.ok) throw new Error(`HTTP ${res.status} (${spec.id})`)
+      const arr = await res.arrayBuffer()
+      if (signal.aborted || this.disposed) throw new DOMException('Aborted', 'AbortError')
+      const buffer = await this.ctx!.decodeAudioData(arr)
+      loaded += 1
+      this.progressState = { loaded, total: stems.length }
+      this.progressCb?.(loaded, stems.length)
+      results.push({ id: spec.id, buffer })
+      if (i + 1 < stems.length) {
+        await new Promise((resolve) => window.setTimeout(resolve, 20))
       }
     }
 
@@ -160,6 +189,7 @@ export class StemMixerEngine {
       if (item.buffer.duration > maxDur) maxDur = item.buffer.duration
     }
     this.duration = maxDur
+    this.loaded = true
     this.applyStates(this.stateMap)
     return maxDur
   }
@@ -302,11 +332,11 @@ export class StemMixerEngine {
       }
     }
     this.nodes.clear()
+    const ctxToClose = this.ctx
     try {
       this.masterGain?.disconnect()
       this.spaceChain?.dispose()
       this.masterAnalyser?.disconnect()
-      void this.ctx?.close()
     } catch {
       // ignore
     }
@@ -315,5 +345,14 @@ export class StemMixerEngine {
     this.spaceChain = null
     this.masterAnalyser = null
     this.isPlaying = false
+    this.loaded = false
+    this.loadPromise = null
+    this.progressCb = null
+    // Defer AudioContext teardown past the exit animation frame so releasing ~360MB PCM never hitches UI.
+    if (ctxToClose && ctxToClose.state !== 'closed') {
+      window.setTimeout(() => {
+        ctxToClose.close().catch(() => {})
+      }, 100)
+    }
   }
 }

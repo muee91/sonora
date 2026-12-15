@@ -286,13 +286,26 @@ export const ImmersiveStemMixerPanel = memo(function ImmersiveStemMixerPanel({
 
       {/* Open borderless console — zero box-in-box clutter! */}
       <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-black/[0.08] dark:border-white/[0.08]">
+        <div className="relative flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-black/[0.08] dark:border-white/[0.08]">
           <div className="flex items-baseline gap-2.5">
             <h2 className="font-display text-[15px] font-semibold text-ink-primary">
               {isZh ? '实时分轨调音台' : 'Live Stem Mixer'}
             </h2>
-            <span className="font-mono-tabular text-[11px] text-ink-muted">
-              {channelMeta.length} {isZh ? '轨相位同步' : 'synced'}
+            <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-ink-muted">
+              {loading ? (
+                <>
+                  <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
+                  <span>
+                    {isZh
+                      ? `同步中 ${loadProgress.loaded}/${loadProgress.total || channelMeta.length}`
+                      : `Syncing ${loadProgress.loaded}/${loadProgress.total || channelMeta.length}`}
+                  </span>
+                </>
+              ) : (
+                <span>
+                  {channelMeta.length} {isZh ? '轨相位同步' : 'synced'}
+                </span>
+              )}
             </span>
           </div>
 
@@ -326,39 +339,26 @@ export const ImmersiveStemMixerPanel = memo(function ImmersiveStemMixerPanel({
               </button>
             ))}
           </div>
-        </div>
 
-        {/* Loading indicator */}
-        {loading && (
-          <div className="space-y-1.5 py-3">
-            <div className="flex items-center justify-between text-[11.5px] text-ink-secondary">
-              <span className="inline-flex items-center gap-1.5">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                {isZh
-                  ? `正在相位对齐加载音轨… (${loadProgress.loaded}/${loadProgress.total})`
-                  : `Phase-locking stems… (${loadProgress.loaded}/${loadProgress.total})`}
-              </span>
-              <span className="font-mono-tabular text-ink-muted">
-                {loadProgress.total > 0
-                  ? Math.round((loadProgress.loaded / loadProgress.total) * 100)
-                  : 0}
-                %
-              </span>
-            </div>
-            <div className="h-[2px] w-full rounded-full bg-black/10 dark:bg-white/[0.08] overflow-hidden">
-              <div
-                className="h-full rounded-full bg-amber-400 transition-[width] duration-200"
-                style={{
-                  width: `${
-                    loadProgress.total > 0
-                      ? Math.round((loadProgress.loaded / loadProgress.total) * 100)
-                      : 8
-                  }%`,
-                }}
-              />
-            </div>
+          {/* Zero-layout-shift hairline progress bar riding the header divider */}
+          <div
+            aria-hidden
+            className={`pointer-events-none absolute inset-x-0 -bottom-px h-[2px] overflow-hidden transition-opacity duration-300 ${
+              loading ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            <div
+              className="h-full bg-amber-400 rounded-full transition-[width] duration-200 ease-out"
+              style={{
+                width: `${
+                  loadProgress.total > 0
+                    ? Math.round((loadProgress.loaded / loadProgress.total) * 100)
+                    : 8
+                }%`,
+              }}
+            />
           </div>
-        )}
+        </div>
 
         {loadError && (
           <div className="px-3 py-2 rounded-xl bg-rose-500/10 text-[12px] text-rose-400">

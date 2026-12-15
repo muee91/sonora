@@ -2278,7 +2278,7 @@ export function App() {
   return (
     <SoundProvider enabled={soundEnabled}>
     <div
-      className={`h-screen w-screen studio-ambient-bg text-[#f4f5f8] flex overflow-hidden transition-[padding,gap] duration-300 ${
+      className={`h-screen w-screen studio-ambient-bg text-[#f4f5f8] flex overflow-hidden ${
         isImmersive ? 'p-0 gap-0' : 'p-2.5 gap-2.5'
       }`}
     >
@@ -2286,14 +2286,14 @@ export function App() {
       <motion.aside
         initial={false}
         animate={{
-          width: isImmersive ? 0 : state.sidebarCompact ? 72 : 232,
-          opacity: isImmersive ? 0 : 1,
+          width: state.sidebarCompact ? 72 : 232,
+          opacity: 1,
         }}
         transition={BEUI_SPRING_SHEET}
         aria-hidden={isImmersive || undefined}
         aria-label={txt(COPY.a11y.sidebarNav, isZh)}
-        className={`h-full shrink-0 rounded-3xl bg-[#0e1017]/92 backdrop-blur-xl shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_20px_50px_-20px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden ${
-          isImmersive ? 'border-0 pointer-events-none' : 'border border-white/[0.07]'
+        className={`h-full shrink-0 rounded-3xl bg-[#0e1017]/92 backdrop-blur-xl shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_20px_50px_-20px_rgba(0,0,0,0.8)] flex-col overflow-hidden border border-white/[0.07] ${
+          isImmersive ? 'hidden' : 'flex'
         }`}
       >
         <div
@@ -2544,7 +2544,7 @@ export function App() {
 
       {/* ==================== RIGHT WORKSPACE STAGE ==================== */}
       <div
-        className={`flex-1 min-w-0 h-full bg-[#0c0e14]/82 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] flex flex-col overflow-hidden relative transition-[border-radius] duration-300 ${
+        className={`flex-1 min-w-0 h-full bg-[#0c0e14]/82 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] flex flex-col overflow-hidden relative ${
           isImmersive ? 'rounded-none border-0' : 'rounded-3xl border border-white/[0.07]'
         }`}
       >
@@ -2968,11 +2968,11 @@ export function App() {
             {playerViewOpen && player.track && (
               <motion.div
                 key="immersive-player-overlay"
-                initial={{ opacity: 0, y: 12, scale: 0.99 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 10, scale: 0.99 }}
-                transition={BEUI_SPRING_SHEET}
-                className="absolute inset-0 z-30 bg-surface-canvas"
+                initial={{ opacity: 0, scale: 0.992 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.992 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className="absolute inset-0 z-30 bg-surface-canvas will-change-transform"
               >
                 <ImmersiveMusicPlayer
                   key="view-immersive-player"
