@@ -734,6 +734,25 @@ export function SettingsView({
     comment: '',
     coverUrl: undefined,
   }
+  const songsWithoutCoverCount = state.songHistory.filter((s) => !s.coverUrl).length
+  const handleApplyDefaultCoverToMissing = () => {
+    const cover = defaultSongMeta.coverUrl
+    if (!cover || songsWithoutCoverCount <= 0) return
+    const applied = songsWithoutCoverCount
+    setState((prev) => ({
+      ...prev,
+      songHistory: prev.songHistory.map((item) =>
+        item.coverUrl ? item : { ...item, coverUrl: cover },
+      ),
+    }))
+    playUiSound('success', soundEnabled)
+    onNotify(
+      isZh
+        ? `已为 ${applied} 首无封面歌曲应用默认封面`
+        : `Applied default cover to ${applied} song${applied > 1 ? 's' : ''}`,
+      'success',
+    )
+  }
   const updateDefaultSongMeta = (
     patch: Partial<{
       artist: string
@@ -4804,6 +4823,22 @@ export function SettingsView({
                               : 'Upload Cover'}
                         </span>
                       </PillButton>
+                      {defaultSongMeta.coverUrl && songsWithoutCoverCount > 0 && (
+                        <PillButton
+                          size="xs"
+                          variant="ghost"
+                          soundEnabled={soundEnabled}
+                          onClick={handleApplyDefaultCoverToMissing}
+                          className="border border-border-default"
+                        >
+                          <Disc3 className="w-3 h-3" />
+                          <span>
+                            {isZh
+                              ? `补填无封面歌曲 (${songsWithoutCoverCount})`
+                              : `Apply to ${songsWithoutCoverCount} without cover`}
+                          </span>
+                        </PillButton>
+                      )}
                       {defaultSongMeta.coverUrl && (
                         <button
                           type="button"

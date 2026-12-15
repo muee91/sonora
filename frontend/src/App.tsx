@@ -2898,6 +2898,7 @@ export function App() {
                   playOrder={playOrder}
                   locale={state.lang}
                   soundEnabled={soundEnabled}
+                  defaultCoverUrl={state.defaultSongMetadata?.coverUrl}
                   isAligning={Boolean(player.track && aligningTrackIds.includes(player.track.id))}
                   onRequestAlign={requestSongAlignment}
                   onSeek={onSeek}

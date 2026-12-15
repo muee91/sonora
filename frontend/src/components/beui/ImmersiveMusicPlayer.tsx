@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Copy,
+  Disc3,
   Download,
   FileMusic,
   ImagePlus,
@@ -46,6 +47,7 @@ export interface ImmersiveMusicPlayerProps {
   onPrevSong: () => void
   onNextSong: () => void
   isAligning?: boolean
+  defaultCoverUrl?: string
   abLoop?: AbLoopRange
   onToggleAbLoop?: () => void
   onCycleRate?: () => void
@@ -127,6 +129,7 @@ export function ImmersiveMusicPlayer({
   onPrevSong,
   onNextSong,
   isAligning = false,
+  defaultCoverUrl,
   onRequestAlign,
   onFixLyrics,
   onUpdateSongMeta,
@@ -1077,16 +1080,34 @@ export function ImmersiveMusicPlayer({
                 }}
               />
               <div className="space-y-2 min-w-0">
-                <PillButton
-                  size="xs"
-                  variant="secondary"
-                  disabled={coverUploading}
-                  soundEnabled={soundEnabled}
-                  onClick={() => coverInputRef.current?.click()}
-                >
-                  <ImagePlus className="w-3.5 h-3.5" />
-                  <span>{metaCoverUrl ? (isZh ? '更换封面' : 'Replace') : isZh ? '导入封面' : 'Upload Cover'}</span>
-                </PillButton>
+                <div className="flex flex-wrap items-center gap-2">
+                  <PillButton
+                    size="xs"
+                    variant="secondary"
+                    disabled={coverUploading}
+                    soundEnabled={soundEnabled}
+                    onClick={() => coverInputRef.current?.click()}
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span>{metaCoverUrl ? (isZh ? '更换封面' : 'Replace') : isZh ? '导入封面' : 'Upload Cover'}</span>
+                  </PillButton>
+                  {defaultCoverUrl && metaCoverUrl !== defaultCoverUrl && (
+                    <PillButton
+                      size="xs"
+                      variant="ghost"
+                      soundEnabled={soundEnabled}
+                      onClick={() => {
+                        setMetaCoverUrl(defaultCoverUrl)
+                        setCoverError('')
+                        playUiSound('tick', soundEnabled)
+                      }}
+                      className="border border-border-default"
+                    >
+                      <Disc3 className="w-3.5 h-3.5" />
+                      <span>{isZh ? '使用默认封面' : 'Use Default'}</span>
+                    </PillButton>
+                  )}
+                </div>
                 {metaCoverUrl && (
                   <div>
                     <button
