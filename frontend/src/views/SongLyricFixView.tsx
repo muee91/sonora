@@ -1082,9 +1082,9 @@ export function SongLyricFixView({
                 <div className="flex items-center gap-3 min-h-[52px] pl-3.5 pr-2.5 py-2.5 rounded-2xl bg-status-amber-bg border border-status-amber-border">
                   <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-ink-primary leading-tight">
-                      <span className="truncate">
-                        <TextShimmer className="text-[12px]">
+                    <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-ink-primary leading-tight min-w-0">
+                      <span className="min-w-0 flex-1" title={fixTask.stage || lastStage || undefined}>
+                        <TextShimmer className="block max-w-full truncate text-[12px] leading-tight">
                           {fixTask.stage ||
                             lastStage ||
                             (isZh ? '正在执行修复任务…' : 'Repairing vocal line…')}

@@ -3391,12 +3391,15 @@ export function SongStudioView({
 
                   <div className="flex items-center gap-2 ml-auto shrink-0">
                   {generating ? (
-                    <div className="flex items-center gap-2.5 h-10 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
+                    <div className="flex items-center gap-2.5 h-10 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border min-w-0 max-w-full">
                       <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
-                      <div className="flex flex-col min-w-[132px] pr-1">
-                        <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight">
-                          <span className="truncate max-w-[168px]">
-                            <TextShimmer className="text-[11px]">
+                      <div className="flex flex-col min-w-[128px] max-w-[220px] flex-1 pr-1">
+                        <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight min-w-0">
+                          <span
+                            className="min-w-0 flex-1"
+                            title={songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
+                          >
+                            <TextShimmer className="block max-w-full truncate text-[11px] leading-tight">
                               {songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
                             </TextShimmer>
                           </span>
@@ -4701,12 +4704,15 @@ export function SongStudioView({
                 </div>
 
                 {generating ? (
-                  <div className="flex items-center gap-2.5 h-10 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border max-w-full">
+                  <div className="flex items-center gap-2.5 h-10 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border min-w-0 max-w-full">
                     <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
-                    <div className="flex flex-col min-w-[132px] pr-1">
-                      <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight">
-                        <span className="truncate max-w-[168px]">
-                          <TextShimmer className="text-[11px]">
+                    <div className="flex flex-col min-w-[128px] max-w-[220px] flex-1 pr-1">
+                      <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight min-w-0">
+                        <span
+                          className="min-w-0 flex-1"
+                          title={songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
+                        >
+                          <TextShimmer className="block max-w-full truncate text-[11px] leading-tight">
                             {songTask.stage || (isZh ? '谱曲与演唱中' : 'Composing')}
                           </TextShimmer>
                         </span>

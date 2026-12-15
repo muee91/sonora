@@ -1974,10 +1974,10 @@ export function VocalCoverView({
                 {converting && (
                   <div className="rounded-xl bg-status-amber-bg border border-status-amber-border px-3 py-2 space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono-tabular text-status-amber-ink">
-                      <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                      <span className="inline-flex items-center gap-2 min-w-0 flex-1">
                         <StatusIcon status="syncing" size={14} decorative className="text-status-amber-ink shrink-0" />
-                        <span className="truncate">
-                          <TextShimmer className="text-[11.5px]">
+                        <span className="min-w-0 flex-1" title={coverTask.stage || undefined}>
+                          <TextShimmer className="block max-w-full truncate text-[11.5px] leading-tight">
                             {coverTask.stage ||
                               (mode === 'lyric_cover'
                                 ? preserveAccompaniment
