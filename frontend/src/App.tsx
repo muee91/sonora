@@ -53,6 +53,7 @@ import { OnboardingModal } from './components/OnboardingModal'
 import { apiGet, apiPost, apiPut } from './lib/api'
 import { createAudioSpaceChain, type AudioSpaceChain, type AudioSpaceMode } from './lib/audio-space'
 import { isPlayerTrackStillPresent } from './lib/playback'
+import { pushRecentItem } from './lib/recent'
 import type { SongSectionBand } from './lib/player-visuals'
 import { COPY, txt } from './lib/copy'
 import {
@@ -67,6 +68,7 @@ import {
 import { deriveSongTitle, normalizeAudioUrl } from './lib/audio'
 import {
   CASTING_POOL,
+  HISTORY_LIMITS,
   ROLE_COLORS,
   STARTER_RECIPES,
   appendSegmentTake,
@@ -1298,6 +1300,31 @@ export function App() {
           error: null,
         }))
 
+        // Record true MRU recent item when playing a persisted asset (skip transient previews).
+        const mruKind: 'song' | 'sfx' | 'quick' | 'cover' | 'vc' | null =
+          resolvedTrack.source === 'song' && !resolvedTrack.id.startsWith('song-repaint') && !resolvedTrack.id.includes('preview')
+            ? 'song'
+            : resolvedTrack.source === 'sfx'
+              ? 'sfx'
+              : resolvedTrack.source === 'quick'
+                ? 'quick'
+                : resolvedTrack.source === 'cover'
+                  ? 'cover'
+                  : resolvedTrack.source === 'vc'
+                    ? 'vc'
+                    : null
+        if (mruKind && resolvedTrack.id) {
+          setState((prev) => ({
+            ...prev,
+            recentItems: pushRecentItem(prev.recentItems, {
+              kind: mruKind,
+              id: resolvedTrack.id,
+              label: resolvedTrack.title || resolvedTrack.subtitle || 'Sonora',
+              coverUrl: resolvedTrack.coverUrl,
+            }),
+          }))
+        }
+
         audio.defaultPlaybackRate = player.playbackRate
         audio.playbackRate = player.playbackRate
         audio.loop = Boolean(resolvedTrack.loop)
@@ -1618,7 +1645,7 @@ export function App() {
             genre: nextGenre,
             comment: nextComment,
             coverUrl: nextCover,
-            subtitle: nextCredit || prev.track.meta || prev.track.prompt?.slice(0, 56) || '',
+            subtitle: nextCredit || prev.track.meta || prev.track.prompt || '',
           },
         }
       })
@@ -2506,85 +2533,250 @@ export function App() {
             data-tauri-drag-region
           />
 
-          {/* Recent Items: quick return to latest project / song / sfx */}
+          {/* Recent Items: true MRU across songs / scripts / SFX / TTS / cover / VC (falls back to latest per category) */}
           {(() => {
-            const recentItems: Array<{
+            type SidebarRecent = {
               key: string
               label: string
-              kind: 'project' | 'song' | 'sfx'
+              kind: 'project' | 'song' | 'sfx' | 'quick' | 'cover' | 'vc'
               coverUrl?: string
               active: boolean
               onSelect: () => void
-            }> = []
-            if (state.songHistory[0]) {
-              const s = state.songHistory[0]
-              const title = deriveSongTitle(s.lyrics, s.stylePrompt, isZh, s.title)
-              recentItems.push({
-                key: `rec-song-${s.id}`,
-                label: title,
-                kind: 'song',
-                coverUrl: s.coverUrl || state.defaultSongMetadata?.coverUrl,
-                active: state.activeTab === 'song' && player.track?.id === s.id,
-                onSelect: () => {
-                  playUiSound('switch', soundEnabled)
-                  setPlayerViewOpen(false)
-                  setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
-                  onPlayTrack(buildSongTrack(s))
-                },
-              })
             }
-            if (activeProject) {
-              recentItems.push({
-                key: `rec-proj-${activeProject.id}`,
-                label: isZh ? activeProject.nameZh : activeProject.nameEn,
-                kind: 'project',
-                active:
-                  state.activeTab === 'studio' && state.studioMode === 'longform',
-                onSelect: () => {
-                  playUiSound('switch', soundEnabled)
-                  setPlayerViewOpen(false)
-                  setState((prev) => ({
-                    ...prev,
-                    activeTab: 'studio',
-                    studioMode: 'longform',
-                    activeProjectId: activeProject.id,
-                  }))
-                },
-              })
+            const resolvedMru: SidebarRecent[] = []
+            for (const entry of state.recentItems || []) {
+              if (entry.kind === 'song') {
+                const s = state.songHistory.find((it) => it.id === entry.id)
+                if (!s) continue
+                resolvedMru.push({
+                  key: `rec-song-${s.id}`,
+                  label: deriveSongTitle(s.lyrics, s.stylePrompt, isZh, s.title),
+                  kind: 'song',
+                  coverUrl: s.coverUrl || state.defaultSongMetadata?.coverUrl,
+                  active: state.activeTab === 'song' && player.track?.id === s.id,
+                  onSelect: () => {
+                    playUiSound('switch', soundEnabled)
+                    setPlayerViewOpen(false)
+                    setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
+                    onPlayTrack(buildSongTrack(s))
+                  },
+                })
+              } else if (entry.kind === 'project') {
+                const proj = state.projects.find((p) => p.id === entry.id)
+                if (!proj) continue
+                resolvedMru.push({
+                  key: `rec-proj-${proj.id}`,
+                  label: isZh ? proj.nameZh : proj.nameEn,
+                  kind: 'project',
+                  active:
+                    state.activeTab === 'studio' &&
+                    state.studioMode === 'longform' &&
+                    state.activeProjectId === proj.id,
+                  onSelect: () => {
+                    playUiSound('switch', soundEnabled)
+                    setPlayerViewOpen(false)
+                    setState((prev) => ({
+                      ...prev,
+                      activeTab: 'studio',
+                      studioMode: 'longform',
+                      activeProjectId: proj.id,
+                      recentItems: pushRecentItem(prev.recentItems, {
+                        kind: 'project',
+                        id: proj.id,
+                        label: isZh ? proj.nameZh : proj.nameEn,
+                      }),
+                    }))
+                  },
+                })
+              } else if (entry.kind === 'sfx') {
+                const x = state.sfxHistory.find((it) => it.id === entry.id || `sfx-track-${it.id}` === entry.id)
+                if (!x) continue
+                resolvedMru.push({
+                  key: `rec-sfx-${x.id}`,
+                  label: (x.prompt || '').trim() || (isZh ? '最近音效' : 'Recent SFX'),
+                  kind: 'sfx',
+                  active:
+                    state.activeTab === 'sfx' &&
+                    (player.track?.id === x.id || player.track?.id === `sfx-track-${x.id}`),
+                  onSelect: () => {
+                    playUiSound('switch', soundEnabled)
+                    setPlayerViewOpen(false)
+                    setState((prev) => ({
+                      ...prev,
+                      activeTab: 'sfx',
+                      sfx: { ...prev.sfx, trackType: x.trackType || prev.sfx.trackType },
+                      recentItems: pushRecentItem(prev.recentItems, {
+                        kind: 'sfx',
+                        id: x.id,
+                        label: (x.prompt || '').trim() || (isZh ? '最近音效' : 'Recent SFX'),
+                        trackType: x.trackType,
+                      }),
+                    }))
+                  },
+                })
+              } else if (entry.kind === 'quick') {
+                const q = state.quickHistory.find((it) => it.id === entry.id)
+                if (!q) continue
+                resolvedMru.push({
+                  key: `rec-quick-${q.id}`,
+                  label: (q.text || '').trim() || q.voiceName || (isZh ? '最近配音' : 'Recent TTS'),
+                  kind: 'quick',
+                  active: state.activeTab === 'studio' && state.studioMode === 'quick' && player.track?.id === q.id,
+                  onSelect: () => {
+                    playUiSound('switch', soundEnabled)
+                    setPlayerViewOpen(false)
+                    setState((prev) => ({ ...prev, activeTab: 'studio', studioMode: 'quick' }))
+                    onPlayTrack({
+                      id: q.id,
+                      url: q.audioUrl,
+                      title: q.voiceName || (isZh ? '文字转语音' : 'TTS'),
+                      subtitle: q.text,
+                      duration: q.duration,
+                      source: 'quick',
+                    })
+                  },
+                })
+              } else if (entry.kind === 'cover') {
+                const c = state.coverHistory.find((it) => it.id === entry.id)
+                if (!c) continue
+                const coverLabel = c.sourceTitle || c.targetVoiceName || (isZh ? 'AI 翻唱' : 'AI Cover')
+                resolvedMru.push({
+                  key: `rec-cover-${c.id}`,
+                  label: coverLabel,
+                  kind: 'cover',
+                  active: state.activeTab === 'song' && state.songSubMode === 'cover' && player.track?.id === c.id,
+                  onSelect: () => {
+                    playUiSound('switch', soundEnabled)
+                    setPlayerViewOpen(false)
+                    setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'cover' }))
+                    onPlayTrack({
+                      id: c.id,
+                      url: c.audioUrl,
+                      title: coverLabel,
+                      subtitle: c.targetVoiceName || '',
+                      duration: c.duration,
+                      source: 'cover',
+                    })
+                  },
+                })
+              } else if (entry.kind === 'vc') {
+                const v = state.vcHistory.find((it) => it.id === entry.id)
+                if (!v) continue
+                const vcLabel = v.sourceName || v.targetVoiceName || (isZh ? '原声换声' : 'Voice Convert')
+                resolvedMru.push({
+                  key: `rec-vc-${v.id}`,
+                  label: vcLabel,
+                  kind: 'vc',
+                  active: state.activeTab === 'studio' && state.studioMode === 'vc' && player.track?.id === v.id,
+                  onSelect: () => {
+                    playUiSound('switch', soundEnabled)
+                    setPlayerViewOpen(false)
+                    setState((prev) => ({ ...prev, activeTab: 'studio', studioMode: 'vc' }))
+                    onPlayTrack({
+                      id: v.id,
+                      url: v.audioUrl,
+                      title: vcLabel,
+                      subtitle: v.targetVoiceName || '',
+                      duration: v.duration,
+                      source: 'vc',
+                    })
+                  },
+                })
+              }
             }
-            if (state.sfxHistory[0]) {
-              const x = state.sfxHistory[0]
-              recentItems.push({
-                key: `rec-sfx-${x.id}`,
-                label: (x.prompt || '').trim().slice(0, 22) || (isZh ? '最近音效' : 'Recent SFX'),
-                kind: 'sfx',
-                active: state.activeTab === 'sfx',
-                onSelect: () => {
-                  playUiSound('switch', soundEnabled)
-                  setPlayerViewOpen(false)
-                  setState((prev) => ({
-                    ...prev,
-                    activeTab: 'sfx',
-                    sfx: { ...prev.sfx, trackType: x.trackType || prev.sfx.trackType },
-                  }))
-                },
-              })
-            } else if (state.songHistory[1]) {
-              const s = state.songHistory[1]
-              const title = deriveSongTitle(s.lyrics, s.stylePrompt, isZh, s.title)
-              recentItems.push({
-                key: `rec-song-${s.id}`,
-                label: title,
-                kind: 'song',
-                coverUrl: s.coverUrl || state.defaultSongMetadata?.coverUrl,
-                active: state.activeTab === 'song' && player.track?.id === s.id,
-                onSelect: () => {
-                  playUiSound('switch', soundEnabled)
-                  setPlayerViewOpen(false)
-                  setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
-                  onPlayTrack(buildSongTrack(s))
-                },
-              })
+
+            // Legacy fallback when no MRU entries exist yet
+            const recentItems: SidebarRecent[] = [...resolvedMru]
+            if (recentItems.length < 3) {
+              const seen = new Set(recentItems.map((it) => it.key))
+              if (state.songHistory[0]) {
+                const s = state.songHistory[0]
+                const key = `rec-song-${s.id}`
+                if (!seen.has(key)) {
+                  seen.add(key)
+                  recentItems.push({
+                    key,
+                    label: deriveSongTitle(s.lyrics, s.stylePrompt, isZh, s.title),
+                    kind: 'song',
+                    coverUrl: s.coverUrl || state.defaultSongMetadata?.coverUrl,
+                    active: state.activeTab === 'song' && player.track?.id === s.id,
+                    onSelect: () => {
+                      playUiSound('switch', soundEnabled)
+                      setPlayerViewOpen(false)
+                      setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
+                      onPlayTrack(buildSongTrack(s))
+                    },
+                  })
+                }
+              }
+              if (activeProject) {
+                const key = `rec-proj-${activeProject.id}`
+                if (!seen.has(key)) {
+                  seen.add(key)
+                  recentItems.push({
+                    key,
+                    label: isZh ? activeProject.nameZh : activeProject.nameEn,
+                    kind: 'project',
+                    active: state.activeTab === 'studio' && state.studioMode === 'longform',
+                    onSelect: () => {
+                      playUiSound('switch', soundEnabled)
+                      setPlayerViewOpen(false)
+                      setState((prev) => ({
+                        ...prev,
+                        activeTab: 'studio',
+                        studioMode: 'longform',
+                        activeProjectId: activeProject.id,
+                        recentItems: pushRecentItem(prev.recentItems, {
+                          kind: 'project',
+                          id: activeProject.id,
+                          label: isZh ? activeProject.nameZh : activeProject.nameEn,
+                        }),
+                      }))
+                    },
+                  })
+                }
+              }
+              if (state.sfxHistory[0]) {
+                const x = state.sfxHistory[0]
+                const key = `rec-sfx-${x.id}`
+                if (!seen.has(key)) {
+                  seen.add(key)
+                  recentItems.push({
+                    key,
+                    label: (x.prompt || '').trim() || (isZh ? '最近音效' : 'Recent SFX'),
+                    kind: 'sfx',
+                    active: state.activeTab === 'sfx',
+                    onSelect: () => {
+                      playUiSound('switch', soundEnabled)
+                      setPlayerViewOpen(false)
+                      setState((prev) => ({
+                        ...prev,
+                        activeTab: 'sfx',
+                        sfx: { ...prev.sfx, trackType: x.trackType || prev.sfx.trackType },
+                      }))
+                    },
+                  })
+                }
+              } else if (state.songHistory[1]) {
+                const s = state.songHistory[1]
+                const key = `rec-song-${s.id}`
+                if (!seen.has(key)) {
+                  seen.add(key)
+                  recentItems.push({
+                    key,
+                    label: deriveSongTitle(s.lyrics, s.stylePrompt, isZh, s.title),
+                    kind: 'song',
+                    coverUrl: s.coverUrl || state.defaultSongMetadata?.coverUrl,
+                    active: state.activeTab === 'song' && player.track?.id === s.id,
+                    onSelect: () => {
+                      playUiSound('switch', soundEnabled)
+                      setPlayerViewOpen(false)
+                      setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
+                      onPlayTrack(buildSongTrack(s))
+                    },
+                  })
+                }
+              }
             }
             const visibleRecent = recentItems.slice(0, 3)
             if (!visibleRecent.length) return null
@@ -3187,7 +3379,22 @@ export function App() {
                   onCancelBatch={() => batchAbortRef.current?.abort()}
                   onOpenExport={() => setExportOpen(true)}
                   onGoVoices={() => setState((p) => ({ ...p, activeTab: 'voices' }))}
-                  onSelectProject={(id) => setState((p) => ({ ...p, activeProjectId: id }))}
+                  onSelectProject={(id) =>
+                    setState((p) => {
+                      const proj = p.projects.find((x) => x.id === id)
+                      return {
+                        ...p,
+                        activeProjectId: id,
+                        recentItems: proj
+                          ? pushRecentItem(p.recentItems, {
+                              kind: 'project',
+                              id: proj.id,
+                              label: isZh ? proj.nameZh : proj.nameEn,
+                            })
+                          : p.recentItems,
+                      }
+                    })
+                  }
                   onNewProject={() => setNewProjOpen(true)}
                   onDeleteProject={handleDeleteCurrentProject}
                   onBatchRender={handleBatchRenderLongform}
@@ -3263,7 +3470,7 @@ export function App() {
                   onSaveLocalVoice={(voice) =>
                     setState((prev) => ({
                       ...prev,
-                      localBreezeVoices: [voice, ...prev.localBreezeVoices].slice(0, 60),
+                      localBreezeVoices: [voice, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
                     }))
                   }
                   volume={state.playbackVolume}
@@ -3457,6 +3664,11 @@ export function App() {
             ...prev,
             projects: [proj, ...prev.projects],
             activeProjectId: proj.id,
+            recentItems: pushRecentItem(prev.recentItems, {
+              kind: 'project',
+              id: proj.id,
+              label: isZh ? proj.nameZh : proj.nameEn,
+            }),
           }))
           onNotify(isZh ? `已创建剧本「${proj.nameZh}」` : `Created "${proj.nameEn}"`, 'success')
         }}

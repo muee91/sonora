@@ -81,9 +81,9 @@ import {
   normalizeAudioUrl,
   stripLyricPronunciationHints,
 } from '../lib/audio'
-import { CASTING_POOL } from '../lib/storage'
+import { CASTING_POOL, HISTORY_LIMITS, SONG_BPM_DEFAULT, SONG_BPM_MAX, SONG_BPM_MIN } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
-import { analyzeMissedLyrics, analyzeSongVocalGaps, trimLyricsToSeam } from '../lib/song-extend'
+import { analyzeMissedLyrics, analyzeSongVocalGaps, pickVocalRefWindow, trimLyricsToSeam } from '../lib/song-extend'
 import type { SharedViewProps, SongHistoryItem } from '../types'
 
 interface MusicAgentPlan {
@@ -491,8 +491,8 @@ const STYLE_TAG_GROUPS: {
   },
 ]
 
-const ACE_DURATION_OPTIONS = [-1, 45, 60, 120, 180, 240, 300, 360]
-const ACE_MUSIC_DURATION_OPTIONS = [-1, 30, 60, 120, 240, 360, 600]
+const ACE_DURATION_OPTIONS = [-1, 30, 45, 60, 120, 180, 240, 300, 360]
+const ACE_MUSIC_DURATION_OPTIONS = [-1, 30, 60, 120, 180, 240, 300, 360, 600]
 
 const TIME_SIG_OPTIONS = [
   { value: '', labelZh: '自动', labelEn: 'Auto' },
@@ -837,21 +837,22 @@ export function SongStudioView({
   const extendTargetSec = useMemo(() => {
     const seam = Math.max(0, repaintStart)
     const origDur = sourceSongDuration || 120
-    const bpmNum = Math.max(68, Math.min(155, Number(bpm) || 100))
+    const bpmNum = Math.max(SONG_BPM_MIN, Math.min(SONG_BPM_MAX, Number(bpm) || SONG_BPM_DEFAULT))
+    const tempoScale = Math.max(0.65, Math.min(1.45, 100 / bpmNum))
     const addedLines = Math.max(0, countSungLines(lyrics) - countSungLines(sourceOrigLyrics))
     let base = seam + 48
     if (extendGoal === 'outro') {
       base = seam + 32
     } else if (extendGoal === 'section') {
-      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * (100 / bpmNum) + 10) : 48)
+      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * tempoScale + 10) : 48)
     } else if (extendGoal === 'full') {
       // Natural full-song continuation (no hardcoded 04:00.0 ceiling):
       // add ~96s scaled gently by BPM when drafting, or match drafted line count directly.
-      const naturalAdd = Math.max(72, Math.min(116, Math.round(96 * (100 / bpmNum))))
-      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * (100 / bpmNum) + 12) : naturalAdd)
+      const naturalAdd = Math.max(72, Math.min(116, Math.round(96 * tempoScale)))
+      base = seam + (addedLines > 0 ? Math.round(addedLines * 4.2 * tempoScale + 12) : naturalAdd)
     } else {
       if (addedLines > 0) {
-        base = seam + Math.round(addedLines * 4.2 * (100 / bpmNum) + 10)
+        base = seam + Math.round(addedLines * 4.2 * tempoScale + 10)
       } else {
         base = seam + (origDur < 150 ? 64 : 48)
       }
@@ -1110,7 +1111,7 @@ export function SongStudioView({
         }
         setState((prev) => ({
           ...prev,
-          songHistory: [item, ...prev.songHistory].slice(0, 30),
+          songHistory: [item, ...prev.songHistory].slice(0, HISTORY_LIMITS.songs),
         }))
         requestAnimationFrame(() => {
           songListRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
@@ -1197,7 +1198,7 @@ export function SongStudioView({
         const res = await apiPost<MusicAgentPlan>('/api/music/agent/plan', {
           command: clean,
           active_song_id: attachedSong?.id || null,
-          songs: state.songHistory.slice(0, 20).map((s) => ({
+          songs: state.songHistory.slice(0, HISTORY_LIMITS.agentSongs).map((s) => ({
             id: s.id,
             title: (s.title || '').trim() || deriveSongTitle(s.lyrics, s.stylePrompt, isZh),
             duration: s.duration || 0,
@@ -1934,7 +1935,7 @@ export function SongStudioView({
 
         setState((prev) => ({
           ...prev,
-          songHistory: [item, ...prev.songHistory].slice(0, 30),
+          songHistory: [item, ...prev.songHistory].slice(0, HISTORY_LIMITS.songs),
         }))
         requestAnimationFrame(() => {
           if (isActiveViewRef.current) {
@@ -1948,7 +1949,7 @@ export function SongStudioView({
             id: item.id,
             url: item.audioUrl,
             title: item.title || deriveSongTitle(item.lyrics, item.stylePrompt, isZh),
-            subtitle: [item.artist, item.album].filter(Boolean).join(' · ') || item.stylePrompt.slice(0, 56),
+            subtitle: [item.artist, item.album].filter(Boolean).join(' · ') || item.stylePrompt,
             artist: item.artist,
             album: item.album,
             year: item.year,
@@ -2272,10 +2273,14 @@ export function SongStudioView({
                 <div className="flex items-center gap-1.5">
                   <AdaptiveStepper
                     size="sm"
-                    min={60}
-                    max={180}
+                    min={SONG_BPM_MIN}
+                    max={SONG_BPM_MAX}
                     step={2}
-                    value={bpm ? Math.min(180, Math.max(60, Number(bpm) || 120)) : 120}
+                    value={
+                      bpm
+                        ? Math.min(SONG_BPM_MAX, Math.max(SONG_BPM_MIN, Number(bpm) || SONG_BPM_DEFAULT))
+                        : SONG_BPM_DEFAULT
+                    }
                     onValueChange={(v) => setBpm(String(v))}
                     aria-label={txt(COPY.a11y.bpmField, isZh)}
                   >
@@ -3708,7 +3713,7 @@ export function SongStudioView({
                 </div>
                 <motion.div
                   initial={false}
-                  animate={{ height: styleExpanded ? 148 : isAceStep && effectiveRoute !== 'text2music' ? 42 : 56 }}
+                  animate={{ height: styleExpanded ? 148 : isAceStep && effectiveRoute !== 'text2music' ? 48 : 56 }}
                   transition={BEUI_SPRING_SHEET}
                   className="overflow-hidden rounded-2xl bg-[#0b0d12] border border-white/[0.09] focus-within:border-amber-400/45 transition-colors"
                 >
@@ -4272,27 +4277,40 @@ export function SongStudioView({
                                 )}
                               </div>
 
-                              {(sourceSongItem?.modelId === 'ace_music' ||
-                                sourceSongItem?.modelId === 'ace_music_q4' ||
-                                (sourceVocalGaps.tailGapSec != null && sourceVocalGaps.tailGapSec >= 8)) && (
-                                <p className="text-[11px] text-ink-muted leading-relaxed">
-                                  {[
-                                    sourceVocalGaps.tailGapSec != null && sourceVocalGaps.tailGapSec >= 8
-                                      ? isZh
-                                        ? `原曲尾奏 ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
-                                        : `Outro tail ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
-                                      : '',
-                                    sourceSongItem?.modelId === 'ace_music' ||
-                                    sourceSongItem?.modelId === 'ace_music_q4'
-                                      ? isZh
-                                        ? '原曲来自 ACE Music，续写由 ACE-Step 1.5 完成'
-                                        : 'Source: ACE Music, extended with ACE-Step 1.5'
-                                      : '',
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ')}
-                                </p>
-                              )}
+                              {(() => {
+                                const refWin = !instrumental && !refVoiceId
+                                  ? pickVocalRefWindow(
+                                      sourceSongDuration || sourceSongItem?.duration || 0,
+                                      repaintStart,
+                                      null,
+                                      sourceSongItem?.lyricTimings,
+                                    )
+                                  : null
+                                const notes = [
+                                  sourceVocalGaps.tailGapSec != null && sourceVocalGaps.tailGapSec >= 8
+                                    ? isZh
+                                      ? `原曲尾奏 ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
+                                      : `Outro tail ${sourceVocalGaps.tailGapSec.toFixed(1)}s`
+                                    : '',
+                                  refWin
+                                    ? isZh
+                                      ? `音色参考 ${formatTimecode(refWin.start)}–${formatTimecode(refWin.end)}${refWin.vocalSec > 0 ? `（含人声 ${refWin.vocalSec.toFixed(0)}s）` : ''}`
+                                      : `Timbre ref ${formatTimecode(refWin.start)}–${formatTimecode(refWin.end)}${refWin.vocalSec > 0 ? ` (${refWin.vocalSec.toFixed(0)}s vocal)` : ''}`
+                                    : '',
+                                  sourceSongItem?.modelId === 'ace_music' ||
+                                  sourceSongItem?.modelId === 'ace_music_q4'
+                                    ? isZh
+                                      ? '原曲来自 ACE Music，续写由 ACE-Step 1.5 完成'
+                                      : 'Source: ACE Music, extended with ACE-Step 1.5'
+                                    : '',
+                                ].filter(Boolean)
+                                if (!notes.length) return null
+                                return (
+                                  <p className="text-[11px] text-ink-muted leading-relaxed">
+                                    {notes.join(' · ')}
+                                  </p>
+                                )
+                              })()}
                             </div>
                           </motion.div>
                         )}
@@ -5004,7 +5022,7 @@ export function SongStudioView({
                                   id: item.id,
                                   url: item.audioUrl,
                                   title: displayTitle,
-                                  subtitle: item.stylePrompt.slice(0, 56),
+                                  subtitle: item.stylePrompt,
                                   coverUrl: coverThumb,
                                   prompt: item.stylePrompt,
                                   duration: item.duration,
@@ -5175,7 +5193,7 @@ export function SongStudioView({
                                     id: item.id,
                                     url: item.audioUrl,
                                     title: displayTitle,
-                                    subtitle: item.stylePrompt.slice(0, 56),
+                                    subtitle: item.stylePrompt,
                                     coverUrl: coverThumb,
                                     prompt: item.stylePrompt,
                                     duration: item.duration,
@@ -5194,7 +5212,7 @@ export function SongStudioView({
                                       id: item.id,
                                       url: item.audioUrl,
                                       title: displayTitle,
-                                      subtitle: item.stylePrompt.slice(0, 56),
+                                      subtitle: item.stylePrompt,
                                       coverUrl: coverThumb,
                                       prompt: item.stylePrompt,
                                       duration: item.duration,
@@ -5707,7 +5725,7 @@ export function SongStudioView({
         onSaved={(voice, range) => {
           setState((prev) => ({
             ...prev,
-            localBreezeVoices: [voice, ...prev.localBreezeVoices].slice(0, 60),
+            localBreezeVoices: [voice, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
           }))
           onNotify(
             isZh

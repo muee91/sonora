@@ -7493,7 +7493,7 @@ async def api_music_song(req: MusicSongReq):
             if song_src is not None and used_model in ("ace_step", "ace_step_q8") and req.route == "extend":
                 orig_dur = probe_duration(song_src) or 0.0
                 if orig_dur >= 355.0:
-                    raise HTTPException(status_code=400, detail="原曲已接近 6 分钟上限，无法继续延长。")
+                    raise HTTPException(status_code=400, detail="ACE-Step 续写上限为 6 分钟（原曲已接近上限，无法继续延长）。")
                 raw_start = float(req.repainting_start) if req.repainting_start is not None else max(0.0, round(orig_dur - 5.0, 2))
                 eff_rp_start = max(0.0, min(raw_start, max(0.0, orig_dur - 1.0)))
                 target_dur = round(
@@ -7501,6 +7501,12 @@ async def api_music_song(req: MusicSongReq):
                     2,
                 )
                 trim_at = round(min(orig_dur, eff_rp_start + 0.5), 2)
+                fade_start = round(max(eff_rp_start, trim_at - 0.25), 2)
+                fade_dur = round(max(0.0, trim_at - fade_start), 2)
+                af_chain = f"atrim=0:{trim_at:.2f}"
+                if fade_dur >= 0.05:
+                    af_chain += f",afade=t=out:st={fade_start:.2f}:d={fade_dur:.2f}"
+                af_chain += f",apad=whole_dur={target_dur:.2f}"
                 tmp_src = SONGS_DIR / f".song_src_{uid}.wav"
                 run_ffmpeg(
                     [
@@ -7509,7 +7515,7 @@ async def api_music_song(req: MusicSongReq):
                         "-i",
                         str(song_src),
                         "-af",
-                        f"atrim=0:{trim_at:.2f},apad=whole_dur={target_dur:.2f}",
+                        af_chain,
                         "-t",
                         f"{target_dur:.2f}",
                         "-ar",

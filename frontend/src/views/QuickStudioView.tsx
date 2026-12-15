@@ -67,6 +67,7 @@ import {
   CASTING_POOL,
   ENGINE_CUES,
   STARTER_RECIPES,
+  HISTORY_LIMITS,
   getEffectivePolyphoneMap,
 } from '../lib/storage'
 import type {
@@ -779,12 +780,12 @@ export function QuickStudioView({
           setState((prev) => ({
             ...prev,
             localBreezeVoices: [savedLocal, ...prev.localBreezeVoices],
-            quickHistory: [newTake, ...prev.quickHistory].slice(0, 30),
+            quickHistory: [newTake, ...prev.quickHistory].slice(0, HISTORY_LIMITS.quick),
           }))
         } else {
           setState((prev) => ({
             ...prev,
-            quickHistory: [newTake, ...prev.quickHistory].slice(0, 30),
+            quickHistory: [newTake, ...prev.quickHistory].slice(0, HISTORY_LIMITS.quick),
           }))
           refreshCloudVoices(true)
         }
@@ -794,7 +795,7 @@ export function QuickStudioView({
           id: newTake.id,
           url: newTake.audioUrl,
           title: newTake.voiceName,
-          subtitle: newTake.text.slice(0, 48),
+          subtitle: newTake.text,
           duration: newTake.duration,
           source: 'quick',
         })
@@ -864,14 +865,14 @@ export function QuickStudioView({
 
       setState((prev) => ({
         ...prev,
-        quickHistory: [newTake, ...prev.quickHistory].slice(0, 30),
+        quickHistory: [newTake, ...prev.quickHistory].slice(0, HISTORY_LIMITS.quick),
       }))
       playUiSound('success', soundEnabled)
       onPlayTrack({
         id: newTake.id,
         url: newTake.audioUrl,
         title: newTake.voiceName,
-        subtitle: newTake.text.slice(0, 48),
+        subtitle: newTake.text,
         duration: newTake.duration,
         source: 'quick',
       })
@@ -2130,7 +2131,7 @@ export function QuickStudioView({
                                   id: take.id,
                                   url: take.audioUrl,
                                   title: take.voiceName,
-                                  subtitle: take.text.slice(0, 48),
+                                  subtitle: take.text,
                                   duration: take.duration,
                                   source: 'quick',
                                 })
@@ -2250,7 +2251,7 @@ export function QuickStudioView({
                                     id: take.id,
                                     url: take.audioUrl,
                                     title: take.voiceName,
-                                    subtitle: take.text.slice(0, 48),
+                                    subtitle: take.text,
                                     duration: take.duration,
                                     source: 'quick',
                                   })
@@ -2263,7 +2264,7 @@ export function QuickStudioView({
                                       id: take.id,
                                       url: take.audioUrl,
                                       title: take.voiceName,
-                                      subtitle: take.text.slice(0, 48),
+                                      subtitle: take.text,
                                       duration: take.duration,
                                       source: 'quick',
                                     },

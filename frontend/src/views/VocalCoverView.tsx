@@ -46,7 +46,7 @@ import { TextShimmer } from '@/components/motion/text-shimmer'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
-import { CASTING_POOL } from '../lib/storage'
+import { CASTING_POOL, HISTORY_LIMITS } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import type { CoverHistoryItem, SharedViewProps } from '../types'
 
@@ -752,7 +752,7 @@ export function VocalCoverView({
 
       setState((prev) => ({
         ...prev,
-        coverHistory: [newItem, ...prev.coverHistory].slice(0, 30),
+        coverHistory: [newItem, ...prev.coverHistory].slice(0, HISTORY_LIMITS.cover),
       }))
       setCardStemMap((prev) => ({ ...prev, [newItem.id]: 'mix' }))
       playUiSound('success', soundEnabled)

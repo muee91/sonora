@@ -36,6 +36,7 @@ import {
 } from '@/components/motion/dropdown-menu'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, fmt, txt } from '../lib/copy'
+import { HISTORY_LIMITS } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import {
   deriveSongTitle,
@@ -698,7 +699,7 @@ export function SongLyricFixView({
     }
     setState((prev) => ({
       ...prev,
-      songHistory: [newItem, ...prev.songHistory].slice(0, 40),
+      songHistory: [newItem, ...prev.songHistory].slice(0, HISTORY_LIMITS.songs),
     }))
     setSavedToHistory(true)
     onNotify(isZh ? '已保存到歌曲列表' : 'Saved to song history', 'success')

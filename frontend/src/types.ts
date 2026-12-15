@@ -693,6 +693,15 @@ export interface VocalCueItem {
   category: 'emotion' | 'breath' | 'action' | 'emphasis'
 }
 
+export interface RecentEntry {
+  kind: 'song' | 'project' | 'sfx' | 'quick' | 'cover' | 'vc'
+  id: string
+  label: string
+  coverUrl?: string
+  trackType?: string
+  usedAt: number
+}
+
 export interface AppState {
   lang: Locale
   theme: ThemeMode
@@ -728,6 +737,7 @@ export interface AppState {
   customStylePresets?: CustomStylePreset[]
   customCuePresets?: CustomCuePreset[]
   defaultSongMetadata?: DefaultSongMetadata
+  recentItems?: RecentEntry[]
   onboardingCompleted?: boolean
 }
 

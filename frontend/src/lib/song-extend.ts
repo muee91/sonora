@@ -164,3 +164,91 @@ export function trimLyricsToSeam(
   return { trimmed: outLines.join('\n').trim(), removedLines }
 }
 
+/**
+ * Mirror of server-side `_pick_vocal_ref_window`: select up to 30s of reference audio
+ * outside the repainted/extended span favoring the highest density of matched vocals.
+ */
+export function pickVocalRefWindow(
+  origDur: number,
+  rpStart: number | null,
+  rpEnd: number | null,
+  timings: LyricTimingLine[] | undefined,
+): { start: number; end: number; vocalSec: number } | null {
+  const srcDur = Math.max(0, Number(origDur || 0))
+  if (!Number.isFinite(srcDur) || srcDur <= 1) return null
+
+  const allowed: Array<[number, number]> = []
+  if (rpStart == null && rpEnd == null) {
+    allowed.push([0, srcDur])
+  } else if (rpEnd != null) {
+    const rs = Math.max(0, rpStart ?? 0)
+    const re = Math.min(srcDur, rpEnd)
+    if (rs - 0.5 >= 8) allowed.push([0, rs - 0.5])
+    if (srcDur - (re + 0.8) >= 8) allowed.push([re + 0.8, srcDur])
+  } else {
+    const rs = Math.max(0, rpStart ?? 0)
+    if (rs - 0.5 >= 8) allowed.push([0, rs - 0.5])
+  }
+
+  const spans = (timings || [])
+    .filter(
+      (t) =>
+        t.matched !== false &&
+        Number.isFinite(t.start) &&
+        Number.isFinite(t.end) &&
+        t.end > t.start + 0.15,
+    )
+    .map((t) => [Math.max(0, t.start), Math.min(srcDur, t.end)] as [number, number])
+
+  if (allowed.length > 0 && spans.length > 0) {
+    let bestScore = -1
+    let bestStart = 0
+    let bestLen = 0
+    for (const [regS, regE] of allowed) {
+      const winLen = Math.min(30, regE - regS)
+      if (winLen < 8) continue
+      const cands = new Set<number>([regS, regE - winLen])
+      for (const [s] of spans) {
+        if (s >= regS && s <= regE) {
+          cands.add(Math.max(regS, Math.min(regE - winLen, s)))
+        }
+      }
+      for (const ws of Array.from(cands).sort((a, b) => a - b)) {
+        const we = ws + winLen
+        let vocalSec = 0
+        for (const [s, e] of spans) {
+          const ov = Math.min(we, e) - Math.max(ws, s)
+          if (ov > 0) vocalSec += ov
+        }
+        if (vocalSec > bestScore + 0.5 || (Math.abs(vocalSec - bestScore) <= 0.5 && ws > bestStart)) {
+          bestScore = vocalSec
+          bestStart = ws
+          bestLen = winLen
+        }
+      }
+    }
+    if (bestScore >= 5 && bestLen >= 8) {
+      return {
+        start: Number(bestStart.toFixed(1)),
+        end: Number((bestStart + bestLen).toFixed(1)),
+        vocalSec: Number(bestScore.toFixed(1)),
+      }
+    }
+  }
+
+  if (rpEnd != null && srcDur - rpEnd >= 12) {
+    const ss = Math.min(Math.max(0, srcDur - 10), rpEnd + 0.8)
+    const len = Math.min(30, Math.max(10, srcDur - ss))
+    return { start: Number(ss.toFixed(1)), end: Number((ss + len).toFixed(1)), vocalSec: 0 }
+  }
+  if (rpStart != null && rpStart >= 12) {
+    const ss = Math.max(0, rpStart - 30.8)
+    const len = Math.min(30, Math.max(10, rpStart - 0.5 - ss))
+    return { start: Number(ss.toFixed(1)), end: Number((ss + len).toFixed(1)), vocalSec: 0 }
+  }
+  const ss = srcDur > 35 ? Math.min(20, Math.max(0, srcDur - 30)) : 0
+  const len = Math.min(30, srcDur - ss)
+  return { start: Number(ss.toFixed(1)), end: Number((ss + len).toFixed(1)), vocalSec: 0 }
+}
+
+

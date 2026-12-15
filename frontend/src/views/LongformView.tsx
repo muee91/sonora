@@ -316,7 +316,7 @@ export function LongformView({
             id: `${seg.id}-${nextSel}`,
             url: res.audio_url,
             title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${isZh ? '示范换声' : 'Act Swap'}`,
-            subtitle: seg.text.slice(0, 48),
+            subtitle: seg.text,
             duration: res.duration || 2.0,
             source: 'longform',
           })
@@ -522,7 +522,7 @@ export function LongformView({
         id: `${seg.id}-${nextSel}`,
         url: latestTake.audio,
         title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${latestTake.label}`,
-        subtitle: seg.text.slice(0, 48),
+        subtitle: seg.text,
         duration: latestTake.dur,
         source: 'longform',
       })
@@ -564,7 +564,7 @@ export function LongformView({
       id: `${entry.seg.id}-${entry.seg.selectedTake}`,
       url: entry.tk.audio,
       title: `${entry.seg.title} · ${role ? (isZh ? role.roleNameZh : role.roleNameEn) : ''}`,
-      subtitle: entry.seg.text.slice(0, 48),
+      subtitle: entry.seg.text,
       duration: entry.tk.dur,
       source: 'longform',
       onEnded: () => {
@@ -1151,7 +1151,7 @@ export function LongformView({
                                   id: trackId,
                                   url: activeTake.audio,
                                   title: `${roleLabel} · ${activeTake.label}`,
-                                  subtitle: seg.text.slice(0, 48),
+                                  subtitle: seg.text,
                                   duration: activeTake.dur,
                                   source: 'longform',
                                 })
@@ -1365,7 +1365,7 @@ export function LongformView({
                                         id: `${seg.id}-${tIdx}`,
                                         url: take.audio,
                                         title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${take.label}`,
-                                        subtitle: seg.text.slice(0, 48),
+                                        subtitle: seg.text,
                                         duration: take.dur,
                                         source: 'longform',
                                       })
@@ -1418,7 +1418,7 @@ export function LongformView({
                                             id: `${seg.id}-${tIdx}`,
                                             url: take.audio,
                                             title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${take.label}`,
-                                            subtitle: seg.text.slice(0, 48),
+                                            subtitle: seg.text,
                                             duration: take.dur,
                                             source: 'longform',
                                           })
@@ -1488,7 +1488,7 @@ export function LongformView({
                                     id: trackId,
                                     url: activeTake.audio,
                                     title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${activeTake.label}`,
-                                    subtitle: seg.text.slice(0, 48),
+                                    subtitle: seg.text,
                                     duration: activeTake.dur,
                                     source: 'longform',
                                   })
@@ -1501,7 +1501,7 @@ export function LongformView({
                                       id: trackId,
                                       url: activeTake.audio,
                                       title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${activeTake.label}`,
-                                      subtitle: seg.text.slice(0, 48),
+                                      subtitle: seg.text,
                                       duration: activeTake.dur,
                                       source: 'longform',
                                     },

@@ -40,7 +40,7 @@ import {
 import { apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
-import { CASTING_POOL } from '../lib/storage'
+import { CASTING_POOL, HISTORY_LIMITS } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import type { LocalVoice, SharedViewProps, VcHistoryItem } from '../types'
 
@@ -444,7 +444,7 @@ export function VoiceConvertView({
 
         setState((prev) => ({
           ...prev,
-          vcHistory: [newItem, ...prev.vcHistory].slice(0, 30),
+          vcHistory: [newItem, ...prev.vcHistory].slice(0, HISTORY_LIMITS.vc),
         }))
         playUiSound('success', soundEnabled)
         onPlayTrack({

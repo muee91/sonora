@@ -16,6 +16,21 @@ export const STORAGE_KEY = 'sonora_studio_state_v1'
 export const THEME_STORAGE_KEY = 'sonora_theme'
 export const LEGACY_STORAGE_KEYS = ['gvs_v3_state', 'gvs_v2_state', 'gvs_state']
 
+export const HISTORY_LIMITS = {
+  songs: 120,
+  quick: 100,
+  sfx: 100,
+  vc: 100,
+  cover: 100,
+  voices: 120,
+  agentSongs: 60,
+  recent: 8,
+} as const
+
+export const SONG_BPM_MIN = 40
+export const SONG_BPM_MAX = 240
+export const SONG_BPM_DEFAULT = 120
+
 export const ROLE_COLORS = ['#f59e0b', '#38bdf8', '#10b981', '#a855f7', '#fb7185', '#14b8a6']
 
 export const CONSENT_PHRASES: Record<string, string> = {
@@ -1051,7 +1066,7 @@ export function normalizeAppState(savedInput: unknown): AppState {
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
         .map((item, idx) => normalizeSfxItem(item, idx))
         .filter((t) => Boolean(t.audioUrl))
-        .slice(0, 50)
+        .slice(0, HISTORY_LIMITS.sfx)
     : []
 
   const songHistory = Array.isArray(saved.songHistory)
@@ -1059,7 +1074,7 @@ export function normalizeAppState(savedInput: unknown): AppState {
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
         .map((item, idx) => normalizeSongItem(item, idx))
         .filter((t) => Boolean(t.audioUrl))
-        .slice(0, 30)
+        .slice(0, HISTORY_LIMITS.songs)
     : []
 
   const coverHistory = Array.isArray(saved.coverHistory)
@@ -1067,7 +1082,7 @@ export function normalizeAppState(savedInput: unknown): AppState {
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
         .map((item, idx) => normalizeCoverItem(item, idx))
         .filter((t) => Boolean(t.audioUrl))
-        .slice(0, 30)
+        .slice(0, HISTORY_LIMITS.cover)
     : []
 
   const validActiveProj = projects.some((p) => p.id === saved.activeProjectId)
@@ -1181,6 +1196,20 @@ export function normalizeAppState(savedInput: unknown): AppState {
           .filter((c) => c && typeof c.label === 'string' && typeof c.tag === 'string')
           .slice(0, 40)
       : [],
+    recentItems: Array.isArray(saved.recentItems)
+      ? (saved.recentItems as AppState['recentItems'] & Array<Record<string, unknown>>)
+          .filter(
+            (r): r is NonNullable<AppState['recentItems']>[number] =>
+              Boolean(
+                r &&
+                  typeof r === 'object' &&
+                  typeof r.id === 'string' &&
+                  typeof r.label === 'string' &&
+                  ['song', 'project', 'sfx', 'quick', 'cover', 'vc'].includes(String(r.kind)),
+              ),
+          )
+          .slice(0, HISTORY_LIMITS.recent)
+      : undefined,
   }
 }
 

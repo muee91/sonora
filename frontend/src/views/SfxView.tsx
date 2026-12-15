@@ -31,6 +31,7 @@ import {
 import { apiPost, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
+import { HISTORY_LIMITS } from '../lib/storage'
 import type { AudioTrack, SfxHistoryItem, SfxTrackType, SfxViewProps } from '../types'
 
 interface QuickPreset {
@@ -533,7 +534,7 @@ export function SfxView({
   const buildSfxTrack = (take: SfxHistoryItem, loopOverride?: boolean): AudioTrack => ({
     id: `sfx-track-${take.id}`,
     url: normalizeAudioUrl(take.audioUrl),
-    title: take.prompt.length > 34 ? `${take.prompt.slice(0, 34)}…` : take.prompt,
+    title: take.prompt,
     subtitle: `${trackTypeBadgeLabel(take.trackType)} · Steps ${take.steps} · CFG ${take.cfgScale.toFixed(1)}`,
     duration: take.duration,
     source: 'sfx',
@@ -720,7 +721,7 @@ export function SfxView({
 
       setState((prev) => ({
         ...prev,
-        sfxHistory: [newTake, ...prev.sfxHistory].slice(0, 50),
+        sfxHistory: [newTake, ...prev.sfxHistory].slice(0, HISTORY_LIMITS.sfx),
       }))
       if (newTake.loopCrossfade) {
         setLoopingById((prev) => ({ ...prev, [newTake.id]: true }))

@@ -37,7 +37,7 @@ import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
-import { CASTING_POOL, getEffectivePolyphoneMap } from '../lib/storage'
+import { CASTING_POOL, HISTORY_LIMITS, getEffectivePolyphoneMap } from '../lib/storage'
 import type { AudioTrack, LocalVoice, VoicesViewProps } from '../types'
 
 type RemixAge = 'same' | 'younger' | 'older'
@@ -601,7 +601,7 @@ export function VoicesView({
       setState((prev) => ({
         ...prev,
         voicesTab: 'mine',
-        localBreezeVoices: [newVoice, ...prev.localBreezeVoices].slice(0, 60),
+        localBreezeVoices: [newVoice, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
       }))
       setImportCodeInput('')
       setImportOpen(false)
@@ -631,7 +631,7 @@ export function VoicesView({
       setState((prev) => ({
         ...prev,
         voicesTab: 'mine',
-        localBreezeVoices: [res.voice, ...prev.localBreezeVoices].slice(0, 60),
+        localBreezeVoices: [res.voice, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
       }))
       setImportOpen(false)
       setImportConsent(false)

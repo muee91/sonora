@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeMissedLyrics, analyzeSongVocalGaps, trimLyricsToSeam } from '../song-extend'
+import { analyzeMissedLyrics, analyzeSongVocalGaps, pickVocalRefWindow, trimLyricsToSeam } from '../song-extend'
 
 describe('analyzeSongVocalGaps', () => {
   it('identifies both the real tail gap and a long mid-song interlude', () => {
@@ -129,5 +129,22 @@ describe('trimLyricsToSeam', () => {
     const res = trimLyricsToSeam(sampleLyrics, sampleTimings, 167.1)
     expect(res.removedLines).toBe(0)
     expect(res.trimmed).toBe(sampleLyrics)
+  })
+})
+
+describe('pickVocalRefWindow', () => {
+  it('picks the densest vocal 30s window outside the extend zone', () => {
+    const timings = [
+      { index: 0, start: 21.7, end: 53.5, matched: true },
+      { index: 1, start: 70.4, end: 104.7, matched: true },
+      { index: 2, start: 106.4, end: 119.5, matched: true },
+      { index: 3, start: 157.8, end: 167.1, matched: true },
+    ]
+    const win = pickVocalRefWindow(179.6, 167.1, null, timings)
+    expect(win).not.toBeNull()
+    expect(win!.end - win!.start).toBeCloseTo(30, 1)
+    expect(win!.end).toBeLessThanOrEqual(166.6)
+    expect(win!.start).toBeLessThan(100)
+    expect(win!.vocalSec).toBeGreaterThan(20)
   })
 })
