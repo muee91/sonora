@@ -2303,7 +2303,7 @@ class AudioCppAddonManager:
                     if "instrumental" not in eff_prompt.lower() and "纯音乐" not in eff_prompt:
                         eff_prompt = f"{eff_prompt}, instrumental, no vocals".strip(", ")
                 # Official audio.cpp ace_step.json request contract:
-                # turbo checkpoints cap num_inference_steps at 8; default shift is 1.0
+                # turbo checkpoints cap num_inference_steps at 8; standard turbo uses shift 3.0 (turbo-shift1 uses 1.0)
                 options: Dict[str, Any] = {
                     "route": eff_route,
                     "lyrics": eff_lyrics,
@@ -2649,7 +2649,7 @@ class AudioCppAddonManager:
         cot: str = "full",
         stop_after: str = "audio",
         seed: Optional[int] = None,
-        num_inference_steps: int = 8,
+        num_inference_steps: Optional[int] = None,
         guidance_scale: Optional[float] = None,
         timeout: int = 600,
     ) -> Dict[str, Any]:
@@ -2686,8 +2686,9 @@ class AudioCppAddonManager:
                     "lyrics": (lyrics or "").strip(),
                     "cot": eff_cot,
                     "stop_after": eff_stop,
-                    "num_inference_steps": max(1, min(32, int(num_inference_steps or 8))),
                 }
+                if num_inference_steps is not None:
+                    options["num_inference_steps"] = max(1, min(32, int(num_inference_steps)))
                 if eff_abc:
                     options["abc"] = eff_abc
                 if guidance_scale is not None:

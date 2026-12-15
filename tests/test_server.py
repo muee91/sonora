@@ -3875,15 +3875,15 @@ class ServerUnitTests(unittest.TestCase):
         self.assertLess(est[0]["start"], est[1]["start"])
         self.assertLess(est[1]["start"], est[2]["start"])
 
-        # 3b) Song polyphone override & display stripping
-        raw_poly = "[verse]\n走在柏{百}油马路上\n走在柏油{百油}马路上\n柏油马路和重逢"
+        # 3b) Song polyphone override, CJK mid-line space collapsing & display stripping
+        raw_poly = "[verse]\n走在柏{百}油马路上\n走在柏油{百油}马路上\n柏油马路和重逢\n把今天的疲惫 放进路旁\n听着 old song 慢慢走"
         self.assertEqual(
             server._lyrics_for_display(raw_poly),
-            "[verse]\n走在柏油马路上\n走在柏油马路上\n柏油马路和重逢",
+            "[verse]\n走在柏油马路上\n走在柏油马路上\n柏油马路和重逢\n把今天的疲惫 放进路旁\n听着 old song 慢慢走",
         )
         self.assertEqual(
             server._lyrics_for_singing(raw_poly),
-            "[verse]\n走在百油马路上\n走在百油马路上\n百油马路和虫逢",
+            "[verse]\n走在百油马路上\n走在百油马路上\n百油马路和虫逢\n把今天的疲惫放进路旁\n听着 old song 慢慢走",
         )
 
         # 4) /api/music/song/align-lyrics calls run_qwen3_asr directly and returns per-line matched flags

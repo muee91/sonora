@@ -842,7 +842,7 @@ export function SongStudioView({
   const [lmRepetitionPenalty, setLmRepetitionPenalty] = useState<number>(1.0)
   const [samplerMode, setSamplerMode] = useState<'euler' | 'heun'>('euler')
   const [aceSteps, setAceSteps] = useState<number>(8)
-  const [aceShift, setAceShift] = useState<number>(1.0)
+  const [aceShift, setAceShift] = useState<number>(3.0)
   const [retakeVariance, setRetakeVariance] = useState<number>(0.0)
   const [coverNoiseStrength, setCoverNoiseStrength] = useState<number>(0.0)
   const [seed, setSeed] = useState<string>('')
@@ -2032,7 +2032,7 @@ export function SongStudioView({
           Math.abs(lmRepetitionPenalty - 1.0) > 0.01 ||
           samplerMode !== 'euler' ||
           aceSteps !== 8 ||
-          Math.abs(aceShift - 1.0) > 0.05 ||
+          Math.abs(aceShift - 3.0) > 0.05 ||
           retakeVariance > 0.001 ||
           coverNoiseStrength > 0.001,
       )
@@ -2086,7 +2086,7 @@ export function SongStudioView({
                     setLmRepetitionPenalty(1.0)
                     setSamplerMode('euler')
                     setAceSteps(8)
-                    setAceShift(1.0)
+                    setAceShift(3.0)
                     setRetakeVariance(0.0)
                     setCoverNoiseStrength(0.0)
                   } else {
@@ -4607,71 +4607,16 @@ export function SongStudioView({
                                   {item.stylePrompt}
                                 </p>
                               )}
-                              <div className="mt-1.5 flex items-end justify-between gap-2">
-                                <p className="text-[12px] text-[#9ea5b6] line-clamp-2 leading-relaxed flex-1 min-w-0">
-                                  {previewLyrics ||
-                                    (item.modelId === 'imported'
-                                      ? isZh
-                                        ? '已导入音频（可点下方「换音色 / 纯伴奏 / 乐谱」）'
-                                        : 'Imported audio (ready for Re-voice / Inst. / Score)'
-                                      : isZh
-                                        ? '纯音乐作品（点右侧「播放器」沉浸聆听）'
-                                        : 'Instrumental track')}
-                                </p>
-                                <button
-                                  type="button"
-                                  title={isZh ? '用沉浸式播放器收听并查看提示词与同步歌词' : 'Open immersive music player, prompt & lyrics'}
-                                  onClick={() => {
-                                    playUiSound('switch', soundEnabled)
-                                    onPlayTrack(
-                                      {
-                                        id: item.id,
-                                        url: item.audioUrl,
-                                        title: displayTitle,
-                                        subtitle:
-                                          [item.artist?.trim(), item.album?.trim()]
-                                            .filter(Boolean)
-                                            .join(' · ') || item.stylePrompt.slice(0, 56),
-                                        meta: [
-                                          item.modelId === 'imported'
-                                            ? isZh
-                                              ? '已导入'
-                                              : 'Imported'
-                                            : item.modelId === 'heartmula'
-                                              ? 'HeartMuLa 3B'
-                                              : item.modelId === 'ace_music' || item.modelId === 'ace_music_q4'
-                                                ? 'ACE Music V1 Flash'
-                                                : item.modelId === 'yue2'
-                                                  ? 'YuE2 3B'
-                                                  : item.modelId === 'mulacover'
-                                                    ? 'MuLaCover'
-                                                    : 'ACE-Step 1.5',
-                                          item.bpm ? `${item.bpm} BPM` : '',
-                                          item.keyscale || '',
-                                        ]
-                                          .filter(Boolean)
-                                          .join(' · '),
-                                        artist: item.artist,
-                                        album: item.album,
-                                        coverUrl: item.coverUrl,
-                                        prompt: item.stylePrompt,
-                                        duration: item.duration,
-                                        source: 'song',
-                                        lyrics: item.lyrics,
-                                        language: item.language,
-                                        lyricTimings: item.lyricTimings,
-                                        lyricTimingMode: item.lyricTimingMode,
-                                        lyricsOpenNonce: Date.now(),
-                                      },
-                                      isThisActive ? player.currentTime : undefined,
-                                    )
-                                  }}
-                                  className="hidden xl:inline-flex shrink-0 items-center gap-1 h-6 px-2.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[11px] font-medium text-ink-secondary hover:text-amber-300 transition-colors cursor-pointer"
-                                >
-                                  <Disc3 className="w-3 h-3" />
-                                  <span>{isZh ? '播放器' : 'Player'}</span>
-                                </button>
-                              </div>
+                              <p className="mt-1.5 text-[12px] text-[#9ea5b6] line-clamp-2 leading-relaxed">
+                                {previewLyrics ||
+                                  (item.modelId === 'imported'
+                                    ? isZh
+                                      ? '已导入音频（可点下方「换音色 / 纯伴奏 / 乐谱」）'
+                                      : 'Imported audio (ready for Re-voice / Inst. / Score)'
+                                    : isZh
+                                      ? '纯音乐作品'
+                                      : 'Instrumental track')}
+                              </p>
                             </div>
                             {formatSongTimestamp(item, isZh) && (
                               <span
@@ -4843,62 +4788,7 @@ export function SongStudioView({
                               )}
                             </div>
 
-                            <div className="flex items-center justify-between xl:justify-end gap-2 xl:ml-auto shrink-0 pl-1">
-                              <button
-                                type="button"
-                                title={isZh ? '用沉浸式播放器收听并查看提示词与同步歌词' : 'Open immersive music player, prompt & lyrics'}
-                                onClick={() => {
-                                  playUiSound('switch', soundEnabled)
-                                  onPlayTrack(
-                                    {
-                                      id: item.id,
-                                      url: item.audioUrl,
-                                      title: displayTitle,
-                                      subtitle:
-                                        [item.artist?.trim(), item.album?.trim()]
-                                          .filter(Boolean)
-                                          .join(' · ') || item.stylePrompt.slice(0, 56),
-                                      meta: [
-                                        item.modelId === 'imported'
-                                          ? isZh
-                                            ? '已导入'
-                                            : 'Imported'
-                                          : item.modelId === 'heartmula'
-                                            ? 'HeartMuLa 3B'
-                                            : item.modelId === 'ace_music' || item.modelId === 'ace_music_q4'
-                                              ? 'ACE Music V1 Flash'
-                                              : item.modelId === 'yue2'
-                                                ? 'YuE2 3B'
-                                                : item.modelId === 'mulacover'
-                                                  ? 'MuLaCover'
-                                                  : item.modelId === 'yingmusic_singer_plus'
-                                                    ? 'YingMusic-Singer+'
-                                                    : 'ACE-Step 1.5',
-                                        item.bpm ? `${item.bpm} BPM` : '',
-                                        item.keyscale || '',
-                                      ]
-                                        .filter(Boolean)
-                                        .join(' · '),
-                                      artist: item.artist,
-                                      album: item.album,
-                                      coverUrl: item.coverUrl,
-                                      prompt: item.stylePrompt,
-                                      duration: item.duration,
-                                      source: 'song',
-                                      lyrics: item.lyrics,
-                                      language: item.language,
-                                      lyricTimings: item.lyricTimings,
-                                      lyricTimingMode: item.lyricTimingMode,
-                                      lyricsOpenNonce: Date.now(),
-                                    },
-                                    isThisActive ? player.currentTime : undefined,
-                                  )
-                                }}
-                                className="inline-flex xl:hidden items-center gap-1 h-6.5 px-2.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[11px] font-medium text-ink-secondary hover:text-amber-300 transition-colors cursor-pointer"
-                              >
-                                <Disc3 className="w-3 h-3" />
-                                <span>{isZh ? '播放器' : 'Player'}</span>
-                              </button>
+                            <div className="flex items-center justify-end gap-2 xl:ml-auto shrink-0 pl-1">
                               <div className="flex items-center gap-0.5 shrink-0">
                               <DropdownMenu sound={soundEnabled}>
                                 <DropdownMenuTrigger>

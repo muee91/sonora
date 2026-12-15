@@ -5796,7 +5796,8 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         "0) `title`: a concise, evocative song title (2-8 Chinese characters or 2-4 English words, no quotes or brackets). "
         "1) `style_prompt`: concise comma-separated English musical style tags covering genre, mood, instruments, vocal texture & production (e.g. 'warm indie folk ballad, acoustic guitar, soft piano, intimate gentle female vocal, rainy night atmosphere'). "
         "2) `lyrics`: if instrumental=true, return exactly '[Instrumental]'; otherwise write vivid, singable structured lyrics with section tags `[verse]`, `[chorus]`, `[bridge]`, `[outro]` in the requested language. "
-        "3) `bpm`: integer between 64 and 168. "
+        "For Chinese (`zh` / `yue`) lyrics: keep each line short and balanced (6-12 Chinese characters, easy to breathe and match beats), write NO spaces between Chinese characters inside a line (e.g. '把今天的疲惫放进路旁', never '把今天的疲惫 放进路旁'), avoid overly dense prose, and repeat the `[chorus]` section (identical lyrics) once more after `[verse]` or `[bridge]` to lock in melody and prevent dropped lines. Match total line count cleanly to `duration_sec` and `bpm` (for a 120-180s ballad at 78-92 BPM, use 2 short verses + 2 repeated 4-line choruses + short bridge/outro). "
+        "3) `bpm`: integer between 64 and 168 (for gentle Mandarin ballads, prefer 78-94 BPM unless the user explicitly asks for very slow or fast). "
         "4) `keyscale`: standard musical key like 'C major', 'G major', 'A minor', 'D minor', 'F major', 'E minor'. "
         "5) `timesignature`: one of '4', '3', '6', '2'. "
         f"6) `duration_sec`: recommended integer duration between 30 and {max_dur_sec} (typically 60, 90, 120, 180, or 240)."
@@ -5877,6 +5878,7 @@ SONG_POLYPHONE_MAP: Dict[str, str] = {
 
 _LYRIC_HINT_RE = re.compile(r"\{[\u4e00-\u9fff]{1,4}\}")
 _LYRIC_INLINE_REPL_RE = re.compile(r"([\u4e00-\u9fff]+)\{([\u4e00-\u9fff]{1,4})\}")
+_CJK_INLINE_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])[ \t\u3000]+(?=[\u4e00-\u9fff])")
 
 
 def _lyrics_for_display(lyrics: str) -> str:
@@ -5885,7 +5887,7 @@ def _lyrics_for_display(lyrics: str) -> str:
 
 
 def _lyrics_for_singing(lyrics: str) -> str:
-    """Resolve inline 柏{百} pronunciation overrides and curated polyphone traps before singing synthesis."""
+    """Resolve inline 柏{百} pronunciation overrides, collapse CJK mid-line spaces, and fix polyphone traps."""
     raw = lyrics or ""
     if not raw:
         return ""
@@ -5903,6 +5905,7 @@ def _lyrics_for_singing(lyrics: str) -> str:
             out_lines.append(ln)
             continue
         resolved = _LYRIC_INLINE_REPL_RE.sub(_apply_inline, ln)
+        resolved = _CJK_INLINE_SPACE_RE.sub("", resolved)
         for src_w, dst_w in SONG_POLYPHONE_MAP.items():
             if src_w in resolved:
                 resolved = resolved.replace(src_w, dst_w)
@@ -7064,7 +7067,7 @@ async def api_music_song(req: MusicSongReq):
                     cot=req.cot or "full",
                     stop_after=req.stop_after or "audio",
                     seed=used_seed,
-                    num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 8,
+                    num_inference_steps=req.num_inference_steps,
                     guidance_scale=req.guidance_scale,
                     timeout=600,
                 )
