@@ -2886,7 +2886,7 @@ export function SongStudioView({
     }
     const labelMap: Record<SongRoute, { zh: string; en: string }> = {
       text2music: { zh: '写歌', en: 'Compose' },
-      cover: { zh: '换风翻唱', en: 'Style Cover' },
+      cover: { zh: '风格重编 / 改词重唱', en: 'Style Cover / Re-sing' },
       repaint: { zh: '局部重绘', en: 'Repaint' },
       extend: { zh: '续写加长', en: 'Extend Song' },
     }
@@ -2898,6 +2898,23 @@ export function SongStudioView({
     )
   }
   loadSongForRouteRef.current = loadSongForRoute
+
+  const openSongForRoute = (item: SongHistoryItem, targetRoute: SongRoute) => {
+    if (isAceStep) {
+      loadSongForRoute(item, targetRoute)
+      return
+    }
+    if (!preferredAceStepFallback) return
+    playUiSound('switch', soundEnabled)
+    pendingRouteLoadRef.current = {
+      item,
+      route: targetRoute,
+      targetEngine: preferredAceStepFallback,
+    }
+    void handleSwitchSongEngine(preferredAceStepFallback).then((ok) => {
+      if (!ok) pendingRouteLoadRef.current = null
+    })
+  }
 
   // Apply queued repaint/extend load once ACE-Step switch commits
   useEffect(() => {
@@ -5724,19 +5741,19 @@ export function SongStudioView({
                                       {isZh ? '改词 / 纠音' : 'Fix Lyrics'}
                                     </DropdownMenuItem>
                                   )}
-                                  {isAceStep && (
+                                  {(isAceStep || preferredAceStepFallback) && (
                                     <>
-                                      <DropdownMenuItem onSelect={() => loadSongForRoute(item, 'repaint')}>
+                                      <DropdownMenuItem onSelect={() => openSongForRoute(item, 'repaint')}>
                                         <Paintbrush className="w-3.5 h-3.5 mr-2 text-purple-400" />
                                         {isZh ? '局部重绘 (编曲)' : 'Repaint Section'}
                                       </DropdownMenuItem>
-                                      <DropdownMenuItem onSelect={() => loadSongForRoute(item, 'extend')}>
+                                      <DropdownMenuItem onSelect={() => openSongForRoute(item, 'extend')}>
                                         <Sparkles className="w-3.5 h-3.5 mr-2 text-emerald-400" />
                                         {isZh ? '续写延长' : 'Extend Song'}
                                       </DropdownMenuItem>
-                                      <DropdownMenuItem onSelect={() => loadSongForRoute(item, 'cover')}>
+                                      <DropdownMenuItem onSelect={() => openSongForRoute(item, 'cover')}>
                                         <Repeat2 className="w-3.5 h-3.5 mr-2 text-sky-400" />
-                                        {isZh ? '风格重编' : 'Style Remix'}
+                                        {isZh ? '风格重编 / 改词重唱' : 'Style Remix / Re-sing'}
                                       </DropdownMenuItem>
                                     </>
                                   )}
