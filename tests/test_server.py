@@ -3916,6 +3916,7 @@ class ServerUnitTests(unittest.TestCase):
         # 4) /api/music/song/align-lyrics calls run_qwen3_asr directly and returns per-line matched flags
         with (
             patch.object(server.addon_manager, "is_any_asr_installed", return_value=True),
+            patch.object(server.addon_manager, "is_qwen3_forced_aligner_installed", return_value=False),
             patch.object(server.addon_manager, "is_busy", return_value=False),
             patch.object(
                 server.addon_manager,
@@ -3937,9 +3938,131 @@ class ServerUnitTests(unittest.TestCase):
             al_d = r_al.json()
             self.assertEqual(al_d["mode"], "asr")
             self.assertEqual(al_d["matched_lines"], 2)
+            self.assertEqual(al_d["refined_lines"], 0)
             self.assertTrue(al_d["timings"][0]["matched"])
             self.assertFalse(al_d["timings"][1]["matched"])
             self.assertTrue(al_d["timings"][2]["matched"])
+
+    def test_forced_aligner_gap_refinement_contract(self):
+        # 1) Planning skips leading, trailing, >=3-line gaps, and oversized (>26s) gaps
+        lines = ["L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9"]
+        timings = [
+            {"index": 0, "start": 1.0, "end": 3.0, "matched": False},   # leading -> skip
+            {"index": 1, "start": 5.0, "end": 9.0, "matched": True},
+            {"index": 2, "start": 10.0, "end": 14.0, "matched": False}, # interior 1-line, ctx=17s -> plan w/ ctx
+            {"index": 3, "start": 15.0, "end": 21.0, "matched": True},
+            {"index": 4, "start": 22.0, "end": 24.0, "matched": False}, # interior 3-line -> skip
+            {"index": 5, "start": 25.0, "end": 27.0, "matched": False},
+            {"index": 6, "start": 28.0, "end": 30.0, "matched": False},
+            {"index": 7, "start": 32.0, "end": 36.0, "matched": True},
+            {"index": 8, "start": 37.0, "end": 41.0, "matched": False}, # trailing -> skip
+            {"index": 9, "start": 42.0, "end": 46.0, "matched": False},
+        ]
+        plans = server._plan_forced_align_gap_windows(lines, timings, duration=60.0)
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0]["start_idx"], 2)
+        self.assertEqual(plans[0]["end_idx"], 3)
+        self.assertEqual(plans[0]["unmatched_offset"], 1)
+        self.assertEqual(plans[0]["target_lines"], ["L1", "L2", "L3"])
+
+        # Oversized context (>26s) falls back to tight gap without context lines
+        wide_timings = [
+            {"index": 0, "start": 10.0, "end": 28.0, "matched": True},
+            {"index": 1, "start": 29.0, "end": 35.0, "matched": False},
+            {"index": 2, "start": 37.0, "end": 55.0, "matched": True},
+        ]
+        wide_plans = server._plan_forced_align_gap_windows(["A", "B", "C"], wide_timings, duration=70.0)
+        self.assertEqual(len(wide_plans), 1)
+        self.assertEqual(wide_plans[0]["unmatched_offset"], 0)
+        self.assertEqual(wide_plans[0]["target_lines"], ["B"])
+
+        # 2) Mapping reproduces real 霓虹未冷 22s clip (35-57s) & trims stray boundary char '過' (51.32s)
+        real_words = [
+            {"word": "我", "start": 0.00, "end": 1.60},
+            {"word": "仲", "start": 1.68, "end": 1.84},
+            {"word": "企", "start": 1.92, "end": 2.32},
+            {"word": "喺", "start": 2.32, "end": 2.80},
+            {"word": "度", "start": 2.80, "end": 2.88},
+            {"word": "等", "start": 3.28, "end": 3.68},
+            {"word": "一", "start": 3.68, "end": 4.16},
+            {"word": "個", "start": 4.16, "end": 4.24},
+            {"word": "笑", "start": 4.72, "end": 5.60},
+            {"word": "容", "start": 5.60, "end": 5.92},
+            {"word": "時", "start": 8.00, "end": 8.64},
+            {"word": "間", "start": 8.72, "end": 8.96},
+            {"word": "冇", "start": 8.96, "end": 9.52},
+            {"word": "聲", "start": 9.84, "end": 10.96},
+            {"word": "咁", "start": 10.96, "end": 12.40},
+            {"word": "走", "start": 12.40, "end": 12.48},
+            {"word": "過", "start": 16.32, "end": 16.48},
+            {"word": "留", "start": 16.48, "end": 16.56},
+            {"word": "低", "start": 16.80, "end": 16.88},
+            {"word": "我", "start": 16.88, "end": 17.28},
+            {"word": "共", "start": 18.16, "end": 18.40},
+            {"word": "你", "start": 18.40, "end": 19.52},
+            {"word": "嘅", "start": 19.52, "end": 19.76},
+            {"word": "歌", "start": 19.76, "end": 20.00},
+        ]
+        spans = server._map_forced_align_words_to_lines(
+            ["我仲企喺度等一個笑容", "時間冇聲咁走過", "留低我共你嘅歌"],
+            real_words,
+            win_start=35.0,
+            unmatched_offset=1,
+            unmatched_count=1,
+            prev_end_bound=42.04,
+            next_start_bound=50.88,
+        )
+        self.assertIsNotNone(spans)
+        self.assertAlmostEqual(spans[0][0], 43.00, delta=0.05)
+        self.assertAlmostEqual(spans[0][1], 47.93, delta=0.05)
+
+        # 3) End-to-end /api/music/song/align-lyrics refines interior missed line while preserving trailing miss
+        test_lines = ["推开门雨刚好落下", "路灯把水面铺成碎星", "雨啊你轻轻地落", "最后一句没唱"]
+        asr_words = [
+            {"word": ch, "start": 2.0 + k * 0.4, "end": 2.35 + k * 0.4}
+            for k, ch in enumerate("推开门雨刚好落下")
+        ] + [
+            {"word": ch, "start": 12.0 + k * 0.4, "end": 12.35 + k * 0.4}
+            for k, ch in enumerate("雨啊你轻轻地落")
+        ]
+        # Synthetic forced-aligner output for clip [1.5, 15.3] (win_start = 1.5)
+        fa_words = [
+            {"word": ch, "start": 0.5 + k * 0.4, "end": 0.85 + k * 0.4}
+            for k, ch in enumerate("推开门雨刚好落下")
+        ] + [
+            {"word": ch, "start": 4.5 + k * 0.45, "end": 4.9 + k * 0.45}
+            for k, ch in enumerate("路灯把水面铺成碎星")
+        ] + [
+            {"word": ch, "start": 10.5 + k * 0.4, "end": 10.85 + k * 0.4}
+            for k, ch in enumerate("雨啊你轻轻地落")
+        ]
+        with (
+            patch.object(server.addon_manager, "is_any_asr_installed", return_value=True),
+            patch.object(server.addon_manager, "is_qwen3_forced_aligner_installed", return_value=True),
+            patch.object(server.addon_manager, "is_busy", return_value=False),
+            patch.object(server.addon_manager, "run_qwen3_asr", return_value={"words": asr_words, "sample_rate": 16000}),
+            patch.object(server.addon_manager, "run_qwen3_forced_align_clips", return_value=[{"words": fa_words, "sample_rate": 16000}]),
+            patch.object(server, "run_ffmpeg", side_effect=lambda cmd, err_prefix="": pathlib.Path(cmd[-1]).write_bytes(b"RIFF")),
+        ):
+            client = TestClient(server.app)
+            res = client.post(
+                "/api/music/song/align-lyrics",
+                json={
+                    "audio_url": "/demo_audio/casting/v01.wav",
+                    "lyrics": "\n".join(test_lines),
+                    "language": "zh",
+                    "duration": 30.0,
+                },
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            d = res.json()
+            self.assertEqual(d["mode"], "asr")
+            self.assertEqual(d["matched_lines"], 3)
+            self.assertEqual(d["refined_lines"], 1)
+            self.assertTrue(d["timings"][1]["matched"])
+            self.assertTrue(d["timings"][1]["refined"])
+            self.assertAlmostEqual(d["timings"][1]["start"], 6.0, delta=0.1)
+            self.assertFalse(d["timings"][3]["matched"])
 
     def test_system_profile_and_license_metadata(self):
         client = TestClient(server.app)

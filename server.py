@@ -6559,6 +6559,236 @@ def _align_lyrics_to_asr_words(
     return timings, matched_count
 
 
+def _plan_forced_align_gap_windows(
+    lines: List[str],
+    timings: List[Dict[str, Any]],
+    duration: float,
+    max_lines_per_gap: int = 2,
+    max_window_sec: float = 26.0,
+    max_windows: int = 8,
+) -> List[Dict[str, Any]]:
+    """Plan bounded (<= 26s) interior audio windows for isolated ASR-missed lines.
+
+    Deliberately skips leading, trailing, and >=3-line gaps so genuine skipped
+    verses/outros remain flagged as unmatched (`疑似漏词`).
+    """
+    n = len(lines)
+    if n < 3 or len(timings) != n:
+        return []
+    dur = max(float(duration or 0.0), 1.0)
+    plans: List[Dict[str, Any]] = []
+    i = 0
+    while i < n and len(plans) < max_windows:
+        if timings[i].get("matched") is not False:
+            i += 1
+            continue
+        j = i
+        while j < n and timings[j].get("matched") is False:
+            j += 1
+        gap_count = j - i
+        if (
+            i > 0
+            and j < n
+            and 1 <= gap_count <= max_lines_per_gap
+            and timings[i - 1].get("matched") is True
+            and timings[j].get("matched") is True
+        ):
+            prev_t = timings[i - 1]
+            next_t = timings[j]
+            prev_end = float(prev_t["end"])
+            next_start = float(next_t["start"])
+            if next_start - prev_end >= 0.5 * gap_count:
+                ctx_s = max(0.0, float(prev_t["start"]) - 0.5)
+                ctx_e = min(dur, float(next_t["end"]) + 0.5)
+                if 1.0 <= (ctx_e - ctx_s) <= max_window_sec:
+                    plans.append({
+                        "start_idx": i,
+                        "end_idx": j,
+                        "win_start": round(ctx_s, 3),
+                        "win_end": round(ctx_e, 3),
+                        "prev_end_bound": prev_end,
+                        "next_start_bound": next_start,
+                        "target_lines": [lines[i - 1], *lines[i:j], lines[j]],
+                        "unmatched_offset": 1,
+                        "unmatched_count": gap_count,
+                    })
+                else:
+                    gap_s = max(0.0, prev_end - 0.8)
+                    gap_e = min(dur, next_start + 0.8)
+                    if 1.0 <= (gap_e - gap_s) <= max_window_sec:
+                        plans.append({
+                            "start_idx": i,
+                            "end_idx": j,
+                            "win_start": round(gap_s, 3),
+                            "win_end": round(gap_e, 3),
+                            "prev_end_bound": prev_end,
+                            "next_start_bound": next_start,
+                            "target_lines": list(lines[i:j]),
+                            "unmatched_offset": 0,
+                            "unmatched_count": gap_count,
+                        })
+        i = j
+    return plans
+
+
+def _map_forced_align_words_to_lines(
+    target_lines: List[str],
+    words: List[Dict[str, Any]],
+    win_start: float,
+    unmatched_offset: int,
+    unmatched_count: int,
+    prev_end_bound: float,
+    next_start_bound: float,
+    sample_rate: int = 16000,
+) -> Optional[List[Tuple[float, float]]]:
+    """Map sequential Qwen3-ForcedAligner tokens back onto the target unmatched lines."""
+    if not target_lines or not words or unmatched_count <= 0:
+        return None
+    sr = max(1, int(sample_rate or 16000))
+    flat_w: List[Tuple[float, float]] = []
+    for w in words:
+        raw_word = str(w.get("word") or w.get("text") or "").strip()
+        if not raw_word:
+            continue
+        if "start" in w and "end" in w:
+            s_sec = win_start + max(0.0, float(w["start"]))
+            e_sec = win_start + max(0.0, float(w["end"]))
+        elif "start_sample" in w and "end_sample" in w:
+            s_sec = win_start + max(0.0, float(w["start_sample"]) / sr)
+            e_sec = win_start + max(0.0, float(w["end_sample"]) / sr)
+        else:
+            continue
+        if e_sec < s_sec:
+            e_sec = s_sec
+        sub_toks = _tokenize_lyric_text(raw_word)
+        if not sub_toks:
+            continue
+        step = (e_sec - s_sec) / len(sub_toks)
+        for k in range(len(sub_toks)):
+            flat_w.append((s_sec + k * step, s_sec + (k + 1) * step))
+
+    line_lens = [len(_tokenize_lyric_text(ln)) for ln in target_lines]
+    total_expected = sum(line_lens)
+    if total_expected <= 0 or abs(len(flat_w) - total_expected) > 2:
+        return None
+
+    spans_out: List[Tuple[float, float]] = []
+    cursor = 0
+    for li, ln_len in enumerate(line_lens):
+        if ln_len <= 0:
+            if unmatched_offset <= li < unmatched_offset + unmatched_count:
+                return None
+            continue
+        chunk = flat_w[cursor:cursor + ln_len]
+        cursor += ln_len
+        if not (unmatched_offset <= li < unmatched_offset + unmatched_count):
+            continue
+        if not chunk:
+            return None
+        start_s = chunk[0][0]
+        if len(chunk) >= 2 and (chunk[1][0] - chunk[0][0]) > 2.5:
+            start_s = max(win_start, chunk[1][0] - 0.35)
+        end_s = chunk[-1][1]
+        if len(chunk) >= 2 and (chunk[-1][1] - chunk[-2][1]) > 2.5:
+            end_s = chunk[-2][1] + 0.45
+        if end_s - start_s < 0.3:
+            return None
+        spans_out.append((start_s, end_s))
+
+    if len(spans_out) != unmatched_count:
+        return None
+
+    # Validate strict ordering inside the surrounding matched anchor gap
+    clamped: List[Tuple[float, float]] = []
+    floor_s = prev_end_bound + 0.05
+    ceil_e = next_start_bound - 0.05
+    for idx, (s_s, e_s) in enumerate(spans_out):
+        s_clean = max(floor_s, s_s)
+        remaining = unmatched_count - 1 - idx
+        line_ceil = ceil_e - remaining * 0.4
+        e_clean = min(line_ceil, e_s)
+        if e_clean - s_clean < 0.35:
+            return None
+        clamped.append((round(s_clean, 2), round(e_clean, 2)))
+        floor_s = s_clean + 0.05
+    return clamped
+
+
+def _refine_unmatched_timings_with_forced_aligner(
+    wav_path: Path,
+    lines: List[str],
+    timings: List[Dict[str, Any]],
+    language: str,
+    duration: float,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Polish isolated interior unmatched lines using short Qwen3-ForcedAligner clips."""
+    plans = _plan_forced_align_gap_windows(lines, timings, duration)
+    if not plans:
+        return timings, 0
+
+    with tempfile.TemporaryDirectory(prefix="sonora_falign_") as tmpdir:
+        clips: List[Tuple[Path, str]] = []
+        valid_plans: List[Dict[str, Any]] = []
+        for idx, plan in enumerate(plans):
+            clip_path = Path(tmpdir) / f"gap_{idx}.wav"
+            span = max(0.5, plan["win_end"] - plan["win_start"])
+            try:
+                run_ffmpeg(
+                    [
+                        "ffmpeg", "-y",
+                        "-ss", f"{plan['win_start']:.3f}",
+                        "-t", f"{span:.3f}",
+                        "-i", str(wav_path),
+                        "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+                        str(clip_path),
+                    ],
+                    err_prefix="ForcedAligner slice failed",
+                )
+            except Exception as exc:
+                print(f"[align-lyrics] ForcedAligner slice skipped ({idx}): {exc}")
+                continue
+            clips.append((clip_path, "\n".join(plan["target_lines"])))
+            valid_plans.append(plan)
+
+        if not clips:
+            return timings, 0
+
+        align_results = addon_manager.run_qwen3_forced_align_clips(
+            clips, language=language, timeout=60,
+        )
+
+    updated = [dict(t) for t in timings]
+    refined_count = 0
+    for plan, res in zip(valid_plans, align_results):
+        if not isinstance(res, dict):
+            continue
+        words = res.get("words") if isinstance(res.get("words"), list) else []
+        sr = int(res.get("sample_rate") or 16000)
+        spans = _map_forced_align_words_to_lines(
+            plan["target_lines"],
+            words,
+            win_start=plan["win_start"],
+            unmatched_offset=plan["unmatched_offset"],
+            unmatched_count=plan["unmatched_count"],
+            prev_end_bound=plan["prev_end_bound"],
+            next_start_bound=plan["next_start_bound"],
+            sample_rate=sr,
+        )
+        if not spans:
+            continue
+        for off, (s_clean, e_clean) in enumerate(spans):
+            ti = plan["start_idx"] + off
+            updated[ti] = {
+                "index": ti,
+                "start": s_clean,
+                "end": e_clean,
+                "matched": True,
+                "refined": True,
+            }
+            refined_count += 1
+    return updated, refined_count
+
+
 class MusicSongAlignLyricsReq(BaseModel):
     audio_url: str = Field(..., min_length=1, max_length=512)
     lyrics: str = Field(..., min_length=1, max_length=8000)
@@ -6607,10 +6837,25 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
             timings, matched = _align_lyrics_to_asr_words(lines, words, sr, dur)
             min_confident = min(len(lines), max(2, int(len(lines) * 0.25))) if len(lines) > 1 else 1
             if matched >= min_confident:
+                refined = 0
+                if matched < len(lines) and addon_manager.is_qwen3_forced_aligner_installed():
+                    try:
+                        timings, refined = await asyncio.to_thread(
+                            _refine_unmatched_timings_with_forced_aligner,
+                            wav_path,
+                            lines,
+                            timings,
+                            lang,
+                            dur,
+                        )
+                        matched += refined
+                    except Exception as exc:
+                        print(f"[align-lyrics] ForcedAligner refinement skipped: {exc}")
                 return {
                     "ok": True,
                     "mode": "asr",
                     "matched_lines": matched,
+                    "refined_lines": refined,
                     "total_lines": len(lines),
                     "timings": timings,
                 }

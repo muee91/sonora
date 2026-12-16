@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 import wave
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -49,6 +50,9 @@ DEFAULT_ADDON_PORT = 17871
 MAX_CONCURRENT_DOWNLOADS = 3
 ASR_MODEL_IDS = ("qwen3_asr", "qwen3_asr_1_7b")
 DEFAULT_ASR_MODEL = "qwen3_asr"
+QWEN3_FORCED_ALIGNER_SUPPORTED_LANGS = frozenset({
+    "zh", "en", "yue", "fr", "de", "it", "ja", "ko", "pt", "ru", "es",
+})
 ACE_STEP_TURBO_IDS = ("ace_step", "ace_step_q8")
 ACE_STEP_NON_TURBO_IDS = ("ace_step_base_q8", "ace_step_xl_sft_q8dit")
 ACE_STEP_ADDON_IDS = ACE_STEP_TURBO_IDS + ACE_STEP_NON_TURBO_IDS
@@ -1410,6 +1414,66 @@ class AudioCppAddonManager:
                 self.shutdown(fast=True)
             raise
 
+    def _loopback_multipart(
+        self,
+        path: str,
+        fields: Dict[str, str],
+        file_field: str,
+        file_name: str,
+        file_bytes: bytes,
+        content_type: str = "audio/wav",
+        timeout: int = 60,
+    ) -> Tuple[int, dict]:
+        boundary = f"----SonoraBoundary{uuid.uuid4().hex}"
+        chunks: List[bytes] = []
+        for k, v in fields.items():
+            chunks.append(
+                (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                    f"{v}\r\n"
+                ).encode("utf-8")
+            )
+        safe_name = os.path.basename(file_name or "clip.wav").replace('"', "_")
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_name}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode("utf-8")
+        )
+        chunks.append(file_bytes)
+        chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(chunks)
+
+        url = f"{self._base_url()}{path}"
+        headers = {
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": str(len(body)),
+        }
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with _LOOPBACK_OPENER.open(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                parsed = json.loads(raw) if raw.strip() else {}
+                return resp.status, parsed
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")[:500]
+            try:
+                err_obj = json.loads(err_body)
+                err_inner = err_obj.get("error")
+                if isinstance(err_inner, dict):
+                    detail = err_inner.get("message") or err_body
+                else:
+                    detail = err_obj.get("detail") or err_body
+            except Exception:
+                detail = err_body
+            raise RuntimeError(f"audio.cpp addon HTTP {e.code}: {detail}") from e
+        except (urllib.error.URLError, http.client.HTTPException, ConnectionError) as e:
+            if isinstance(getattr(e, "reason", None), TimeoutError):
+                raise TimeoutError(str(e)) from e
+            raise RuntimeError(f"audio.cpp addon connection error: {e}") from e
+
     def _find_managed_pids(self) -> List[int]:
         candidates: List[int] = []
         if self._proc is not None and self._proc.poll() is None:
@@ -2270,6 +2334,36 @@ class AudioCppAddonManager:
             }
 
         self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=180)
+        self._loaded_model_id = model_id
+        self.invalidate_status_cache()
+        return model_id
+
+    def find_qwen3_forced_aligner_path(self) -> Optional[Path]:
+        for aid in ASR_MODEL_IDS:
+            files = self.addon_file_paths(aid)
+            if len(files) >= 2 and files[1].is_file() and files[1].stat().st_size > 0:
+                return files[1]
+        return None
+
+    def is_qwen3_forced_aligner_installed(self) -> bool:
+        return self.find_qwen3_forced_aligner_path() is not None
+
+    def _ensure_qwen3_aligner_loaded(self) -> str:
+        aligner_path = self.find_qwen3_forced_aligner_path()
+        if aligner_path is None:
+            raise RuntimeError("尚未安装 Qwen3-ForcedAligner（随 Qwen3-ASR 附带），请前往「引擎与设置 → 引擎与模型」下载安装。")
+        self._ensure_server_running()
+        model_id = "addon-qwen3-forced-aligner"
+        if self._loaded_model_id == model_id:
+            return model_id
+        load_payload = {
+            "id": model_id,
+            "path": str(aligner_path.resolve()),
+            "family": "qwen3_forced_aligner",
+            "task": "align",
+            "mode": "offline",
+        }
+        self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=120)
         self._loaded_model_id = model_id
         self.invalidate_status_cache()
         return model_id
@@ -3643,6 +3737,46 @@ class AudioCppAddonManager:
                 timeout=timeout,
             )
             return res
+
+    def run_qwen3_forced_align_clips(
+        self,
+        clips: List[Tuple[Path, str]],
+        language: str = "zh-CN",
+        timeout: int = 60,
+    ) -> List[Optional[dict]]:
+        """Align short audio clips (<= ~26s each) directly against known text via Qwen3-ForcedAligner."""
+        if not clips:
+            return []
+        lang_code = _map_qwen3_lang(language) or "zh"
+        if lang_code not in QWEN3_FORCED_ALIGNER_SUPPORTED_LANGS:
+            return [None for _ in clips]
+        results: List[Optional[dict]] = []
+        with self._infer_lock:
+            srv_model_id = self._ensure_qwen3_aligner_loaded()
+            for clip_wav, text in clips:
+                clean_text = (text or "").strip()
+                if not clean_text or not clip_wav.is_file():
+                    results.append(None)
+                    continue
+                try:
+                    _, res = self._loopback_multipart(
+                        "/v1/audio/alignments",
+                        fields={
+                            "model": srv_model_id,
+                            "language": lang_code,
+                            "text": clean_text,
+                        },
+                        file_field="file",
+                        file_name=clip_wav.name,
+                        file_bytes=clip_wav.read_bytes(),
+                        content_type="audio/wav",
+                        timeout=timeout,
+                    )
+                    results.append(res)
+                except Exception as exc:
+                    logger.warning("Qwen3-ForcedAligner clip failed (%s): %s", clip_wav.name, exc)
+                    results.append(None)
+        return results
 
     @staticmethod
     def _extract_abc_artifact(res: dict) -> Tuple[str, str, Dict[str, Any]]:
