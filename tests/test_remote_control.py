@@ -1873,18 +1873,21 @@ class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
                 "priority": 140,
             }
         ]
-        orig_detector = server.remote_manager._interface_detector
-        server.remote_manager._interface_detector = lambda: [dict(x) for x in fake_ifaces]
+        fresh_mgr = rc.RemoteControlManager(
+            rc.ServerBackendBridge(server),
+            interface_detector=lambda: [dict(x) for x in fake_ifaces],
+        )
         try:
-            with TestClient(server.app):
-                asyncio.run(server.remote_manager.enable(bind_ip="192.168.10.20", port=8799, start_server=False))
-                self.assertTrue(server.remote_manager.enabled)
-            # Exiting TestClient triggers _app_lifespan teardown -> remote_manager cleanly disabled
-            self.assertFalse(server.remote_manager.enabled)
-            self.assertEqual(server.remote_manager.get_status()["active_sessions"], 0)
+            with patch.object(server, "remote_manager", fresh_mgr):
+                with TestClient(server.app):
+                    asyncio.run(fresh_mgr.enable(bind_ip="192.168.10.20", port=8799, start_server=False))
+                    self.assertTrue(fresh_mgr.enabled)
+                # Exiting TestClient triggers _app_lifespan teardown -> remote_manager cleanly disabled & shutdown
+                self.assertFalse(fresh_mgr.enabled)
+                self.assertTrue(fresh_mgr.shutting_down)
+                self.assertEqual(fresh_mgr.get_status()["active_sessions"], 0)
         finally:
-            server.remote_manager._interface_detector = orig_detector
-            asyncio.run(server.remote_manager.shutdown())
+            asyncio.run(fresh_mgr.shutdown())
 
     def test_live_uvicorn_ws_4401_on_revoked_session_and_pre_accept_403_on_bad_host_origin(self):
         import websockets
@@ -2206,33 +2209,117 @@ class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
                 self.assertEqual(mgr.tasks.list_records(), [])
                 self.assertIsNone(mgr.tasks.get_active_record())
 
-                # 6) Release stuck thread -> re-enable & run a fresh task cleanly without interference
+                # 6) Same manager irreversibly refuses enable() after shutdown()
+                self.assertTrue(mgr.shutting_down)
+                with self.assertRaises(server.HTTPException) as re_enable_ctx:
+                    await mgr.enable(bind_ip=real_ip, port=fresh_port, start_server=True)
+                self.assertEqual(re_enable_ctx.exception.status_code, 503)
+                self.assertFalse(mgr.enabled)
+                self.assertIsNone(mgr._listening_socket)
+                self.assertIsNone(mgr._server_task)
+
+                # 7) Release stuck thread -> a NEW manager instance immediately rebinds same port & runs tasks cleanly
                 stuck_gate.set()
                 await asyncio.sleep(0.05)
-                st2 = await mgr.enable(bind_ip=real_ip, port=8799, start_server=False)
-                self.assertTrue(st2["enabled"])
-                fresh_ran = threading.Event()
-
-                def _fresh_job() -> Dict[str, Any]:
-                    fresh_ran.set()
-                    return {"audio_url": "/workspace_audio/takes/ok.wav", "duration": 1.0}
-
-                t_fresh = mgr.tasks.enqueue(
-                    kind="tts",
-                    title="Fresh After Shutdown",
-                    prompt_preview="fresh",
-                    runner=lambda: mgr.tasks.run_in_thread(_fresh_job),
-                    owner_session_id="sess_new",
+                mgr2 = rc.RemoteControlManager(
+                    rc.ServerBackendBridge(server),
+                    default_port=fresh_port,
+                    interface_detector=lambda: [dict(real_ifaces[0])],
                 )
-                for _ in range(100):
-                    rec = mgr.tasks.get(t_fresh.task_id)
-                    if rec is not None and rec.status == "completed":
-                        break
-                    await asyncio.sleep(0.01)
-                self.assertTrue(fresh_ran.is_set())
-                self.assertEqual(mgr.tasks.get(t_fresh.task_id).status, "completed")
+                try:
+                    st2 = await mgr2.enable(bind_ip=real_ip, port=fresh_port, start_server=True)
+                    self.assertTrue(st2["enabled"])
+                    self.assertEqual(st2["port"], fresh_port)
+                    fresh_ran = threading.Event()
+
+                    def _fresh_job() -> Dict[str, Any]:
+                        fresh_ran.set()
+                        return {"audio_url": "/workspace_audio/takes/ok.wav", "duration": 1.0}
+
+                    t_fresh = mgr2.tasks.enqueue(
+                        kind="tts",
+                        title="Fresh After Shutdown",
+                        prompt_preview="fresh",
+                        runner=lambda: mgr2.tasks.run_in_thread(_fresh_job),
+                        owner_session_id="sess_new",
+                    )
+                    for _ in range(100):
+                        rec = mgr2.tasks.get(t_fresh.task_id)
+                        if rec is not None and rec.status == "completed":
+                            break
+                        await asyncio.sleep(0.01)
+                    self.assertTrue(fresh_ran.is_set())
+                    self.assertEqual(mgr2.tasks.get(t_fresh.task_id).status, "completed")
+                finally:
+                    await mgr2.shutdown()
             finally:
                 stuck_gate.set()
+                await mgr.shutdown()
+
+        asyncio.run(_run())
+
+    def test_concurrent_shutdown_blocks_late_enable_during_slow_interface_detection(self):
+        import threading
+
+        real_ifaces = rc.detect_private_interfaces()
+        if not real_ifaces:
+            self.skipTest("No active private IPv4 interface available in this test environment.")
+        real_ip = real_ifaces[0]["ip"]
+
+        # Pick an ephemeral free port on real_ip to verify zero lingering bind
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind((real_ip, 0))
+        target_port = probe.getsockname()[1]
+        probe.close()
+
+        detector_entered = threading.Event()
+
+        def _slow_detector() -> List[Dict[str, Any]]:
+            detector_entered.set()
+            time.sleep(0.6)
+            return [dict(real_ifaces[0])]
+
+        async def _run():
+            mgr = rc.RemoteControlManager(
+                rc.ServerBackendBridge(server),
+                default_port=target_port,
+                interface_detector=_slow_detector,
+            )
+            try:
+                enable_task = asyncio.create_task(
+                    mgr.enable(bind_ip=real_ip, port=target_port, start_server=True)
+                )
+                # Wait until enable() is holding _lifecycle_lock inside detect_interfaces_async()
+                for _ in range(100):
+                    if detector_entered.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(detector_entered.is_set())
+
+                # Concurrently invoke shutdown() while enable() is still blocked in 0.6s NIC discovery
+                t0 = time.monotonic()
+                await mgr.shutdown(timeout_sec=0.8)
+                shut_elapsed = time.monotonic() - t0
+                self.assertLess(shut_elapsed, 1.2)
+                self.assertTrue(mgr.shutting_down)
+
+                # Late enable() MUST fail cleanly (503) and leave ZERO lingering listener/socket/task
+                with self.assertRaises(server.HTTPException) as enable_exc:
+                    await asyncio.wait_for(enable_task, timeout=2.0)
+                self.assertEqual(enable_exc.exception.status_code, 503)
+                self.assertFalse(mgr.enabled)
+                self.assertIsNone(mgr._listening_socket)
+                self.assertIsNone(mgr._server_task)
+                self.assertIsNone(mgr._uvicorn_server)
+
+                # Port must be completely free (never left bound by late enable)
+                verify_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                try:
+                    verify_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    verify_sock.bind((real_ip, target_port))
+                finally:
+                    verify_sock.close()
+            finally:
                 await mgr.shutdown()
 
         asyncio.run(_run())

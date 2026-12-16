@@ -924,6 +924,10 @@ class RemoteTaskQueue:
         self._on_generation_completed = on_generation_completed
         self._on_cancel_running = on_cancel_running
 
+    @property
+    def shutdown_drain_timeout_sec(self) -> float:
+        return self._shutdown_drain_timeout_sec
+
     async def run_in_thread(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Run blocking TTS/SFX engine work in a worker thread while tracking actual thread exit.
 
@@ -2175,6 +2179,7 @@ class RemoteControlManager:
         self._lifecycle_lock = asyncio.Lock()
 
         self._enabled: bool = False
+        self._shutting_down: bool = False
         self._epoch: int = 0
         self._bind_ip: Optional[str] = None
         self._bind_port: Optional[int] = None
@@ -2205,6 +2210,19 @@ class RemoteControlManager:
     def enabled(self) -> bool:
         with self._lock:
             return self._enabled
+
+    @property
+    def shutting_down(self) -> bool:
+        with self._lock:
+            return self._shutting_down
+
+    def _assert_not_shutting_down(self) -> None:
+        with self._lock:
+            if self._shutting_down:
+                raise HTTPException(
+                    status_code=503,
+                    detail="局域网手机控制正在关闭或已停止，无法开启。",
+                )
 
     @property
     def bind_ip(self) -> Optional[str]:
@@ -2315,8 +2333,11 @@ class RemoteControlManager:
         start_server: bool = True,
     ) -> Dict[str, Any]:
         """Enable LAN remote control on a single validated private IPv4 interface."""
+        self._assert_not_shutting_down()
         async with self._lifecycle_lock:
+            self._assert_not_shutting_down()
             interfaces = await self.detect_interfaces_async()
+            self._assert_not_shutting_down()
             if bind_ip and bind_ip.strip():
                 chosen_ip = validate_bind_ip(bind_ip.strip(), interfaces)
             else:
@@ -2331,6 +2352,11 @@ class RemoteControlManager:
 
             # If already running on the exact same IP (and port wasn't explicitly changed), return idempotently.
             with self._lock:
+                if self._shutting_down:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="局域网手机控制正在关闭或已停止，无法开启。",
+                    )
                 if (
                     self._enabled
                     and self._bind_ip == chosen_ip
@@ -2344,6 +2370,7 @@ class RemoteControlManager:
             # Switching NIC or port: stop old listener -> close all phone WS -> revoke all state
             if self.enabled or self._server_task is not None:
                 await self._disable_locked()
+            self._assert_not_shutting_down()
 
             sock: Optional[socket.socket] = None
             actual_port = requested_port
@@ -2373,23 +2400,49 @@ class RemoteControlManager:
                 # Never hijack the main process signal handlers from the embedded sub-server.
                 srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
 
+            aborted_by_shutdown = False
             with self._lock:
-                self._epoch += 1
-                epoch = self._epoch
-                self._enabled = True
-                self._bind_ip = chosen_ip
-                self._bind_port = actual_port
-                self._last_error = None
-                self._create_pairing_code_locked(chosen_ip, actual_port, epoch)
-                self._listening_socket = sock
-                self._uvicorn_server = srv
+                if self._shutting_down:
+                    aborted_by_shutdown = True
+                else:
+                    self._epoch += 1
+                    epoch = self._epoch
+                    self._enabled = True
+                    self._bind_ip = chosen_ip
+                    self._bind_port = actual_port
+                    self._last_error = None
+                    self._create_pairing_code_locked(chosen_ip, actual_port, epoch)
+                    self._listening_socket = sock
+                    self._uvicorn_server = srv
+
+            if aborted_by_shutdown:
+                if srv is not None:
+                    srv.should_exit = True
+                    srv.force_exit = True
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                self.handles.revoke_all()
+                raise HTTPException(
+                    status_code=503,
+                    detail="局域网手机控制正在关闭或已停止，无法开启。",
+                )
 
             if start_server and srv is not None and sock is not None:
                 loop = asyncio.get_running_loop()
                 srv_task = loop.create_task(srv.serve(sockets=[sock]), name=f"sonora-remote-{chosen_ip}:{actual_port}")
-                self._server_task = srv_task
+                with self._lock:
+                    self._server_task = srv_task
                 deadline = time.monotonic() + 3.0
                 while not getattr(srv, "started", False):
+                    if self.shutting_down:
+                        await self._disable_locked()
+                        raise HTTPException(
+                            status_code=503,
+                            detail="局域网手机控制正在关闭或已停止，无法开启。",
+                        )
                     if srv_task.done():
                         exc = srv_task.exception()
                         await self._disable_locked()
@@ -2400,6 +2453,13 @@ class RemoteControlManager:
                     if time.monotonic() >= deadline:
                         break
                     await asyncio.sleep(0.01)
+
+            if self.shutting_down:
+                await self._disable_locked()
+                raise HTTPException(
+                    status_code=503,
+                    detail="局域网手机控制正在关闭或已停止，无法开启。",
+                )
 
             logger.info("Remote control enabled on %s:%s (epoch=%d)", chosen_ip, actual_port, self.epoch)
             await self._notify_desktop_status()
@@ -2499,7 +2559,7 @@ class RemoteControlManager:
                 )
             except BaseException:
                 pass
-            drain_budget = max(0.05, min(self.tasks._shutdown_drain_timeout_sec, deadline - time.monotonic()))
+            drain_budget = max(0.05, min(self.tasks.shutdown_drain_timeout_sec, deadline - time.monotonic()))
             try:
                 await asyncio.shield(self.tasks.cancel_and_clear_all(drain_timeout_sec=drain_budget))
             except BaseException:
@@ -2513,7 +2573,9 @@ class RemoteControlManager:
         return await self.get_status_async()
 
     async def shutdown(self, *, timeout_sec: float = SHUTDOWN_TOTAL_TIMEOUT_SEC) -> None:
-        """Bounded graceful shutdown hook invoked from main `_app_lifespan` exit (unified deadline)."""
+        """Irreversible bounded shutdown hook invoked from main `_app_lifespan` exit (unified deadline)."""
+        with self._lock:
+            self._shutting_down = True
         budget = max(0.2, float(timeout_sec))
         deadline = time.monotonic() + budget
         lock_acquired = False
