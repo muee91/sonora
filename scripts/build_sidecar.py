@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 BINARIES_DIR = PROJECT_DIR / "src-tauri" / "binaries"
@@ -28,11 +28,6 @@ RESOURCES_DIR = PROJECT_DIR / "src-tauri" / "resources"
 MACOS_SYSTEM_DYLIB_PREFIXES: Tuple[str, ...] = (
     "/usr/lib/",
     "/System/Library/",
-)
-MACOS_RELATIVE_DYLIB_PREFIXES: Tuple[str, ...] = (
-    "@executable_path/",
-    "@loader_path/",
-    "@rpath/",
 )
 
 HIDDEN_IMPORTS: Tuple[str, ...] = (
@@ -127,90 +122,339 @@ def _extract_otool_dep_path(line: str) -> str:
     return stripped
 
 
-def _is_allowed_macos_dylib(dep_path: str) -> bool:
-    if dep_path.startswith(MACOS_RELATIVE_DYLIB_PREFIXES):
-        return True
-    if dep_path.startswith("/"):
-        normalized = posixpath.normpath(dep_path)
-        return normalized.startswith(MACOS_SYSTEM_DYLIB_PREFIXES)
-    return False
+def _has_parent_traversal(path_str: str) -> bool:
+    return ".." in path_str.replace("\\", "/").split("/")
+
+
+def _is_macos_system_dylib(dep_path: str) -> bool:
+    if not dep_path.startswith("/") or _has_parent_traversal(dep_path):
+        return False
+    normalized = posixpath.normpath(dep_path)
+    return normalized.startswith(MACOS_SYSTEM_DYLIB_PREFIXES)
+
+
+def _is_valid_bundled_file(candidate_path: Path, allowed_bundle_dir: Optional[Path]) -> bool:
+    if allowed_bundle_dir is None:
+        return False
+    try:
+        bundle_root = allowed_bundle_dir.resolve()
+        resolved = candidate_path.resolve()
+    except OSError:
+        return False
+    return resolved.is_relative_to(bundle_root) and resolved.is_file()
+
+
+def _parse_otool_id_dylib(stdout: str) -> Dict[str, str]:
+    saw_header = False
+    current_header: Optional[str] = None
+    slice_ids: Dict[str, str] = {}
+
+    for raw_line in stdout.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if "is not an object file" in stripped:
+            raise ValueError(f"unexpected otool -D output: {stripped}")
+        if not raw_line[0].isspace() and raw_line.rstrip().endswith(":"):
+            saw_header = True
+            current_header = raw_line.rstrip()
+            continue
+        if current_header is None:
+            raise ValueError(f"unexpected otool -D output: {stripped}")
+        if current_header in slice_ids:
+            raise ValueError(f"multiple install names reported by otool -D for {current_header}")
+        slice_ids[current_header] = stripped
+
+    if not saw_header:
+        raise ValueError("otool -D produced empty output")
+    return slice_ids
+
+
+def _parse_otool_rpaths(stdout: str) -> Tuple[Dict[str, List[str]], List[str]]:
+    saw_content = False
+    current_header: Optional[str] = None
+    slice_rpaths: Dict[str, List[str]] = {}
+    all_rpaths: List[str] = []
+    in_rpath_cmd = False
+    saw_rpath_value = False
+
+    def _close_rpath_block() -> None:
+        nonlocal in_rpath_cmd, saw_rpath_value
+        if in_rpath_cmd and not saw_rpath_value:
+            raise ValueError("malformed LC_RPATH load command missing path entry")
+        in_rpath_cmd = False
+        saw_rpath_value = False
+
+    for raw_line in stdout.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        saw_content = True
+        if not raw_line[0].isspace():
+            if "is not an object file" in stripped:
+                raise ValueError(f"unexpected otool -l output: {stripped}")
+            _close_rpath_block()
+            if raw_line.rstrip().endswith(":"):
+                current_header = raw_line.rstrip()
+                slice_rpaths.setdefault(current_header, [])
+            continue
+
+        if stripped.startswith("Load command"):
+            _close_rpath_block()
+            continue
+        if stripped.startswith("cmd "):
+            _close_rpath_block()
+            cmd_name = stripped.split(None, 1)[1].strip()
+            if cmd_name == "LC_RPATH":
+                in_rpath_cmd = True
+                saw_rpath_value = False
+        elif in_rpath_cmd and stripped.startswith("path "):
+            raw_val = stripped[len("path ") :].strip()
+            rpath_val = _extract_otool_dep_path(raw_val)
+            if not rpath_val:
+                raise ValueError("empty LC_RPATH path entry")
+            saw_rpath_value = True
+            if current_header is not None:
+                bucket = slice_rpaths.setdefault(current_header, [])
+                if rpath_val not in bucket:
+                    bucket.append(rpath_val)
+            if rpath_val not in all_rpaths:
+                all_rpaths.append(rpath_val)
+
+    _close_rpath_block()
+    if not saw_content:
+        raise ValueError("otool -l produced empty output")
+    return slice_rpaths, all_rpaths
+
+
+def _validate_loader_or_exec_dep(
+    dep: str,
+    *,
+    bin_dir: Path,
+    allowed_bundle_dir: Optional[Path],
+) -> Optional[str]:
+    for prefix in ("@loader_path/", "@executable_path/"):
+        if dep.startswith(prefix):
+            suffix = dep[len(prefix) :]
+            break
+    else:
+        return "invalid relative install name"
+
+    if not suffix or suffix.startswith("/") or _has_parent_traversal(suffix):
+        return "disallowed path traversal or empty relative suffix"
+
+    expanded = Path(posixpath.normpath(posixpath.join(str(bin_dir), suffix)))
+    if not _is_valid_bundled_file(expanded, allowed_bundle_dir):
+        if allowed_bundle_dir is None:
+            return "relative dylib not permitted without allowed_bundle_dir"
+        return f"resolved path '{expanded}' is missing or outside allowed_bundle_dir '{allowed_bundle_dir}'"
+    return None
+
+
+def _validate_rpath_dep(
+    dep: str,
+    *,
+    rpaths: Sequence[str],
+    bin_dir: Path,
+    allowed_bundle_dir: Optional[Path],
+) -> Optional[str]:
+    suffix = dep[len("@rpath/") :]
+    if not suffix or suffix.startswith("/") or _has_parent_traversal(suffix):
+        return "disallowed path traversal or empty @rpath suffix"
+    if not rpaths:
+        return "no LC_RPATH entries available to resolve @rpath dependency"
+
+    for rpath_raw in rpaths:
+        rpath = rpath_raw.rstrip("/") if rpath_raw != "/" else "/"
+        if not rpath:
+            return f"empty LC_RPATH entry '{rpath_raw}'"
+
+        if rpath in ("@loader_path", "@executable_path") or rpath.startswith(
+            ("@loader_path/", "@executable_path/")
+        ):
+            rpath_sub = rpath.split("/", 1)[1] if "/" in rpath else ""
+            if rpath_sub and (rpath_sub.startswith("/") or _has_parent_traversal(rpath_sub)):
+                return f"LC_RPATH '{rpath_raw}' contains disallowed '..' traversal"
+            parts = [str(bin_dir)]
+            if rpath_sub:
+                parts.append(rpath_sub)
+            parts.append(suffix)
+            expanded = Path(posixpath.normpath(posixpath.join(*parts)))
+            if not _is_valid_bundled_file(expanded, allowed_bundle_dir):
+                if allowed_bundle_dir is None:
+                    return f"LC_RPATH '{rpath_raw}' resolves to '{expanded}' without allowed_bundle_dir"
+                return (
+                    f"LC_RPATH '{rpath_raw}' resolves to '{expanded}' which is missing or outside "
+                    f"allowed_bundle_dir '{allowed_bundle_dir}'"
+                )
+        elif rpath.startswith("/"):
+            if _has_parent_traversal(rpath):
+                return f"LC_RPATH '{rpath_raw}' contains disallowed '..' traversal"
+            expanded_str = posixpath.normpath(posixpath.join(rpath, suffix))
+            if _is_macos_system_dylib(expanded_str):
+                continue
+            if _is_valid_bundled_file(Path(expanded_str), allowed_bundle_dir):
+                continue
+            return f"LC_RPATH '{rpath_raw}' resolves outside system/bundle paths to '{expanded_str}'"
+        else:
+            return f"unsupported or non-absolute LC_RPATH '{rpath_raw}'"
+
+    return None
 
 
 def verify_macos_static_binary(
     bin_path: Path,
     *,
     allow_dynamic_ffmpeg: bool = False,
+    allowed_bundle_dir: Optional[Path] = None,
 ) -> List[str]:
-    """Verify a macOS binary links only system/bundle-relative dylibs via `otool -L`.
+    """Verify a macOS binary links only system (or strictly validated bundled) dylibs.
 
-    Returns the list of disallowed non-system dynamic library paths (empty when valid
-    or when skipped on non-macOS platforms). Fails closed with RuntimeError unless
-    `allow_dynamic_ffmpeg=True`, in which case a prominent [WARNING] is emitted.
+    Inspects `otool -L`, `otool -D` (exact LC_ID_DYLIB), and `otool -l` (LC_RPATH when
+    `@rpath/` dependencies are present). Returns the list of disallowed dependency entries
+    (empty when valid or when skipped on non-macOS platforms). Fails closed with
+    RuntimeError unless `allow_dynamic_ffmpeg=True`, in which case a prominent [WARNING]
+    is emitted.
     """
     if sys.platform != "darwin":
         return []
 
-    def _fail_or_warn_tool_error(reason: str) -> List[str]:
+    def _fail_or_warn_tool_error(tool_label: str, reason: str) -> List[str]:
         if allow_dynamic_ffmpeg:
             print(
-                f"[WARNING] Bypassing macOS otool -L verification failure for '{bin_path}' "
+                f"[WARNING] Bypassing macOS {tool_label} verification failure for '{bin_path}' "
                 f"because --allow-dynamic-ffmpeg is enabled: {reason}",
                 file=sys.stderr,
             )
             return []
         raise RuntimeError(
-            f"Failed to verify macOS binary '{bin_path}' with `otool -L`: {reason}. "
+            f"Failed to verify macOS binary '{bin_path}' with `{tool_label}`: {reason}. "
             "Ensure a valid static macOS Mach-O FFmpeg binary is provided (e.g. via SONORA_FFMPEG_BIN)."
         )
 
-    try:
-        proc = subprocess.run(
-            ["otool", "-L", str(bin_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return _fail_or_warn_tool_error(str(exc))
+    def _run_otool(flag: str) -> Tuple[Optional[str], Optional[str]]:
+        cmd = ["otool", flag, str(bin_path)]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return None, str(exc)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+            return None, f"exit code {proc.returncode}: {detail}"
+        return proc.stdout, None
 
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-        return _fail_or_warn_tool_error(f"exit code {proc.returncode}: {detail}")
+    otool_l_out, err = _run_otool("-L")
+    if err is not None or otool_l_out is None:
+        return _fail_or_warn_tool_error("otool -L", err or "unknown error")
 
-    self_names = {bin_path.name}
-    self_paths = {str(bin_path)}
+    otool_d_out, err = _run_otool("-D")
+    if err is not None or otool_d_out is None:
+        return _fail_or_warn_tool_error("otool -D", err or "unknown error")
+
     try:
-        resolved = bin_path.resolve()
-        self_paths.add(str(resolved))
-        self_names.add(resolved.name)
-    except OSError:
-        pass
+        slice_ids = _parse_otool_id_dylib(otool_d_out)
+    except ValueError as exc:
+        return _fail_or_warn_tool_error("otool -D", str(exc))
 
     saw_header = False
     saw_any_dep = False
-    disallowed: List[str] = []
+    current_header: Optional[str] = None
+    slice_dep_idx = 0
+    dep_entries: List[Tuple[Optional[str], str]] = []
 
-    for raw_line in proc.stdout.splitlines():
+    for raw_line in otool_l_out.splitlines():
         if not raw_line.strip():
             continue
         if not raw_line[0].isspace():
             if raw_line.rstrip().endswith(":"):
                 saw_header = True
+                current_header = raw_line.rstrip()
+                slice_dep_idx = 0
                 continue
-            return _fail_or_warn_tool_error(f"unexpected otool output: {raw_line.strip()}")
+            return _fail_or_warn_tool_error("otool -L", f"unexpected otool output: {raw_line.strip()}")
 
         dep = _extract_otool_dep_path(raw_line)
         if not dep:
             continue
         saw_any_dep = True
-        if dep in self_paths or posixpath.basename(dep) in self_names:
+        self_id = slice_ids.get(current_header) if current_header is not None else None
+        is_exact_self_id = slice_dep_idx == 0 and self_id is not None and dep == self_id
+        slice_dep_idx += 1
+        if is_exact_self_id:
             continue
-        if not _is_allowed_macos_dylib(dep) and dep not in disallowed:
-            disallowed.append(dep)
+        dep_entries.append((current_header, dep))
 
     if not saw_header and not saw_any_dep:
-        return _fail_or_warn_tool_error("otool -L produced empty output")
+        return _fail_or_warn_tool_error("otool -L", "otool -L produced empty output")
+
+    try:
+        bin_dir = bin_path.resolve().parent
+    except OSError:
+        bin_dir = bin_path.parent
+
+    rpaths_loaded = False
+    slice_rpaths: Dict[str, List[str]] = {}
+    all_rpaths: List[str] = []
+    disallowed: List[str] = []
+
+    def _record_disallowed(entry: str) -> None:
+        if entry not in disallowed:
+            disallowed.append(entry)
+
+    for header, dep in dep_entries:
+        if dep.startswith("/"):
+            if not _is_macos_system_dylib(dep):
+                _record_disallowed(dep)
+            continue
+
+        if dep.startswith(("@loader_path/", "@executable_path/")):
+            reason = _validate_loader_or_exec_dep(
+                dep,
+                bin_dir=bin_dir,
+                allowed_bundle_dir=allowed_bundle_dir,
+            )
+            if reason is not None:
+                _record_disallowed(f"{dep} ({reason})")
+            continue
+
+        if dep.startswith("@rpath/"):
+            suffix = dep[len("@rpath/") :]
+            if not suffix or suffix.startswith("/") or _has_parent_traversal(suffix):
+                _record_disallowed(f"{dep} (disallowed path traversal or empty @rpath suffix)")
+                continue
+
+            if not rpaths_loaded:
+                otool_load_out, load_err = _run_otool("-l")
+                if load_err is not None or otool_load_out is None:
+                    return _fail_or_warn_tool_error("otool -l", load_err or "unknown error")
+                try:
+                    slice_rpaths, all_rpaths = _parse_otool_rpaths(otool_load_out)
+                except ValueError as exc:
+                    return _fail_or_warn_tool_error("otool -l", str(exc))
+                rpaths_loaded = True
+
+            effective_rpaths = (
+                slice_rpaths[header]
+                if header is not None and header in slice_rpaths
+                else all_rpaths
+            )
+            reason = _validate_rpath_dep(
+                dep,
+                rpaths=effective_rpaths,
+                bin_dir=bin_dir,
+                allowed_bundle_dir=allowed_bundle_dir,
+            )
+            if reason is not None:
+                _record_disallowed(f"{dep} ({reason})")
+            continue
+
+        _record_disallowed(dep)
 
     if disallowed:
         if allow_dynamic_ffmpeg:

@@ -8,63 +8,83 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 from unittest.mock import patch
 
 import scripts.build_sidecar as build_sidecar
 
 
-def _completed(stdout: str = "", stderr: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
+def _completed(
+    stdout: str = "",
+    stderr: str = "",
+    returncode: int = 0,
+    args: Optional[list[str]] = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(
-        args=["otool", "-L", "/fake/ffmpeg"],
+        args=args or ["otool", "-L", "/fake/ffmpeg"],
         returncode=returncode,
         stdout=stdout,
         stderr=stderr,
     )
 
 
+def _make_otool_dispatcher(
+    *,
+    otool_l: subprocess.CompletedProcess[str],
+    otool_d: Optional[subprocess.CompletedProcess[str]] = None,
+    otool_load: Optional[subprocess.CompletedProcess[str]] = None,
+):
+    """Build a subprocess.run side_effect dispatching otool -L / -D / -l."""
+
+    def _dispatch(cmd, **_kwargs):
+        if len(cmd) >= 3 and cmd[0] == "otool":
+            flag = cmd[1]
+            target = cmd[2]
+            if flag == "-L":
+                return otool_l
+            if flag == "-D":
+                if otool_d is not None:
+                    return otool_d
+                return _completed(stdout=f"{target}:\n", args=cmd)
+            if flag == "-l":
+                if otool_load is not None:
+                    return otool_load
+                return _completed(stdout=f"{target}:\nLoad command 0\n      cmd LC_SEGMENT_64\n", args=cmd)
+        raise AssertionError(f"Unexpected subprocess command: {cmd!r}")
+
+    return _dispatch
+
+
 class TestVerifyMacosStaticBinary(unittest.TestCase):
-    def test_pure_system_and_relative_dylibs_pass(self) -> None:
-        otool_out = "\n".join(
+    def test_pure_system_static_binary_passes(self) -> None:
+        otool_l_out = "\n".join(
             [
                 "/tmp/static/ffmpeg:",
-                "\t/tmp/static/ffmpeg (compatibility version 0.0.0, current version 0.0.0)",
                 "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
                 "\t/usr/lib/libz.1.dylib (compatibility version 1.0.0, current version 1.2.12)",
                 "\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 2503.1.0)",
                 "\t/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox (compatibility version 1.0.0, current version 1000.0.0)",
-                "\t@rpath/libbundled.dylib (compatibility version 1.0.0, current version 1.0.0)",
-                "\t@executable_path/libhelper.dylib (compatibility version 1.0.0, current version 1.0.0)",
-                "\t@loader_path/liblocal.dylib (compatibility version 1.0.0, current version 1.0.0)",
             ]
         )
+        dispatcher = _make_otool_dispatcher(otool_l=_completed(stdout=otool_l_out))
         with (
             patch.object(build_sidecar.sys, "platform", "darwin"),
-            patch.object(build_sidecar.subprocess, "run", return_value=_completed(stdout=otool_out)) as mock_run,
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher) as mock_run,
         ):
             disallowed = build_sidecar.verify_macos_static_binary(Path("/tmp/static/ffmpeg"))
 
         self.assertEqual(disallowed, [])
-        mock_run.assert_called_once()
-        self.assertEqual(mock_run.call_args.args[0], ["otool", "-L", "/tmp/static/ffmpeg"])
-
-    def test_self_install_name_matching_basename_is_skipped(self) -> None:
-        otool_out = "\n".join(
+        called_cmds = [call.args[0] for call in mock_run.call_args_list]
+        self.assertEqual(
+            called_cmds,
             [
-                "/tmp/staging/libcustom.dylib:",
-                "\t/opt/homebrew/lib/libcustom.dylib (compatibility version 1.0.0, current version 1.0.0)",
-                "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
-            ]
+                ["otool", "-L", "/tmp/static/ffmpeg"],
+                ["otool", "-D", "/tmp/static/ffmpeg"],
+            ],
         )
-        with (
-            patch.object(build_sidecar.sys, "platform", "darwin"),
-            patch.object(build_sidecar.subprocess, "run", return_value=_completed(stdout=otool_out)),
-        ):
-            disallowed = build_sidecar.verify_macos_static_binary(Path("/tmp/staging/libcustom.dylib"))
-
-        self.assertEqual(disallowed, [])
 
     def test_universal_binary_headers_supported(self) -> None:
-        otool_out = "\n".join(
+        otool_l_out = "\n".join(
             [
                 "/tmp/static/ffmpeg (architecture arm64):",
                 "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
@@ -72,14 +92,363 @@ class TestVerifyMacosStaticBinary(unittest.TestCase):
                 "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
             ]
         )
+        otool_d_out = "\n".join(
+            [
+                "/tmp/static/ffmpeg (architecture arm64):",
+                "/tmp/static/ffmpeg (architecture x86_64):",
+            ]
+        )
+        dispatcher = _make_otool_dispatcher(
+            otool_l=_completed(stdout=otool_l_out),
+            otool_d=_completed(stdout=otool_d_out),
+        )
         with (
             patch.object(build_sidecar.sys, "platform", "darwin"),
-            patch.object(build_sidecar.subprocess, "run", return_value=_completed(stdout=otool_out)),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
         ):
             self.assertEqual(build_sidecar.verify_macos_static_binary(Path("/tmp/static/ffmpeg")), [])
 
+    def test_same_basename_external_dylib_is_rejected_not_skipped(self) -> None:
+        otool_l_out = "\n".join(
+            [
+                "/tmp/staging/libcustom.dylib:",
+                "\t/tmp/staging/libcustom.dylib (compatibility version 1.0.0, current version 1.0.0)",
+                "\t/opt/homebrew/lib/libcustom.dylib (compatibility version 1.0.0, current version 1.0.0)",
+                "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
+            ]
+        )
+        otool_d_out = "\n".join(
+            [
+                "/tmp/staging/libcustom.dylib:",
+                "/tmp/staging/libcustom.dylib",
+            ]
+        )
+        dispatcher = _make_otool_dispatcher(
+            otool_l=_completed(stdout=otool_l_out),
+            otool_d=_completed(stdout=otool_d_out),
+        )
+        with (
+            patch.object(build_sidecar.sys, "platform", "darwin"),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                build_sidecar.verify_macos_static_binary(Path("/tmp/staging/libcustom.dylib"))
+
+        msg = str(ctx.exception)
+        self.assertIn("/opt/homebrew/lib/libcustom.dylib", msg)
+        self.assertNotIn("  - /tmp/staging/libcustom.dylib", msg)
+
+    def test_dylib_exact_lc_id_dylib_first_line_skipped_when_clean(self) -> None:
+        otool_l_out = "\n".join(
+            [
+                "/tmp/staging/libcustom.dylib:",
+                "\t/tmp/staging/libcustom.dylib (compatibility version 1.0.0, current version 1.0.0)",
+                "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
+            ]
+        )
+        otool_d_out = "\n".join(
+            [
+                "/tmp/staging/libcustom.dylib:",
+                "/tmp/staging/libcustom.dylib",
+            ]
+        )
+        dispatcher = _make_otool_dispatcher(
+            otool_l=_completed(stdout=otool_l_out),
+            otool_d=_completed(stdout=otool_d_out),
+        )
+        with (
+            patch.object(build_sidecar.sys, "platform", "darwin"),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+        ):
+            self.assertEqual(build_sidecar.verify_macos_static_binary(Path("/tmp/staging/libcustom.dylib")), [])
+
+    def test_rpath_with_homebrew_lc_rpath_rejected(self) -> None:
+        otool_l_out = "\n".join(
+            [
+                "/tmp/bundle/ffmpeg:",
+                "\t@rpath/libfoo.dylib (compatibility version 1.0.0, current version 1.0.0)",
+                "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
+            ]
+        )
+        otool_load_out = "\n".join(
+            [
+                "/tmp/bundle/ffmpeg:",
+                "Load command 15",
+                "          cmd LC_RPATH",
+                "      cmdsize 32",
+                "         path /opt/homebrew/lib (offset 12)",
+            ]
+        )
+        dispatcher = _make_otool_dispatcher(
+            otool_l=_completed(stdout=otool_l_out),
+            otool_load=_completed(stdout=otool_load_out),
+        )
+        with (
+            patch.object(build_sidecar.sys, "platform", "darwin"),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                build_sidecar.verify_macos_static_binary(Path("/tmp/bundle/ffmpeg"))
+
+        msg = str(ctx.exception)
+        self.assertIn("@rpath/libfoo.dylib", msg)
+        self.assertIn("/opt/homebrew/lib", msg)
+
+    def test_rpath_multi_arch_mixed_good_and_external_lc_rpath_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp)
+            bin_path = bundle_dir / "ffmpeg"
+            dep_file = bundle_dir / "libfoo.dylib"
+            bin_path.write_bytes(b"bin")
+            dep_file.write_bytes(b"dylib")
+
+            otool_l_out = "\n".join(
+                [
+                    f"{bin_path} (architecture arm64):",
+                    "\t@rpath/libfoo.dylib (compatibility version 1.0.0, current version 1.0.0)",
+                    f"{bin_path} (architecture x86_64):",
+                    "\t@rpath/libfoo.dylib (compatibility version 1.0.0, current version 1.0.0)",
+                ]
+            )
+            otool_d_out = "\n".join(
+                [
+                    f"{bin_path} (architecture arm64):",
+                    f"{bin_path} (architecture x86_64):",
+                ]
+            )
+            otool_load_out = "\n".join(
+                [
+                    f"{bin_path} (architecture arm64):",
+                    "Load command 15",
+                    "          cmd LC_RPATH",
+                    "      cmdsize 32",
+                    "         path @loader_path (offset 12)",
+                    f"{bin_path} (architecture x86_64):",
+                    "Load command 15",
+                    "          cmd LC_RPATH",
+                    "      cmdsize 40",
+                    "         path /usr/local/lib (offset 12)",
+                ]
+            )
+            dispatcher = _make_otool_dispatcher(
+                otool_l=_completed(stdout=otool_l_out),
+                otool_d=_completed(stdout=otool_d_out),
+                otool_load=_completed(stdout=otool_load_out),
+            )
+            with (
+                patch.object(build_sidecar.sys, "platform", "darwin"),
+                patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    build_sidecar.verify_macos_static_binary(bin_path, allowed_bundle_dir=bundle_dir)
+
+            self.assertIn("/usr/local/lib", str(ctx.exception))
+
+    def test_rpath_parent_traversal_rejected(self) -> None:
+        otool_l_out = "\n".join(
+            [
+                "/tmp/bundle/ffmpeg:",
+                "\t@rpath/../../opt/homebrew/lib/libfoo.dylib (compatibility version 1.0.0, current version 1.0.0)",
+            ]
+        )
+        dispatcher = _make_otool_dispatcher(otool_l=_completed(stdout=otool_l_out))
+        with (
+            patch.object(build_sidecar.sys, "platform", "darwin"),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                build_sidecar.verify_macos_static_binary(
+                    Path("/tmp/bundle/ffmpeg"),
+                    allowed_bundle_dir=Path("/tmp/bundle"),
+                )
+        self.assertIn("@rpath/../../opt/homebrew/lib/libfoo.dylib", str(ctx.exception))
+
+    def test_loader_path_and_executable_path_traversal_rejected(self) -> None:
+        for dep in (
+            "@loader_path/../../opt/homebrew/lib/libfoo.dylib",
+            "@executable_path/../../opt/homebrew/lib/libfoo.dylib",
+        ):
+            with self.subTest(dep=dep):
+                otool_l_out = f"/tmp/bundle/ffmpeg:\n\t{dep} (compatibility version 1.0.0, current version 1.0.0)\n"
+                dispatcher = _make_otool_dispatcher(otool_l=_completed(stdout=otool_l_out))
+                with (
+                    patch.object(build_sidecar.sys, "platform", "darwin"),
+                    patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+                ):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        build_sidecar.verify_macos_static_binary(
+                            Path("/tmp/bundle/ffmpeg"),
+                            allowed_bundle_dir=Path("/tmp/bundle"),
+                        )
+                self.assertIn(dep, str(ctx.exception))
+
+    def test_rpath_with_no_lc_rpath_rejected(self) -> None:
+        otool_l_out = "\n".join(
+            [
+                "/tmp/bundle/ffmpeg:",
+                "\t@rpath/libfoo.dylib (compatibility version 1.0.0, current version 1.0.0)",
+            ]
+        )
+        otool_load_out = "\n".join(
+            [
+                "/tmp/bundle/ffmpeg:",
+                "Load command 0",
+                "      cmd LC_SEGMENT_64",
+            ]
+        )
+        dispatcher = _make_otool_dispatcher(
+            otool_l=_completed(stdout=otool_l_out),
+            otool_load=_completed(stdout=otool_load_out),
+        )
+        with (
+            patch.object(build_sidecar.sys, "platform", "darwin"),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                build_sidecar.verify_macos_static_binary(
+                    Path("/tmp/bundle/ffmpeg"),
+                    allowed_bundle_dir=Path("/tmp/bundle"),
+                )
+        msg = str(ctx.exception)
+        self.assertIn("@rpath/libfoo.dylib", msg)
+        self.assertIn("no LC_RPATH", msg)
+
+    def test_standalone_mode_rejects_unbundled_loader_path_and_rpath(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp)
+            bin_path = bundle_dir / "ffmpeg"
+            dep_file = bundle_dir / "libfoo.dylib"
+            bin_path.write_bytes(b"bin")
+            dep_file.write_bytes(b"dylib")
+
+            otool_l_loader = f"{bin_path}:\n\t@loader_path/libfoo.dylib (compatibility version 1.0.0)\n"
+            dispatcher_loader = _make_otool_dispatcher(otool_l=_completed(stdout=otool_l_loader))
+            with (
+                patch.object(build_sidecar.sys, "platform", "darwin"),
+                patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher_loader),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    build_sidecar.verify_macos_static_binary(bin_path)
+            self.assertIn("@loader_path/libfoo.dylib", str(ctx.exception))
+
+            otool_l_rpath = f"{bin_path}:\n\t@rpath/libfoo.dylib (compatibility version 1.0.0)\n"
+            otool_load = "\n".join(
+                [
+                    f"{bin_path}:",
+                    "Load command 15",
+                    "          cmd LC_RPATH",
+                    "      cmdsize 32",
+                    "         path @loader_path (offset 12)",
+                ]
+            )
+            dispatcher_rpath = _make_otool_dispatcher(
+                otool_l=_completed(stdout=otool_l_rpath),
+                otool_load=_completed(stdout=otool_load),
+            )
+            with (
+                patch.object(build_sidecar.sys, "platform", "darwin"),
+                patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher_rpath),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    build_sidecar.verify_macos_static_binary(bin_path)
+            self.assertIn("@rpath/libfoo.dylib", str(ctx.exception))
+
+    def test_allowed_bundle_dir_valid_loader_path_and_rpath_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp)
+            bin_path = bundle_dir / "ffmpeg"
+            loader_dep = bundle_dir / "libloader.dylib"
+            rpath_dep = bundle_dir / "libfoo.dylib"
+            bin_path.write_bytes(b"bin")
+            loader_dep.write_bytes(b"loader-dylib")
+            rpath_dep.write_bytes(b"rpath-dylib")
+
+            otool_l_out = "\n".join(
+                [
+                    f"{bin_path}:",
+                    "\t@loader_path/libloader.dylib (compatibility version 1.0.0, current version 1.0.0)",
+                    "\t@rpath/libfoo.dylib (compatibility version 1.0.0, current version 1.0.0)",
+                    "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
+                    "\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0)",
+                ]
+            )
+            otool_load_out = "\n".join(
+                [
+                    f"{bin_path}:",
+                    "Load command 15",
+                    "          cmd LC_RPATH",
+                    "      cmdsize 32",
+                    "         path @loader_path (offset 12)",
+                ]
+            )
+            dispatcher = _make_otool_dispatcher(
+                otool_l=_completed(stdout=otool_l_out),
+                otool_load=_completed(stdout=otool_load_out),
+            )
+            with (
+                patch.object(build_sidecar.sys, "platform", "darwin"),
+                patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+            ):
+                disallowed = build_sidecar.verify_macos_static_binary(
+                    bin_path,
+                    allowed_bundle_dir=bundle_dir,
+                )
+            self.assertEqual(disallowed, [])
+
+    def test_allowed_bundle_dir_rejects_missing_file_and_escaping_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            bundle_dir = Path(tmp)
+            outside_file = Path(outside_tmp) / "liboutside.dylib"
+            outside_file.write_bytes(b"outside")
+            bin_path = bundle_dir / "ffmpeg"
+            bin_path.write_bytes(b"bin")
+            escaping_link = bundle_dir / "libescape.dylib"
+            escaping_link.symlink_to(outside_file)
+
+            for dep in ("@loader_path/libmissing.dylib", "@loader_path/libescape.dylib"):
+                with self.subTest(dep=dep):
+                    otool_l_out = f"{bin_path}:\n\t{dep} (compatibility version 1.0.0)\n"
+                    dispatcher = _make_otool_dispatcher(otool_l=_completed(stdout=otool_l_out))
+                    with (
+                        patch.object(build_sidecar.sys, "platform", "darwin"),
+                        patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+                    ):
+                        with self.assertRaises(RuntimeError) as ctx:
+                            build_sidecar.verify_macos_static_binary(
+                                bin_path,
+                                allowed_bundle_dir=bundle_dir,
+                            )
+                    self.assertIn(dep, str(ctx.exception))
+
+    def test_lc_rpath_nested_loader_path_traversal_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp)
+            bin_path = bundle_dir / "ffmpeg"
+            bin_path.write_bytes(b"bin")
+            otool_l_out = f"{bin_path}:\n\t@rpath/libfoo.dylib (compatibility version 1.0.0)\n"
+            otool_load_out = "\n".join(
+                [
+                    f"{bin_path}:",
+                    "Load command 15",
+                    "          cmd LC_RPATH",
+                    "      cmdsize 48",
+                    "         path @loader_path/../../opt/homebrew/lib (offset 12)",
+                ]
+            )
+            dispatcher = _make_otool_dispatcher(
+                otool_l=_completed(stdout=otool_l_out),
+                otool_load=_completed(stdout=otool_load_out),
+            )
+            with (
+                patch.object(build_sidecar.sys, "platform", "darwin"),
+                patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    build_sidecar.verify_macos_static_binary(bin_path, allowed_bundle_dir=bundle_dir)
+            self.assertIn("@loader_path/../../opt/homebrew/lib", str(ctx.exception))
+
     def test_homebrew_and_usr_local_dylibs_rejected_by_default(self) -> None:
-        otool_out = "\n".join(
+        otool_l_out = "\n".join(
             [
                 "/opt/homebrew/bin/ffmpeg:",
                 "\t/opt/homebrew/Cellar/ffmpeg/7.1/lib/libavdevice.61.dylib (compatibility version 61.0.0, current version 61.3.100)",
@@ -88,9 +457,10 @@ class TestVerifyMacosStaticBinary(unittest.TestCase):
                 "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
             ]
         )
+        dispatcher = _make_otool_dispatcher(otool_l=_completed(stdout=otool_l_out))
         with (
             patch.object(build_sidecar.sys, "platform", "darwin"),
-            patch.object(build_sidecar.subprocess, "run", return_value=_completed(stdout=otool_out)),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
         ):
             with self.assertRaises(RuntimeError) as ctx:
                 build_sidecar.verify_macos_static_binary(Path("/opt/homebrew/bin/ffmpeg"))
@@ -104,17 +474,18 @@ class TestVerifyMacosStaticBinary(unittest.TestCase):
 
     def test_homebrew_dylibs_allowed_with_prominent_warning_when_opt_in(self) -> None:
         bad_lib = "/opt/homebrew/Cellar/ffmpeg/7.1/lib/libavcodec.61.dylib"
-        otool_out = "\n".join(
+        otool_l_out = "\n".join(
             [
                 "/opt/homebrew/bin/ffmpeg:",
                 f"\t{bad_lib} (compatibility version 61.0.0, current version 61.19.100)",
                 "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
             ]
         )
+        dispatcher = _make_otool_dispatcher(otool_l=_completed(stdout=otool_l_out))
         stderr_buf = io.StringIO()
         with (
             patch.object(build_sidecar.sys, "platform", "darwin"),
-            patch.object(build_sidecar.subprocess, "run", return_value=_completed(stdout=otool_out)),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
             contextlib.redirect_stderr(stderr_buf),
         ):
             disallowed = build_sidecar.verify_macos_static_binary(
@@ -129,21 +500,23 @@ class TestVerifyMacosStaticBinary(unittest.TestCase):
         self.assertIn("--allow-dynamic-ffmpeg", warn_text)
 
     def test_path_traversal_under_usr_lib_rejected(self) -> None:
-        otool_out = "\n".join(
+        otool_l_out = "\n".join(
             [
                 "/tmp/ffmpeg:",
                 "\t/usr/lib/../local/lib/libevil.dylib (compatibility version 1.0.0, current version 1.0.0)",
             ]
         )
+        dispatcher = _make_otool_dispatcher(otool_l=_completed(stdout=otool_l_out))
         with (
             patch.object(build_sidecar.sys, "platform", "darwin"),
-            patch.object(build_sidecar.subprocess, "run", return_value=_completed(stdout=otool_out)),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
         ):
             with self.assertRaises(RuntimeError) as ctx:
                 build_sidecar.verify_macos_static_binary(Path("/tmp/ffmpeg"))
         self.assertIn("/usr/lib/../local/lib/libevil.dylib", str(ctx.exception))
 
-    def test_otool_nonzero_exit_fails_closed(self) -> None:
+    def test_otool_l_d_and_load_failures_fail_closed(self) -> None:
+        # 1. otool -L nonzero exit
         with (
             patch.object(build_sidecar.sys, "platform", "darwin"),
             patch.object(
@@ -155,6 +528,32 @@ class TestVerifyMacosStaticBinary(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 build_sidecar.verify_macos_static_binary(Path("/tmp/broken/ffmpeg"))
         self.assertIn("exit code 1", str(ctx.exception))
+
+        # 2. otool -D nonzero exit
+        dispatcher_d_fail = _make_otool_dispatcher(
+            otool_l=_completed(stdout="/tmp/ffmpeg:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"),
+            otool_d=_completed(stdout="", stderr="otool -D boom", returncode=2),
+        )
+        with (
+            patch.object(build_sidecar.sys, "platform", "darwin"),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher_d_fail),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                build_sidecar.verify_macos_static_binary(Path("/tmp/ffmpeg"))
+        self.assertIn("otool -D", str(ctx.exception))
+
+        # 3. otool -l nonzero exit when @rpath/ is present
+        dispatcher_load_fail = _make_otool_dispatcher(
+            otool_l=_completed(stdout="/tmp/ffmpeg:\n\t@rpath/libfoo.dylib (compatibility version 1.0.0)\n"),
+            otool_load=_completed(stdout="", stderr="otool -l boom", returncode=3),
+        )
+        with (
+            patch.object(build_sidecar.sys, "platform", "darwin"),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher_load_fail),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                build_sidecar.verify_macos_static_binary(Path("/tmp/ffmpeg"))
+        self.assertIn("otool -l", str(ctx.exception))
 
     def test_otool_nonzero_exit_warns_when_allow_dynamic_enabled(self) -> None:
         stderr_buf = io.StringIO()
@@ -184,22 +583,24 @@ class TestVerifyMacosStaticBinary(unittest.TestCase):
         self.assertIn("otool not found", str(ctx.exception))
 
     def test_otool_non_object_file_output_fails_closed(self) -> None:
+        dispatcher = _make_otool_dispatcher(
+            otool_l=_completed(stdout="/tmp/script: is not an object file\n", returncode=0),
+        )
         with (
             patch.object(build_sidecar.sys, "platform", "darwin"),
-            patch.object(
-                build_sidecar.subprocess,
-                "run",
-                return_value=_completed(stdout="/tmp/script: is not an object file\n", returncode=0),
-            ),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
         ):
             with self.assertRaises(RuntimeError) as ctx:
                 build_sidecar.verify_macos_static_binary(Path("/tmp/script"))
         self.assertIn("is not an object file", str(ctx.exception))
 
     def test_otool_empty_output_fails_closed(self) -> None:
+        dispatcher = _make_otool_dispatcher(
+            otool_l=_completed(stdout="", returncode=0),
+        )
         with (
             patch.object(build_sidecar.sys, "platform", "darwin"),
-            patch.object(build_sidecar.subprocess, "run", return_value=_completed(stdout="", returncode=0)),
+            patch.object(build_sidecar.subprocess, "run", side_effect=dispatcher),
         ):
             with self.assertRaises(RuntimeError) as ctx:
                 build_sidecar.verify_macos_static_binary(Path("/tmp/empty"))
@@ -235,10 +636,12 @@ class TestStageFfmpegAndCli(unittest.TestCase):
             )
 
             def _fake_otool(cmd, **_kwargs):
-                target = cmd[2]
+                flag, target = cmd[1], cmd[2]
+                if flag == "-D":
+                    return _completed(stdout=f"{target}:\n", args=cmd)
                 if target == str(src_ff.resolve()):
-                    return _completed(stdout=static_out)
-                return _completed(stdout=dynamic_out)
+                    return _completed(stdout=static_out, args=cmd)
+                return _completed(stdout=dynamic_out, args=cmd)
 
             with (
                 patch.object(build_sidecar, "RESOURCES_DIR", res_dir),
@@ -262,17 +665,25 @@ class TestStageFfmpegAndCli(unittest.TestCase):
             src_ff.write_bytes(b"fake-ffmpeg")
             src_fp.write_bytes(b"fake-ffprobe")
 
-            dynamic_out = (
-                f"{src_ff.resolve()}:\n"
-                "\t/opt/homebrew/opt/x264/lib/libx264.164.dylib (compatibility version 0.0.0)\n"
-            )
+            def _fake_otool(cmd, **_kwargs):
+                flag, target = cmd[1], cmd[2]
+                if flag == "-D":
+                    return _completed(stdout=f"{target}:\n", args=cmd)
+                return _completed(
+                    stdout=(
+                        f"{target}:\n"
+                        "\t/opt/homebrew/opt/x264/lib/libx264.164.dylib (compatibility version 0.0.0)\n"
+                    ),
+                    args=cmd,
+                )
+
             stderr_buf = io.StringIO()
             stdout_buf = io.StringIO()
             with (
                 patch.object(build_sidecar, "RESOURCES_DIR", res_dir),
                 patch.object(build_sidecar, "resolve_ffmpeg_pair", return_value=(src_ff, src_fp)),
                 patch.object(build_sidecar.sys, "platform", "darwin"),
-                patch.object(build_sidecar.subprocess, "run", return_value=_completed(stdout=dynamic_out)),
+                patch.object(build_sidecar.subprocess, "run", side_effect=_fake_otool),
                 contextlib.redirect_stderr(stderr_buf),
                 contextlib.redirect_stdout(stdout_buf),
             ):
