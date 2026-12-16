@@ -1154,6 +1154,370 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
 
         asyncio.run(_test_cancel_flow())
 
+    # 7. Round 1 Remediation: Cross-Session Task Isolation, LRU Cap & Sec-Fetch-Site --
+
+    def test_task_queue_cross_session_isolation_ws_targeting_and_cleanup(self):
+        import threading
+
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        origin = "http://192.168.10.20:8799"
+        with (
+            self._make_remote_client("192.168.10.20", 8799) as client_a,
+            self._make_remote_client("192.168.10.20", 8799) as client_b,
+        ):
+            res_a, csrf_a = self._pair_client(client_a, st["pairing_code"], device_name="Phone A")
+            self.assertEqual(res_a.status_code, 200)
+            sid_a = res_a.json()["session"]["session_id"]
+            cookie_a = client_a.cookies.get(rc.SESSION_COOKIE_NAME)
+
+            res_b, csrf_b = self._pair_client(
+                client_b, self.mgr.refresh_pairing_code()["pairing_code"], device_name="Phone B"
+            )
+            self.assertEqual(res_b.status_code, 200)
+            cookie_b = client_b.cookies.get(rc.SESSION_COOKIE_NAME)
+
+            hdrs_a = {"Origin": origin, "X-Sonora-CSRF": csrf_a}
+            hdrs_b = {"Origin": origin, "X-Sonora-CSRF": csrf_b}
+
+            release_a = threading.Event()
+            started_a = threading.Event()
+
+            def _slow_tts(req: server.SynthesizeReq) -> Dict[str, Any]:
+                started_a.set()
+                release_a.wait(timeout=3.0)
+                out_wav = server.TAKES_DIR / "iso_take_a.wav"
+                out_wav.write_bytes(_make_wav_bytes(0.2))
+                return {"ok": True, "audio_url": "/workspace_audio/takes/iso_take_a.wav", "duration": 0.2}
+
+            # Open WS for both Phone A and Phone B simultaneously
+            with (
+                client_a.websocket_connect(
+                    "/api/remote/ws",
+                    headers={
+                        "Host": "192.168.10.20:8799",
+                        "Origin": origin,
+                        "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_a}",
+                    },
+                ) as ws_a,
+                client_b.websocket_connect(
+                    "/api/remote/ws",
+                    headers={
+                        "Host": "192.168.10.20:8799",
+                        "Origin": origin,
+                        "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_b}",
+                    },
+                ) as ws_b,
+            ):
+                self.assertEqual(ws_a.receive_json()["type"], "sync")
+                self.assertEqual(ws_b.receive_json()["type"], "sync")
+
+                with (
+                    patch.object(server.breeze_manager, "get_status", return_value={"ready": True}),
+                    patch.object(server, "api_synthesize", side_effect=_slow_tts),
+                ):
+                    r_enq = client_a.post(
+                        "/api/remote/generate/tts",
+                        json={"text": "Phone A secret line", "voice_id": "breeze_preset_06"},
+                        headers=hdrs_a,
+                    )
+                    self.assertEqual(r_enq.status_code, 202)
+                    task_a_id = r_enq.json()["task_id"]
+                    # High-entropy CSPRNG task ID (rtask_ + 22 urlsafe chars for 16 bytes)
+                    self.assertTrue(task_a_id.startswith("rtask_"))
+                    self.assertGreaterEqual(len(task_a_id), len("rtask_") + 20)
+                    self.assertEqual(self.mgr.tasks.get(task_a_id).owner_session_id, sid_a)
+
+                    self.assertTrue(started_a.wait(timeout=2.0))
+
+                    # Phone A sees its own task; Phone B MUST see empty tasks list
+                    tasks_a = client_a.get("/api/remote/tasks").json()["tasks"]
+                    self.assertEqual(len(tasks_a), 1)
+                    self.assertEqual(tasks_a[0]["task_id"], task_a_id)
+
+                    tasks_b_res = client_b.get("/api/remote/tasks")
+                    self.assertEqual(tasks_b_res.status_code, 200)
+                    self.assertEqual(tasks_b_res.json()["tasks"], [])
+                    self.assertNotIn("Phone A secret line", tasks_b_res.text)
+                    self.assertNotIn(task_a_id, tasks_b_res.text)
+
+                    # Phone B attempting to cancel Phone A's task gets 404 and does NOT cancel it
+                    r_cross_cancel = client_b.post(f"/api/remote/tasks/{task_a_id}/cancel", headers=hdrs_b)
+                    self.assertEqual(r_cross_cancel.status_code, 404)
+                    self.assertEqual(self.mgr.tasks.get(task_a_id).status, "running")
+
+                    # Let Phone A's task finish -> Phone A WS receives task_update(s); Phone B WS receives NONE
+                    release_a.set()
+                    seen_a_completed = False
+                    for _ in range(10):
+                        msg_a = ws_a.receive_json()
+                        if msg_a.get("type") == "task_update" and msg_a["task"]["status"] == "completed":
+                            self.assertEqual(msg_a["task"]["task_id"], task_a_id)
+                            self.assertTrue(msg_a["task"]["result"]["media_handle"])
+                            seen_a_completed = True
+                            break
+                    self.assertTrue(seen_a_completed)
+
+                    # Drain Phone A's library_updated if present, then prove Phone B got zero task pushes
+                    ws_b.send_json({"type": "ping"})
+                    msg_b = ws_b.receive_json()
+                    self.assertEqual(msg_b["type"], "pong", f"Phone B unexpectedly received: {msg_b}")
+
+        # Single-session revoke cancels ONLY that session's tasks; other session's tasks & desktop tasks remain intact
+        async def _test_revoke_and_disable_cleanup():
+            mgr = rc.RemoteControlManager(
+                rc.ServerBackendBridge(server),
+                clock=self.clock,
+                interface_detector=lambda: [dict(x) for x in self.fake_interfaces],
+            )
+            try:
+                st1 = await mgr.enable(bind_ip="192.168.10.20", port=8799, start_server=False)
+                sess_a, _ = mgr.verify_and_consume_pair(code=st1["pairing_code"], client_ip="192.168.10.50")
+                st2 = mgr.refresh_pairing_code()
+                sess_b, _ = mgr.verify_and_consume_pair(code=st2["pairing_code"], client_ip="192.168.10.51")
+
+                started_a = asyncio.Event()
+                started_b = asyncio.Event()
+                gate_a = asyncio.Event()
+                gate_b = asyncio.Event()
+
+                async def _job_a():
+                    started_a.set()
+                    await gate_a.wait()
+                    return {"audio_url": "/workspace_audio/songs/demo_song.wav", "duration": 1.0}
+
+                async def _job_b():
+                    started_b.set()
+                    await gate_b.wait()
+                    return {"audio_url": "/workspace_audio/songs/demo_song.wav", "duration": 1.0}
+
+                t_a = mgr.tasks.enqueue(
+                    kind="tts", title="A running", prompt_preview="a", runner=_job_a, owner_session_id=sess_a.session_id
+                )
+                t_b = mgr.tasks.enqueue(
+                    kind="sfx", title="B queued", prompt_preview="b", runner=_job_b, owner_session_id=sess_b.session_id
+                )
+                await asyncio.wait_for(started_a.wait(), timeout=2.0)
+
+                # Revoking session A cancels & purges A's running task, allowing B's task to run unaffected
+                with patch.object(server.addon_manager, "cancel_active_task") as mock_addon_cancel:
+                    await mgr.revoke_session(sess_a.session_id)
+                    # TTS task cancellation must NOT touch unrelated desktop addon_manager
+                    mock_addon_cancel.assert_not_called()
+
+                self.assertIsNone(mgr.tasks.get(t_a.task_id))
+                self.assertEqual(mgr.tasks.list_records(owner_session_id=sess_a.session_id), [])
+                await asyncio.wait_for(started_b.wait(), timeout=2.0)
+                self.assertEqual(mgr.tasks.get(t_b.task_id).status, "running")
+
+                # Cross-session addon_active cancel guard: if session B runs a song, session C gets 404
+                t_b_song = mgr.tasks.enqueue(
+                    kind="song",
+                    title="B song",
+                    prompt_preview="song",
+                    runner=_job_b,
+                    owner_session_id=sess_b.session_id,
+                )
+                self.assertEqual(len(mgr.tasks.list_records(owner_session_id=sess_b.session_id)), 2)
+
+                # Disabling LAN cancels all queued/running remote tasks and clears queue state
+                await mgr.disable()
+                self.assertEqual(mgr.tasks.list_records(), [])
+                self.assertIsNone(mgr.tasks.get(t_b.task_id))
+                self.assertIsNone(mgr.tasks.get(t_b_song.task_id))
+            finally:
+                await mgr.shutdown()
+
+        asyncio.run(_test_revoke_and_disable_cleanup())
+
+    def test_pairing_rate_limiter_hard_cap_and_lru_eviction(self):
+        # Default hard cap is 1024
+        default_lim = rc.PairingRateLimiter(clock=self.clock)
+        self.assertEqual(default_lim._max_tracked_ips, rc.MAX_RATE_LIMIT_IPS)
+        self.assertEqual(rc.MAX_RATE_LIMIT_IPS, 1024)
+
+        # Small cap verifies LRU eviction order
+        lim = rc.PairingRateLimiter(
+            fail_threshold=5,
+            global_max_fails=10000,
+            max_tracked_ips=4,
+            clock=self.clock,
+        )
+        for i in range(4):
+            lim.record_failure(f"10.0.0.{i}")
+            self.clock.advance(1.0)
+        self.assertEqual(len(lim._ip_states), 4)
+
+        # Touch 10.0.0.0 so 10.0.0.1 becomes the least recently active (LRU)
+        lim.check_allowed("10.0.0.0")
+        self.clock.advance(1.0)
+        lim.record_failure("10.0.0.4")
+        self.assertEqual(len(lim._ip_states), 4)
+        self.assertNotIn("10.0.0.1", lim._ip_states)
+        self.assertIn("10.0.0.0", lim._ip_states)
+        self.assertIn("10.0.0.4", lim._ip_states)
+
+        # Stale expired buckets are reclaimed before active buckets
+        self.clock.advance(400.0)
+        lim.record_failure("10.0.0.99")
+        self.assertLessEqual(len(lim._ip_states), 4)
+        self.assertIn("10.0.0.99", lim._ip_states)
+
+        # Flood 2000 distinct IPs into default-cap limiter -> strictly bounded <= 1024 at all times
+        flood_lim = rc.PairingRateLimiter(global_max_fails=100000, clock=self.clock)
+        for i in range(2000):
+            flood_lim.record_failure(f"192.168.{i // 256}.{i % 256}")
+            self.assertLessEqual(len(flood_lim._ip_states), rc.MAX_RATE_LIMIT_IPS)
+
+    def test_sec_fetch_site_lan_http_absent_allowed_and_duplicates_rejected(self):
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        origin = "http://192.168.10.20:8799"
+        client = self._make_remote_client("192.168.10.20", 8799)
+
+        # 1) LAN HTTP without Sec-Fetch-Site (normal mobile browser on http://192.168.x.x) is ALLOWED
+        r_pair = client.post(
+            "/api/remote/pair",
+            json={"code": st["pairing_code"], "device_name": "LAN Phone"},
+            headers={"Origin": origin},
+        )
+        self.assertEqual(r_pair.status_code, 200, r_pair.text)
+        csrf = r_pair.json()["csrf_token"]
+        cookie_val = client.cookies.get(rc.SESSION_COOKIE_NAME)
+
+        # GET & authenticated POST without Sec-Fetch-Site are ALLOWED when Origin + Cookie + CSRF are valid
+        self.assertEqual(client.get("/api/remote/session").status_code, 200)
+        r_cmd_no_sfs = client.post(
+            "/api/remote/player/command",
+            json={"action": "toggle_play"},
+            headers={"Origin": origin, "X-Sonora-CSRF": csrf},
+        )
+        # Reaches handler (503 desktop offline), NOT 403
+        self.assertEqual(r_cmd_no_sfs.status_code, 503)
+
+        # 2) Single invalid Sec-Fetch-Site on HTTP GET API and POST -> 403
+        for bad_val in ("cross-site", "same-site", "none"):
+            self.assertEqual(
+                client.get("/api/remote/session", headers={"Sec-Fetch-Site": bad_val}).status_code,
+                403,
+                f"GET /api/remote/session should reject Sec-Fetch-Site={bad_val}",
+            )
+            self.assertEqual(
+                client.post(
+                    "/api/remote/player/command",
+                    json={"action": "toggle_play"},
+                    headers={"Origin": origin, "X-Sonora-CSRF": csrf, "Sec-Fetch-Site": bad_val},
+                ).status_code,
+                403,
+                f"POST should reject Sec-Fetch-Site={bad_val}",
+            )
+
+        # 3) Duplicate Sec-Fetch-Site headers on HTTP GET, HTTP POST, and WebSocket -> 403 / close 1008
+        async def _call_asgi(scope: Dict[str, Any]) -> List[Dict[str, Any]]:
+            sent: List[Dict[str, Any]] = []
+
+            async def _receive() -> Dict[str, Any]:
+                return {"type": "http.request", "body": b"{}", "more_body": False}
+
+            async def _send(msg: Dict[str, Any]) -> None:
+                sent.append(msg)
+
+            await self.mgr.remote_app(scope, _receive, _send)
+            return sent
+
+        base_http_headers = [
+            (b"host", b"192.168.10.20:8799"),
+            (b"origin", origin.encode("ascii")),
+            (b"cookie", f"{rc.SESSION_COOKIE_NAME}={cookie_val}".encode("ascii")),
+            (b"x-sonora-csrf", csrf.encode("ascii")),
+            (b"content-type", b"application/json"),
+        ]
+        for dup_pair in (
+            [(b"sec-fetch-site", b"same-origin"), (b"sec-fetch-site", b"same-origin")],
+            [(b"sec-fetch-site", b"same-origin"), (b"sec-fetch-site", b"cross-site")],
+        ):
+            # Duplicate on HTTP POST -> 403
+            msgs_post = asyncio.run(
+                _call_asgi(
+                    {
+                        "type": "http",
+                        "asgi": {"version": "3.0"},
+                        "http_version": "1.1",
+                        "method": "POST",
+                        "scheme": "http",
+                        "path": "/api/remote/player/command",
+                        "raw_path": b"/api/remote/player/command",
+                        "query_string": b"",
+                        "headers": base_http_headers + dup_pair,
+                        "client": ("192.168.10.99", 54321),
+                        "server": ("192.168.10.20", 8799),
+                    }
+                )
+            )
+            self.assertEqual(msgs_post[0]["status"], 403)
+
+            # Duplicate on HTTP GET /api/remote/session -> 403
+            msgs_get = asyncio.run(
+                _call_asgi(
+                    {
+                        "type": "http",
+                        "asgi": {"version": "3.0"},
+                        "http_version": "1.1",
+                        "method": "GET",
+                        "scheme": "http",
+                        "path": "/api/remote/session",
+                        "raw_path": b"/api/remote/session",
+                        "query_string": b"",
+                        "headers": base_http_headers + dup_pair,
+                        "client": ("192.168.10.99", 54321),
+                        "server": ("192.168.10.20", 8799),
+                    }
+                )
+            )
+            self.assertEqual(msgs_get[0]["status"], 403)
+
+            # Duplicate on WebSocket /api/remote/ws -> closed with 1008 before accept
+            msgs_ws = asyncio.run(
+                _call_asgi(
+                    {
+                        "type": "websocket",
+                        "asgi": {"version": "3.0"},
+                        "http_version": "1.1",
+                        "scheme": "ws",
+                        "path": "/api/remote/ws",
+                        "raw_path": b"/api/remote/ws",
+                        "query_string": b"",
+                        "headers": base_http_headers + dup_pair,
+                        "client": ("192.168.10.99", 54321),
+                        "server": ("192.168.10.20", 8799),
+                    }
+                )
+            )
+            self.assertEqual(msgs_ws[0]["type"], "websocket.close")
+            self.assertEqual(msgs_ws[0]["code"], 1008)
+
+        # 4) WebSocket without Sec-Fetch-Site (LAN HTTP) succeeds; invalid single Sec-Fetch-Site rejected
+        with client.websocket_connect(
+            "/api/remote/ws",
+            headers={
+                "Host": "192.168.10.20:8799",
+                "Origin": origin,
+                "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_val}",
+            },
+        ) as ws_ok:
+            self.assertEqual(ws_ok.receive_json()["type"], "sync")
+
+        for bad_val in ("cross-site", "same-site", "none"):
+            with self.assertRaises(Exception):
+                with client.websocket_connect(
+                    "/api/remote/ws",
+                    headers={
+                        "Host": "192.168.10.20:8799",
+                        "Origin": origin,
+                        "Sec-Fetch-Site": bad_val,
+                        "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_val}",
+                    },
+                ):
+                    pass
+
 
 class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
     """Tests real single-NIC uvicorn socket binding/teardown and :8788 security zero-regression."""

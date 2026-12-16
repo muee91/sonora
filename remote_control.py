@@ -73,6 +73,7 @@ PAIR_MAX_LOCKOUT_SEC = 3600.0
 PAIR_GLOBAL_WINDOW_SEC = 60.0
 PAIR_GLOBAL_MAX_FAILS = 20
 PAIR_GLOBAL_LOCKOUT_SEC = 60.0
+MAX_RATE_LIMIT_IPS = 1024
 
 ERR_PAIR_INVALID = "配对码无效或已过期，请重新扫码。"
 ERR_PAIR_RATE_LIMITED = "尝试次数过多，请稍后再试。"
@@ -619,6 +620,7 @@ class PairingRateLimiter:
         global_window_sec: float = PAIR_GLOBAL_WINDOW_SEC,
         global_max_fails: int = PAIR_GLOBAL_MAX_FAILS,
         global_lockout_sec: float = PAIR_GLOBAL_LOCKOUT_SEC,
+        max_tracked_ips: int = MAX_RATE_LIMIT_IPS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._fail_threshold = max(1, int(fail_threshold))
@@ -627,23 +629,40 @@ class PairingRateLimiter:
         self._global_window_sec = float(global_window_sec)
         self._global_max_fails = max(1, int(global_max_fails))
         self._global_lockout_sec = float(global_lockout_sec)
+        self._max_tracked_ips = max(1, int(max_tracked_ips))
         self._clock = clock
         self._lock = threading.Lock()
         self._ip_states: Dict[str, _IpFailureState] = {}
         self._global_fails: Deque[float] = deque()
         self._global_locked_until_mono: float = 0.0
 
-    def _prune(self, now: float) -> None:
+    def _prune(self, now: float, *, reserve_slots: int = 0) -> None:
         cutoff = now - self._global_window_sec
         while self._global_fails and self._global_fails[0] < cutoff:
             self._global_fails.popleft()
-        if len(self._ip_states) > 1024:
-            stale = [
-                ip
-                for ip, st in self._ip_states.items()
-                if st.locked_until_mono <= now and (now - st.last_touch_mono) > max(300.0, self._global_window_sec)
-            ]
-            for ip in stale[:512]:
+
+        stale_ttl = max(300.0, self._global_window_sec)
+        target_cap = max(0, self._max_tracked_ips - max(0, int(reserve_slots)))
+        if len(self._ip_states) <= target_cap:
+            return
+
+        # Pass 1: reclaim expired/stale unlocked IP buckets first.
+        stale = [
+            ip
+            for ip, st in self._ip_states.items()
+            if st.locked_until_mono <= now and (now - st.last_touch_mono) > stale_ttl
+        ]
+        for ip in stale:
+            self._ip_states.pop(ip, None)
+
+        # Pass 2: hard cap enforcement via LRU (oldest last_touch_mono, preferring unlocked entries).
+        overflow = len(self._ip_states) - target_cap
+        if overflow > 0:
+            victims = sorted(
+                self._ip_states.items(),
+                key=lambda item: (item[1].locked_until_mono > now, item[1].last_touch_mono, item[0]),
+            )
+            for ip, _ in victims[:overflow]:
                 self._ip_states.pop(ip, None)
 
     def check_allowed(self, client_ip: str) -> Tuple[bool, int]:
@@ -656,8 +675,10 @@ class PairingRateLimiter:
             if self._global_locked_until_mono > now:
                 retry_after = max(retry_after, self._global_locked_until_mono - now)
             st = self._ip_states.get(key)
-            if st is not None and st.locked_until_mono > now:
-                retry_after = max(retry_after, st.locked_until_mono - now)
+            if st is not None:
+                st.last_touch_mono = now
+                if st.locked_until_mono > now:
+                    retry_after = max(retry_after, st.locked_until_mono - now)
             if retry_after > 0.0:
                 return False, max(1, int(retry_after + 0.999))
             return True, 0
@@ -667,10 +688,11 @@ class PairingRateLimiter:
         now = self._clock()
         key = (client_ip or "unknown").strip() or "unknown"
         with self._lock:
-            self._prune(now)
+            is_new = key not in self._ip_states
+            self._prune(now, reserve_slots=1 if is_new else 0)
             st = self._ip_states.get(key)
             if st is None:
-                st = _IpFailureState()
+                st = _IpFailureState(last_touch_mono=now)
                 self._ip_states[key] = st
             st.consecutive_failures += 1
             st.last_touch_mono = now
@@ -821,6 +843,7 @@ class RemoteTaskRecord:
     kind: Literal["tts", "sfx", "song"]
     title: str
     prompt_preview: str
+    owner_session_id: str = ""
     status: Literal["queued", "running", "completed", "failed", "cancelled"] = "queued"
     progress: float = 0.0
     stage: str = "queued"
@@ -872,17 +895,20 @@ class RemoteTaskQueue:
         title: str,
         prompt_preview: str,
         runner: Callable[[], Coroutine[Any, Any, Dict[str, Any]]],
+        owner_session_id: str = "",
     ) -> RemoteTaskRecord:
         with self._lock:
             queued_count = sum(1 for t in self._tasks.values() if t.status in ("queued", "running"))
             if queued_count >= MAX_QUEUED_TASKS:
                 raise HTTPException(status_code=429, detail="远程生成队列已满，请等待当前任务完成后再试。")
-            task_id = f"rtask_{uuid.uuid4().hex[:12]}"
+            # High-entropy CSPRNG task ID (128 bits, non-enumerable).
+            task_id = f"rtask_{secrets.token_urlsafe(16)}"
             rec = RemoteTaskRecord(
                 task_id=task_id,
                 kind=kind,
                 title=sanitize_remote_text(title, max_len=80, fallback=kind.upper()),
                 prompt_preview=sanitize_remote_text(prompt_preview, max_len=120),
+                owner_session_id=(owner_session_id or "").strip(),
             )
             self._tasks[task_id] = rec
             self._order.append(task_id)
@@ -905,9 +931,27 @@ class RemoteTaskQueue:
         with self._lock:
             return self._tasks.get(task_id)
 
-    def list_records(self) -> List[RemoteTaskRecord]:
+    def get_active_record(self) -> Optional[RemoteTaskRecord]:
         with self._lock:
-            return [self._tasks[tid] for tid in reversed(self._order) if tid in self._tasks]
+            if not self._active_task_id:
+                return None
+            rec = self._tasks.get(self._active_task_id)
+            if rec is not None and rec.status == "running":
+                return rec
+            return None
+
+    def list_records(self, *, owner_session_id: Optional[str] = None) -> List[RemoteTaskRecord]:
+        with self._lock:
+            out: List[RemoteTaskRecord] = []
+            for tid in reversed(self._order):
+                rec = self._tasks.get(tid)
+                if rec is None:
+                    continue
+                if owner_session_id is not None:
+                    if not rec.owner_session_id or not hmac.compare_digest(rec.owner_session_id, owner_session_id):
+                        continue
+                out.append(rec)
+            return out
 
     def recent_completed_items(self) -> List[Tuple[str, Dict[str, Any]]]:
         """Return `(kind, desktop_item)` for completed tasks in newest-first order."""
@@ -919,13 +963,17 @@ class RemoteTaskQueue:
                     out.append((rec.kind, dict(rec.desktop_item)))
         return out
 
-    async def cancel(self, task_id: str) -> RemoteTaskRecord:
+    async def cancel(self, task_id: str, *, owner_session_id: Optional[str] = None) -> RemoteTaskRecord:
         trigger_running_cancel = False
         active_task_to_cancel: Optional[asyncio.Task[Any]] = None
         with self._lock:
             rec = self._tasks.get(task_id)
             if rec is None:
                 raise HTTPException(status_code=404, detail="未找到指定任务。")
+            if owner_session_id is not None:
+                if not rec.owner_session_id or not hmac.compare_digest(rec.owner_session_id, owner_session_id):
+                    # Return 404 (not 403) so other sessions cannot probe task existence.
+                    raise HTTPException(status_code=404, detail="未找到指定任务。")
             if rec.status in ("completed", "failed", "cancelled"):
                 return rec
             rec.cancel_requested = True
@@ -959,21 +1007,84 @@ class RemoteTaskQueue:
             await self._on_task_update(rec)
         return rec
 
-    async def shutdown(self) -> None:
-        worker = self._worker_task
-        active = self._active_run_task
-        self._worker_task = None
-        self._active_run_task = None
-        self._active_task_id = None
+    async def cancel_and_purge_session(self, session_id: str) -> int:
+        """Cancel queued/running tasks owned by `session_id` and purge that session's queue records.
+
+        Tasks owned by other active sessions and unrelated desktop local jobs remain untouched.
+        """
+        running_rec: Optional[RemoteTaskRecord] = None
+        active_task_to_cancel: Optional[asyncio.Task[Any]] = None
+        purged = 0
+        now_iso = _iso_now()
+        now_mono = time.monotonic()
+
         with self._lock:
-            for rec in self._tasks.values():
+            target_ids: Set[str] = set()
+            for tid, rec in list(self._tasks.items()):
+                if rec.owner_session_id and hmac.compare_digest(rec.owner_session_id, session_id):
+                    target_ids.add(tid)
+                    purged += 1
+                    if rec.status in ("queued", "running"):
+                        rec.cancel_requested = True
+                        if rec.status == "running" and self._active_task_id == tid:
+                            running_rec = rec
+                            active_task_to_cancel = self._active_run_task
+                        rec.status = "cancelled"
+                        rec.stage = "cancelled"
+                        rec.finished_at = now_iso
+                        rec.finished_mono = now_mono
+                    self._tasks.pop(tid, None)
+            if target_ids:
+                self._order = deque(tid for tid in self._order if tid not in target_ids)
+                self._pending = deque((tid, fn) for tid, fn in self._pending if tid not in target_ids)
+
+        if running_rec is not None and self._on_cancel_running is not None:
+            try:
+                self._on_cancel_running(running_rec)
+            except Exception:
+                pass
+        if active_task_to_cancel is not None and not active_task_to_cancel.done():
+            active_task_to_cancel.cancel()
+            try:
+                await asyncio.wait_for(asyncio.gather(active_task_to_cancel, return_exceptions=True), timeout=1.0)
+            except Exception:
+                pass
+        return purged
+
+    async def cancel_and_clear_all(self) -> int:
+        """Cancel all queued/running remote tasks and clear all remote queue state (disable/NIC switch)."""
+        running_rec: Optional[RemoteTaskRecord] = None
+        now_iso = _iso_now()
+        now_mono = time.monotonic()
+
+        with self._lock:
+            worker = self._worker_task
+            active = self._active_run_task
+            active_id = self._active_task_id
+            self._worker_task = None
+            self._active_run_task = None
+            self._active_task_id = None
+            count = len(self._tasks)
+            for tid, rec in self._tasks.items():
                 if rec.status in ("queued", "running"):
                     rec.cancel_requested = True
+                    if rec.status == "running" and tid == active_id:
+                        running_rec = rec
                     rec.status = "cancelled"
                     rec.stage = "cancelled"
-                    rec.finished_at = _iso_now()
-                    rec.finished_mono = time.monotonic()
+                    rec.finished_at = now_iso
+                    rec.finished_mono = now_mono
             self._pending.clear()
+            self._tasks.clear()
+            self._order.clear()
+
+        # Only trigger engine cancel hook if an actual remote task was actively running
+        # (never blindly kill an unrelated desktop-started local inference task).
+        if running_rec is not None and self._on_cancel_running is not None:
+            try:
+                self._on_cancel_running(running_rec)
+            except Exception:
+                pass
         if active is not None and not active.done():
             active.cancel()
         if worker is not None and not worker.done():
@@ -982,32 +1093,35 @@ class RemoteTaskQueue:
                 await asyncio.wait_for(asyncio.gather(worker, return_exceptions=True), timeout=1.0)
             except Exception:
                 pass
+        return count
+
+    async def shutdown(self) -> None:
+        await self.cancel_and_clear_all()
 
     async def _worker_loop(self) -> None:
         while True:
-            item: Optional[Tuple[str, Callable[[], Coroutine[Any, Any, Dict[str, Any]]]]] = None
+            item: Optional[Tuple[str, Callable[[], Coroutine[Any, Any, Dict[str, Any]]], RemoteTaskRecord]] = None
             with self._lock:
                 while self._pending:
                     cand_id, cand_runner = self._pending.popleft()
                     rec = self._tasks.get(cand_id)
                     if rec is None or rec.cancel_requested or rec.status != "queued":
                         continue
-                    item = (cand_id, cand_runner)
                     rec.status = "running"
                     rec.stage = "running"
                     rec.progress = 5.0
                     rec.started_at = _iso_now()
                     rec.started_mono = time.monotonic()
                     self._active_task_id = cand_id
+                    item = (cand_id, cand_runner, rec)
                     break
                 if item is None:
                     # Drain-and-exit cleanly so no idle background task lingers on the event loop.
                     self._worker_task = None
                     return
 
-            task_id, runner = item
-            rec = self._tasks[task_id]
-            if self._on_task_update is not None:
+            task_id, runner, rec = item
+            if self._on_task_update is not None and self.get(task_id) is not None:
                 await self._on_task_update(rec)
 
             run_task = asyncio.create_task(runner())
@@ -1016,7 +1130,7 @@ class RemoteTaskQueue:
             try:
                 outcome = await run_task
                 with self._lock:
-                    if rec.cancel_requested or rec.status == "cancelled":
+                    if rec.cancel_requested or rec.status == "cancelled" or task_id not in self._tasks:
                         rec.status = "cancelled"
                         rec.stage = "cancelled"
                     else:
@@ -1057,12 +1171,14 @@ class RemoteTaskQueue:
                     rec.finished_mono = time.monotonic()
             finally:
                 with self._lock:
-                    self._active_run_task = None
-                    self._active_task_id = None
+                    if self._active_task_id == task_id:
+                        self._active_run_task = None
+                        self._active_task_id = None
 
-            if self._on_task_update is not None:
+            still_present = self.get(task_id) is not None
+            if still_present and self._on_task_update is not None:
                 await self._on_task_update(rec)
-            if rec.status == "completed" and rec.desktop_item and self._on_generation_completed is not None:
+            if still_present and rec.status == "completed" and rec.desktop_item and self._on_generation_completed is not None:
                 await self._on_generation_completed(rec)
 
 
@@ -1733,6 +1849,31 @@ def _get_header_values(scope: Dict[str, Any], name_lower: bytes) -> List[str]:
     return vals
 
 
+def _is_valid_sec_fetch_site(sec_fetch_vals: List[str], *, allow_none_nav: bool = False) -> bool:
+    """Validate optional `Sec-Fetch-Site` header(s) for LAN HTTP and WebSocket handshakes.
+
+    Per W3C Fetch Metadata specification, browsers only attach `Sec-Fetch-Site` on potentially
+    trustworthy origins (`https://`, `localhost`, `127.0.0.1`) and OMIT it on plain private-LAN
+    HTTP origins (`http://192.168.x.x:<port>`). Therefore, an absent header MUST be allowed so
+    real mobile browsers on LAN HTTP work; primary cross-site defense rests on exact `Host`,
+    exact `Origin`, `HttpOnly; SameSite=Strict` session cookie, and `X-Sonora-CSRF`.
+
+    When `Sec-Fetch-Site` IS present, duplicate headers (`len > 1`) are always rejected, and
+    the sole header value must strictly equal `same-origin` (or `none` only for top-level
+    non-API static page navigation when `allow_none_nav=True`).
+    """
+    if not sec_fetch_vals:
+        return True
+    if len(sec_fetch_vals) != 1:
+        return False
+    val = sec_fetch_vals[0].lower()
+    if val == "same-origin":
+        return True
+    if allow_none_nav and val == "none":
+        return True
+    return False
+
+
 class _RemoteSecurityMiddleware:
     """Enforces exact Host, Origin, Sec-Fetch-Site, body cap, and security headers on HTTP & WS."""
 
@@ -1775,15 +1916,16 @@ class _RemoteSecurityMiddleware:
             await self._send_json_error(send, 403, "Forbidden: invalid Host header.")
             return
 
+        # Fetch Metadata header is optional on plain LAN HTTP (W3C spec omits it on non-trustworthy
+        # http://192.168.x.x origins), but if present it must be a single `same-origin` header.
         sec_fetch_vals = _get_header_values(scope, b"sec-fetch-site")
-        sec_fetch_site = sec_fetch_vals[0].lower() if len(sec_fetch_vals) == 1 else ("" if not sec_fetch_vals else "invalid")
 
         if scope_type == "websocket":
             origin_vals = _get_header_values(scope, b"origin")
             if len(origin_vals) != 1 or origin_vals[0].lower() != expected_origin:
                 await send({"type": "websocket.close", "code": 1008})
                 return
-            if sec_fetch_site and sec_fetch_site != "same-origin":
+            if not _is_valid_sec_fetch_site(sec_fetch_vals, allow_none_nav=False):
                 await send({"type": "websocket.close", "code": 1008})
                 return
             await self.app(scope, receive, send)
@@ -1801,7 +1943,7 @@ class _RemoteSecurityMiddleware:
             if origin_vals[0].lower() != expected_origin:
                 await self._send_json_error(send, 403, "Forbidden: cross-origin write request.")
                 return
-            if sec_fetch_site and sec_fetch_site != "same-origin":
+            if not _is_valid_sec_fetch_site(sec_fetch_vals, allow_none_nav=False):
                 await self._send_json_error(send, 403, "Forbidden: invalid Sec-Fetch-Site header.")
                 return
 
@@ -1809,8 +1951,12 @@ class _RemoteSecurityMiddleware:
             if cl_vals and cl_vals[0].isdigit() and int(cl_vals[0]) > MAX_LAN_JSON_BODY_BYTES:
                 await self._send_json_error(send, 413, "请求体过大，已拒绝。")
                 return
-        elif path.startswith("/api/remote/") and sec_fetch_site == "cross-site":
-            await self._send_json_error(send, 403, "Forbidden: cross-site API request.")
+        elif path.startswith("/api/remote/"):
+            if not _is_valid_sec_fetch_site(sec_fetch_vals, allow_none_nav=False):
+                await self._send_json_error(send, 403, "Forbidden: invalid Sec-Fetch-Site header.")
+                return
+        elif not _is_valid_sec_fetch_site(sec_fetch_vals, allow_none_nav=True):
+            await self._send_json_error(send, 403, "Forbidden: invalid Sec-Fetch-Site header.")
             return
 
         async def _send_with_headers(message: Dict[str, Any]) -> None:
@@ -2120,13 +2266,14 @@ class RemoteControlManager:
             except OSError:
                 pass
 
-        # 4. Revoke all in-memory sessions, pairing code, CSRF tokens, and short-lived handles.
+        # 4. Revoke all in-memory sessions, pairing code, CSRF tokens, handles, and queued/running remote tasks.
         with self._lock:
             self._epoch += 1
             self._pairing = None
             self._sessions_by_hash.clear()
             self._sessions_by_id.clear()
         self.handles.revoke_all()
+        await self.tasks.cancel_and_clear_all()
 
     async def disable(self) -> Dict[str, Any]:
         async with self._lifecycle_lock:
@@ -2282,6 +2429,7 @@ class RemoteControlManager:
             self._sessions_by_hash.pop(sess.token_hash, None)
         self.handles.revoke_session(session_id)
         await self.hub.close_session_phones(session_id, code=4001, reason="Session revoked")
+        await self.tasks.cancel_and_purge_session(session_id)
         logger.info("Remote session revoked: session=%s", session_id)
         await self._notify_desktop_status()
         return True
@@ -2293,6 +2441,7 @@ class RemoteControlManager:
             self._sessions_by_hash.clear()
         self.handles.revoke_all()
         await self.hub.close_all_phones(code=4001, reason="All sessions revoked")
+        await self.tasks.cancel_and_clear_all()
         logger.info("Revoked all remote sessions (count=%d)", count)
         await self._notify_desktop_status()
         return count
@@ -2400,11 +2549,17 @@ class RemoteControlManager:
                 pass
 
     async def _on_task_update(self, rec: RemoteTaskRecord) -> None:
+        if not rec.owner_session_id:
+            return
+        with self._lock:
+            if rec.owner_session_id not in self._sessions_by_id:
+                return
         await self.hub.broadcast_to_phones(
             {
                 "type": "task_update",
-                "task": self._serialize_task_dto(rec, session_id=None),
-            }
+                "task": self._serialize_task_dto(rec, session_id=rec.owner_session_id),
+            },
+            session_id=rec.owner_session_id,
         )
 
     async def _on_generation_completed(self, rec: RemoteTaskRecord) -> None:
@@ -2417,12 +2572,18 @@ class RemoteControlManager:
                     "item": rec.desktop_item,
                 }
             )
+        if not rec.owner_session_id:
+            return
+        with self._lock:
+            if rec.owner_session_id not in self._sessions_by_id:
+                return
         await self.hub.broadcast_to_phones(
             {
                 "type": "library_updated",
                 "kind": rec.kind,
                 "item_id": rec.result_item_id or rec.task_id,
-            }
+            },
+            session_id=rec.owner_session_id,
         )
 
     def _mint_handle_for_url(
@@ -2989,7 +3150,7 @@ class RemoteControlManager:
                         "addon_task": mgr.bridge.get_addon_task_status(),
                         "tasks": [
                             mgr._serialize_task_dto(t, session_id=session.session_id)
-                            for t in mgr.tasks.list_records()
+                            for t in mgr.tasks.list_records(owner_session_id=session.session_id)
                         ],
                     }
                 )
@@ -3045,7 +3206,7 @@ class RemoteControlManager:
                 "addon_task": mgr.bridge.get_addon_task_status(),
                 "tasks": [
                     mgr._serialize_task_dto(t, session_id=session.session_id)
-                    for t in mgr.tasks.list_records()
+                    for t in mgr.tasks.list_records(owner_session_id=session.session_id)
                 ],
             }
 
@@ -3053,8 +3214,21 @@ class RemoteControlManager:
         async def remote_cancel_task(task_id: str, request: Request):
             session = mgr.require_session(request, require_csrf=True)
             if task_id == "addon_active":
+                active_remote = mgr.tasks.get_active_record()
+                if active_remote is not None and active_remote.kind == "song":
+                    if not active_remote.owner_session_id or not hmac.compare_digest(
+                        active_remote.owner_session_id, session.session_id
+                    ):
+                        raise HTTPException(status_code=404, detail="未找到指定任务。")
+                    rec = await mgr.tasks.cancel(active_remote.task_id, owner_session_id=session.session_id)
+                    return {
+                        "ok": True,
+                        "cancelled": True,
+                        "was_busy": True,
+                        "task": mgr._serialize_task_dto(rec, session_id=session.session_id),
+                    }
                 return mgr.bridge.cancel_addon_task()
-            rec = await mgr.tasks.cancel(task_id)
+            rec = await mgr.tasks.cancel(task_id, owner_session_id=session.session_id)
             return {"ok": True, "task": mgr._serialize_task_dto(rec, session_id=session.session_id)}
 
         @sub.post("/api/remote/generate/tts", status_code=202)
@@ -3123,6 +3297,7 @@ class RemoteControlManager:
                 title=req.text.strip()[:36],
                 prompt_preview=req.text.strip()[:100],
                 runner=_runner,
+                owner_session_id=session.session_id,
             )
             return {"ok": True, "task_id": rec.task_id, "task": mgr._serialize_task_dto(rec, session_id=session.session_id)}
 
@@ -3179,6 +3354,7 @@ class RemoteControlManager:
                 title=req.prompt.strip()[:36],
                 prompt_preview=req.prompt.strip()[:100],
                 runner=_runner,
+                owner_session_id=session.session_id,
             )
             return {"ok": True, "task_id": rec.task_id, "task": mgr._serialize_task_dto(rec, session_id=session.session_id)}
 
@@ -3236,6 +3412,7 @@ class RemoteControlManager:
                 title=song_title,
                 prompt_preview=req.style_prompt.strip()[:100],
                 runner=_runner,
+                owner_session_id=session.session_id,
             )
             return {"ok": True, "task_id": rec.task_id, "task": mgr._serialize_task_dto(rec, session_id=session.session_id)}
 
