@@ -62,7 +62,7 @@ PAIRING_TTL_SEC = 300.0
 SESSION_IDLE_TTL_SEC = 12 * 3600.0
 HANDLE_TTL_SEC = 1800.0
 MAX_SESSIONS = 16
-MAX_HANDLES_PER_SESSION = 500
+MAX_HANDLES_PER_SESSION = 1000
 MAX_LAN_JSON_BODY_BYTES = 256 * 1024
 MAX_TASK_HISTORY = 50
 MAX_QUEUED_TASKS = 20
@@ -136,28 +136,6 @@ _VIRTUAL_IFACE_PATTERNS = (
     "cni",
     "flannel",
 )
-
-_ALLOWED_PLAYER_ACTIONS: Set[str] = {
-    "play",
-    "pause",
-    "toggle_play",
-    "stop",
-    "seek",
-    "prev_song",
-    "next_song",
-    "cycle_order",
-    "set_volume",
-    "toggle_mute",
-    "set_playback_rate",
-    "play_item",
-    "toggle_lyrics",
-    "toggle_player_view",
-    "mixer_toggle_play",
-    "mixer_seek",
-    "mixer_stem_gain",
-    "mixer_stem_mute",
-    "mixer_stem_solo",
-}
 
 _BUILTIN_CASTING_PRESETS: Tuple[Dict[str, Any], ...] = (
     {
@@ -1343,24 +1321,16 @@ class _PhoneWsClient:
 
 
 class RemoteWsHub:
-    """Bridges desktop WebView (:8788 loopback) and mobile clients (LAN sub-service)."""
+    """Bridges desktop WebView (:8788 loopback) and mobile clients (LAN sub-service).
+
+    Desktop loopback WS is used strictly for `desktop_connected` presence, remote status
+    notifications, and syncing phone-created artifacts (`generation_completed`) back to desktop
+    AppState. Remote playback control of desktop audio is intentionally removed.
+    """
 
     def __init__(self) -> None:
         self._desktop_clients: Dict[str, _DesktopWsClient] = {}
         self._phone_clients: Dict[str, _PhoneWsClient] = {}
-        self._pending_commands: Dict[str, Tuple[asyncio.Future[Dict[str, Any]], asyncio.AbstractEventLoop]] = {}
-        self._state_lock = threading.Lock()
-        self._desktop_snapshot: Dict[str, Any] = {
-            "player": None,
-            "mixer_transport": None,
-            "playback_volume": 1.0,
-            "is_muted": False,
-            "play_order": "list",
-            "player_view_open": False,
-            "song_history": [],
-            "updated_at": None,
-        }
-        self._last_gesture_error: Optional[Dict[str, Any]] = None
 
     @property
     def desktop_connected(self) -> bool:
@@ -1389,201 +1359,6 @@ class RemoteWsHub:
 
     def unregister_phone(self, cid: str) -> None:
         self._phone_clients.pop(cid, None)
-
-    def update_desktop_snapshot(self, raw_msg: Dict[str, Any]) -> Dict[str, Any]:
-        """Store sanitized player / mixerTransport / songHistory snapshot from desktop."""
-        raw_player = raw_msg.get("player")
-        sanitized_player: Optional[Dict[str, Any]] = None
-        if isinstance(raw_player, dict):
-            raw_track = raw_player.get("track")
-            sanitized_track: Optional[Dict[str, Any]] = None
-            if isinstance(raw_track, dict):
-                sanitized_track = {
-                    "id": sanitize_remote_text(raw_track.get("id"), max_len=80),
-                    "title": sanitize_remote_text(raw_track.get("title"), max_len=160),
-                    "subtitle": sanitize_remote_text(raw_track.get("subtitle"), max_len=200),
-                    "artist": sanitize_remote_text(raw_track.get("artist"), max_len=120),
-                    "album": sanitize_remote_text(raw_track.get("album"), max_len=120),
-                    "source": sanitize_remote_text(raw_track.get("source"), max_len=32),
-                    "duration": float(raw_track.get("duration") or 0.0),
-                    "language": sanitize_remote_text(raw_track.get("language"), max_len=24),
-                    "lyrics": sanitize_remote_text(raw_track.get("lyrics"), max_len=4000) if raw_track.get("lyrics") else "",
-                    # Internal URLs stripped before sending to LAN; kept separately for handle minting
-                    "_audio_url": str(raw_track.get("url") or raw_track.get("audioUrl") or "").strip(),
-                    "_cover_url": str(raw_track.get("coverUrl") or raw_track.get("cover_url") or "").strip(),
-                }
-                timings = raw_track.get("lyricTimings") or raw_track.get("lyric_timings")
-                if isinstance(timings, list):
-                    sanitized_track["lyric_timings"] = [
-                        {
-                            "index": int(t.get("index") or 0),
-                            "start": float(t.get("start") or 0.0),
-                            "end": float(t.get("end") or 0.0),
-                        }
-                        for t in timings[:300]
-                        if isinstance(t, dict)
-                    ]
-            sanitized_player = {
-                "track": sanitized_track,
-                "is_playing": bool(raw_player.get("isPlaying", raw_player.get("is_playing", False))),
-                "current_time": max(0.0, float(raw_player.get("currentTime", raw_player.get("current_time", 0.0)) or 0.0)),
-                "duration": max(0.0, float(raw_player.get("duration", 0.0) or 0.0)),
-                "playback_rate": float(raw_player.get("playbackRate", raw_player.get("playback_rate", 1.0)) or 1.0),
-                "error": sanitize_remote_text(raw_player.get("error"), max_len=200) if raw_player.get("error") else None,
-            }
-
-        raw_mixer = raw_msg.get("mixerTransport", raw_msg.get("mixer_transport"))
-        sanitized_mixer: Optional[Dict[str, Any]] = None
-        if isinstance(raw_mixer, dict):
-            raw_stems = raw_mixer.get("stems")
-            stems_out: List[Dict[str, Any]] = []
-            if isinstance(raw_stems, list):
-                for s in raw_stems[:12]:
-                    if isinstance(s, dict):
-                        stems_out.append(
-                            {
-                                "id": sanitize_remote_text(s.get("id"), max_len=48),
-                                "label": sanitize_remote_text(s.get("label") or s.get("label_zh") or s.get("id"), max_len=64),
-                                "gain": float(s.get("gain", 1.0) or 0.0),
-                                "muted": bool(s.get("muted", False)),
-                                "solo": bool(s.get("solo", False)),
-                            }
-                        )
-            sanitized_mixer = {
-                "active": bool(raw_mixer.get("active", True)),
-                "is_playing": bool(raw_mixer.get("isPlaying", raw_mixer.get("is_playing", False))),
-                "current_time": max(0.0, float(raw_mixer.get("currentTime", raw_mixer.get("current_time", 0.0)) or 0.0)),
-                "duration": max(0.0, float(raw_mixer.get("duration", 0.0) or 0.0)),
-                "stems": stems_out,
-            }
-
-        raw_songs = raw_msg.get("songHistory", raw_msg.get("song_history"))
-        sanitized_songs: List[Dict[str, Any]] = []
-        if isinstance(raw_songs, list):
-            for s in raw_songs[:200]:
-                if isinstance(s, dict) and s.get("id"):
-                    sanitized_songs.append(dict(s))
-
-        vol = raw_msg.get("playbackVolume", raw_msg.get("playback_volume", 1.0))
-        try:
-            vol_f = max(0.0, min(3.0, float(vol)))
-        except (TypeError, ValueError):
-            vol_f = 1.0
-
-        raw_order = raw_msg.get("playOrder", raw_msg.get("play_order"))
-        if raw_order is None and isinstance(raw_player, dict):
-            raw_order = raw_player.get("playOrder", raw_player.get("play_order"))
-        play_order = raw_order if raw_order in ("list", "single", "shuffle") else "list"
-
-        with self._state_lock:
-            self._desktop_snapshot = {
-                "player": sanitized_player,
-                "mixer_transport": sanitized_mixer,
-                "playback_volume": vol_f,
-                "is_muted": bool(raw_msg.get("isMuted", raw_msg.get("is_muted", False))),
-                "play_order": play_order,
-                "player_view_open": bool(raw_msg.get("playerViewOpen", raw_msg.get("player_view_open", False))),
-                "song_history": sanitized_songs if raw_songs is not None else self._desktop_snapshot.get("song_history", []),
-                "updated_at": _iso_now(),
-            }
-            if sanitized_player and sanitized_player.get("is_playing"):
-                self._last_gesture_error = None
-        return self.build_public_player_state()
-
-    def get_song_history_snapshot(self) -> List[Dict[str, Any]]:
-        with self._state_lock:
-            return [dict(s) for s in (self._desktop_snapshot.get("song_history") or [])]
-
-    def build_public_player_state(
-        self,
-        *,
-        handle_minter: Optional[Callable[[str, str, str], Optional[str]]] = None,
-    ) -> Dict[str, Any]:
-        """Build strict DTO whitelist for `/api/remote/player/state` and WS sync."""
-        with self._state_lock:
-            snap = dict(self._desktop_snapshot)
-            gesture_err = dict(self._last_gesture_error) if self._last_gesture_error else None
-
-        player = snap.get("player")
-        public_player: Optional[Dict[str, Any]] = None
-        if isinstance(player, dict):
-            public_player = {
-                "is_playing": bool(player.get("is_playing", False)),
-                "current_time": float(player.get("current_time", 0.0)),
-                "duration": float(player.get("duration", 0.0)),
-                "playback_rate": float(player.get("playback_rate", 1.0)),
-                "error": player.get("error"),
-                "track": None,
-            }
-            track = player.get("track")
-            if isinstance(track, dict):
-                pub_track = {k: v for k, v in track.items() if not k.startswith("_")}
-                cover_handle = None
-                media_handle = None
-                if handle_minter is not None:
-                    if track.get("_cover_url"):
-                        cover_handle = handle_minter("cover", track["_cover_url"], pub_track.get("title") or "cover")
-                    if track.get("_audio_url"):
-                        media_handle = handle_minter("media", track["_audio_url"], pub_track.get("title") or "track")
-                pub_track["cover_handle"] = cover_handle
-                pub_track["cover_url"] = f"/api/remote/media/{cover_handle}" if cover_handle else None
-                pub_track["media_handle"] = media_handle
-                pub_track["media_url"] = f"/api/remote/media/{media_handle}" if media_handle else None
-                public_player["track"] = pub_track
-
-        return {
-            "desktop_connected": self.desktop_connected,
-            "player": public_player,
-            "mixer_transport": snap.get("mixer_transport"),
-            "playback_volume": snap.get("playback_volume", 1.0),
-            "is_muted": bool(snap.get("is_muted", False)),
-            "play_order": snap.get("play_order", "list"),
-            "player_view_open": bool(snap.get("player_view_open", False)),
-            "song_queue_count": len(snap.get("song_history") or []),
-            "updated_at": snap.get("updated_at"),
-            "last_gesture_error": gesture_err,
-        }
-
-    def record_command_result(self, raw_msg: Dict[str, Any]) -> Dict[str, Any]:
-        cmd_id = sanitize_remote_text(raw_msg.get("command_id") or raw_msg.get("commandId"), max_len=64)
-        ok = bool(raw_msg.get("ok", True))
-        error_code = sanitize_remote_text(raw_msg.get("error_code") or raw_msg.get("errorCode"), max_len=64)
-        requires_gesture = bool(
-            raw_msg.get("requires_desktop_gesture", raw_msg.get("requiresDesktopGesture", False))
-            or error_code == "NotAllowedError"
-        )
-        default_msg = (
-            "桌面端需要先手动点击一次播放以解锁音频输出（浏览器自动播放策略限制）。"
-            if requires_gesture
-            else ("指令执行失败。" if not ok else "")
-        )
-        message = sanitize_remote_text(raw_msg.get("message") or raw_msg.get("detail"), max_len=200, fallback=default_msg)
-        result = {
-            "type": "command_result",
-            "command_id": cmd_id,
-            "ok": ok and not requires_gesture,
-            "error_code": error_code or ("NotAllowedError" if requires_gesture else ""),
-            "requires_desktop_gesture": requires_gesture,
-            "message": message,
-        }
-        if requires_gesture:
-            with self._state_lock:
-                self._last_gesture_error = {
-                    "error_code": "NotAllowedError",
-                    "requires_desktop_gesture": True,
-                    "message": message,
-                    "at": _iso_now(),
-                }
-        elif ok:
-            with self._state_lock:
-                self._last_gesture_error = None
-
-        pending = self._pending_commands.pop(cmd_id, None) if cmd_id else None
-        if pending is not None:
-            fut, fut_loop = pending
-            if not fut.done() and not fut_loop.is_closed():
-                fut_loop.call_soon_threadsafe(fut.set_result, result)
-        return result
 
     async def send_to_desktop(self, payload: Dict[str, Any]) -> int:
         sent = 0
@@ -1631,54 +1406,6 @@ class RemoteWsHub:
         results = await asyncio.gather(*(_send_one(cid, c) for cid, c in targets), return_exceptions=True)
         return sum(1 for r in results if r is True)
 
-    async def dispatch_player_command(
-        self,
-        action: str,
-        payload: Optional[Dict[str, Any]] = None,
-        *,
-        wait_ack_sec: float = 0.35,
-    ) -> Dict[str, Any]:
-        if action not in _ALLOWED_PLAYER_ACTIONS:
-            raise HTTPException(status_code=400, detail="不支持的播控指令。")
-        if not self.desktop_connected:
-            raise HTTPException(status_code=503, detail="桌面端尚未连接，无法执行播控指令。")
-
-        safe_payload = _sanitize_command_payload(action, payload or {})
-        cmd_id = f"cmd_{uuid.uuid4().hex[:10]}"
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future[Dict[str, Any]] = loop.create_future()
-        self._pending_commands[cmd_id] = (fut, loop)
-
-        sent = await self.send_to_desktop(
-            {
-                "type": "player_command",
-                "command_id": cmd_id,
-                "action": action,
-                "payload": safe_payload,
-            }
-        )
-        if sent == 0:
-            self._pending_commands.pop(cmd_id, None)
-            raise HTTPException(status_code=503, detail="桌面端连接已断开，请稍后重试。")
-
-        if wait_ack_sec <= 0.0:
-            self._pending_commands.pop(cmd_id, None)
-            return {"ok": True, "command_id": cmd_id, "dispatched": True}
-
-        try:
-            ack = await asyncio.wait_for(fut, timeout=wait_ack_sec)
-            return {
-                "ok": bool(ack.get("ok", True)),
-                "command_id": cmd_id,
-                "dispatched": True,
-                "error_code": ack.get("error_code") or "",
-                "requires_desktop_gesture": bool(ack.get("requires_desktop_gesture", False)),
-                "message": ack.get("message") or "",
-            }
-        except asyncio.TimeoutError:
-            self._pending_commands.pop(cmd_id, None)
-            return {"ok": True, "command_id": cmd_id, "dispatched": True}
-
     async def close_session_phones(
         self,
         session_id: str,
@@ -1708,16 +1435,12 @@ class RemoteWsHub:
     async def close_all_phones(
         self,
         code: int = 1001,
-        reason: str = "Remote control disabled",
+        reason: str = "Remote access disabled",
         *,
         timeout_sec: float = WS_CLOSE_TIMEOUT_SEC,
     ) -> int:
         targets = list(self._phone_clients.values())
         self._phone_clients.clear()
-        for fut, fut_loop in list(self._pending_commands.values()):
-            if not fut.done() and not fut_loop.is_closed():
-                fut_loop.call_soon_threadsafe(fut.cancel)
-        self._pending_commands.clear()
         if not targets:
             return 0
 
@@ -1732,49 +1455,6 @@ class RemoteWsHub:
 
         await asyncio.gather(*(_close_one(c) for c in targets), return_exceptions=True)
         return len(targets)
-
-
-def _sanitize_command_payload(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    out: Dict[str, Any] = {}
-    if action in ("seek", "mixer_seek"):
-        raw_t = payload.get("time", payload.get("currentTime", 0.0))
-        try:
-            out["time"] = max(0.0, float(raw_t))
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail="无效的跳转时间。") from exc
-    elif action == "set_volume":
-        try:
-            out["volume"] = max(0.0, min(3.0, float(payload.get("volume", 1.0))))
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail="无效的音量值。") from exc
-    elif action == "set_playback_rate":
-        try:
-            rate = float(payload.get("rate", 1.0))
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail="无效的倍速值。") from exc
-        out["rate"] = max(0.5, min(2.0, rate))
-    elif action == "play_item":
-        kind = str(payload.get("kind") or "").strip().lower()
-        if kind not in ("song", "sfx", "take", "cover"):
-            raise HTTPException(status_code=400, detail="不支持的作品类型。")
-        item_id = sanitize_remote_text(payload.get("item_id") or payload.get("itemId"), max_len=120)
-        if not item_id:
-            raise HTTPException(status_code=400, detail="缺少作品 ID。")
-        out["kind"] = kind
-        out["item_id"] = item_id
-    elif action in ("mixer_stem_gain", "mixer_stem_mute", "mixer_stem_solo"):
-        stem_id = sanitize_remote_text(payload.get("stem_id") or payload.get("stemId"), max_len=48)
-        if not stem_id:
-            raise HTTPException(status_code=400, detail="缺少分轨 ID。")
-        out["stem_id"] = stem_id
-        if action == "mixer_stem_gain":
-            try:
-                out["gain"] = max(0.0, min(2.0, float(payload.get("gain", 1.0))))
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(status_code=400, detail="无效的分轨增益值。") from exc
-        else:
-            out["enabled"] = bool(payload.get("enabled", True))
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1956,11 +1636,6 @@ class RemoteEnableReq(BaseModel):
 class RemotePairReq(BaseModel):
     code: str = Field(..., min_length=1, max_length=128)
     device_name: Optional[str] = Field(default=None, max_length=64)
-
-
-class RemotePlayerCommandReq(BaseModel):
-    action: str = Field(..., min_length=1, max_length=48)
-    payload: Dict[str, Any] = Field(default_factory=dict)
 
 
 class RemoteGenerateTtsReq(BaseModel):
@@ -2807,44 +2482,6 @@ class RemoteControlManager:
             "last_error": last_error,
         }
 
-    async def broadcast_player_state_to_phones(self, *, timeout_sec: float = WS_SEND_TIMEOUT_SEC) -> int:
-        targets = list(self.hub._phone_clients.items())
-        if not targets:
-            return 0
-
-        async def _send_one(cid: str, client: _PhoneWsClient) -> bool:
-            sid = client.session_id
-
-            def _minter(purpose: str, raw_url: str, title: str, _sid: str = sid) -> Optional[str]:
-                p: Literal["media", "download", "cover"] = "cover" if purpose == "cover" else "media"
-                return self._mint_handle_for_url(
-                    session_id=_sid,
-                    purpose=p,
-                    raw_url=raw_url,
-                    title=title,
-                )
-
-            pub_state = self.hub.build_public_player_state(handle_minter=_minter)
-            try:
-                await asyncio.wait_for(
-                    _ws_send_json(client.ws, client.loop, {"type": "player_state", **pub_state}),
-                    timeout=timeout_sec,
-                )
-                return True
-            except Exception:
-                self.hub.unregister_phone(cid)
-                try:
-                    await asyncio.wait_for(
-                        _ws_close(client.ws, client.loop, code=1001, reason="Send timeout"),
-                        timeout=0.3,
-                    )
-                except Exception:
-                    pass
-                return False
-
-        results = await asyncio.gather(*(_send_one(cid, c) for cid, c in targets), return_exceptions=True)
-        return sum(1 for r in results if r is True)
-
     async def _notify_desktop_status(self) -> None:
         with self._lock:
             enabled = self._enabled
@@ -3099,7 +2736,7 @@ class RemoteControlManager:
                 }
         raise HTTPException(status_code=400, detail="指定的音色不存在或不可用，请从预设列表中选择。")
 
-    def _build_library_dto(self, *, session_id: str, kind_filter: str = "all", limit: int = 50) -> Dict[str, Any]:
+    def _build_library_dto(self, *, session_id: str, kind_filter: str = "all", limit: int = 120) -> Dict[str, Any]:
         state = self.bridge.read_studio_state()
         items: List[Dict[str, Any]] = []
         seen_ids: Set[Tuple[str, str]] = set()
@@ -3110,6 +2747,7 @@ class RemoteControlManager:
             item_id: str,
             title: str,
             subtitle: str,
+            style: str,
             artist: str,
             duration: float,
             created_at: str,
@@ -3152,6 +2790,7 @@ class RemoteControlManager:
                     "kind": item_kind,
                     "title": sanitize_remote_text(title, max_len=160, fallback="未命名作品"),
                     "subtitle": sanitize_remote_text(subtitle, max_len=200),
+                    "style": sanitize_remote_text(style, max_len=200),
                     "artist": sanitize_remote_text(artist, max_len=120),
                     "duration": round(max(0.0, float(duration or 0.0)), 3),
                     "created_at": sanitize_remote_text(created_at, max_len=64),
@@ -3172,6 +2811,7 @@ class RemoteControlManager:
                     item_id=str(d_item.get("id") or ""),
                     title=str(d_item.get("title") or d_item.get("stylePrompt") or "AI 歌曲"),
                     subtitle=str(d_item.get("stylePrompt") or ""),
+                    style=str(d_item.get("stylePrompt") or ""),
                     artist=str(d_item.get("artist") or "Sonora"),
                     duration=float(d_item.get("duration") or 0.0),
                     created_at=str(d_item.get("createdAt") or ""),
@@ -3184,6 +2824,7 @@ class RemoteControlManager:
                     item_id=str(d_item.get("id") or ""),
                     title=str(d_item.get("prompt") or "音效作品"),
                     subtitle=str(d_item.get("trackType") or "sfx"),
+                    style=str(d_item.get("trackType") or "sfx"),
                     artist="",
                     duration=float(d_item.get("duration") or 0.0),
                     created_at=str(d_item.get("createdAt") or ""),
@@ -3193,29 +2834,16 @@ class RemoteControlManager:
                 _append_item(
                     item_kind="take",
                     item_id=str(d_item.get("id") or ""),
-                    title=str(d_item.get("text") or "语音试听")[:48],
+                    title=str(d_item.get("text") or "配音作品")[:48],
                     subtitle=str(d_item.get("voiceName") or ""),
+                    style=str(d_item.get("style") or ""),
                     artist=str(d_item.get("voiceName") or ""),
                     duration=float(d_item.get("duration") or 0.0),
                     created_at=str(d_item.get("createdAt") or ""),
                     raw_audio_url=d_item.get("audioUrl"),
                 )
 
-        # 2. Live songHistory from desktop WS snapshot (if fresher than disk)
-        for s in self.hub.get_song_history_snapshot():
-            _append_item(
-                item_kind="song",
-                item_id=str(s.get("id") or ""),
-                title=str(s.get("title") or s.get("stylePrompt") or "歌曲"),
-                subtitle=str(s.get("stylePrompt") or ""),
-                artist=str(s.get("artist") or ""),
-                duration=float(s.get("duration") or 0.0),
-                created_at=str(s.get("createdAt") or ""),
-                raw_audio_url=s.get("audioUrl"),
-                raw_cover_url=s.get("coverUrl"),
-            )
-
-        # 3. Persisted studio_state.json collections
+        # 2. Persisted studio_state.json collections
         for s in (state.get("songHistory") or []):
             if isinstance(s, dict):
                 _append_item(
@@ -3223,6 +2851,7 @@ class RemoteControlManager:
                     item_id=str(s.get("id") or ""),
                     title=str(s.get("title") or s.get("stylePrompt") or "歌曲"),
                     subtitle=str(s.get("stylePrompt") or ""),
+                    style=str(s.get("stylePrompt") or ""),
                     artist=str(s.get("artist") or ""),
                     duration=float(s.get("duration") or 0.0),
                     created_at=str(s.get("createdAt") or ""),
@@ -3236,6 +2865,7 @@ class RemoteControlManager:
                     item_id=str(x.get("id") or ""),
                     title=str(x.get("prompt") or "音效作品"),
                     subtitle=str(x.get("trackType") or "sfx"),
+                    style=str(x.get("trackType") or "sfx"),
                     artist="",
                     duration=float(x.get("duration") or 0.0),
                     created_at=str(x.get("createdAt") or ""),
@@ -3248,6 +2878,7 @@ class RemoteControlManager:
                     item_id=str(q.get("id") or ""),
                     title=str(q.get("text") or "配音作品")[:48],
                     subtitle=str(q.get("voiceName") or ""),
+                    style=str(q.get("style") or ""),
                     artist=str(q.get("voiceName") or ""),
                     duration=float(q.get("duration") or 0.0),
                     created_at=str(q.get("createdAt") or ""),
@@ -3260,6 +2891,7 @@ class RemoteControlManager:
                     item_id=str(c.get("id") or ""),
                     title=str(c.get("sourceTitle") or c.get("targetVoiceName") or "翻唱作品"),
                     subtitle=str(c.get("targetVoiceName") or ""),
+                    style=str(c.get("targetVoiceName") or ""),
                     artist=str(c.get("targetVoiceName") or ""),
                     duration=float(c.get("duration") or 0.0),
                     created_at=str(c.get("createdAt") or ""),
@@ -3429,33 +3061,16 @@ class RemoteControlManager:
             }
 
         @sub.post("/api/remote/logout")
-        async def remote_logout(request: Request, response: Response):
+        async def remote_logout(request: Request):
             session = mgr.require_session(request, require_csrf=True)
             await mgr.revoke_session(session.session_id)
-            response.delete_cookie(key=SESSION_COOKIE_NAME, path="/", httponly=True, samesite="strict")
+            # Intentionally do NOT emit Set-Cookie / delete_cookie for the shared
+            # `sonora_remote_session` cookie: the old session is already revoked server-side
+            # (immediately returning 401), and omitting Set-Cookie prevents a delayed/out-of-order
+            # logout 200 response from deleting a newly paired session's cookie in the browser.
             return {"ok": True}
 
-        # ---- Aurora Playback Control ----
-
-        @sub.get("/api/remote/player/state")
-        def remote_player_state(request: Request):
-            session = mgr.require_session(request, require_csrf=False)
-
-            def _minter(purpose: str, raw_url: str, title: str) -> Optional[str]:
-                p: Literal["media", "download", "cover"] = "cover" if purpose == "cover" else "media"
-                return mgr._mint_handle_for_url(
-                    session_id=session.session_id,
-                    purpose=p,
-                    raw_url=raw_url,
-                    title=title,
-                )
-
-            return {"ok": True, **mgr.hub.build_public_player_state(handle_minter=_minter)}
-
-        @sub.post("/api/remote/player/command")
-        async def remote_player_command(req: RemotePlayerCommandReq, request: Request):
-            mgr.require_session(request, require_csrf=True)
-            return await mgr.hub.dispatch_player_command(req.action, req.payload)
+        # ---- Mobile Real-Time Task & Library Sync WebSocket ----
 
         @sub.websocket("/api/remote/ws")
         async def remote_mobile_ws(websocket: WebSocket):
@@ -3474,21 +3089,12 @@ class RemoteControlManager:
             client_id = mgr.hub.register_phone(websocket, session.session_id)
             await mgr._notify_desktop_status()
 
-            def _minter(purpose: str, raw_url: str, title: str) -> Optional[str]:
-                p: Literal["media", "download", "cover"] = "cover" if purpose == "cover" else "media"
-                return mgr._mint_handle_for_url(
-                    session_id=session.session_id,
-                    purpose=p,
-                    raw_url=raw_url,
-                    title=title,
-                )
-
             try:
                 addon_task, engine_busy = mgr._get_session_addon_view(session.session_id)
                 await websocket.send_json(
                     {
                         "type": "sync",
-                        "player_state": mgr.hub.build_public_player_state(handle_minter=_minter),
+                        "desktop_connected": mgr.hub.desktop_connected,
                         "addon_task": addon_task,
                         "engine_busy": engine_busy,
                         "tasks": [
@@ -3511,21 +3117,7 @@ class RemoteControlManager:
                     msg_type = str(raw.get("type") or "").strip().lower()
                     if msg_type == "ping":
                         await websocket.send_json({"type": "pong", "ts": time.time()})
-                    elif msg_type == "player_command":
-                        action = str(raw.get("action") or "").strip()
-                        payload = raw.get("payload") if isinstance(raw.get("payload"), dict) else {}
-                        try:
-                            res = await mgr.hub.dispatch_player_command(action, payload, wait_ack_sec=0.0)
-                            await websocket.send_json({"type": "command_ack", **res})
-                        except HTTPException as exc:
-                            await websocket.send_json(
-                                {
-                                    "type": "command_result",
-                                    "ok": False,
-                                    "error_code": "DESKTOP_OFFLINE" if exc.status_code == 503 else "BAD_COMMAND",
-                                    "message": sanitize_remote_text(exc.detail, max_len=200),
-                                }
-                            )
+                    # Deprecated `player_command` messages are intentionally ignored and never forwarded to desktop.
             except WebSocketDisconnect:
                 pass
             except Exception as exc:
@@ -3768,7 +3360,7 @@ class RemoteControlManager:
         def remote_library(
             request: Request,
             kind: Literal["all", "song", "sfx", "take", "cover"] = Query(default="all"),
-            limit: int = Query(default=50, ge=1, le=200),
+            limit: int = Query(default=120, ge=1, le=200),
         ):
             session = mgr.require_session(request, require_csrf=False)
             return mgr._build_library_dto(session_id=session.session_id, kind_filter=kind, limit=limit)
@@ -3910,12 +3502,8 @@ def register_desktop_remote_routes(app: FastAPI, manager: RemoteControlManager) 
                 msg_type = str(raw.get("type") or "").strip().lower()
                 if msg_type == "ping":
                     await websocket.send_json({"type": "pong", "ts": time.time()})
-                elif msg_type == "state_snapshot":
-                    manager.hub.update_desktop_snapshot(raw)
-                    await manager.broadcast_player_state_to_phones()
-                elif msg_type == "command_result":
-                    result = manager.hub.record_command_result(raw)
-                    await manager.hub.broadcast_to_phones(result)
+                # Deprecated `state_snapshot` and `command_result` messages are ignored;
+                # desktop playback is never remotely controlled or mirrored.
         except WebSocketDisconnect:
             pass
         except Exception as exc:

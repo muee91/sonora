@@ -57,10 +57,8 @@ import { pushRecentItem } from './lib/recent'
 import {
   DesktopRemoteBridge,
   buildDesktopWsUrl,
-  isNotAllowedError,
   mergeRemoteGenerationIntoState,
   type RemoteGenerationCompletedMessage,
-  type RemotePlaybackHandlers,
 } from './lib/remote-bridge'
 import type { SongSectionBand } from './lib/player-visuals'
 import { COPY, fmt, txt } from './lib/copy'
@@ -1363,7 +1361,6 @@ export function App() {
               setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
               onNotify(msg, 'error')
             }
-            if (isNotAllowedError(err)) throw err
           })
         }
 
@@ -1848,165 +1845,8 @@ export function App() {
     handleSetPlaybackRate(nextRate)
   }, [player.playbackRate, handleSetPlaybackRate])
 
-  // LAN Mobile Remote Control (PR 2): desktop-only loopback WS bridge (:8788/api/remote/desktop-ws)
-  const latestPlayerRef = useRef<PlayerState>(player)
-  latestPlayerRef.current = player
-  const latestMixerTransportRef = useRef<ExternalTransportState | null>(mixerTransport)
-  latestMixerTransportRef.current = playerViewOpen && player.track ? mixerTransport : null
-  const latestMutedRef = useRef<boolean>(isMuted)
-  latestMutedRef.current = isMuted
-  const latestPlayerViewOpenRef = useRef<boolean>(playerViewOpen)
-  latestPlayerViewOpenRef.current = playerViewOpen
-
-  const remotePlayActiveOrFirst = useCallback(async (): Promise<void> => {
-    const audio = audioElRef.current
-    const track = activeTrackRef.current
-    if (!audio) return
-    if (!track) {
-      const firstSong = latestStateRef.current.songHistory[0]
-      if (!firstSong) return
-      await playTrackWithResult(buildSongTrack(firstSong))
-      return
-    }
-    const wp = webPlayRef.current
-    if (
-      wp.buffer &&
-      wp.url === normalizeAudioUrl(track.url) &&
-      latestPlayerRef.current.playbackRate === 1.0
-    ) {
-      if (!wp.active) {
-        let resumeAt = wp.pausedAt
-        if (track.stopAt != null && resumeAt >= track.stopAt - 0.05) {
-          resumeAt = track.startTime ?? 0
-        } else if (resumeAt >= wp.buffer.duration - 0.05) {
-          resumeAt = track.startTime ?? 0
-        }
-        try {
-          await startWebAudioNode(wp.buffer, resumeAt)
-        } catch (err) {
-          if (isNotAllowedError(err)) throw err
-          wp.buffer = null
-          wp.url = ''
-          await playTrackWithResult(track, resumeAt)
-        }
-      }
-      return
-    }
-    if (audio.paused) {
-      ensureAudioGraph(audio)
-      if (track.stopAt != null && audio.currentTime >= track.stopAt - 0.05) {
-        audio.currentTime = track.startTime ?? 0
-      }
-      await audio.play()
-    }
-  }, [playTrackWithResult, buildSongTrack, startWebAudioNode, ensureAudioGraph])
-
-  const remoteTogglePlayMain = useCallback(async (): Promise<void> => {
-    if (latestPlayerRef.current.isPlaying) {
-      handlePauseMainAudio()
-      return
-    }
-    await remotePlayActiveOrFirst()
-  }, [handlePauseMainAudio, remotePlayActiveOrFirst])
-
-  const remoteSelectItem = useCallback(
-    async (itemId: string, kind?: string): Promise<boolean> => {
-      const curr = latestStateRef.current
-      const zh = isZhRef.current
-
-      if (!kind || kind === 'song') {
-        const song = curr.songHistory.find((s) => s.id === itemId)
-        if (song) {
-          await playTrackWithResult(buildSongTrack(song))
-          return true
-        }
-      }
-      if (!kind || kind === 'sfx') {
-        const sfx = curr.sfxHistory.find((x) => x.id === itemId)
-        if (sfx) {
-          await playTrackWithResult({
-            id: sfx.id,
-            url: sfx.audioUrl,
-            title: sfx.prompt || (zh ? '音效作品' : 'SFX'),
-            subtitle: sfx.trackType || 'sfx',
-            duration: sfx.duration,
-            source: 'sfx',
-          })
-          return true
-        }
-      }
-      if (!kind || kind === 'take' || kind === 'tts' || kind === 'quick') {
-        const take = curr.quickHistory.find((q) => q.id === itemId)
-        if (take) {
-          await playTrackWithResult({
-            id: take.id,
-            url: take.audioUrl,
-            title: take.voiceName || (zh ? '文字转语音' : 'TTS'),
-            subtitle: take.text,
-            duration: take.duration,
-            source: 'quick',
-          })
-          return true
-        }
-      }
-      if (!kind || kind === 'cover') {
-        const cover = curr.coverHistory.find((c) => c.id === itemId)
-        if (cover) {
-          await playTrackWithResult({
-            id: cover.id,
-            url: cover.audioUrl,
-            title: cover.sourceTitle || cover.targetVoiceName || (zh ? 'AI 翻唱' : 'AI Cover'),
-            subtitle: cover.targetVoiceName || '',
-            duration: cover.duration,
-            source: 'cover',
-          })
-          return true
-        }
-      }
-      return false
-    },
-    [playTrackWithResult, buildSongTrack],
-  )
-
-  const remoteHandlersRef = useRef<RemotePlaybackHandlers>({
-    getMixerTransport: () => latestMixerTransportRef.current,
-    isPlaying: () => latestPlayerRef.current.isPlaying,
-    onTogglePlay: remoteTogglePlayMain,
-    onPlay: remotePlayActiveOrFirst,
-    onPause: handlePauseMainAudio,
-    onStop: onStopPlayback,
-    onPrevSong: () => handleStepSongWithResult(-1),
-    onNextSong: () => handleStepSongWithResult(1),
-    onSeek,
-    onSelectItem: remoteSelectItem,
-    onCyclePlayOrder: () =>
-      setPlayOrder((p) => (p === 'list' ? 'single' : p === 'single' ? 'shuffle' : 'list')),
-    onSetVolume: handleVolumeChange,
-    onToggleMute: handleToggleMute,
-    onSetPlaybackRate: handleSetPlaybackRate,
-    onTogglePlayerView: () => setPlayerViewOpen((v) => !v),
-    onGestureRequired: (msg) => onNotifyRef.current(msg, 'warning'),
-  })
-  remoteHandlersRef.current = {
-    getMixerTransport: () => latestMixerTransportRef.current,
-    isPlaying: () => latestPlayerRef.current.isPlaying,
-    onTogglePlay: remoteTogglePlayMain,
-    onPlay: remotePlayActiveOrFirst,
-    onPause: handlePauseMainAudio,
-    onStop: onStopPlayback,
-    onPrevSong: () => handleStepSongWithResult(-1),
-    onNextSong: () => handleStepSongWithResult(1),
-    onSeek,
-    onSelectItem: remoteSelectItem,
-    onCyclePlayOrder: () =>
-      setPlayOrder((p) => (p === 'list' ? 'single' : p === 'single' ? 'shuffle' : 'list')),
-    onSetVolume: handleVolumeChange,
-    onToggleMute: handleToggleMute,
-    onSetPlaybackRate: handleSetPlaybackRate,
-    onTogglePlayerView: () => setPlayerViewOpen((v) => !v),
-    onGestureRequired: (msg) => onNotifyRef.current(msg, 'warning'),
-  }
-
+  // LAN Mobile Access: desktop-only loopback WS bridge (:8788/api/remote/desktop-ws)
+  // Syncs phone-created artifacts into AppState without interrupting or controlling desktop playback.
   const handleRemoteGenerationCompleted = useCallback(
     (event: RemoteGenerationCompletedMessage) => {
       const preview = mergeRemoteGenerationIntoState(latestStateRef.current, event)
@@ -2037,25 +1877,6 @@ export function App() {
     }
     const bridge = new DesktopRemoteBridge({
       url: desktopWsUrl,
-      isZh: () => isZhRef.current,
-      handlers: {
-        getMixerTransport: () => remoteHandlersRef.current.getMixerTransport(),
-        isPlaying: () => remoteHandlersRef.current.isPlaying(),
-        onTogglePlay: () => remoteHandlersRef.current.onTogglePlay(),
-        onPlay: () => remoteHandlersRef.current.onPlay(),
-        onPause: () => remoteHandlersRef.current.onPause(),
-        onStop: () => remoteHandlersRef.current.onStop(),
-        onPrevSong: () => remoteHandlersRef.current.onPrevSong(),
-        onNextSong: () => remoteHandlersRef.current.onNextSong(),
-        onSeek: (t) => remoteHandlersRef.current.onSeek(t),
-        onSelectItem: (id, kind) => remoteHandlersRef.current.onSelectItem(id, kind),
-        onCyclePlayOrder: () => remoteHandlersRef.current.onCyclePlayOrder(),
-        onSetVolume: (v) => remoteHandlersRef.current.onSetVolume(v),
-        onToggleMute: () => remoteHandlersRef.current.onToggleMute(),
-        onSetPlaybackRate: (r) => remoteHandlersRef.current.onSetPlaybackRate(r),
-        onTogglePlayerView: () => remoteHandlersRef.current.onTogglePlayerView(),
-        onGestureRequired: (m) => remoteHandlersRef.current.onGestureRequired?.(m),
-      },
       onGenerationCompleted: handleRemoteGenerationCompleted,
       onRemoteStatus: (st) => {
         if (!st.enabled) {
@@ -2065,15 +1886,6 @@ export function App() {
     })
     remoteBridgeRef.current = bridge
     bridge.start()
-    bridge.pushSnapshot({
-      player: latestPlayerRef.current,
-      mixerTransport: latestMixerTransportRef.current,
-      volume: latestStateRef.current.playbackVolume,
-      muted: latestMutedRef.current,
-      playOrder: playOrderRef.current,
-      playerViewOpen: latestPlayerViewOpenRef.current,
-      songHistory: latestStateRef.current.songHistory,
-    })
     return () => {
       bridge.destroy()
       if (remoteBridgeRef.current === bridge) {
@@ -2081,28 +1893,6 @@ export function App() {
       }
     }
   }, [remoteEnabled, handleRemoteGenerationCompleted])
-
-  useEffect(() => {
-    if (!remoteEnabled || !remoteBridgeRef.current) return
-    remoteBridgeRef.current.pushSnapshot({
-      player,
-      mixerTransport: playerViewOpen && player.track ? mixerTransport : null,
-      volume: state.playbackVolume,
-      muted: isMuted,
-      playOrder,
-      playerViewOpen,
-      songHistory: state.songHistory,
-    })
-  }, [
-    remoteEnabled,
-    player,
-    mixerTransport,
-    state.playbackVolume,
-    isMuted,
-    playOrder,
-    playerViewOpen,
-    state.songHistory,
-  ])
 
   // Real Backend APIs: /api/health, /api/voices/cloud, /api/app/check-update
   const refreshCloudVoices = useCallback(
