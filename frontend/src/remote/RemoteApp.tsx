@@ -27,6 +27,7 @@ import {
   RemoteApiError,
   extractAndScrubPairingCode,
   formatRemoteError,
+  isAbortError,
   parseManualPairingCode,
   type MobileWsStatus,
   type RemoteAddonTaskDto,
@@ -257,11 +258,14 @@ function RemoteAppInner({
     onEscape: () => setLogoutConfirmOpen(false),
   })
 
+  const apiRef = useRef<RemoteApiClient | null>(null)
+
   const clearSensitiveState = useCallback(() => {
     authGenRef.current += 1
     presetsGenRef.current += 1
     libraryGenRef.current += 1
     tasksGenRef.current += 1
+    apiRef.current?.invalidateAuth()
     abortAllReads()
     revokeAllPendingBlobs()
     wsRef.current?.stop()
@@ -297,7 +301,7 @@ function RemoteAppInner({
 
   const handleSessionRevoked = useCallback(
     (_reason?: string) => {
-      apiRef.current?.clearAuth()
+      apiRef.current?.invalidateAuth()
       clearSensitiveState()
       setAuthPhase('revoked')
       // Keep only the single dedicated revoked banner visible (avoid duplicate red alert boxes)
@@ -307,7 +311,6 @@ function RemoteAppInner({
     [announceAlert, clearSensitiveState],
   )
 
-  const apiRef = useRef<RemoteApiClient | null>(null)
   if (apiRef.current === null) {
     apiRef.current =
       apiClient ??
@@ -546,7 +549,7 @@ function RemoteAppInner({
   const verifyExistingSession = useCallback(async () => {
     const client = apiRef.current
     if (!client) return
-    const authGen = authGenRef.current
+    const authGen = ++authGenRef.current
     setAuthPhase('booting')
     try {
       const res = await client.checkSession()
@@ -558,9 +561,9 @@ function RemoteAppInner({
       setAuthPhase('authenticated')
       void hydrateAuthenticatedData()
     } catch (err) {
-      if (authGen !== authGenRef.current) return
+      if (authGen !== authGenRef.current || isAbortError(err)) return
       if (err instanceof RemoteApiError && err.status === 401) {
-        client.clearAuth()
+        client.invalidateAuth()
         clearSensitiveState()
         setAuthPhase('unauthenticated')
       } else {
@@ -579,7 +582,7 @@ function RemoteAppInner({
 
     const boot = async () => {
       if (extraction.status === 'scrub_failed') {
-        client.clearAuth()
+        client.invalidateAuth()
         clearSensitiveState()
         setPairError(txt(COPY.remote.pairScrubFailed, isZhRef.current))
         setAuthPhase('unauthenticated')
@@ -587,7 +590,7 @@ function RemoteAppInner({
       }
 
       if (extraction.status === 'invalid') {
-        client.clearAuth()
+        client.invalidateAuth()
         clearSensitiveState()
         setPairError(txt(COPY.remote.pairFailedDefault, isZhRef.current))
         setAuthPhase('unauthenticated')
@@ -595,17 +598,18 @@ function RemoteAppInner({
       }
 
       if (extraction.status === 'ok') {
+        const authGen = ++authGenRef.current
         setAuthPhase('pairing')
         setPairError(null)
         try {
           const res = await client.pair(extraction.code)
-          if (cancelled) return
+          if (cancelled || authGen !== authGenRef.current) return
           setSession(res.session)
           setAuthPhase('authenticated')
           void hydrateAuthenticatedData()
         } catch (err) {
-          if (cancelled) return
-          client.clearAuth()
+          if (cancelled || authGen !== authGenRef.current || isAbortError(err)) return
+          client.invalidateAuth()
           clearSensitiveState()
           setPairError(formatRemoteError(err, isZhRef.current, 'pair'))
           setAuthPhase('unauthenticated')
@@ -625,9 +629,9 @@ function RemoteAppInner({
         setAuthPhase('authenticated')
         void hydrateAuthenticatedData()
       } catch (err) {
-        if (cancelled || authGen !== authGenRef.current) return
+        if (cancelled || authGen !== authGenRef.current || isAbortError(err)) return
         if (err instanceof RemoteApiError && err.status === 401) {
-          client.clearAuth()
+          client.invalidateAuth()
           clearSensitiveState()
           setAuthPhase('unauthenticated')
         } else {
@@ -697,7 +701,7 @@ function RemoteAppInner({
       void client
         .checkSession()
         .catch((err) => {
-          if (authGen !== authGenRef.current) return
+          if (authGen !== authGenRef.current || isAbortError(err)) return
           if (err instanceof RemoteApiError && err.status === 401) {
             handleSessionRevoked(err.detail)
           }
@@ -782,7 +786,7 @@ function RemoteAppInner({
           setDesktopConnected(res.desktop_connected)
         }
       } catch (err) {
-        if (authGen !== authGenRef.current) return
+        if (authGen !== authGenRef.current || isAbortError(err)) return
         if (err instanceof RemoteApiError && err.status === 401) {
           handleSessionRevoked(err.detail)
           return
@@ -821,7 +825,7 @@ function RemoteAppInner({
       announceStatus(txt(COPY.remote.desktopOnline, isZh))
       void hydrateAuthenticatedData()
     } catch (err) {
-      if (authGenRef.current !== gen) return
+      if (authGenRef.current !== gen || isAbortError(err)) return
       if (authPhase === 'revoked') {
         setAuthPhase('unauthenticated')
       }
@@ -837,10 +841,10 @@ function RemoteAppInner({
     const client = apiRef.current
     // Synchronously dispatch POST /api/remote/logout with the current CSRF token before clearing auth
     const logoutPromise = client ? client.logout() : null
-    // Immediately stop WS, wipe in-memory CSRF, pause/unload <audio> & MediaSession, clear sensitive state, and show pairing UI
+    // Immediately stop WS, invalidate auth epoch & abort in-flight auth calls, wipe CSRF, pause/unload <audio> & MediaSession, clear sensitive state, and show pairing UI
     wsRef.current?.stop()
     wsRef.current = null
-    client?.clearAuth()
+    client?.invalidateAuth()
     clearSensitiveState()
     setAuthPhase('unauthenticated')
     setPairError(null)
@@ -1326,6 +1330,8 @@ function RemoteAppInner({
                   type="button"
                   data-testid="remote-offline-use-pair-code"
                   onClick={() => {
+                    apiRef.current?.invalidateAuth()
+                    clearSensitiveState()
                     setPairError(null)
                     setAuthPhase('unauthenticated')
                   }}

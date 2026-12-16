@@ -601,6 +601,42 @@ export interface RemoteApiClientOptions {
   onUnauthorized?: (detail: string) => void
 }
 
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  return (err as { name?: unknown }).name === 'AbortError'
+}
+
+function createStaleAuthError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('Stale authentication response ignored', 'AbortError')
+  }
+  const err = new Error('Stale authentication response ignored')
+  err.name = 'AbortError'
+  return err
+}
+
+function createLinkedAbortController(externalSignal?: AbortSignal): {
+  controller: AbortController
+  cleanup: () => void
+} {
+  const controller = new AbortController()
+  if (!externalSignal) {
+    return { controller, cleanup: () => {} }
+  }
+  if (externalSignal.aborted) {
+    controller.abort(externalSignal.reason)
+    return { controller, cleanup: () => {} }
+  }
+  const onAbort = () => {
+    controller.abort(externalSignal.reason)
+  }
+  externalSignal.addEventListener('abort', onAbort, { once: true })
+  return {
+    controller,
+    cleanup: () => externalSignal.removeEventListener('abort', onAbort),
+  }
+}
+
 /**
  * In-memory authenticated HTTP client for `/api/remote/*`.
  * Never reads or writes any browser storage (`localStorage`, `sessionStorage`, `document.cookie`).
@@ -608,6 +644,8 @@ export interface RemoteApiClientOptions {
 export class RemoteApiClient {
   private csrfToken: string | null = null
   private authEpoch = 0
+  private pairAbort: AbortController | null = null
+  private sessionAbort: AbortController | null = null
   private readonly fetchImpl: typeof fetch
   private readonly onUnauthorized?: (detail: string) => void
 
@@ -626,12 +664,35 @@ export class RemoteApiClient {
     this.authEpoch += 1
   }
 
-  clearAuth(): void {
-    this.csrfToken = null
-    this.authEpoch += 1
+  private abortPendingAuthRequests(): void {
+    if (this.pairAbort) {
+      const ac = this.pairAbort
+      this.pairAbort = null
+      ac.abort()
+    }
+    if (this.sessionAbort) {
+      const ac = this.sessionAbort
+      this.sessionAbort = null
+      ac.abort()
+    }
   }
 
-  async pair(code: string, deviceName?: string): Promise<RemotePairResponse> {
+  /**
+   * Invalidate the current authentication generation: clear in-memory CSRF,
+   * bump `authEpoch`, and abort all in-flight `pair()` / `checkSession()` calls
+   * so no late response from a superseded session can write back a stale CSRF token.
+   */
+  invalidateAuth(): void {
+    this.csrfToken = null
+    this.authEpoch += 1
+    this.abortPendingAuthRequests()
+  }
+
+  clearAuth(): void {
+    this.invalidateAuth()
+  }
+
+  async pair(code: string, deviceName?: string, signal?: AbortSignal): Promise<RemotePairResponse> {
     const parsed = parseManualPairingCode(code)
     if (!parsed.ok) {
       throw new RemoteApiError(400, 'INVALID_PAIRING_CODE')
@@ -641,36 +702,77 @@ export class RemoteApiClient {
     if (cleanedName) {
       payload.device_name = cleanedName.slice(0, 64)
     }
-    const res = await this.request<RemotePairResponse>('/api/remote/pair', {
-      method: 'POST',
-      body: payload,
-      requireCsrf: false,
-      triggerUnauthorizedCallback: false,
-    })
-    this.setCsrfToken(res.csrf_token)
-    return res
+
+    // Abort any prior in-flight pair() / checkSession() and advance authEpoch before sending
+    this.abortPendingAuthRequests()
+    this.authEpoch += 1
+    const reqEpoch = this.authEpoch
+    const { controller, cleanup } = createLinkedAbortController(signal)
+    this.pairAbort = controller
+
+    try {
+      const res = await this.request<RemotePairResponse>('/api/remote/pair', {
+        method: 'POST',
+        body: payload,
+        requireCsrf: false,
+        triggerUnauthorizedCallback: false,
+        signal: controller.signal,
+      })
+      if (this.authEpoch !== reqEpoch || controller.signal.aborted) {
+        throw createStaleAuthError()
+      }
+      const cleaned = typeof res.csrf_token === 'string' ? res.csrf_token.trim() : ''
+      this.csrfToken = cleaned || null
+      return res
+    } finally {
+      cleanup()
+      if (this.pairAbort === controller) {
+        this.pairAbort = null
+      }
+    }
   }
 
   async checkSession(signal?: AbortSignal): Promise<RemoteSessionResponse> {
-    const res = await this.request<RemoteSessionResponse>('/api/remote/session', {
-      method: 'GET',
-      requireCsrf: false,
-      triggerUnauthorizedCallback: false,
-      signal,
-    })
-    this.setCsrfToken(res.csrf_token)
-    return res
+    if (this.sessionAbort) {
+      const prev = this.sessionAbort
+      this.sessionAbort = null
+      prev.abort()
+    }
+    const reqEpoch = this.authEpoch
+    const { controller, cleanup } = createLinkedAbortController(signal)
+    this.sessionAbort = controller
+
+    try {
+      const res = await this.request<RemoteSessionResponse>('/api/remote/session', {
+        method: 'GET',
+        requireCsrf: false,
+        triggerUnauthorizedCallback: false,
+        signal: controller.signal,
+      })
+      if (this.authEpoch !== reqEpoch || controller.signal.aborted) {
+        throw createStaleAuthError()
+      }
+      const cleaned = typeof res.csrf_token === 'string' ? res.csrf_token.trim() : ''
+      this.csrfToken = cleaned || null
+      return res
+    } finally {
+      cleanup()
+      if (this.sessionAbort === controller) {
+        this.sessionAbort = null
+      }
+    }
   }
 
   /**
    * Synchronously capture current in-memory CSRF token, build `X-Sonora-CSRF` header, and dispatch
-   * `POST /api/remote/logout` with ZERO preceding `await`. Safe against subsequent `clearAuth()`
-   * or re-pairing while the logout request is still in flight (never clobbers a newer session).
+   * `POST /api/remote/logout` with ZERO preceding `await`. Immediately invalidates local auth
+   * generation & aborts in-flight `pair()` / `checkSession()` right after dispatch so no late
+   * response can restore stale CSRF and a subsequent re-pair is never clobbered.
    */
   logout(): Promise<void> {
     const capturedCsrf = this.csrfToken
-    const capturedEpoch = this.authEpoch
     if (!capturedCsrf) {
+      this.invalidateAuth()
       return Promise.resolve()
     }
     let fetchPromise: Promise<Response>
@@ -681,15 +783,15 @@ export class RemoteApiClient {
         headers: { 'X-Sonora-CSRF': capturedCsrf },
       })
     } catch (err) {
-      if (this.authEpoch === capturedEpoch) {
-        this.clearAuth()
-      }
+      this.invalidateAuth()
       return Promise.reject(err)
     }
+    this.invalidateAuth()
+    const invalidatedEpoch = this.authEpoch
     return fetchPromise.then(
       async (res) => {
-        if (this.authEpoch === capturedEpoch) {
-          this.clearAuth()
+        if (this.authEpoch === invalidatedEpoch) {
+          this.csrfToken = null
         }
         if (!res.ok) {
           let detail = `HTTP ${res.status}`
@@ -705,8 +807,8 @@ export class RemoteApiClient {
         }
       },
       (err) => {
-        if (this.authEpoch === capturedEpoch) {
-          this.clearAuth()
+        if (this.authEpoch === invalidatedEpoch) {
+          this.csrfToken = null
         }
         throw err
       },
@@ -797,7 +899,7 @@ export class RemoteApiClient {
         // Ignore JSON parse errors
       }
       if (res.status === 401 && this.authEpoch === reqEpoch) {
-        this.clearAuth()
+        this.invalidateAuth()
         this.onUnauthorized?.(detail)
       }
       throw new RemoteApiError(res.status, detail)
@@ -858,8 +960,8 @@ export class RemoteApiClient {
       } catch {
         // Keep HTTP fallback message
       }
-      if (res.status === 401 && this.authEpoch === reqEpoch) {
-        this.clearAuth()
+      if (res.status === 401 && this.authEpoch === reqEpoch && !opts.signal?.aborted) {
+        this.invalidateAuth()
         if (opts.triggerUnauthorizedCallback !== false) {
           this.onUnauthorized?.(detail)
         }

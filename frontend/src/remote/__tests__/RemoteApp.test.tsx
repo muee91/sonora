@@ -1967,4 +1967,352 @@ describe('RemoteApp mobile local player & security invariants', () => {
     // Re-create root so afterEach unmount succeeds cleanly
     root = createRoot(container)
   })
+
+  it('Round4 Scenario A: delayed manual-reconnect GET /session across logout + pair B never overwrites CSRF B or subsequent write X-Sonora-CSRF', async () => {
+    const sockets: FakeMobileSocket[] = []
+    const delayed: {
+      resolve: ((res: Response) => void) | null
+      signal: AbortSignal | null | undefined
+    } = { resolve: null, signal: null }
+    let holdNextSession = false
+    const logoutCsrfHeaders: string[] = []
+    const ttsCsrfHeaders: string[] = []
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      const headers = (init?.headers || {}) as Record<string, string>
+      if (url === '/api/remote/session') {
+        if (holdNextSession) {
+          holdNextSession = false
+          delayed.signal = init?.signal
+          return new Promise<Response>((resolve) => {
+            delayed.resolve = resolve
+          })
+        }
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            authenticated: true,
+            desktop_connected: true,
+            session: { session_id: 'rem_a', device_name: 'Phone A', created_at: 1700000000 },
+            csrf_token: 'csrf_session_A',
+          }),
+        )
+      }
+      if (url === '/api/remote/logout' && method === 'POST') {
+        logoutCsrfHeaders.push(headers['X-Sonora-CSRF'] || '')
+        return Promise.resolve(jsonResp({ ok: true }))
+      }
+      if (url === '/api/remote/pair' && method === 'POST') {
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            session: { session_id: 'rem_b', device_name: 'Phone B', created_at: 1700000100 },
+            csrf_token: 'csrf_session_B',
+          }),
+        )
+      }
+      if (url === '/api/remote/presets') return Promise.resolve(jsonResp(SAMPLE_PRESETS))
+      if (url === '/api/remote/tasks') return Promise.resolve(jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] }))
+      if (url.startsWith('/api/remote/library')) {
+        return Promise.resolve(jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length }))
+      }
+      if (url === '/api/remote/generate/tts' && method === 'POST') {
+        ttsCsrfHeaders.push(headers['X-Sonora-CSRF'] || '')
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            task_id: 'rtask_b_1',
+            task: { ...SAMPLE_TASK, task_id: 'rtask_b_1', title: 'Session B TTS' },
+          }),
+        )
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => {
+            const s = new FakeMobileSocket(url)
+            sockets.push(s)
+            return s
+          }}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(apiClient.getCsrfToken()).toBe('csrf_session_A')
+
+    // Trigger WS disconnect banner and start delayed manual reconnect GET /session
+    await act(async () => {
+      sockets[0]?.emitClose(1006, 'drop')
+    })
+    holdNextSession = true
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-reconnect-btn"]') as HTMLButtonElement)?.click()
+    })
+    expect(delayed.resolve).not.toBeNull()
+    expect(delayed.signal?.aborted).toBe(false)
+
+    // Logout from Session A -> synchronously sends POST /logout with csrf_session_A and aborts delayed GET /session
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-library"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-library-logout-btn"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-logout-confirm-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(logoutCsrfHeaders).toEqual(['csrf_session_A'])
+    expect(delayed.signal?.aborted).toBe(true)
+    expect(apiClient.getCsrfToken()).toBeNull()
+
+    // Re-pair as Session B -> gets csrf_session_B
+    const codeInput = container.querySelector('#remote-pair-code') as HTMLInputElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(codeInput, 'PairCode_B_222')
+      codeInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-pair-submit"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(apiClient.getCsrfToken()).toBe('csrf_session_B')
+    expect(container.querySelector('#remote-panel-player')).not.toBeNull()
+
+    // Release delayed Session A GET /session (worst-case transport ignoring abort)
+    await act(async () => {
+      delayed.resolve?.(
+        jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: false,
+          session: { session_id: 'rem_a', device_name: 'Phone A', created_at: 1700000000 },
+          csrf_token: 'csrf_session_A',
+        }),
+      )
+    })
+    await flushMicrotasks()
+
+    // CSRF MUST stay csrf_session_B, desktop offline banner MUST NOT appear, and next TTS write MUST carry csrf_session_B
+    expect(apiClient.getCsrfToken()).toBe('csrf_session_B')
+    expect(container.querySelector('[data-testid="remote-desktop-offline-banner"]')).toBeNull()
+
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-create"]') as HTMLButtonElement)?.click()
+    })
+    const ttsTextarea = container.querySelector('#remote-tts-text') as HTMLTextAreaElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(ttsTextarea, '新会话配音任务')
+      ttsTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-tts-submit"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(ttsCsrfHeaders).toEqual(['csrf_session_B'])
+  })
+
+  it('Round4 Scenario B: pending pair() A aborted on clear/supersede, resets pairSubmitting cleanly, and late resolve never overwrites Session B CSRF or UI', async () => {
+    const pairDeferreds: Array<{
+      code: string
+      signal: AbortSignal | null | undefined
+      resolve: (res: Response) => void
+    }> = []
+    const ttsCsrfHeaders: string[] = []
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      const headers = (init?.headers || {}) as Record<string, string>
+      if (url === '/api/remote/session') {
+        return Promise.resolve(jsonResp({ detail: '未登录或会话已失效' }, 401))
+      }
+      if (url === '/api/remote/logout' && method === 'POST') {
+        return Promise.resolve(jsonResp({ ok: true }))
+      }
+      if (url === '/api/remote/pair' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as { code?: string }
+        return new Promise<Response>((resolve) => {
+          pairDeferreds.push({ code: body.code || '', signal: init?.signal, resolve })
+        })
+      }
+      if (url === '/api/remote/presets') return Promise.resolve(jsonResp(SAMPLE_PRESETS))
+      if (url === '/api/remote/tasks') return Promise.resolve(jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] }))
+      if (url.startsWith('/api/remote/library')) {
+        return Promise.resolve(jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length }))
+      }
+      if (url === '/api/remote/generate/tts' && method === 'POST') {
+        ttsCsrfHeaders.push(headers['X-Sonora-CSRF'] || '')
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            task_id: 'rtask_pair_b',
+            task: { ...SAMPLE_TASK, task_id: 'rtask_pair_b', title: 'Session B Task' },
+          }),
+        )
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => new FakeMobileSocket(url)}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-screen"]')).not.toBeNull()
+
+    // 1. Submit pair() A (remains pending)
+    const setPairCode = async (code: string) => {
+      const input = container.querySelector('#remote-pair-code') as HTMLInputElement
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+        setter?.call(input, code)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+
+    await setPairCode('PairCode_A_111')
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-pair-submit"]') as HTMLButtonElement)?.click()
+    })
+    expect(pairDeferreds).toHaveLength(1)
+    expect(pairDeferreds[0]?.signal?.aborted).toBe(false)
+    expect((container.querySelector('[data-testid="remote-pair-submit"]') as HTMLButtonElement)?.disabled).toBe(true)
+
+    // 2. Submit pair() B while A is pending -> aborts A's AbortSignal; late settle of A while B is still pending MUST NOT reset B's pairSubmitting or commit CSRF A
+    await setPairCode('PairCode_B_222')
+    const form = container.querySelector('[data-testid="remote-pairing-screen"] form') as HTMLFormElement
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(pairDeferreds).toHaveLength(2)
+    expect(pairDeferreds[0]?.signal?.aborted).toBe(true)
+    expect(pairDeferreds[1]?.signal?.aborted).toBe(false)
+
+    // Resolve stale pair() A while pair() B is still in flight (ignoring abort)
+    await act(async () => {
+      pairDeferreds[0]?.resolve(
+        jsonResp({
+          ok: true,
+          session: { session_id: 'rem_A', device_name: 'StalePhoneA', created_at: 1700000000 },
+          csrf_token: 'csrf_stale_A',
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(apiClient.getCsrfToken()).toBeNull()
+    expect(container.querySelector('[data-testid="remote-pairing-screen"]')).not.toBeNull()
+    expect((container.querySelector('[data-testid="remote-pair-submit"]') as HTMLButtonElement)?.disabled).toBe(true)
+
+    // 3. Complete pair() B -> authenticates Session B with CSRF B
+    await act(async () => {
+      pairDeferreds[1]?.resolve(
+        jsonResp({
+          ok: true,
+          session: { session_id: 'rem_B', device_name: 'PhoneB', created_at: 1700000100 },
+          csrf_token: 'csrf_fresh_B',
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(apiClient.getCsrfToken()).toBe('csrf_fresh_B')
+    expect(container.querySelector('#remote-panel-player')).not.toBeNull()
+    expect(container.textContent).not.toContain('StalePhoneA')
+
+    // 4. Logout from Session B -> clearSensitiveState resets pairSubmitting so typing a new code enables submit immediately
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-library"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-library-logout-btn"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-logout-confirm-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(apiClient.getCsrfToken()).toBeNull()
+    expect(container.querySelector('[data-testid="remote-pair-submit"]')?.textContent).not.toContain('正在')
+
+    // 5. Start pair() C (pending) -> supersede with pair() D (completes with CSRF D) -> resolve stale pair() C AFTER D completed
+    await setPairCode('PairCode_C_333')
+    expect((container.querySelector('[data-testid="remote-pair-submit"]') as HTMLButtonElement)?.disabled).toBe(false)
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-pair-submit"]') as HTMLButtonElement)?.click()
+    })
+    expect(pairDeferreds).toHaveLength(3)
+    expect(pairDeferreds[2]?.signal?.aborted).toBe(false)
+
+    await setPairCode('PairCode_D_444')
+    const form2 = container.querySelector('[data-testid="remote-pairing-screen"] form') as HTMLFormElement
+    await act(async () => {
+      form2.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(pairDeferreds).toHaveLength(4)
+    expect(pairDeferreds[2]?.signal?.aborted).toBe(true)
+
+    await act(async () => {
+      pairDeferreds[3]?.resolve(
+        jsonResp({
+          ok: true,
+          session: { session_id: 'rem_D', device_name: 'PhoneD', created_at: 1700000200 },
+          csrf_token: 'csrf_fresh_D',
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(apiClient.getCsrfToken()).toBe('csrf_fresh_D')
+
+    // Late resolve of pair() C (ignoring abort) MUST NOT overwrite CSRF D or hijack Session D UI
+    await act(async () => {
+      pairDeferreds[2]?.resolve(
+        jsonResp({
+          ok: true,
+          session: { session_id: 'rem_C', device_name: 'StalePhoneC', created_at: 1700000150 },
+          csrf_token: 'csrf_stale_C',
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(apiClient.getCsrfToken()).toBe('csrf_fresh_D')
+    expect(container.querySelector('#remote-panel-player')).not.toBeNull()
+    expect(container.textContent).not.toContain('StalePhoneC')
+
+    // Next write request MUST carry X-Sonora-CSRF: csrf_fresh_D
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-create"]') as HTMLButtonElement)?.click()
+    })
+    const ttsTextarea = container.querySelector('#remote-tts-text') as HTMLTextAreaElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(ttsTextarea, '确认新会话 CSRF 写入')
+      ttsTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-tts-submit"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(ttsCsrfHeaders).toEqual(['csrf_fresh_D'])
+  })
 })
