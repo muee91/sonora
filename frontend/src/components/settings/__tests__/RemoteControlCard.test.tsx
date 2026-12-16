@@ -222,11 +222,14 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     expect(container.querySelector('[data-testid="remote-status-badge"]')?.textContent).toContain('已关闭')
     expect(container.querySelector('[data-testid="remote-pairing-qr-svg"]')).toBeNull()
 
-    // Security & firewall notices always visible
+    // Security & firewall notices always visible; copy reflects independent phone local playback
     const notice = container.querySelector('[data-testid="remote-security-notice"]')?.textContent || ''
     expect(notice).toContain('受信任私有网络')
     expect(notice).toContain('不提供端到端加密')
     expect(notice).toContain('仅私有网络')
+    expect(container.textContent).toContain('局域网手机访问')
+    expect(container.textContent).toContain('手机本地播放')
+    expect(container.textContent).not.toContain('遥控')
     expect(container.querySelector('[data-testid="remote-interface-switch-hint"]')?.textContent).toContain(
       '作废旧会话与旧二维码',
     )

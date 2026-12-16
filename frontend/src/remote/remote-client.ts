@@ -42,76 +42,6 @@ export interface RemoteSessionResponse {
   csrf_token: string
 }
 
-export interface RemoteTrackDto {
-  id: string
-  title: string
-  subtitle: string
-  artist?: string
-  album?: string
-  source?: string
-  duration: number
-  language?: string
-  lyrics?: string
-  cover_handle: string | null
-  cover_url?: string | null
-  media_handle: string | null
-  media_url?: string | null
-}
-
-export interface RemotePlayerDto {
-  is_playing: boolean
-  current_time: number
-  duration: number
-  playback_rate: number
-  error: string | null
-  track: RemoteTrackDto | null
-}
-
-export interface RemoteMixerStemDto {
-  id: string
-  label: string
-  gain: number
-  muted: boolean
-  solo: boolean
-}
-
-export interface RemoteMixerTransportDto {
-  active: boolean
-  is_playing: boolean
-  current_time: number
-  duration: number
-  stems: RemoteMixerStemDto[]
-}
-
-export interface RemoteGestureErrorDto {
-  error_code: string
-  requires_desktop_gesture: boolean
-  message: string
-  at?: string
-}
-
-export interface RemotePlayerStateDto {
-  desktop_connected: boolean
-  player: RemotePlayerDto | null
-  mixer_transport: RemoteMixerTransportDto | null
-  playback_volume: number
-  is_muted: boolean
-  play_order?: RemotePlayOrder
-  player_view_open: boolean
-  song_queue_count: number
-  updated_at: string | null
-  last_gesture_error: RemoteGestureErrorDto | null
-}
-
-export interface RemotePlayerCommandResponse {
-  ok: boolean
-  command_id?: string
-  dispatched?: boolean
-  error_code?: string
-  requires_desktop_gesture?: boolean
-  message?: string
-}
-
 export interface RemoteVoicePresetDto {
   id: string
   name: string
@@ -214,6 +144,7 @@ export interface RemoteLibraryItemDto {
   kind: RemoteLibraryKind
   title: string
   subtitle: string
+  style?: string
   artist: string
   duration: number
   created_at: string
@@ -262,22 +193,12 @@ export interface RemoteGenerateSongInput {
 export type RemoteWsIncomingMessage =
   | {
       type: 'sync'
-      player_state: RemotePlayerStateDto
+      desktop_connected?: boolean
       addon_task: RemoteAddonTaskDto | null
       engine_busy: boolean
       tasks: RemoteTaskDto[]
     }
-  | ({ type: 'player_state' } & RemotePlayerStateDto)
   | { type: 'desktop_status'; desktop_connected: boolean }
-  | {
-      type: 'command_result'
-      command_id?: string
-      ok: boolean
-      error_code?: string
-      requires_desktop_gesture?: boolean
-      message?: string
-    }
-  | { type: 'command_ack'; ok: boolean; command_id?: string; dispatched?: boolean }
   | { type: 'task_update'; task: RemoteTaskDto }
   | { type: 'library_updated'; kind: RemoteTaskKind; item_id: string }
   | { type: 'pong'; ts: number }
@@ -541,25 +462,6 @@ export class RemoteApiClient {
     }
   }
 
-  async getPlayerState(signal?: AbortSignal): Promise<RemotePlayerStateDto & { ok: true }> {
-    return this.request<RemotePlayerStateDto & { ok: true }>('/api/remote/player/state', {
-      method: 'GET',
-      requireCsrf: false,
-      signal,
-    })
-  }
-
-  async sendPlayerCommand(
-    action: string,
-    payload: Record<string, unknown> = {},
-  ): Promise<RemotePlayerCommandResponse> {
-    return this.request<RemotePlayerCommandResponse>('/api/remote/player/command', {
-      method: 'POST',
-      body: { action, payload },
-      requireCsrf: true,
-    })
-  }
-
   async getPresets(signal?: AbortSignal): Promise<RemotePresetsDto> {
     return this.request<RemotePresetsDto>('/api/remote/presets', {
       method: 'GET',
@@ -610,7 +512,7 @@ export class RemoteApiClient {
 
   async getLibrary(
     kind: RemoteLibraryFilter = 'all',
-    limit = 50,
+    limit = 120,
     signal?: AbortSignal,
   ): Promise<RemoteLibraryResponse> {
     const qs = new URLSearchParams({ kind, limit: String(limit) })

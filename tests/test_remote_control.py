@@ -361,8 +361,19 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
             "/api/app/update",
             "/workspace_audio/songs/demo_song.wav",
             "/demo_audio/casting/v01.wav",
+            "/api/remote/player/state",
         ):
             self.assertEqual(client.get(blocked).status_code, 404, f"Expected 404 for {blocked}")
+
+        # Removed desktop playback command route must return 404
+        self.assertEqual(
+            client.post(
+                "/api/remote/player/command",
+                json={"action": "toggle_play"},
+                headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"},
+            ).status_code,
+            404,
+        )
 
         # Host / DNS Rebinding -> 403
         for bad_host in (
@@ -418,8 +429,7 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
         self.assertEqual(client.get("/api/remote/session").status_code, 401)
         self.assertEqual(
             client.post(
-                "/api/remote/player/command",
-                json={"action": "toggle_play"},
+                "/api/remote/tasks/nonexistent/cancel",
                 headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"},
             ).status_code,
             401,
@@ -432,26 +442,34 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
 
         # Authenticated write missing or wrong X-Sonora-CSRF -> 403
         r_no_csrf = client.post(
-            "/api/remote/player/command",
-            json={"action": "toggle_play"},
+            "/api/remote/tasks/nonexistent/cancel",
             headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"},
         )
         self.assertEqual(r_no_csrf.status_code, 403)
 
         r_bad_csrf = client.post(
-            "/api/remote/player/command",
-            json={"action": "toggle_play"},
+            "/api/remote/tasks/nonexistent/cancel",
             headers={"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": "wrong-csrf"},
         )
         self.assertEqual(r_bad_csrf.status_code, 403)
 
-        # Valid CSRF reaches handler (503 because desktop WS not connected yet, NOT 401/403)
+        # Valid CSRF reaches handler (404 task not found, NOT 401/403)
         r_ok_csrf = client.post(
-            "/api/remote/player/command",
-            json={"action": "toggle_play"},
+            "/api/remote/tasks/nonexistent/cancel",
             headers={"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": csrf},
         )
-        self.assertEqual(r_ok_csrf.status_code, 503)
+        self.assertEqual(r_ok_csrf.status_code, 404)
+
+        # Even authenticated with valid CSRF, removed desktop playback routes MUST return 404
+        self.assertEqual(client.get("/api/remote/player/state").status_code, 404)
+        self.assertEqual(
+            client.post(
+                "/api/remote/player/command",
+                json={"action": "toggle_play"},
+                headers={"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": csrf},
+            ).status_code,
+            404,
+        )
 
     def test_remote_csp_headers_and_asset_traversal_protection(self):
         self._enable_in_memory("192.168.10.20", 8799)
@@ -670,8 +688,8 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
         res_b, _ = self._pair_client(client_b, st_b["pairing_code"], device_name="Phone B")
         self.assertEqual(res_b.status_code, 200)
 
-        # Fetch library as Phone A -> verify DTO whitelist (zero local paths/secrets/ports)
-        lib_res = client_a.get("/api/remote/library")
+        # Fetch library as Phone A -> verify DTO whitelist (zero local paths/secrets/ports) & high limit support
+        lib_res = client_a.get("/api/remote/library?limit=200")
         self.assertEqual(lib_res.status_code, 200)
         _assert_no_sensitive_leaks(
             self,
@@ -680,6 +698,20 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
         )
         items = lib_res.json()["items"]
         song_item = next(i for i in items if i["id"] == "song_001")
+        for required_field in (
+            "id",
+            "kind",
+            "title",
+            "subtitle",
+            "style",
+            "duration",
+            "created_at",
+            "media_handle",
+            "cover_handle",
+            "download_handle",
+        ):
+            self.assertIn(required_field, song_item)
+        self.assertEqual(song_item["style"], "Indie Folk")
         media_h = song_item["media_handle"]
         dl_h = song_item["download_handle"]
         cover_h = song_item["cover_handle"]
@@ -787,9 +819,12 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
         self.assertEqual(pair_res.status_code, 200)
         headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": csrf}
 
-        # Unknown player command action -> 400
-        r_bad_cmd = client.post("/api/remote/player/command", json={"action": "exec_shell"}, headers=headers)
-        self.assertEqual(r_bad_cmd.status_code, 400)
+        # Removed player command / state endpoints return 404
+        self.assertEqual(client.get("/api/remote/player/state").status_code, 404)
+        self.assertEqual(
+            client.post("/api/remote/player/command", json={"action": "exec_shell"}, headers=headers).status_code,
+            404,
+        )
 
         # Unknown / untrusted voice_id -> 400 (cannot inject arbitrary local ref_audio path)
         with patch.object(server.breeze_manager, "get_status", return_value={"ready": True}):
@@ -802,15 +837,15 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
 
         # Oversize Content-Length (>256KB) -> 413
         r_big = client.post(
-            "/api/remote/player/command",
+            "/api/remote/generate/tts",
             content=b"x" * 16,
             headers={**headers, "Content-Type": "application/json", "Content-Length": str(rc.MAX_LAN_JSON_BODY_BYTES + 1)},
         )
         self.assertEqual(r_big.status_code, 413)
 
-    # 5. Desktop WS <-> Mobile WS Bridge & NotAllowedError passthrough -------
+    # 5. Desktop WS <-> Mobile WS Bridge (No Playback Forwarding) ------------
 
-    def test_dual_ws_bridge_playback_sync_and_gesture_error_passthrough(self):
+    def test_dual_ws_bridge_no_playback_forwarding_and_sync_shape(self):
         with patch.object(server, "remote_manager", self.mgr):
             # Register a temporary test app pointing to self.mgr for desktop routes
             from fastapi import FastAPI
@@ -881,85 +916,36 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
                 ) as mob_ws:
                     sync_msg = mob_ws.receive_json()
                     self.assertEqual(sync_msg["type"], "sync")
-                    self.assertTrue(sync_msg["player_state"]["desktop_connected"])
+                    self.assertTrue(sync_msg["desktop_connected"])
+                    self.assertNotIn("player_state", sync_msg)
+                    self.assertNotIn("mixer_transport", sync_msg)
                     # Desktop receives remote_status update
-                    _ = desk_ws.receive_json()
+                    status_msg = desk_ws.receive_json()
+                    self.assertEqual(status_msg["type"], "remote_status")
 
-                    # Desktop sends state_snapshot -> Phone receives sanitized player_state
-                    desk_ws.send_json(
-                        {
-                            "type": "state_snapshot",
-                            "player": {
-                                "track": {
-                                    "id": "song_001",
-                                    "title": "夜航船",
-                                    "subtitle": "Indie Folk",
-                                    "url": "/workspace_audio/songs/demo_song.wav",
-                                    "coverUrl": "/workspace_audio/artwork/cover_demo.jpg",
-                                    "duration": 120.5,
-                                    "source": "song",
-                                },
-                                "isPlaying": True,
-                                "currentTime": 12.3,
-                                "duration": 120.5,
-                                "playbackRate": 1.0,
-                            },
-                            "mixerTransport": {
-                                "active": True,
-                                "isPlaying": True,
-                                "currentTime": 12.3,
-                                "duration": 120.5,
-                                "stems": [{"id": "vocals", "label": "人声", "gain": 1.0, "muted": False, "solo": False}],
-                            },
-                            "playbackVolume": 0.85,
-                            "isMuted": False,
-                            "playOrder": "shuffle",
-                            "playerViewOpen": True,
-                        }
-                    )
-                    ps_msg = mob_ws.receive_json()
-                    self.assertEqual(ps_msg["type"], "player_state")
-                    self.assertEqual(ps_msg["player"]["track"]["title"], "夜航船")
-                    self.assertEqual(ps_msg["play_order"], "shuffle")
-                    self.assertTrue(ps_msg["player"]["track"]["cover_handle"])
-                    self.assertTrue(ps_msg["mixer_transport"]["active"])
-                    _assert_no_sensitive_leaks(self, json.dumps(ps_msg, ensure_ascii=False))
-
-                    # Phone sends cycle_order via WS -> Desktop receives command
-                    mob_ws.send_json({"type": "player_command", "action": "cycle_order", "payload": {}})
-                    order_cmd = desk_ws.receive_json()
-                    self.assertEqual(order_cmd["type"], "player_command")
-                    self.assertEqual(order_cmd["action"], "cycle_order")
-                    order_ack = mob_ws.receive_json()
-                    self.assertEqual(order_ack["type"], "command_ack")
-
-                    # Phone sends player_command via WS -> Desktop receives command -> responds NotAllowedError
+                    # Deprecated player_command from phone WS MUST NOT be forwarded to desktop WS
                     mob_ws.send_json({"type": "player_command", "action": "play", "payload": {}})
-                    cmd_msg = desk_ws.receive_json()
-                    self.assertEqual(cmd_msg["type"], "player_command")
-                    self.assertEqual(cmd_msg["action"], "play")
-                    ack_msg = mob_ws.receive_json()
-                    self.assertEqual(ack_msg["type"], "command_ack")
+                    mob_ws.send_json({"type": "ping"})
+                    self.assertEqual(mob_ws.receive_json()["type"], "pong")
+                    desk_ws.send_json({"type": "ping"})
+                    self.assertEqual(desk_ws.receive_json()["type"], "pong")
 
-                    desk_ws.send_json(
-                        {
-                            "type": "command_result",
-                            "command_id": cmd_msg["command_id"],
-                            "ok": False,
-                            "error_code": "NotAllowedError",
-                            "message": "请先在桌面端点击一次播放以解锁音频输出。",
-                        }
+                    # Deprecated state_snapshot / command_result from desktop WS MUST NOT broadcast to phone WS
+                    desk_ws.send_json({"type": "state_snapshot", "player": {"isPlaying": True}})
+                    desk_ws.send_json({"type": "command_result", "command_id": "c1", "ok": True})
+                    mob_ws.send_json({"type": "ping"})
+                    self.assertEqual(mob_ws.receive_json()["type"], "pong")
+
+                    # Removed HTTP player routes return 404
+                    self.assertEqual(phone_client.get("/api/remote/player/state").status_code, 404)
+                    self.assertEqual(
+                        phone_client.post(
+                            "/api/remote/player/command",
+                            json={"action": "toggle_play"},
+                            headers={"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": csrf},
+                        ).status_code,
+                        404,
                     )
-                    err_msg = mob_ws.receive_json()
-                    self.assertEqual(err_msg["type"], "command_result")
-                    self.assertFalse(err_msg["ok"])
-                    self.assertEqual(err_msg["error_code"], "NotAllowedError")
-                    self.assertTrue(err_msg["requires_desktop_gesture"])
-
-                    # HTTP player/state reflects last_gesture_error
-                    http_ps = phone_client.get("/api/remote/player/state").json()
-                    self.assertTrue(http_ps["last_gesture_error"]["requires_desktop_gesture"])
-                    self.assertEqual(http_ps["last_gesture_error"]["error_code"], "NotAllowedError")
 
                     # Disabling remote control immediately closes connected phone WS
                     asyncio.run(self.mgr.disable())
@@ -1395,13 +1381,12 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
 
         # GET & authenticated POST without Sec-Fetch-Site are ALLOWED when Origin + Cookie + CSRF are valid
         self.assertEqual(client.get("/api/remote/session").status_code, 200)
-        r_cmd_no_sfs = client.post(
-            "/api/remote/player/command",
-            json={"action": "toggle_play"},
+        r_cancel_no_sfs = client.post(
+            "/api/remote/tasks/nonexistent/cancel",
             headers={"Origin": origin, "X-Sonora-CSRF": csrf},
         )
-        # Reaches handler (503 desktop offline), NOT 403
-        self.assertEqual(r_cmd_no_sfs.status_code, 503)
+        # Reaches handler (404 task not found), NOT 403
+        self.assertEqual(r_cancel_no_sfs.status_code, 404)
 
         # 2) Single invalid Sec-Fetch-Site on HTTP GET API and POST -> 403
         for bad_val in ("cross-site", "same-site", "none"):
@@ -1412,8 +1397,7 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
             )
             self.assertEqual(
                 client.post(
-                    "/api/remote/player/command",
-                    json={"action": "toggle_play"},
+                    "/api/remote/tasks/nonexistent/cancel",
                     headers={"Origin": origin, "X-Sonora-CSRF": csrf, "Sec-Fetch-Site": bad_val},
                 ).status_code,
                 403,
@@ -1453,8 +1437,8 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
                         "http_version": "1.1",
                         "method": "POST",
                         "scheme": "http",
-                        "path": "/api/remote/player/command",
-                        "raw_path": b"/api/remote/player/command",
+                        "path": "/api/remote/tasks/nonexistent/cancel",
+                        "raw_path": b"/api/remote/tasks/nonexistent/cancel",
                         "query_string": b"",
                         "headers": base_http_headers + dup_pair,
                         "client": ("192.168.10.99", 54321),

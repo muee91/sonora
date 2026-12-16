@@ -1,21 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ExternalTransportState } from '../../components/beui/FloatingAudioDock'
-import type { AppState, PlayerState, SongHistoryItem } from '../../types'
+import type { AppState } from '../../types'
 import {
   DesktopRemoteBridge,
   SAFE_AUDIO_URL_PREFIXES,
   SAFE_COVER_URL_PREFIXES,
   WS_READY_STATE_OPEN,
-  buildDesktopSnapshotPayload,
   buildDesktopWsUrl,
-  containsLocalFilesystemPath,
-  executeRemotePlayerCommand,
   isLoopbackDesktopWsUrl,
   mergeRemoteGenerationIntoState,
   validateAppRelativeUrl,
-  type DesktopSnapshotInput,
   type RemoteGenerationCompletedMessage,
-  type RemotePlaybackHandlers,
   type WebSocketLike,
 } from '../remote-bridge'
 import { getDefaultState } from '../storage'
@@ -58,77 +52,7 @@ class MockWebSocket implements WebSocketLike {
   }
 }
 
-function makeSampleSong(overrides: Partial<SongHistoryItem> = {}): SongHistoryItem {
-  return {
-    id: 'song_1',
-    title: 'Midnight Rain',
-    artist: 'Sonora',
-    audioUrl: '/workspace_audio/songs/song_1.wav',
-    coverUrl: '/covers/cover_01.jpg',
-    stylePrompt: 'lofi chill beat',
-    lyrics: '[verse]\nRain on glass',
-    modelId: 'ace_step',
-    language: 'en',
-    duration: 120,
-    createdAt: '2026-12-16T08:00:00Z',
-    ...overrides,
-  }
-}
-
-function makeSnapshotInput(overrides: Partial<DesktopSnapshotInput> = {}): DesktopSnapshotInput {
-  const player: PlayerState = {
-    track: {
-      id: 'song_1',
-      url: '/workspace_audio/songs/song_1.wav',
-      title: 'Midnight Rain',
-      subtitle: 'Sonora',
-      artist: 'Sonora',
-      coverUrl: '/covers/cover_01.jpg',
-      duration: 120,
-      source: 'song',
-    },
-    isPlaying: true,
-    currentTime: 10,
-    duration: 120,
-    playbackRate: 1.0,
-    error: null,
-  }
-  return {
-    player,
-    mixerTransport: null,
-    volume: 1.0,
-    muted: false,
-    playOrder: 'list',
-    playerViewOpen: false,
-    songHistory: [makeSampleSong()],
-    ...overrides,
-  }
-}
-
-function makeHandlers(overrides: Partial<RemotePlaybackHandlers> = {}) {
-  const spies: RemotePlaybackHandlers = {
-    getMixerTransport: vi.fn(() => null),
-    isPlaying: vi.fn(() => false),
-    onTogglePlay: vi.fn(),
-    onPlay: vi.fn(),
-    onPause: vi.fn(),
-    onStop: vi.fn(),
-    onPrevSong: vi.fn(),
-    onNextSong: vi.fn(),
-    onSeek: vi.fn(),
-    onSelectItem: vi.fn(() => true),
-    onCyclePlayOrder: vi.fn(),
-    onSetVolume: vi.fn(),
-    onToggleMute: vi.fn(),
-    onSetPlaybackRate: vi.fn(),
-    onTogglePlayerView: vi.fn(),
-    onGestureRequired: vi.fn(),
-    ...overrides,
-  }
-  return spies
-}
-
-describe('buildDesktopWsUrl & loopback enforcement (P2-1)', () => {
+describe('buildDesktopWsUrl & loopback enforcement', () => {
   it('builds loopback desktop-ws URL for valid local loopback origins', () => {
     expect(buildDesktopWsUrl({ protocol: 'http:', host: '127.0.0.1:8788' })).toBe(
       'ws://127.0.0.1:8788/api/remote/desktop-ws',
@@ -175,13 +99,10 @@ describe('buildDesktopWsUrl & loopback enforcement (P2-1)', () => {
     ]) {
       const bridge = new DesktopRemoteBridge({
         url: badUrl,
-        isZh: () => true,
-        handlers: makeHandlers(),
         onGenerationCompleted: vi.fn(),
         createWebSocket: createWs,
       })
       bridge.start()
-      bridge.pushSnapshot(makeSnapshotInput())
       expect(bridge.getState()).toEqual({ active: false, connected: false, reconnectAttempt: 0 })
       bridge.destroy()
     }
@@ -189,62 +110,7 @@ describe('buildDesktopWsUrl & loopback enforcement (P2-1)', () => {
   })
 })
 
-describe('buildDesktopSnapshotPayload DTO sanitization', () => {
-  it('never leaks local filesystem absolute paths in track, text, or songHistory DTOs', () => {
-    const snap = buildDesktopSnapshotPayload(
-      makeSnapshotInput({
-        player: {
-          track: {
-            id: 'song_leak',
-            url: '/Users/muee/Documents/Sonora/songs/secret.wav',
-            title: 'Track at /Users/muee/private/demo.wav',
-            subtitle: 'C:\\Users\\alice\\Music\\foo.mp3',
-            artist: 'file:///var/folders/tmp/artist.txt',
-            coverUrl: '/Users/muee/Pictures/cover.png',
-            duration: 95,
-            source: 'song',
-          },
-          isPlaying: false,
-          currentTime: 12,
-          duration: 95,
-          playbackRate: 1.0,
-          error: 'Failed reading /home/alice/secret.wav',
-        },
-        songHistory: [
-          makeSampleSong({
-            id: 's_safe',
-            audioUrl: '/workspace_audio/songs/ok.wav',
-            coverUrl: '/covers/c1.jpg',
-          }),
-          makeSampleSong({
-            id: 's_bad',
-            title: 'From /private/var/song.wav',
-            audioUrl: 'C:\\Users\\bob\\song.wav',
-            coverUrl: 'file:///Users/bob/cover.png',
-          }),
-        ],
-      }),
-    )
-
-    const serialized = JSON.stringify(snap)
-    expect(containsLocalFilesystemPath(serialized)).toBe(false)
-    expect(serialized).not.toContain('/Users/')
-    expect(serialized).not.toContain('C:\\\\Users')
-    expect(serialized).not.toContain('/home/')
-    expect(serialized).not.toContain('file://')
-
-    // Safe relative URLs remain intact
-    expect(snap.songHistory[0]?.audioUrl).toBe('/workspace_audio/songs/ok.wav')
-    expect(snap.songHistory[0]?.coverUrl).toBe('/covers/c1.jpg')
-    // Unsafe local URLs are stripped
-    expect(snap.player.track?.url).toBeUndefined()
-    expect(snap.player.track?.coverUrl).toBeUndefined()
-    expect(snap.songHistory[1]?.audioUrl).toBeUndefined()
-    expect(snap.songHistory[1]?.coverUrl).toBeUndefined()
-  })
-})
-
-describe('DesktopRemoteBridge lifecycle, reconnect & snapshot throttling', () => {
+describe('DesktopRemoteBridge lifecycle, reconnect & generation sync (no playback control)', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-12-16T12:00:00Z'))
@@ -259,8 +125,6 @@ describe('DesktopRemoteBridge lifecycle, reconnect & snapshot throttling', () =>
     const onConn = vi.fn()
     const bridge = new DesktopRemoteBridge({
       url: 'ws://127.0.0.1:8788/api/remote/desktop-ws',
-      isZh: () => true,
-      handlers: makeHandlers(),
       onGenerationCompleted: vi.fn(),
       onConnectionChange: onConn,
       createWebSocket: (u) => {
@@ -296,30 +160,28 @@ describe('DesktopRemoteBridge lifecycle, reconnect & snapshot throttling', () =>
     vi.advanceTimersByTime(1)
     expect(sockets).toHaveLength(3)
 
-    // Stop cleans up socket, reconnect timer, throttle timer & heartbeat timer
+    // Stop cleans up socket, reconnect timer & heartbeat timer
     sockets[2]?.open()
-    bridge.pushSnapshot(makeSnapshotInput())
-    bridge.pushSnapshot(makeSnapshotInput({ player: { ...makeSnapshotInput().player, currentTime: 10.5 } }))
     bridge.stop()
 
     expect(sockets[2]?.closedWith?.code).toBe(1000)
     expect(bridge.getState()).toEqual({ active: false, connected: false, reconnectAttempt: 0 })
 
-    // Advancing time triggers zero reconnects, heartbeats, or throttled pushes
+    // Advancing time triggers zero reconnects or heartbeats
     const sentBefore = sockets[2]?.sent.length ?? 0
     vi.advanceTimersByTime(60000)
     expect(sockets).toHaveLength(3)
     expect(sockets[2]?.sent.length).toBe(sentBefore)
   })
 
-  it('pushes state transitions immediately and throttles playing currentTime ticks to ~1000ms', () => {
+  it('relays generation_completed and remote_status while ignoring deprecated player_command messages', () => {
     const sockets: MockWebSocket[] = []
+    const onGen = vi.fn()
+    const onStatus = vi.fn()
     const bridge = new DesktopRemoteBridge({
       url: 'ws://127.0.0.1:8788/api/remote/desktop-ws',
-      isZh: () => true,
-      handlers: makeHandlers(),
-      onGenerationCompleted: vi.fn(),
-      throttleMs: 1000,
+      onGenerationCompleted: onGen,
+      onRemoteStatus: onStatus,
       createWebSocket: (u) => {
         const ws = new MockWebSocket(u)
         sockets.push(ws)
@@ -331,240 +193,31 @@ describe('DesktopRemoteBridge lifecycle, reconnect & snapshot throttling', () =>
     const ws = sockets[0]!
     ws.open()
 
-    // Initial state push
-    const base = makeSnapshotInput()
-    bridge.pushSnapshot(base)
-    expect(ws.sent).toHaveLength(1)
+    // Deprecated player_command is silently ignored (zero messages sent back)
+    ws.receiveJson({ type: 'player_command', command_id: 'c1', action: 'play', payload: {} })
+    expect(ws.sent).toHaveLength(0)
 
-    // Rapid currentTime ticks within 1000ms are coalesced
-    vi.advanceTimersByTime(200)
-    bridge.pushSnapshot(makeSnapshotInput({ player: { ...base.player, currentTime: 10.2 } }))
-    vi.advanceTimersByTime(200)
-    bridge.pushSnapshot(makeSnapshotInput({ player: { ...base.player, currentTime: 10.4 } }))
-    vi.advanceTimersByTime(200)
-    bridge.pushSnapshot(makeSnapshotInput({ player: { ...base.player, currentTime: 10.6 } }))
-    expect(ws.sent).toHaveLength(1)
-
-    // At 1000ms boundary, trailing tick flushes once with latest time (10.6)
-    vi.advanceTimersByTime(400)
-    expect(ws.sent).toHaveLength(2)
-    expect(JSON.parse(ws.sent[1]!).player.currentTime).toBeCloseTo(10.6, 2)
-
-    // State transition (pause) pushes immediately without waiting 1000ms
-    vi.advanceTimersByTime(100)
-    bridge.pushSnapshot(makeSnapshotInput({ player: { ...base.player, isPlaying: false, currentTime: 10.7 } }))
-    expect(ws.sent).toHaveLength(3)
-    expect(JSON.parse(ws.sent[2]!).player.isPlaying).toBe(false)
-
-    bridge.destroy()
-  })
-})
-
-describe('executeRemotePlayerCommand & mixerTransport + NotAllowedError', () => {
-  it('dispatches all standard playback commands on main player', async () => {
-    let playing = false
-    const handlers = makeHandlers({
-      isPlaying: () => playing,
+    // generation_completed is relayed cleanly
+    ws.receiveJson({
+      type: 'generation_completed',
+      task_id: 'rtask_1',
+      kind: 'tts',
+      item: { id: 'take_1', audioUrl: '/workspace_audio/takes/take_1.wav', text: 'hello' },
+    })
+    expect(onGen).toHaveBeenCalledTimes(1)
+    expect(onGen.mock.calls[0]?.[0]).toMatchObject({
+      type: 'generation_completed',
+      kind: 'tts',
+      task_id: 'rtask_1',
     })
 
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c1', action: 'toggle_play' }, handlers, true)).ok).toBe(true)
-    expect(handlers.onTogglePlay).toHaveBeenCalledTimes(1)
-
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c2', action: 'play' }, handlers, true)).ok).toBe(true)
-    expect(handlers.onPlay).toHaveBeenCalledTimes(1)
-
-    playing = true
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c3', action: 'pause' }, handlers, true)).ok).toBe(true)
-    expect(handlers.onPause).toHaveBeenCalledTimes(1)
-
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c4', action: 'prev' }, handlers, true)).ok).toBe(true)
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c5', action: 'prev_song' }, handlers, true)).ok).toBe(true)
-    expect(handlers.onPrevSong).toHaveBeenCalledTimes(2)
-
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c6', action: 'next' }, handlers, true)).ok).toBe(true)
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c7', action: 'next_song' }, handlers, true)).ok).toBe(true)
-    expect(handlers.onNextSong).toHaveBeenCalledTimes(2)
-
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c8', action: 'seek', payload: { time: 42.5 } }, handlers, true)).ok).toBe(true)
-    expect(handlers.onSeek).toHaveBeenCalledWith(42.5)
-
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c9', action: 'select_song', payload: { song_id: 'song_99' } }, handlers, true)).ok).toBe(true)
-    expect(handlers.onSelectItem).toHaveBeenCalledWith('song_99', 'song')
-
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c10', action: 'cycle_order' }, handlers, true)).ok).toBe(true)
-    expect(handlers.onCyclePlayOrder).toHaveBeenCalledTimes(1)
-
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c11', action: 'set_volume', payload: { volume: 1.5 } }, handlers, true)).ok).toBe(true)
-    expect(handlers.onSetVolume).toHaveBeenCalledWith(1.5)
-
-    expect((await executeRemotePlayerCommand({ type: 'player_command', command_id: 'c12', action: 'toggle_mute' }, handlers, true)).ok).toBe(true)
-    expect(handlers.onToggleMute).toHaveBeenCalledTimes(1)
-  })
-
-  it('routes play/pause/toggle_play/seek and stem commands through mixerTransport when active', async () => {
-    const mixer: ExternalTransportState = {
-      isPlaying: false,
-      currentTime: 5,
-      duration: 180,
-      onTogglePlay: vi.fn(),
-      onSeek: vi.fn(),
-      stems: [{ id: 'vocals', label: 'Vocals', gain: 1, muted: false, solo: false }],
-      onChangeStem: vi.fn(),
-    }
-    const handlers = makeHandlers({
-      getMixerTransport: () => mixer,
+    // remote_status is relayed cleanly
+    ws.receiveJson({ type: 'remote_status', enabled: false, active_sessions: 0 })
+    expect(onStatus).toHaveBeenCalledWith({
+      type: 'remote_status',
+      enabled: false,
+      active_sessions: 0,
     })
-
-    await executeRemotePlayerCommand({ type: 'player_command', command_id: 'm1', action: 'play' }, handlers, true)
-    expect(mixer.onTogglePlay).toHaveBeenCalledTimes(1)
-    expect(handlers.onPlay).not.toHaveBeenCalled()
-
-    mixer.isPlaying = true
-    await executeRemotePlayerCommand({ type: 'player_command', command_id: 'm2', action: 'pause' }, handlers, true)
-    expect(mixer.onTogglePlay).toHaveBeenCalledTimes(2)
-    expect(handlers.onPause).not.toHaveBeenCalled()
-
-    await executeRemotePlayerCommand({ type: 'player_command', command_id: 'm3', action: 'seek', payload: { time: 33 } }, handlers, true)
-    expect(mixer.onSeek).toHaveBeenCalledWith(33)
-    expect(handlers.onSeek).not.toHaveBeenCalled()
-
-    await executeRemotePlayerCommand({ type: 'player_command', command_id: 'm4', action: 'mixer_stem_gain', payload: { stem_id: 'vocals', gain: 0.75 } }, handlers, true)
-    expect(mixer.onChangeStem).toHaveBeenCalledWith('vocals', { volume: 0.75 })
-
-    await executeRemotePlayerCommand({ type: 'player_command', command_id: 'm5', action: 'mixer_stem_mute', payload: { stem_id: 'vocals', enabled: true } }, handlers, true)
-    expect(mixer.onChangeStem).toHaveBeenCalledWith('vocals', { muted: true })
-
-    await executeRemotePlayerCommand({ type: 'player_command', command_id: 'm6', action: 'mixer_stem_solo', payload: { stem_id: 'vocals', enabled: true } }, handlers, true)
-    expect(mixer.onChangeStem).toHaveBeenCalledWith('vocals', { solo: true })
-  })
-
-  it('captures WebKit NotAllowedError and reports structured command_result over desktop-ws', async () => {
-    const sockets: MockWebSocket[] = []
-    const gestureSpy = vi.fn()
-    const handlers = makeHandlers({
-      onPlay: vi.fn(async () => {
-        const err = new Error('The request is not allowed by the user agent.')
-        err.name = 'NotAllowedError'
-        throw err
-      }),
-      onGestureRequired: gestureSpy,
-    })
-
-    const bridge = new DesktopRemoteBridge({
-      url: 'ws://127.0.0.1:8788/api/remote/desktop-ws',
-      isZh: () => true,
-      handlers,
-      onGenerationCompleted: vi.fn(),
-      createWebSocket: (u) => {
-        const ws = new MockWebSocket(u)
-        sockets.push(ws)
-        return ws
-      },
-    })
-
-    bridge.start()
-    const ws = sockets[0]!
-    ws.open()
-    ws.receiveJson({ type: 'player_command', command_id: 'cmd_gesture', action: 'play', payload: {} })
-
-    await vi.waitFor(() => {
-      expect(ws.sent.length).toBeGreaterThan(0)
-    })
-
-    const reply = JSON.parse(ws.sent[ws.sent.length - 1]!)
-    expect(reply).toMatchObject({
-      type: 'command_result',
-      command_id: 'cmd_gesture',
-      ok: false,
-      error_code: 'NotAllowedError',
-      requires_desktop_gesture: true,
-    })
-    expect(reply.message).toContain('桌面端')
-    expect(gestureSpy).toHaveBeenCalledTimes(1)
-
-    bridge.destroy()
-  })
-
-  it('serializes async player_command execution in FIFO order and coalesces queued seek/set_volume updates (P1-5)', async () => {
-    const sockets: MockWebSocket[] = []
-    let playing = false
-    const trace: string[] = []
-    const gate: { resolve: (() => void) | null } = { resolve: null }
-
-    const handlers = makeHandlers({
-      isPlaying: () => playing,
-      onTogglePlay: vi.fn(async () => {
-        const before = playing
-        trace.push(`toggle:start:${before}`)
-        if (!gate.resolve) {
-          await new Promise<void>((res) => {
-            gate.resolve = res
-          })
-        }
-        playing = !before
-        trace.push(`toggle:end:${playing}`)
-      }),
-      onSeek: vi.fn((t: number) => {
-        trace.push(`seek:${t}`)
-      }),
-      onSetVolume: vi.fn((v: number) => {
-        trace.push(`vol:${v}`)
-      }),
-      onSelectItem: vi.fn(async (id: string) => {
-        trace.push(`select:${id}:playing=${playing}`)
-        return true
-      }),
-    })
-
-    const bridge = new DesktopRemoteBridge({
-      url: 'ws://127.0.0.1:8788/api/remote/desktop-ws',
-      isZh: () => true,
-      handlers,
-      onGenerationCompleted: vi.fn(),
-      createWebSocket: (u) => {
-        const ws = new MockWebSocket(u)
-        sockets.push(ws)
-        return ws
-      },
-    })
-
-    bridge.start()
-    const ws = sockets[0]!
-    ws.open()
-
-    // Send rapid async commands while first toggle_play is still pending
-    ws.receiveJson({ type: 'player_command', command_id: 'c1', action: 'toggle_play', payload: {} })
-    ws.receiveJson({ type: 'player_command', command_id: 'c2', action: 'toggle_play', payload: {} })
-    ws.receiveJson({ type: 'player_command', command_id: 's1', action: 'seek', payload: { time: 10 } })
-    ws.receiveJson({ type: 'player_command', command_id: 's2', action: 'seek', payload: { time: 20 } })
-    ws.receiveJson({ type: 'player_command', command_id: 's3', action: 'seek', payload: { time: 35 } })
-    ws.receiveJson({ type: 'player_command', command_id: 'v1', action: 'set_volume', payload: { volume: 0.4 } })
-    ws.receiveJson({ type: 'player_command', command_id: 'v2', action: 'set_volume', payload: { volume: 1.8 } })
-    ws.receiveJson({ type: 'player_command', command_id: 'p1', action: 'play_item', payload: { kind: 'song', item_id: 'song_2' } })
-
-    // Second toggle_play must NOT have started while first is unresolved
-    await Promise.resolve()
-    expect(trace).toEqual(['toggle:start:false'])
-
-    // Resolve first toggle -> remaining commands drain strictly sequentially, with seek/volume coalesced
-    gate.resolve?.()
-    await vi.waitFor(() => {
-      expect(trace).toEqual([
-        'toggle:start:false',
-        'toggle:end:true',
-        'toggle:start:true',
-        'toggle:end:false',
-        'seek:35',
-        'vol:1.8',
-        'select:song_2:playing=false',
-      ])
-    })
-
-    // Coalesced seeks & volumes executed only once each with the latest target value
-    expect(handlers.onSeek).toHaveBeenCalledTimes(1)
-    expect(handlers.onSeek).toHaveBeenCalledWith(35)
-    expect(handlers.onSetVolume).toHaveBeenCalledTimes(1)
-    expect(handlers.onSetVolume).toHaveBeenCalledWith(1.8)
 
     bridge.destroy()
   })
@@ -661,7 +314,7 @@ describe('mergeRemoteGenerationIntoState', () => {
     expect(mergeRemoteGenerationIntoState(r3.nextState, songEvent).added).toBe(false)
   })
 
-  it('rejects malicious audioUrl / id and strips malicious coverUrl before writing AppState (P1)', () => {
+  it('rejects malicious audioUrl / id and strips malicious coverUrl before writing AppState', () => {
     const st = baseState()
     const maliciousAudioUrls = [
       'https://evil.test/payload.wav',

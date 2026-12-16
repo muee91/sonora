@@ -199,8 +199,8 @@ describe('RemoteApiClient', () => {
           csrf_token: 'mem_csrf_secret_xyz',
         })
       }
-      if (url === '/api/remote/player/command') {
-        return jsonResp({ ok: true, command_id: 'cmd_1', dispatched: true })
+      if (url === '/api/remote/tasks/rtask_1/cancel') {
+        return jsonResp({ ok: true, task: { task_id: 'rtask_1', status: 'cancelled' } })
       }
       if (url === '/api/remote/tasks') {
         return jsonResp({ detail: '未登录或会话已失效' }, 401)
@@ -218,10 +218,10 @@ describe('RemoteApiClient', () => {
     await client.pair('PairCode_123456')
     expect(client.getCsrfToken()).toBe('mem_csrf_secret_xyz')
 
-    await client.sendPlayerCommand('toggle_play', {})
-    const cmdReq = seenInits.find((r) => r.url === '/api/remote/player/command')
-    expect(cmdReq?.init?.credentials).toBe('same-origin')
-    expect((cmdReq?.init?.headers as Record<string, string>)['X-Sonora-CSRF']).toBe(
+    await client.cancelTask('rtask_1')
+    const cancelReq = seenInits.find((r) => r.url === '/api/remote/tasks/rtask_1/cancel')
+    expect(cancelReq?.init?.credentials).toBe('same-origin')
+    expect((cancelReq?.init?.headers as Record<string, string>)['X-Sonora-CSRF']).toBe(
       'mem_csrf_secret_xyz',
     )
 

@@ -7,11 +7,11 @@ import {
   REMOTE_WS_OPEN,
   RemoteApiClient,
   type RemoteLibraryItemDto,
-  type RemotePlayerStateDto,
   type RemotePresetsDto,
   type RemoteTaskDto,
   type RemoteWebSocketLike,
 } from '../remote-client'
+import { clampAudioVolume } from '../useMobileAudioPlayer'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -68,34 +68,6 @@ class FakeMobileSocket implements RemoteWebSocketLike {
   }
 }
 
-const SAMPLE_PLAYER_STATE: RemotePlayerStateDto = {
-  desktop_connected: true,
-  player: {
-    is_playing: false,
-    current_time: 18,
-    duration: 120,
-    playback_rate: 1.0,
-    error: null,
-    track: {
-      id: 'song_01',
-      title: '夜航船',
-      subtitle: 'Indie Folk',
-      artist: 'Sonora',
-      duration: 120,
-      cover_handle: 'coverHandle_Valid1234',
-      media_handle: 'mediaHandle_Valid1234',
-    },
-  },
-  mixer_transport: null,
-  playback_volume: 0.9,
-  is_muted: false,
-  play_order: 'list',
-  player_view_open: false,
-  song_queue_count: 1,
-  updated_at: '2026-12-16T00:00:00Z',
-  last_gesture_error: null,
-}
-
 const SAMPLE_PRESETS: RemotePresetsDto = {
   ok: true,
   capabilities: {
@@ -133,18 +105,46 @@ const SAMPLE_LIBRARY: RemoteLibraryItemDto[] = [
     kind: 'song',
     title: '夜航船',
     subtitle: 'Indie Folk',
+    style: 'Indie Folk',
     artist: 'Sonora',
     duration: 120,
-    created_at: '2026-12-16T00:00:00Z',
+    created_at: '2026-12-16T01:00:00Z',
     media_handle: 'mediaHandle_Valid1234',
     download_handle: 'dlHandle_Valid5678',
     cover_handle: 'coverHandle_Valid1234',
+  },
+  {
+    id: 'song_02',
+    kind: 'song',
+    title: '晨光微澜',
+    subtitle: 'Warm Piano',
+    style: 'Warm Piano',
+    artist: 'Sonora',
+    duration: 96,
+    created_at: '2026-12-16T00:30:00Z',
+    media_handle: 'mediaHandle_Song2_5678',
+    download_handle: 'dlHandle_Song2_5678',
+    cover_handle: null,
+  },
+  {
+    id: 'take_01',
+    kind: 'take',
+    title: '旁白示例',
+    subtitle: '沉静书卷纪实',
+    style: '温和',
+    artist: '沉静书卷纪实',
+    duration: 14,
+    created_at: '2026-12-16T00:10:00Z',
+    media_handle: 'mediaHandle_Take1_9999',
+    download_handle: 'dlHandle_Take1_9999',
+    cover_handle: null,
   },
   {
     id: 'take_bad_handle',
     kind: 'take',
     title: '恶意句柄测试',
     subtitle: 'Bad Handle',
+    style: '',
     artist: 'Test',
     duration: 12,
     created_at: '2026-12-15T00:00:00Z',
@@ -170,7 +170,35 @@ const SAMPLE_TASK: RemoteTaskDto = {
   result: null,
 }
 
-describe('RemoteApp mobile UI & security invariants', () => {
+const COMPLETED_TASK: RemoteTaskDto = {
+  task_id: 'rtask_done_002',
+  kind: 'tts',
+  title: '已完成配音成品',
+  prompt_preview: '已完成配音成品',
+  status: 'completed',
+  progress: 100,
+  stage: 'completed',
+  created_at: '2026-12-16T00:05:00Z',
+  started_at: '2026-12-16T00:05:01Z',
+  finished_at: '2026-12-16T00:05:03Z',
+  elapsed_sec: 2.0,
+  error: '',
+  result: {
+    item_id: 'take_done_002',
+    duration: 5.5,
+    media_handle: 'mediaHandle_DoneTask02',
+    download_handle: 'dlHandle_DoneTask02',
+  },
+}
+
+function setRangeValue(el: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  setter?.call(el, value)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  el.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+describe('RemoteApp mobile local player & security invariants', () => {
   let container: HTMLDivElement
   let root: Root
 
@@ -191,11 +219,39 @@ describe('RemoteApp mobile UI & security invariants', () => {
     vi.restoreAllMocks()
   })
 
-  it('scrubs #pair= hash BEFORE calling /api/remote/pair, keeps CSRF only in memory, and handles 4 views + capability gating + gesture alert', async () => {
+  it('strictly clamps audio volume into [0.0, 1.0]', () => {
+    expect(clampAudioVolume(-0.5)).toBe(0)
+    expect(clampAudioVolume(0)).toBe(0)
+    expect(clampAudioVolume(0.65)).toBe(0.65)
+    expect(clampAudioVolume(1)).toBe(1)
+    expect(clampAudioVolume(2.5)).toBe(1)
+    expect(clampAudioVolume(Number.NaN)).toBe(1)
+  })
+
+  it('scrubs #pair= BEFORE pairing, drives single global local <audio> across all 4 tabs, never calls desktop playback endpoints, and handles NotAllowedError locally', async () => {
     const timeline: string[] = []
     const sockets: FakeMobileSocket[] = []
-    const sentCommands: Array<{ action: string; payload: Record<string, unknown> }> = []
-    let currentTasks: RemoteTaskDto[] = [SAMPLE_TASK]
+    let currentTasks: RemoteTaskDto[] = [SAMPLE_TASK, COMPLETED_TASK]
+    let rejectNextPlayWithNotAllowed = true
+
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      if (rejectNextPlayWithNotAllowed) {
+        rejectNextPlayWithNotAllowed = false
+        const err = new Error('The request is not allowed by the user agent.')
+        err.name = 'NotAllowedError'
+        return Promise.reject(err)
+      }
+      this.dispatchEvent(new Event('play'))
+      this.dispatchEvent(new Event('playing'))
+      return Promise.resolve()
+    })
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      this.dispatchEvent(new Event('pause'))
+    })
 
     const locationMock = {
       protocol: 'http:',
@@ -215,6 +271,9 @@ describe('RemoteApp mobile UI & security invariants', () => {
       const method = (init?.method || 'GET').toUpperCase()
       timeline.push(`fetch:${method}:${url}`)
 
+      // Must NEVER call removed desktop playback endpoints
+      expect(url).not.toContain('/api/remote/player/')
+
       if (url === '/api/remote/pair' && method === 'POST') {
         expect(init?.credentials).toBe('same-origin')
         return jsonResp({
@@ -222,9 +281,6 @@ describe('RemoteApp mobile UI & security invariants', () => {
           session: { session_id: 'rem_abc', device_name: 'iPhone', created_at: 1700000000 },
           csrf_token: 'csrf_in_memory_only_999',
         })
-      }
-      if (url === '/api/remote/player/state') {
-        return jsonResp({ ok: true, ...SAMPLE_PLAYER_STATE })
       }
       if (url === '/api/remote/presets') {
         return jsonResp(SAMPLE_PRESETS)
@@ -235,44 +291,14 @@ describe('RemoteApp mobile UI & security invariants', () => {
       if (url.startsWith('/api/remote/library')) {
         return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
       }
-      if (url === '/api/remote/player/command' && method === 'POST') {
-        expect((init?.headers as Record<string, string>)['X-Sonora-CSRF']).toBe(
-          'csrf_in_memory_only_999',
-        )
-        const parsed = JSON.parse(String(init?.body || '{}')) as {
-          action: string
-          payload: Record<string, unknown>
-        }
-        sentCommands.push(parsed)
-        if (parsed.action === 'toggle_play') {
-          return jsonResp({
-            ok: false,
-            command_id: 'cmd_1',
-            dispatched: true,
-            error_code: 'NotAllowedError',
-            requires_desktop_gesture: true,
-            message: '请先在桌面端点击一次界面解锁音频输出。',
-          })
-        }
-        return jsonResp({ ok: true, command_id: 'cmd_2', dispatched: true })
-      }
       if (url === '/api/remote/tasks/rtask_demo_001/cancel' && method === 'POST') {
         const cancelled: RemoteTaskDto = {
           ...SAMPLE_TASK,
           status: 'cancelled',
           stage: 'cancelled',
         }
-        currentTasks = [cancelled]
+        currentTasks = [cancelled, COMPLETED_TASK]
         return jsonResp({ ok: true, task: cancelled })
-      }
-      if (url === '/api/remote/generate/tts' && method === 'POST') {
-        const newTask: RemoteTaskDto = {
-          ...SAMPLE_TASK,
-          task_id: 'rtask_tts_new',
-          title: '你好世界',
-        }
-        currentTasks = [newTask, ...currentTasks]
-        return jsonResp({ ok: true, task_id: newTask.task_id, task: newTask }, 202)
       }
       return jsonResp({ ok: true })
     })
@@ -314,99 +340,145 @@ describe('RemoteApp mobile UI & security invariants', () => {
     expect(window.sessionStorage.length).toBe(0)
     expect(document.cookie).not.toContain('csrf_in_memory_only_999')
 
-    // 3. Player view rendered with safe cover handle & triggers NotAllowedError gesture banner
-    expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe(
-      '夜航船',
-    )
-    expect(
-      container.querySelector('[data-testid="remote-now-playing-cover"]')?.getAttribute('src'),
-    ).toBe('/api/remote/media/coverHandle_Valid1234')
-
-    const playBtn = container.querySelector(
-      '[data-testid="remote-play-toggle-btn"]',
-    ) as HTMLButtonElement | null
-    await act(async () => {
-      playBtn?.click()
-    })
-    await flushMicrotasks()
-    expect(container.querySelector('[data-testid="remote-gesture-banner"]')?.textContent).toContain(
-      '解锁音频',
+    // 3. Single global <audio> element mounted and pre-loaded with first song from library
+    const globalAudio = container.querySelector('[data-testid="remote-global-audio"]') as HTMLAudioElement | null
+    expect(globalAudio).not.toBeNull()
+    expect(container.querySelectorAll('audio')).toHaveLength(1)
+    expect(globalAudio?.getAttribute('src')).toBe('/api/remote/media/mediaHandle_Valid1234')
+    expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('夜航船')
+    expect(container.querySelector('[data-testid="remote-now-playing-cover"]')?.getAttribute('src')).toBe(
+      '/api/remote/media/coverHandle_Valid1234',
     )
 
-    // Cycle play order + playlist tap-to-play
-    const orderBtn = container.querySelector(
-      '[data-testid="remote-cycle-order-btn"]',
-    ) as HTMLButtonElement | null
+    // 4. First play triggers phone NotAllowedError -> shows local tap prompt (NEVER mentions desktop)
+    const playBtn = container.querySelector('[data-testid="remote-play-toggle-btn"]') as HTMLButtonElement
     await act(async () => {
-      orderBtn?.click()
+      playBtn.click()
     })
     await flushMicrotasks()
-    expect(sentCommands.some((c) => c.action === 'cycle_order')).toBe(true)
+    const autoplayText = container.querySelector('[data-testid="remote-autoplay-banner"]')?.textContent || ''
+    expect(autoplayText).toContain('请轻点播放按钮开始')
+    expect(autoplayText).not.toContain('桌面端')
 
-    const playlistBtn = container.querySelector(
-      '[data-testid="remote-playlist-item-song_01"]',
-    ) as HTMLButtonElement | null
+    // Second play succeeds locally on phone <audio>
     await act(async () => {
-      playlistBtn?.click()
+      playBtn.click()
     })
     await flushMicrotasks()
-    expect(
-      sentCommands.some(
-        (c) => c.action === 'play_item' && c.payload.kind === 'song' && c.payload.item_id === 'song_01',
-      ),
-    ).toBe(true)
+    expect(playSpy).toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="remote-autoplay-banner"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-play-status-text"]')?.textContent).toContain('正在播放')
 
-    // 4. Tasks tab: shows engine_busy notice & cancels queued task
+    // 5. Volume slider strictly 0..1 (max="1"), updates global <audio>.volume & mute
+    const volSlider = container.querySelector('[data-testid="remote-volume-slider"]') as HTMLInputElement
+    expect(volSlider.getAttribute('max')).toBe('1')
+    await act(async () => {
+      setRangeValue(volSlider, '0.45')
+    })
+    expect(globalAudio?.volume).toBeCloseTo(0.45, 2)
+
+    const muteBtn = container.querySelector('[data-testid="remote-mute-btn"]') as HTMLButtonElement
+    await act(async () => {
+      muteBtn.click()
+    })
+    expect(globalAudio?.muted).toBe(true)
+    await act(async () => {
+      muteBtn.click()
+    })
+    expect(globalAudio?.muted).toBe(false)
+
+    // 6. Play mode cycles locally (list -> single -> shuffle) & Next track switches local <audio> src
+    const orderBtn = container.querySelector('[data-testid="remote-cycle-order-btn"]') as HTMLButtonElement
+    await act(async () => {
+      orderBtn.click()
+    })
+    expect(orderBtn.getAttribute('aria-label')).toContain('单曲循环')
+
+    const nextBtn = container.querySelector('[data-testid="remote-next-btn"]') as HTMLButtonElement
+    await act(async () => {
+      nextBtn.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('晨光微澜')
+    expect(globalAudio?.getAttribute('src')).toBe('/api/remote/media/mediaHandle_Song2_5678')
+
+    // Playlist scope selector switches between song / take / sfx / all
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-scope-take"]') as HTMLButtonElement)?.click()
+    })
+    expect(container.querySelector('[data-testid="remote-playlist-item-take_01"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="remote-playlist-item-song_01"]')).toBeNull()
+
+    // 7. Switch across Tasks / Create / Library -> SAME <audio> DOM node persists & mini player is visible
     await act(async () => {
       ;(container.querySelector('[data-testid="remote-nav-tasks"]') as HTMLButtonElement)?.click()
     })
     await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-global-audio"]')).toBe(globalAudio)
+    expect(container.querySelector('[data-testid="remote-mini-player-title"]')?.textContent).toBe('晨光微澜')
     expect(container.querySelector('[data-testid="remote-engine-busy-notice"]')).not.toBeNull()
-    const cancelBtn = container.querySelector(
-      '[data-testid="remote-task-cancel-rtask_demo_001"]',
-    ) as HTMLButtonElement | null
+
+    // Cancel queued task
     await act(async () => {
-      cancelBtn?.click()
+      ;(container.querySelector('[data-testid="remote-task-cancel-rtask_demo_001"]') as HTMLButtonElement)?.click()
     })
     await flushMicrotasks()
-    expect(
-      container.querySelector('[data-testid="remote-task-status-rtask_demo_001"]')?.textContent,
-    ).toContain('已取消')
+    expect(container.querySelector('[data-testid="remote-task-status-rtask_demo_001"]')?.textContent).toContain(
+      '已取消',
+    )
 
-    // 5. Create tab: capability gating disables SFX (unavailable) while TTS is enabled
+    // Play completed task directly in global phone <audio>
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-task-play-rtask_done_002"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(globalAudio?.getAttribute('src')).toBe('/api/remote/media/mediaHandle_DoneTask02')
+    expect(container.querySelector('[data-testid="remote-mini-player-title"]')?.textContent).toBe('已完成配音成品')
+
+    // Create tab: capability gating disables SFX while global <audio> remains mounted
     await act(async () => {
       ;(container.querySelector('[data-testid="remote-nav-create"]') as HTMLButtonElement)?.click()
     })
     await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-global-audio"]')).toBe(globalAudio)
     await act(async () => {
       ;(container.querySelector('[data-testid="remote-create-mode-sfx"]') as HTMLButtonElement)?.click()
     })
     expect(container.querySelector('[data-testid="remote-sfx-unavailable"]')).not.toBeNull()
-    expect(
-      (container.querySelector('[data-testid="remote-sfx-submit"]') as HTMLButtonElement)?.disabled,
-    ).toBe(true)
+    expect((container.querySelector('[data-testid="remote-sfx-submit"]') as HTMLButtonElement)?.disabled).toBe(true)
 
-    // 6. Library tab: valid item has safe audition + download URL; malicious handle is blocked
+    // Library tab: ONLY 1 <audio> in entire app, no Play on Desktop button, invalid handle blocked, valid item plays on global <audio>
     await act(async () => {
       ;(container.querySelector('[data-testid="remote-nav-library"]') as HTMLButtonElement)?.click()
     })
     await flushMicrotasks()
+    expect(container.querySelectorAll('audio')).toHaveLength(1)
+    expect(container.querySelector('[data-testid="remote-global-audio"]')).toBe(globalAudio)
+    expect(container.textContent).not.toContain('桌面播放')
     expect(
       container.querySelector('[data-testid="remote-library-download-song_01"]')?.getAttribute('href'),
     ).toBe('/api/remote/download/dlHandle_Valid5678')
-    expect(container.querySelector('[data-testid="remote-library-audition-take_bad_handle"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-library-play-take_bad_handle"]')).toBeNull()
     expect(container.querySelector('[data-testid="remote-library-download-take_bad_handle"]')).toBeNull()
 
     await act(async () => {
-      ;(
-        container.querySelector('[data-testid="remote-library-audition-song_01"]') as HTMLButtonElement
-      )?.click()
+      ;(container.querySelector('[data-testid="remote-library-play-song_01"]') as HTMLButtonElement)?.click()
     })
-    expect(
-      container.querySelector('[data-testid="remote-audition-audio"]')?.getAttribute('src'),
-    ).toBe('/api/remote/media/mediaHandle_Valid1234')
+    await flushMicrotasks()
+    expect(globalAudio?.getAttribute('src')).toBe('/api/remote/media/mediaHandle_Valid1234')
 
-    // 7. Theme toggle switches dark <-> light & language toggle switches zh <-> en
+    // Mini player toggle pauses global audio; clicking mini player body returns to Player tab
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-mini-player-toggle"]') as HTMLButtonElement)?.click()
+    })
+    expect(pauseSpy).toHaveBeenCalled()
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-mini-player-open"]') as HTMLButtonElement)?.click()
+    })
+    expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('夜航船')
+    expect(container.querySelector('[data-testid="remote-mini-player"]')).toBeNull()
+
+    // 8. Theme & language toggles
     await act(async () => {
       ;(container.querySelector('[data-testid="remote-theme-toggle"]') as HTMLButtonElement)?.click()
     })
@@ -416,7 +488,7 @@ describe('RemoteApp mobile UI & security invariants', () => {
     })
     expect(document.documentElement.lang).toBe('en')
 
-    // 8. WS 4001 revocation immediately clears CSRF & sensitive state and shows re-pair UI
+    // 9. WS 4001 revocation immediately clears CSRF & sensitive state and unmounts global <audio>
     expect(sockets).toHaveLength(1)
     await act(async () => {
       sockets[0].emitOpen()
@@ -429,11 +501,82 @@ describe('RemoteApp mobile UI & security invariants', () => {
     expect(apiClient.getCsrfToken()).toBeNull()
     expect(container.querySelector('[data-testid="remote-revoked-banner"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="remote-pairing-screen"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="remote-library-list"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-global-audio"]')).toBeNull()
   })
 
-  it('clears state cleanly on 401 mid-session and supports manual pairing + logout', async () => {
-    let authed = false
+  it('auto-refreshes library+tasks and retries ONCE on <audio> error (handle expiry), stopping after 1 retry without looping', async () => {
+    let libFetchCount = 0
+    let tasksFetchCount = 0
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/remote/session') {
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: 'rem_err', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'csrf_err_123',
+        })
+      }
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') {
+        tasksFetchCount += 1
+        return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
+      }
+      if (url.startsWith('/api/remote/library')) {
+        libFetchCount += 1
+        const handle = libFetchCount === 1 ? 'mediaHandle_Expired111' : 'mediaHandle_Refreshed222'
+        return jsonResp({
+          ok: true,
+          items: [{ ...SAMPLE_LIBRARY[0], media_handle: handle }],
+          total: 1,
+        })
+      }
+      return jsonResp({ ok: true })
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => new FakeMobileSocket(url)}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    const audioEl = container.querySelector('[data-testid="remote-global-audio"]') as HTMLAudioElement
+    expect(audioEl.getAttribute('src')).toBe('/api/remote/media/mediaHandle_Expired111')
+
+    const libBefore = libFetchCount
+    const tasksBefore = tasksFetchCount
+
+    // First <audio> error -> refreshes BOTH library and tasks, swaps src to refreshed handle
+    await act(async () => {
+      audioEl.dispatchEvent(new Event('error'))
+    })
+    await flushMicrotasks()
+    expect(libFetchCount).toBe(libBefore + 1)
+    expect(tasksFetchCount).toBe(tasksBefore + 1)
+    expect(audioEl.getAttribute('src')).toBe('/api/remote/media/mediaHandle_Refreshed222')
+
+    // Second <audio> error on same track -> does NOT retry again (no infinite loop), shows localized error
+    await act(async () => {
+      audioEl.dispatchEvent(new Event('error'))
+    })
+    await flushMicrotasks()
+    expect(libFetchCount).toBe(libBefore + 1)
+    expect(container.querySelector('[data-testid="remote-player-error"]')?.textContent).toContain('加载失败')
+  })
+
+  it('clears state cleanly on logout and supports manual pairing', async () => {
     const sockets: FakeMobileSocket[] = []
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -443,28 +586,19 @@ describe('RemoteApp mobile UI & security invariants', () => {
         return jsonResp({ detail: '未登录' }, 401)
       }
       if (url === '/api/remote/pair' && method === 'POST') {
-        authed = true
         return jsonResp({
           ok: true,
           session: { session_id: 'rem_manual', device_name: 'My Phone', created_at: 1700000000 },
           csrf_token: 'csrf_manual_secret_123',
         })
       }
-      if (url === '/api/remote/player/state') {
-        return authed ? jsonResp({ ok: true, ...SAMPLE_PLAYER_STATE }) : jsonResp({ detail: '401' }, 401)
-      }
-      if (url === '/api/remote/presets') {
-        return jsonResp(SAMPLE_PRESETS)
-      }
-      if (url === '/api/remote/tasks') {
-        return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
-      }
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
       if (url.startsWith('/api/remote/library')) {
         return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
       }
       if (url === '/api/remote/logout' && method === 'POST') {
         expect((init?.headers as Record<string, string>)['X-Sonora-CSRF']).toBe('csrf_manual_secret_123')
-        authed = false
         return jsonResp({ ok: true })
       }
       return jsonResp({ ok: true })
@@ -563,7 +697,7 @@ describe('RemoteApp mobile UI & security invariants', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('fails closed when history.replaceState throws during #pair= scrub: zero fetch calls and error shown (P1-1)', async () => {
+  it('fails closed when history.replaceState throws during #pair= scrub: zero fetch calls and error shown', async () => {
     const fetchMock = vi.fn(async () => jsonResp({ ok: true }))
     const apiClient = new RemoteApiClient({
       fetchImpl: fetchMock as unknown as typeof fetch,
@@ -594,12 +728,10 @@ describe('RemoteApp mobile UI & security invariants', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(0)
     expect(container.querySelector('[data-testid="remote-pairing-screen"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="remote-pair-error"]')?.textContent).toContain(
-      '擦除',
-    )
+    expect(container.querySelector('[data-testid="remote-pair-error"]')?.textContent).toContain('擦除')
   })
 
-  it('probes /session on WS close(1006): 401 revokes & stops timers while network error keeps session reconnecting (P1-2)', async () => {
+  it('probes /session on WS close(1006): 401 revokes & stops timers while network error keeps session reconnecting', async () => {
     vi.useFakeTimers()
     let sessionMode: 'ok' | 'network_err' | '401' = 'ok'
     const sockets: FakeMobileSocket[] = []
@@ -617,7 +749,6 @@ describe('RemoteApp mobile UI & security invariants', () => {
           csrf_token: 'csrf_probe_123',
         })
       }
-      if (url === '/api/remote/player/state') return jsonResp({ ok: true, ...SAMPLE_PLAYER_STATE })
       if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
       if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
       if (url.startsWith('/api/remote/library')) return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
@@ -675,105 +806,7 @@ describe('RemoteApp mobile UI & security invariants', () => {
     vi.useRealTimers()
   })
 
-  it('triggers hydrate sync on document visibilitychange -> visible and displays unified mixer_transport state (P1-3, P1-6, P2-4)', async () => {
-    const sockets: FakeMobileSocket[] = []
-    let playerStateCalls = 0
-    const sentCommands: string[] = []
-    const mixerPlayerState: RemotePlayerStateDto = {
-      ...SAMPLE_PLAYER_STATE,
-      player: {
-        ...SAMPLE_PLAYER_STATE.player!,
-        is_playing: false,
-        current_time: 10,
-        duration: 120,
-      },
-      mixer_transport: {
-        active: true,
-        is_playing: true,
-        current_time: 42,
-        duration: 180,
-        stems: [{ id: 'vocals', label: '人声', gain: 1.0, muted: false, solo: false }],
-      },
-    }
-
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      const method = (init?.method || 'GET').toUpperCase()
-      if (url === '/api/remote/session') {
-        return jsonResp({
-          ok: true,
-          authenticated: true,
-          desktop_connected: true,
-          session: { session_id: 'rem_mix', device_name: 'Phone', created_at: 1700000000 },
-          csrf_token: 'csrf_mix_123',
-        })
-      }
-      if (url === '/api/remote/player/state') {
-        playerStateCalls += 1
-        return jsonResp({ ok: true, ...mixerPlayerState })
-      }
-      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
-      if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
-      if (url.startsWith('/api/remote/library')) return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
-      if (url === '/api/remote/player/command' && method === 'POST') {
-        const body = JSON.parse(String(init?.body || '{}')) as { action: string }
-        sentCommands.push(body.action)
-        return jsonResp({ ok: true, command_id: 'c_mix', dispatched: true })
-      }
-      return jsonResp({ ok: true })
-    })
-
-    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
-
-    await act(async () => {
-      root.render(
-        <RemoteApp
-          apiClient={apiClient}
-          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
-          createWebSocket={(url) => {
-            const s = new FakeMobileSocket(url)
-            sockets.push(s)
-            return s
-          }}
-          initialLang="zh"
-          initialTheme="dark"
-          taskPollMs={0}
-        />,
-      )
-    })
-    await flushMicrotasks()
-
-    // P1-6: Primary player reflects mixer_transport (playing, 00:42 / 03:00, mixer mode badge, zero duplicate play btn)
-    expect(container.querySelector('[data-testid="remote-mixer-mode-badge"]')?.textContent).toContain('分轨混音模式')
-    expect(container.querySelector('[data-testid="remote-play-status-text"]')?.textContent).toContain('正在播放')
-    expect(container.textContent).toContain('00:42')
-    expect(container.textContent).toContain('03:00')
-    const mixerSection = container.querySelector('[data-testid="remote-mixer-section"]')
-    expect(mixerSection).not.toBeNull()
-    const mixerButtons = Array.from(mixerSection?.querySelectorAll('button') ?? []).map((b) => b.textContent)
-    expect(mixerButtons).toEqual(['静音', '独奏'])
-
-    // Clicking primary play toggle dispatches toggle_play
-    await act(async () => {
-      ;(container.querySelector('[data-testid="remote-play-toggle-btn"]') as HTMLButtonElement)?.click()
-    })
-    await flushMicrotasks()
-    expect(sentCommands).toContain('toggle_play')
-
-    // P2-4: Volume slider max is 3 (300%)
-    expect(container.querySelector('[data-testid="remote-volume-slider"]')?.getAttribute('max')).toBe('3')
-
-    // P1-3: visibilitychange -> visible triggers hydrateAuthenticatedData
-    const beforeCalls = playerStateCalls
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
-    await act(async () => {
-      document.dispatchEvent(new Event('visibilitychange'))
-    })
-    await flushMicrotasks()
-    expect(playerStateCalls).toBeGreaterThan(beforeCalls)
-  })
-
-  it('shows retryable offline view on non-401 network failure during checkSession without clearing session (P2-2)', async () => {
+  it('shows retryable offline view on non-401 network failure during checkSession without clearing session', async () => {
     let fail = true
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
@@ -787,7 +820,6 @@ describe('RemoteApp mobile UI & security invariants', () => {
           csrf_token: 'csrf_off_123',
         })
       }
-      if (url === '/api/remote/player/state') return jsonResp({ ok: true, ...SAMPLE_PLAYER_STATE })
       if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
       if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
       if (url.startsWith('/api/remote/library')) return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
@@ -821,11 +853,10 @@ describe('RemoteApp mobile UI & security invariants', () => {
     expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('夜航船')
   })
 
-  it('resets refreshing state cleanly when visibilitychange interrupts an in-flight refresh and refreshes tasks+library on 404 download handle expiry (P2-1, P2-4)', async () => {
+  it('resets refreshing state cleanly on visibilitychange interrupt and refreshes tasks+library on 404 download handle expiry', async () => {
     let holdManualLib = false
     let libCalls = 0
     let tasksCalls = 0
-    const pendingManualLib: { resolve: ((r: Response) => void) | null } = { resolve: null }
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -838,7 +869,6 @@ describe('RemoteApp mobile UI & security invariants', () => {
           csrf_token: 'csrf_ref_123',
         })
       }
-      if (url === '/api/remote/player/state') return jsonResp({ ok: true, ...SAMPLE_PLAYER_STATE })
       if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
       if (url === '/api/remote/tasks') {
         tasksCalls += 1
@@ -848,8 +878,7 @@ describe('RemoteApp mobile UI & security invariants', () => {
         libCalls += 1
         if (holdManualLib) {
           holdManualLib = false
-          return await new Promise<Response>((resolve, reject) => {
-            pendingManualLib.resolve = resolve
+          return await new Promise<Response>((_resolve, reject) => {
             init?.signal?.addEventListener('abort', () => {
               reject(new DOMException('Aborted', 'AbortError'))
             })

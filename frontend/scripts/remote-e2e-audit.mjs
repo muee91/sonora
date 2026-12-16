@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
  * Real-backend Playwright mobile (390x844) E2E + Dual-Theme axe-core accessibility audit
- * for Sonora LAN Mobile Remote (/remote).
+ * for Sonora LAN Mobile Local Player (/remote).
  *
  * Launches the REAL `remote_control.py` RemoteControlManager bound to this machine's real
  * private LAN IPv4 interface (NO security policy relaxation), serving `frontend/dist`, with
- * a simulated desktop WebSocket client over loopback `/api/remote/desktop-ws`.
+ * a simulated desktop WebSocket client over loopback `/api/remote/desktop-ws` verifying that
+ * ZERO desktop playback commands are ever dispatched while phone local <audio> handles all playback.
  *
  * Usage:
  *   node scripts/remote-e2e-audit.mjs [--out report.json]
@@ -62,7 +63,7 @@ import server
 import remote_control as rc
 
 
-def write_test_wav(path: Path, duration_sec: float = 2.0, freq: float = 440.0, sr: int = 44100) -> None:
+def write_test_wav(path: Path, duration_sec: float = 4.0, freq: float = 440.0, sr: int = 22050) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     n_frames = int(duration_sec * sr)
     frames = bytearray()
@@ -78,7 +79,6 @@ def write_test_wav(path: Path, duration_sec: float = 2.0, freq: float = 440.0, s
 
 def write_test_png(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Minimal valid 1x1 amber PNG
     png_b64 = (
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
     )
@@ -116,9 +116,9 @@ async def run_harness() -> None:
     song2_wav = songs_dir / "demo_song_2.wav"
     take_wav = takes_dir / "demo_take.wav"
     cover_png = artwork_dir / "demo_cover.png"
-    write_test_wav(song_wav, duration_sec=2.0, freq=440.0)
-    write_test_wav(song2_wav, duration_sec=2.0, freq=523.25)
-    write_test_wav(take_wav, duration_sec=1.5, freq=330.0)
+    write_test_wav(song_wav, duration_sec=4.0, freq=440.0)
+    write_test_wav(song2_wav, duration_sec=4.0, freq=523.25)
+    write_test_wav(take_wav, duration_sec=2.0, freq=330.0)
     write_test_png(cover_png)
 
     state_file = root / "studio_state.json"
@@ -133,7 +133,7 @@ async def run_harness() -> None:
                         "stylePrompt": "Indie Folk Acoustic",
                         "audioUrl": "/workspace_audio/songs/demo_song.wav",
                         "coverUrl": "/workspace_audio/artwork/demo_cover.png",
-                        "duration": 124.0,
+                        "duration": 4.0,
                         "createdAt": "2026-12-16T10:00:00Z",
                     },
                     {
@@ -143,17 +143,18 @@ async def run_harness() -> None:
                         "stylePrompt": "Warm Piano Ambient",
                         "audioUrl": "/workspace_audio/songs/demo_song_2.wav",
                         "coverUrl": "/workspace_audio/artwork/demo_cover.png",
-                        "duration": 96.0,
+                        "duration": 4.0,
                         "createdAt": "2026-12-16T09:30:00Z",
                     },
                 ],
                 "quickHistory": [
                     {
                         "id": "take_e2e_1",
-                        "text": "声澜局域网手机遥控联调旁白示例",
+                        "text": "声澜手机本地播放联调旁白示例",
                         "voiceName": "沉静书卷纪实",
+                        "style": "温和克制",
                         "audioUrl": "/workspace_audio/takes/demo_take.wav",
-                        "duration": 3.5,
+                        "duration": 2.0,
                         "createdAt": "2026-12-16T09:00:00Z",
                     }
                 ],
@@ -214,11 +215,14 @@ async def run_harness() -> None:
             return {"ok": True, "cancelled": True, "was_busy": True}
 
     stub_addon = StubAddon()
+    tts_counter = {"n": 0}
 
     def stub_api_synthesize(_req):
-        out_wav = takes_dir / "gen_tts_e2e.wav"
-        write_test_wav(out_wav, duration_sec=1.5, freq=480.0)
-        return {"ok": True, "audio_url": "/workspace_audio/takes/gen_tts_e2e.wav", "duration": 1.5}
+        tts_counter["n"] += 1
+        fname = f"gen_tts_e2e_{tts_counter['n']}.wav"
+        out_wav = takes_dir / fname
+        write_test_wav(out_wav, duration_sec=2.0, freq=480.0)
+        return {"ok": True, "audio_url": f"/workspace_audio/takes/{fname}", "duration": 2.0}
 
     async def stub_api_music_song(req):
         stub_addon.active = True
@@ -231,7 +235,7 @@ async def run_harness() -> None:
                 await asyncio.sleep(0.1)
             out_wav = songs_dir / "gen_song_e2e.wav"
             write_test_wav(out_wav, duration_sec=2.0, freq=587.33)
-            return {"ok": True, "id": "song_gen_e2e", "audio_url": "/workspace_audio/songs/gen_song_e2e.wav", "duration": 60.0, "model_id": "ace_step"}
+            return {"ok": True, "id": "song_gen_e2e", "audio_url": "/workspace_audio/songs/gen_song_e2e.wav", "duration": 2.0, "model_id": "ace_step"}
         finally:
             stub_addon.active = False
 
@@ -308,73 +312,6 @@ async def run_harness() -> None:
         status = await mgr.enable(bind_ip=lan_ip, port=8799)
         remote_origin = f"http://{status['bind_ip']}:{status['port']}"
 
-        # Simulated desktop WebSocket bridge client
-        desktop_state = {
-            "isPlaying": False,
-            "currentTime": 18.0,
-            "duration": 124.0,
-            "volume": 0.85,
-            "isMuted": False,
-            "playOrder": "list",
-            "gestureTriggeredOnce": False,
-            "track": {
-                "id": "song_e2e_1",
-                "title": "夜航船",
-                "subtitle": "Indie Folk Acoustic",
-                "artist": "Sonora",
-                "url": "/workspace_audio/songs/demo_song.wav",
-                "coverUrl": "/workspace_audio/artwork/demo_cover.png",
-                "duration": 124.0,
-                "source": "song",
-            },
-        }
-        song_catalog = {
-            "song_e2e_1": desktop_state["track"],
-            "song_e2e_2": {
-                "id": "song_e2e_2",
-                "title": "晨光微澜",
-                "subtitle": "Warm Piano Ambient",
-                "artist": "Sonora",
-                "url": "/workspace_audio/songs/demo_song_2.wav",
-                "coverUrl": "/workspace_audio/artwork/demo_cover.png",
-                "duration": 96.0,
-                "source": "song",
-            },
-        }
-        orders = ["list", "single", "shuffle"]
-
-        def build_snap():
-            return {
-                "type": "state_snapshot",
-                "player": {
-                    "track": desktop_state["track"],
-                    "isPlaying": desktop_state["isPlaying"],
-                    "currentTime": desktop_state["currentTime"],
-                    "duration": desktop_state["duration"],
-                    "playbackRate": 1.0,
-                    "playOrder": desktop_state["playOrder"],
-                    "error": None,
-                },
-                "mixerTransport": None,
-                "playbackVolume": desktop_state["volume"],
-                "isMuted": desktop_state["isMuted"],
-                "playOrder": desktop_state["playOrder"],
-                "playerViewOpen": False,
-                "songHistory": [
-                    {
-                        "id": t["id"],
-                        "title": t["title"],
-                        "artist": t["artist"],
-                        "stylePrompt": t["subtitle"],
-                        "duration": t["duration"],
-                        "coverUrl": t["coverUrl"],
-                        "audioUrl": t["url"],
-                        "createdAt": "2026-12-16T10:00:00Z",
-                    }
-                    for t in song_catalog.values()
-                ],
-            }
-
         desktop_ready = asyncio.Event()
         stop_event = asyncio.Event()
 
@@ -382,7 +319,6 @@ async def run_harness() -> None:
             uri = f"ws://127.0.0.1:{desk_port}/api/remote/desktop-ws"
             async with websockets.connect(uri, origin=f"http://127.0.0.1:{desk_port}") as ws:
                 await ws.recv()  # connected
-                await ws.send(json.dumps(build_snap()))
                 desktop_ready.set()
                 while not stop_event.is_set():
                     try:
@@ -394,57 +330,7 @@ async def run_harness() -> None:
                     msg = json.loads(raw)
                     mtype = msg.get("type")
                     if mtype == "player_command":
-                        action = msg.get("action")
-                        payload = msg.get("payload") or {}
-                        cmd_id = msg.get("command_id") or ""
-                        events["commands"].append({"action": action, "payload": payload})
-                        if action == "toggle_play" and not desktop_state["gestureTriggeredOnce"]:
-                            desktop_state["gestureTriggeredOnce"] = True
-                            await ws.send(
-                                json.dumps(
-                                    {
-                                        "type": "command_result",
-                                        "command_id": cmd_id,
-                                        "ok": False,
-                                        "error_code": "NotAllowedError",
-                                        "requires_desktop_gesture": True,
-                                        "message": "请先在桌面端点击一次界面以解锁音频播放（浏览器自动播放策略限制）。",
-                                    }
-                                )
-                            )
-                            continue
-                        if action == "toggle_play":
-                            desktop_state["isPlaying"] = not desktop_state["isPlaying"]
-                        elif action == "cycle_order":
-                            idx = orders.index(desktop_state["playOrder"])
-                            desktop_state["playOrder"] = orders[(idx + 1) % len(orders)]
-                        elif action == "toggle_mute":
-                            desktop_state["isMuted"] = not desktop_state["isMuted"]
-                        elif action == "set_volume":
-                            desktop_state["volume"] = float(payload.get("volume", 1.0))
-                            desktop_state["isMuted"] = False
-                        elif action == "seek":
-                            desktop_state["currentTime"] = float(payload.get("time", 0.0))
-                        elif action == "play_item":
-                            tid = str(payload.get("item_id") or "")
-                            if tid in song_catalog:
-                                desktop_state["track"] = song_catalog[tid]
-                                desktop_state["duration"] = song_catalog[tid]["duration"]
-                                desktop_state["currentTime"] = 0.0
-                                desktop_state["isPlaying"] = True
-                        await ws.send(
-                            json.dumps(
-                                {
-                                    "type": "command_result",
-                                    "command_id": cmd_id,
-                                    "ok": True,
-                                    "error_code": "",
-                                    "requires_desktop_gesture": False,
-                                    "message": "",
-                                }
-                            )
-                        )
-                        await ws.send(json.dumps(build_snap()))
+                        events["commands"].append(msg)
                     elif mtype == "generation_completed":
                         events["generations"].append(msg)
 
@@ -616,18 +502,9 @@ async function main() {
     page.on('pageerror', (err) => report.pageErrors.push(String(err)))
 
     const loadedAssetUrls = []
-    const mediaResponses = []
     page.on('response', (res) => {
       const u = res.url()
       if (u.includes('/assets/')) loadedAssetUrls.push(new URL(u).pathname)
-      if (u.includes('/api/remote/media/')) {
-        mediaResponses.push({
-          url: new URL(u).pathname,
-          status: res.status(),
-          contentRange: res.headers()['content-range'] || '',
-          contentType: res.headers()['content-type'] || '',
-        })
-      }
     })
 
     // 1. Open /remote#pair=<code> -> URL immediately scrubbed -> pairing succeeds
@@ -681,61 +558,173 @@ async function main() {
       storageAudit,
     }
 
-    // 2. Playback & Desktop WS linkage + NotAllowedError desktop gesture prompt
-    const titleText = await page.locator('[data-testid="remote-now-playing-title"]').textContent()
-    assert(titleText?.trim() === '夜航船', `Unexpected initial track: ${titleText}`)
+    // 1b. Removed desktop remote-control endpoints MUST return 404
+    const removedEndpointsCheck = await page.evaluate(async () => {
+      const rState = await fetch('/api/remote/player/state', { credentials: 'same-origin' })
+      const rCmd = await fetch('/api/remote/player/command', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'toggle_play' }),
+      })
+      return { stateStatus: rState.status, commandStatus: rCmd.status }
+    })
+    assert(removedEndpointsCheck.stateStatus === 404, `Expected GET /player/state 404, got ${removedEndpointsCheck.stateStatus}`)
+    assert(removedEndpointsCheck.commandStatus === 404, `Expected POST /player/command 404, got ${removedEndpointsCheck.commandStatus}`)
+    report.checks.removedDesktopControlEndpoints = { ok: true, ...removedEndpointsCheck }
 
-    // First play -> simulated desktop returns NotAllowedError
-    await page.locator('[data-testid="remote-play-toggle-btn"]').click()
-    await page.waitForSelector('[data-testid="remote-gesture-banner"]', { timeout: 5000 })
-    const gestureText = await page.locator('[data-testid="remote-gesture-banner"]').textContent()
-    assert(gestureText?.includes('解锁音频'), `Gesture banner missing text: ${gestureText}`)
+    // 2. Single Global Mobile <audio> Playback: Play, Seek, Volume (0..1), Mute, Mode, Next, Scope
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="remote-now-playing-title"]')?.textContent?.trim() === '夜航船',
+      null,
+      { timeout: 6000 },
+    )
+    const initialAudioAudit = await page.evaluate(() => {
+      const audios = document.querySelectorAll('audio')
+      const el = document.querySelector('[data-testid="remote-global-audio"]')
+      // Save DOM reference to verify persistence across tab switches
+      window.__e2eGlobalAudio = el
+      return {
+        audioCount: audios.length,
+        srcAttr: el ? el.getAttribute('src') : null,
+      }
+    })
+    assert(initialAudioAudit.audioCount === 1, `Expected exactly 1 <audio>, found ${initialAudioAudit.audioCount}`)
+    assert(
+      /^\/api\/remote\/media\/[A-Za-z0-9_-]{8,160}$/.test(initialAudioAudit.srcAttr || ''),
+      `Invalid initial global <audio> src: ${initialAudioAudit.srcAttr}`,
+    )
 
-    // Second play -> toggles playing & clears gesture banner
+    // Play locally on phone <audio>
     await page.locator('[data-testid="remote-play-toggle-btn"]').click()
-    await page.waitForSelector('[data-testid="remote-gesture-banner"]', { state: 'detached', timeout: 5000 })
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="remote-global-audio"]')
+        return Boolean(el && !el.paused && el.readyState >= 1)
+      },
+      null,
+      { timeout: 6000 },
+    )
+
+    // Seek local <audio> via seek slider -> verify currentTime updates
+    await page.locator('[data-testid="remote-seek-slider"]').fill('1.6')
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="remote-global-audio"]')
+        return Boolean(el && el.currentTime >= 1.2)
+      },
+      null,
+      { timeout: 4000 },
+    )
+
+    // Volume slider strictly 0..1 -> updates local <audio>.volume
+    const volMax = await page.locator('[data-testid="remote-volume-slider"]').getAttribute('max')
+    assert(volMax === '1', `Volume slider max must be 1, got ${volMax}`)
+    await page.locator('[data-testid="remote-volume-slider"]').fill('0.4')
+    const volActual = await page.evaluate(() => document.querySelector('[data-testid="remote-global-audio"]')?.volume)
+    assert(Math.abs(Number(volActual) - 0.4) < 0.05, `Expected audio.volume ~0.4, got ${volActual}`)
+
+    // Mute toggle -> updates local <audio>.muted
+    await page.locator('[data-testid="remote-mute-btn"]').click()
+    const mutedAfterOn = await page.evaluate(() => document.querySelector('[data-testid="remote-global-audio"]')?.muted)
+    assert(mutedAfterOn === true, 'Expected audio.muted === true after clicking mute')
+    await page.locator('[data-testid="remote-mute-btn"]').click()
+    const mutedAfterOff = await page.evaluate(() => document.querySelector('[data-testid="remote-global-audio"]')?.muted)
+    assert(mutedAfterOff === false, 'Expected audio.muted === false after unmuting')
 
     // Cycle play order (list -> single)
     await page.locator('[data-testid="remote-cycle-order-btn"]').click()
     await page.waitForFunction(
       () => document.querySelector('[data-testid="remote-cycle-order-btn"]')?.getAttribute('aria-label')?.includes('单曲循环'),
       null,
-      { timeout: 5000 },
+      { timeout: 4000 },
     )
 
-    // Playlist tap-to-play switches to second track
-    await page.locator('[data-testid="remote-playlist-item-song_e2e_2"]').click()
+    // Next track button -> switches local <audio> src to second song
+    await page.locator('[data-testid="remote-next-btn"]').click()
     await page.waitForFunction(
       () => document.querySelector('[data-testid="remote-now-playing-title"]')?.textContent?.trim() === '晨光微澜',
       null,
       { timeout: 5000 },
     )
-    report.checks.playbackAndGesture = { ok: true, gestureBannerVerified: true, cycleOrderVerified: true, playlistSwitchVerified: true }
+    const secondTrackSrc = await page.locator('[data-testid="remote-global-audio"]').getAttribute('src')
+    assert(
+      /^\/api\/remote\/media\/[A-Za-z0-9_-]{8,160}$/.test(secondTrackSrc || '') &&
+        secondTrackSrc !== initialAudioAudit.srcAttr,
+      `Next track did not switch local <audio> src: ${secondTrackSrc}`,
+    )
 
-    // 3. Quick Generate -> Task Queue progress & Cancel + Desktop sync
+    // Scope switching (song -> take -> song)
+    await page.locator('[data-testid="remote-scope-take"]').click()
+    await page.waitForSelector('[data-testid="remote-playlist-item-take_e2e_1"]', { timeout: 4000 })
+    await page.locator('[data-testid="remote-scope-song"]').click()
+    await page.waitForSelector('[data-testid="remote-playlist-item-song_e2e_1"]', { timeout: 4000 })
+
+    report.checks.localPhonePlayback = {
+      ok: true,
+      initialSrc: initialAudioAudit.srcAttr,
+      secondSrc: secondTrackSrc,
+      volumeVerified: volActual,
+      seekVerified: true,
+      muteVerified: true,
+      cycleOrderVerified: true,
+      scopeSwitchVerified: true,
+    }
+
+    // 3. Cross-tab <audio> persistence + Mini Player Bar
     await page.locator('[data-testid="remote-nav-create"]').click()
     await page.waitForSelector('#remote-tts-text', { timeout: 5000 })
+    await page.waitForSelector('[data-testid="remote-mini-player"]', { timeout: 5000 })
 
-    // Verify SFX capability gating (disabled in harness)
+    const crossTabCheck = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="remote-global-audio"]')
+      return {
+        sameAudioNode: el === window.__e2eGlobalAudio,
+        audioCount: document.querySelectorAll('audio').length,
+        miniTitle: document.querySelector('[data-testid="remote-mini-player-title"]')?.textContent?.trim() || '',
+      }
+    })
+    assert(crossTabCheck.sameAudioNode, 'Global <audio> element was unmounted on tab switch!')
+    assert(crossTabCheck.audioCount === 1, `Expected 1 <audio> on Create tab, found ${crossTabCheck.audioCount}`)
+    assert(crossTabCheck.miniTitle === '晨光微澜', `Unexpected mini player title: ${crossTabCheck.miniTitle}`)
+
+    // Toggle play/pause from mini player and verify <audio> state changes
+    const pausedBeforeMini = await page.evaluate(() => document.querySelector('[data-testid="remote-global-audio"]')?.paused)
+    await page.locator('[data-testid="remote-mini-player-toggle"]').click()
+    await page.waitForFunction(
+      (prevPaused) => document.querySelector('[data-testid="remote-global-audio"]')?.paused !== prevPaused,
+      pausedBeforeMini,
+      { timeout: 4000 },
+    )
+    report.checks.crossTabPersistenceAndMiniPlayer = { ok: true, ...crossTabCheck }
+
+    // 4. Quick Generate -> Capability Gate -> Task Queue -> Play Completed Task + Cancel + Desktop Sync
     await page.locator('[data-testid="remote-create-mode-sfx"]').click()
     await page.waitForSelector('[data-testid="remote-sfx-unavailable"]', { timeout: 5000 })
     const sfxDisabled = await page.locator('[data-testid="remote-sfx-submit"]').isDisabled()
     assert(sfxDisabled, 'Unavailable SFX engine must disable submit button')
 
-    // Submit a fast TTS task
+    // Submit fast TTS task
     await page.locator('[data-testid="remote-create-mode-tts"]').click()
-    await page.locator('#remote-tts-text').fill('局域网手机端快捷配音端到端测试')
+    await page.locator('#remote-tts-text').fill('手机本地播放端到端配音测试')
     await page.locator('[data-testid="remote-tts-submit"]').click()
     await page.waitForSelector('[data-testid="remote-tasks-list"]', { timeout: 5000 })
 
-    // Wait for TTS completion
+    // Wait for TTS completion -> play completed task directly in global phone <audio>
+    await page.waitForSelector('[data-testid^="remote-task-play-"]', { timeout: 8000 })
+    const prevSrcBeforeTaskPlay = await page.locator('[data-testid="remote-global-audio"]').getAttribute('src')
+    await page.locator('[data-testid^="remote-task-play-"]').first().click()
     await page.waitForFunction(
-      () => Array.from(document.querySelectorAll('[data-testid^="remote-task-status-"]')).some((el) => el.textContent?.includes('已完成')),
-      null,
-      { timeout: 8000 },
+      (oldSrc) => {
+        const el = document.querySelector('[data-testid="remote-global-audio"]')
+        const s = el?.getAttribute('src') || ''
+        return s.startsWith('/api/remote/media/') && s !== oldSrc
+      },
+      prevSrcBeforeTaskPlay,
+      { timeout: 5000 },
     )
 
-    // Submit a slow Song task and cancel it while running/queued
+    // Submit slow Song task and cancel it while running/queued
     await page.locator('[data-testid="remote-nav-create"]').click()
     await page.locator('[data-testid="remote-create-mode-song"]').click()
     await page.locator('#remote-song-title').fill('可取消的夜曲')
@@ -753,24 +742,37 @@ async function main() {
     const deskEventsRes = await fetch(`${info.desk_origin}/__e2e/events`)
     const deskEvents = await deskEventsRes.json()
     assert(deskEvents.generations.some((g) => g.kind === 'tts'), 'Desktop did not receive generation_completed for TTS')
+    assert(deskEvents.commands.length === 0, `Desktop WS unexpectedly received ${deskEvents.commands.length} playback command(s)!`)
     report.checks.generateQueueAndCancel = {
       ok: true,
       sfxCapabilityGated: true,
-      ttsCompletedAndSyncedToDesktop: true,
+      ttsCompletedPlayedLocallyAndSyncedToDesktop: true,
       songTaskCancelled: true,
+      desktopPlaybackCommandsReceived: deskEvents.commands.length,
     }
 
-    // 4. Library <audio> Range 206 streaming + Attachment download
+    // 5. Library single-<audio> play + Range 206 streaming + Attachment download (zero Play on Desktop button)
     await page.locator('[data-testid="remote-nav-library"]').click()
-    await page.waitForSelector('[data-testid="remote-library-audition-song_e2e_1"]', { timeout: 5000 })
-    await page.locator('[data-testid="remote-library-audition-song_e2e_1"]').click()
-    await page.waitForSelector('[data-testid="remote-audition-audio"]', { timeout: 5000 })
+    await page.waitForSelector('[data-testid="remote-library-play-song_e2e_1"]', { timeout: 5000 })
+    const libAudit = await page.evaluate(() => ({
+      audioCount: document.querySelectorAll('audio').length,
+      sameAudioNode: document.querySelector('[data-testid="remote-global-audio"]') === window.__e2eGlobalAudio,
+      hasDesktopPlayText: document.body.innerText.includes('桌面播放'),
+    }))
+    assert(libAudit.audioCount === 1, `Library must NOT mount a second <audio> (found ${libAudit.audioCount})`)
+    assert(libAudit.sameAudioNode, 'Global <audio> unmounted on Library tab')
+    assert(!libAudit.hasDesktopPlayText, 'Library still contains removed 桌面播放 button')
 
-    const audioSrc = await page.locator('[data-testid="remote-audition-audio"]').getAttribute('src')
+    await page.locator('[data-testid="remote-library-play-song_e2e_1"]').click()
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="remote-mini-player-title"]')?.textContent?.trim() === '夜航船',
+      null,
+      { timeout: 5000 },
+    )
+
+    const audioSrc = await page.locator('[data-testid="remote-global-audio"]').getAttribute('src')
     assert(/^\/api\/remote\/media\/[A-Za-z0-9_-]{8,160}$/.test(audioSrc || ''), `Invalid audio src: ${audioSrc}`)
 
-    // Wait briefly for browser <audio> metadata load, and also explicitly issue a Range request from page context
-    await page.waitForTimeout(400)
     const rangeResult = await page.evaluate(async (url) => {
       const res = await fetch(url, {
         credentials: 'same-origin',
@@ -799,7 +801,6 @@ async function main() {
     assert(dlResult.status === 200, `Download failed with ${dlResult.status}`)
     assert(dlResult.contentDisposition.toLowerCase().includes('attachment'), `Missing attachment header: ${dlResult.contentDisposition}`)
 
-    // Also click the download button to verify in-page blob download triggers a real browser download without navigating away
     const downloadPromise = page.waitForEvent('download', { timeout: 6000 })
     await page.locator('[data-testid="remote-library-download-song_e2e_1"]').click()
     const download = await downloadPromise
@@ -812,7 +813,11 @@ async function main() {
       suggestedFilename: download.suggestedFilename(),
     }
 
-    // 4b. [P2-1] Real page.reload() session recovery via HttpOnly cookie + fresh in-memory CSRF write command
+    // Return to Player via mini player tap
+    await page.locator('[data-testid="remote-mini-player-open"]').click()
+    await page.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 5000 })
+
+    // 6. Real page.reload() session recovery via HttpOnly cookie + fresh in-memory CSRF write
     let sawReloadSessionGet = false
     const onReloadResp = (res) => {
       if (new URL(res.url()).pathname === '/api/remote/session' && res.status() === 200) {
@@ -824,15 +829,15 @@ async function main() {
     page.off('response', onReloadResp)
     await page.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
     assert(sawReloadSessionGet, 'Expected GET /api/remote/session (200) after page.reload()')
-    await page.locator('[data-testid="remote-mute-btn"]').click()
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="remote-mute-btn"]')?.getAttribute('aria-pressed') === 'true',
-      null,
-      { timeout: 5000 },
-    )
+
+    // Verify CSRF-protected write succeeds after reload (submit quick TTS)
+    await page.locator('[data-testid="remote-nav-create"]').click()
+    await page.locator('#remote-tts-text').fill('刷新页面后 CSRF 写操作验证')
+    await page.locator('[data-testid="remote-tts-submit"]').click()
+    await page.waitForSelector('[data-testid="remote-tasks-list"]', { timeout: 6000 })
     report.checks.reloadSessionRecovery = { ok: true, sawReloadSessionGet, writeCommandAfterReload: true }
 
-    // 5. Dual-theme axe-core (390x844) across all 4 authenticated views
+    // 7. Dual-theme axe-core (390x844) across all 4 authenticated views (including mini player on non-player tabs)
     const tabs = ['player', 'tasks', 'create', 'library']
     for (const theme of ['dark', 'light']) {
       const currentTheme = await page.evaluate(() => document.documentElement.dataset.theme || 'dark')
@@ -859,11 +864,12 @@ async function main() {
       }
     }
 
-    // 6. Server-side revocation (WS 4001) clears state & returns to pairing view -> audit pairing screen in both themes
+    // 8. Server-side revocation (WS 4001) clears state & returns to pairing view -> audit pairing screen in both themes
     const revokeRes = await fetch(`${info.desk_origin}/__e2e/revoke_all`, { method: 'POST' })
     assert(revokeRes.ok, 'Desktop revoke_all failed')
     await page.waitForSelector('[data-testid="remote-revoked-banner"]', { timeout: 6000 })
     await page.waitForSelector('[data-testid="remote-pairing-screen"]', { timeout: 6000 })
+    assert((await page.locator('[data-testid="remote-global-audio"]').count()) === 0, 'Global <audio> not cleared after revocation')
     assert((await page.locator('[data-testid="remote-library-list"]').count()) === 0, 'Library not cleared after revocation')
 
     for (const theme of ['light', 'dark']) {
@@ -888,7 +894,7 @@ async function main() {
       }
     }
 
-    // 7. Refresh pairing code -> manual pair -> explicit Logout clears state & cookie
+    // 9. Refresh pairing code -> manual pair -> explicit Logout clears state & cookie
     const refreshed = await (await fetch(`${info.desk_origin}/__e2e/refresh_pair`, { method: 'POST' })).json()
     assert(Boolean(refreshed.pairing_code), 'Failed to refresh pairing code')
     await page.locator('#remote-pair-code').fill(refreshed.pairing_code)
@@ -899,7 +905,19 @@ async function main() {
     const cookiesAfterLogout = await context.cookies(info.remote_origin)
     const remainingSession = cookiesAfterLogout.find((c) => c.name === 'sonora_remote_session' && c.value)
     assert(!remainingSession, 'Session cookie should be cleared after logout')
-    report.checks.revocationAndLogout = { ok: true, ws4001RevokedVerified: true, manualRepairAndLogoutVerified: true }
+
+    // Final invariant check: ZERO playback commands ever reached desktop-ws across the entire E2E run
+    const finalDeskEvents = await (await fetch(`${info.desk_origin}/__e2e/events`)).json()
+    assert(
+      finalDeskEvents.commands.length === 0,
+      `Desktop WS received ${finalDeskEvents.commands.length} playback command(s) during E2E run`,
+    )
+    report.checks.revocationAndLogout = {
+      ok: true,
+      ws4001RevokedVerified: true,
+      manualRepairAndLogoutVerified: true,
+      totalDesktopPlaybackCommands: finalDeskEvents.commands.length,
+    }
 
     await context.close()
   } finally {
@@ -931,15 +949,17 @@ async function main() {
     fs.writeFileSync(OUT_PATH, JSON.stringify(report, null, 2))
   }
 
-  console.log(`\nSonora LAN Mobile Remote E2E & Dual-Theme A11y Audit (${MOBILE_VIEWPORT.width}x${MOBILE_VIEWPORT.height})`)
+  console.log(`\nSonora LAN Mobile Local Player E2E & Dual-Theme A11y Audit (${MOBILE_VIEWPORT.width}x${MOBILE_VIEWPORT.height})`)
   console.log(`Remote Origin: ${report.remoteOrigin} (real private IPv4 ${report.lanIp})`)
   console.log(`- Lazy chunk isolation: PASS (${report.checks.lazyChunkIsolation.loadedJs.join(', ')})`)
   console.log(`- Pairing / hash scrub / HttpOnly SameSite=Strict / zero storage leaks: PASS`)
-  console.log(`- Playback + NotAllowedError desktop gesture + cycle_order + playlist tap: PASS`)
-  console.log(`- Quick generate + capability gate + live queue + cancel + desktop sync: PASS`)
+  console.log(`- Removed /api/remote/player/state & /command return 404: PASS`)
+  console.log(`- Single local <audio> (play/seek/volume 0..1/mute/mode/next/scope) + 0 desktop commands: PASS`)
+  console.log(`- Cross-tab <audio> persistence + mini player bar: PASS`)
+  console.log(`- Quick generate + capability gate + live queue + local play + cancel + desktop sync: PASS`)
   console.log(`- Library <audio> Range 206 (${report.checks.libraryStreamAndDownload.rangeResult.contentRange}) + attachment download (${report.checks.libraryStreamAndDownload.suggestedFilename}): PASS`)
   console.log(`- Page reload recovery (HttpOnly cookie -> GET /api/remote/session -> fresh CSRF write): PASS`)
-  console.log(`- Server revocation (WS 4001) + manual re-pair + logout: PASS`)
+  console.log(`- Server revocation (WS 4001) + manual re-pair + logout (0 desktop commands total): PASS`)
   for (const theme of ['dark', 'light']) {
     const summary = Object.entries(report.a11y[theme])
       .map(([v, d]) => `${v}:${d.violationCount}/${d.interactiveCount}`)

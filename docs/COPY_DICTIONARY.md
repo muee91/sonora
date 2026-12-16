@@ -83,7 +83,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 | `quick.readyMissingBreeze` 等 | 缺模型/缺 Key 的可操作提示 | 必须包含「引擎与设置 → 引擎与模型」路径 |
 | `errors.installVcModel` | 请先在「{path}」下载 CosyVoice3 原声换声模型 | `path` 传 `paths.enginesModels` |
 | `onboarding.*` / `settings.*` | 首次引导与设置页关键文案 | 含 `fmt` 变量的百分比/路径提示 |
-| `remote.*` | 局域网手机控制桌面设置卡片（一次性配对码倒计时、网卡区分、设备管理、安全与防火墙提示、手势限制提示）及手机端 `/remote` 轻量化页面（配对与失效重连、极光播控/播放模式/歌单、任务队列与 `engine_busy`、能力门控快捷生成、成品库试听下载、主题/语言切换与退出登录） | 严格区分为「仅限受信任私有网络 HTTP，不提供端到端加密」与「仅私有网络」防火墙提示；绝不写「已加密」 |
+| `remote.*` | 局域网手机访问桌面设置卡片（一次性配对码倒计时、网卡区分、设备管理、安全与防火墙提示）及手机端 `/remote` 独立页面（配对与失效重连、手机本地 `<audio>` 播放器/队列范围/迷你播控条、任务队列与 `engine_busy`、能力门控快捷创作、成品库本地播放与下载、主题/语言切换与退出登录） | 严格区分为「仅限受信任私有网络 HTTP，不提供端到端加密」与「仅私有网络」防火墙提示；绝不写「已加密」；明确「电脑提供 AI 生成算力，音频在手机播放」，不再包含遥控电脑播放文案 |
 
 ### 文案书写规则
 
@@ -97,7 +97,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 
 - 所有图标按钮、无可见文字的输入框必须提供本地化 `aria-label`（来自 `COPY.a11y`），不再写英文硬编码。
   测试禁止 `aria-label="[A-Za-z ...]"` 形式的字面量（品牌缩写 BPM/WAV/MP3/FLAC 除外）。
-- 局域网手机控制控件使用 `COPY.a11y.remoteToggle`、`remoteInterfaceSelect`、`remoteQrImage`、`remoteRefreshQr`、`remoteCopyLink`、`remoteKickDevice`、`remoteKickAll`，以及手机端 `/remote` 专用标签 `remoteBottomNav`、`remoteMainTabs`、`remoteCreateTabs`、`remoteLibraryFilters`、`remotePrevTrack`、`remoteNextTrack`、`remoteTogglePlay`、`remoteCycleOrder`、`remoteSeekSlider`、`remoteVolumeSlider`、`remoteToggleMute`、`remoteSwitchTheme`、`remoteSwitchLang`、`remoteLogout`、`remoteDismissAlert`、`remoteAuditionAudio`、`remoteCloseAudition`、`remoteDownloadItem`、`remoteAuditionItem`、`remoteAuditionPlayingItem`、`remotePlayDesktopItem`、`remoteCancelTask`、`remoteSongInstrumentalToggle`、`remoteSfxTrackTypes`。
+- 局域网手机访问控件使用 `COPY.a11y.remoteToggle`、`remoteInterfaceSelect`、`remoteQrImage`、`remoteRefreshQr`、`remoteCopyLink`、`remoteKickDevice`、`remoteKickAll`，以及手机端 `/remote` 专用标签 `remoteBottomNav`、`remoteMainTabs`、`remoteCreateTabs`、`remoteLibraryFilters`、`remotePlaylistScope`、`remotePrevTrack`、`remoteNextTrack`、`remoteTogglePlay`、`remoteCycleOrder`、`remoteSeekSlider`、`remoteVolumeSlider`、`remoteToggleMute`、`remoteSwitchTheme`、`remoteSwitchLang`、`remoteLogout`、`remoteDismissAlert`、`remoteDownloadItem`、`remotePlayItem`、`remotePlayingItem`、`remoteCancelTask`、`remoteSongInstrumentalToggle`、`remoteSfxTrackTypes`。
 - 每个 `role="tablist"` 必须带名称（`SlidingTabs` 的 `ariaLabel` prop），如 `studioModeTabs`、
   `quickVoiceModeTabs`、`settingsTabs`、`adrLangTabs` 等。
 - Toast 屏幕阅读器播报使用常驻 `role="status" aria-live="polite"` 区域（错误时为 `role="alert"`），

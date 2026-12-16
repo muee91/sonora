@@ -3,8 +3,9 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  Headphones,
   Loader2,
+  Pause,
+  Play,
   RefreshCw,
   XCircle,
 } from 'lucide-react'
@@ -23,9 +24,11 @@ interface RemoteTasksTabProps {
   engineBusy: boolean
   refreshing: boolean
   cancellingId: string | null
+  currentTrackId: string | null
+  isPlaying: boolean
   onRefresh: () => Promise<void>
   onCancelTask: (task: RemoteTaskDto) => Promise<void>
-  onAuditionHandle: (title: string, mediaHandle: string) => void
+  onPlayTask: (task: RemoteTaskDto) => void
   onDownload: (downloadUrl: string, title: string) => Promise<void>
 }
 
@@ -36,9 +39,11 @@ export function RemoteTasksTab({
   engineBusy,
   refreshing,
   cancellingId,
+  currentTrackId,
+  isPlaying,
   onRefresh,
   onCancelTask,
-  onAuditionHandle,
+  onPlayTask,
   onDownload,
 }: RemoteTasksTabProps) {
   const hasOwnRunning = tasks.some((t) => t.status === 'running')
@@ -174,6 +179,8 @@ export function RemoteTasksTab({
                 ? task.result.media_handle
                 : null
             const safeDownloadUrl = buildSafeRemoteDownloadUrl(task.result?.download_handle)
+            const resultItemId = task.result?.item_id || task.task_id
+            const isTaskPlaying = currentTrackId === resultItemId && isPlaying
 
             return (
               <li
@@ -256,11 +263,31 @@ export function RemoteTasksTab({
                     {safeMediaHandle && (
                       <button
                         type="button"
-                        onClick={() => onAuditionHandle(task.title, safeMediaHandle)}
-                        className="min-h-[44px] px-3.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+                        data-testid={`remote-task-play-${task.task_id}`}
+                        aria-label={fmt(
+                          txt(
+                            isTaskPlaying ? COPY.a11y.remotePlayingItem : COPY.a11y.remotePlayItem,
+                            isZh,
+                          ),
+                          { title: task.title },
+                        )}
+                        onClick={() => onPlayTask(task)}
+                        className={`min-h-[44px] px-4 rounded-full text-xs font-medium border inline-flex items-center gap-1.5 cursor-pointer ${
+                          isTaskPlaying
+                            ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                            : 'bg-[var(--surface-inner)] border-[var(--border-subtle)] text-[var(--ink-primary)]'
+                        }`}
                       >
-                        <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{txt(COPY.remote.libraryAudition, isZh)}</span>
+                        {isTaskPlaying ? (
+                          <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isTaskPlaying
+                            ? txt(COPY.remote.libraryPlaying, isZh)
+                            : txt(COPY.remote.libraryPlay, isZh)}
+                        </span>
                       </button>
                     )}
                     {safeDownloadUrl && (
@@ -274,6 +301,7 @@ export function RemoteTasksTab({
                         aria-label={fmt(txt(COPY.a11y.remoteDownloadItem, isZh), {
                           title: task.title,
                         })}
+                        data-testid={`remote-task-download-${task.task_id}`}
                         className="min-h-[44px] px-3.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />

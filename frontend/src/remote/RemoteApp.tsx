@@ -8,6 +8,8 @@ import {
   Loader2,
   LogOut,
   Moon,
+  Pause,
+  Play,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -20,7 +22,6 @@ import {
   MobileRemoteWsClient,
   RemoteApiClient,
   RemoteApiError,
-  buildSafeRemoteMediaUrl,
   extractAndScrubPairingCode,
   type MobileWsStatus,
   type RemoteAddonTaskDto,
@@ -31,7 +32,6 @@ import {
   type RemoteLibraryFilter,
   type RemoteLibraryItemDto,
   type RemoteLocationLike,
-  type RemotePlayerStateDto,
   type RemotePresetsDto,
   type RemoteSessionInfo,
   type RemoteTaskDto,
@@ -40,12 +40,15 @@ import {
 } from './remote-client'
 import { RemoteCreateTab } from './RemoteCreateTab'
 import { RemoteErrorBoundary } from './RemoteErrorBoundary'
-import { RemoteLibraryTab, type ActiveAuditionItem } from './RemoteLibraryTab'
+import { RemoteLibraryTab } from './RemoteLibraryTab'
 import { RemotePlayerTab } from './RemotePlayerTab'
 import { RemoteTasksTab } from './RemoteTasksTab'
+import { useMobileAudioPlayer } from './useMobileAudioPlayer'
 
 export type RemoteTabId = 'player' | 'tasks' | 'create' | 'library'
 type AuthPhase = 'booting' | 'pairing' | 'authenticated' | 'unauthenticated' | 'revoked' | 'offline'
+
+const LIBRARY_FETCH_LIMIT = 200
 
 export interface RemoteAppProps {
   apiClient?: RemoteApiClient
@@ -126,14 +129,12 @@ function RemoteAppInner({
   const [wsStatus, setWsStatus] = useState<MobileWsStatus>('disconnected')
 
   // Sensitive authenticated state (cleared immediately on 401 / WS 4001 / logout)
-  const [playerState, setPlayerState] = useState<RemotePlayerStateDto | null>(null)
   const [presets, setPresets] = useState<RemotePresetsDto | null>(null)
   const [tasks, setTasks] = useState<RemoteTaskDto[]>([])
   const [addonTask, setAddonTask] = useState<RemoteAddonTaskDto | null>(null)
   const [engineBusy, setEngineBusy] = useState(false)
-  const [libraryItems, setLibraryItems] = useState<RemoteLibraryItemDto[]>([])
+  const [allLibraryItems, setAllLibraryItems] = useState<RemoteLibraryItemDto[]>([])
   const [libraryFilter, setLibraryFilter] = useState<RemoteLibraryFilter>('all')
-  const [auditionItem, setAuditionItem] = useState<ActiveAuditionItem | null>(null)
 
   // Manual pairing form state
   const [pairCodeInput, setPairCodeInput] = useState('')
@@ -142,11 +143,9 @@ function RemoteAppInner({
   const [pairSubmitting, setPairSubmitting] = useState(false)
 
   // UI feedback state
-  const [gestureNotice, setGestureNotice] = useState<string | null>(null)
   const [bannerAlert, setBannerAlert] = useState<string | null>(null)
   const [srStatus, setSrStatus] = useState('')
   const [srAlert, setSrAlert] = useState('')
-  const [busyAction, setBusyAction] = useState<string | null>(null)
   const [refreshingTasks, setRefreshingTasks] = useState(false)
   const [refreshingLibrary, setRefreshingLibrary] = useState(false)
   const [cancellingTaskId, setCancellingTaskId] = useState<string | null>(null)
@@ -162,12 +161,9 @@ function RemoteAppInner({
   const libraryAbortRef = useRef<AbortController | null>(null)
   const tasksAbortRef = useRef<AbortController | null>(null)
   const sessionProbeInFlightRef = useRef(false)
+  const playerResetRef = useRef<() => void>(() => {})
   const isZhRef = useRef(isZh)
   isZhRef.current = isZh
-  const libraryFilterRef = useRef(libraryFilter)
-  libraryFilterRef.current = libraryFilter
-  const auditionItemRef = useRef<ActiveAuditionItem | null>(auditionItem)
-  auditionItemRef.current = auditionItem
 
   const abortAllReads = useCallback(() => {
     hydrateAbortRef.current?.abort()
@@ -211,20 +207,17 @@ function RemoteAppInner({
     abortAllReads()
     wsRef.current?.stop()
     wsRef.current = null
+    playerResetRef.current()
     setWsStatus('disconnected')
     setSession(null)
     setActiveTab('player')
     setLibraryFilter('all')
-    setPlayerState(null)
     setPresets(null)
     setTasks([])
     setAddonTask(null)
     setEngineBusy(false)
-    setLibraryItems([])
-    setAuditionItem(null)
-    setGestureNotice(null)
+    setAllLibraryItems([])
     setBannerAlert(null)
-    setBusyAction(null)
     setRefreshingTasks(false)
     setRefreshingLibrary(false)
     setCancellingTaskId(null)
@@ -266,41 +259,38 @@ function RemoteAppInner({
     }
   }, [lang])
 
-  const loadLibrary = useCallback(
-    async (kind: RemoteLibraryFilter): Promise<RemoteLibraryItemDto[] | null> => {
-      const client = apiRef.current
-      if (!client) return null
-      const authGen = authGenRef.current
-      const libGen = ++libraryGenRef.current
-      libraryAbortRef.current?.abort()
-      const ac = new AbortController()
-      libraryAbortRef.current = ac
-      setRefreshingLibrary(true)
-      try {
-        const res = await client.getLibrary(kind, 50, ac.signal)
-        if (authGen !== authGenRef.current || libGen !== libraryGenRef.current) return null
-        setLibraryItems(res.items)
-        return res.items
-      } catch (err) {
-        if (ac.signal.aborted || authGen !== authGenRef.current || libGen !== libraryGenRef.current) {
-          return null
-        }
-        if (err instanceof RemoteApiError && err.isAuthRevoked) {
-          handleSessionRevoked(err.detail)
-        }
-        return null
-      } finally {
-        if (libGen === libraryGenRef.current) {
-          setRefreshingLibrary(false)
-        }
-      }
-    },
-    [handleSessionRevoked],
-  )
-
-  const loadTasks = useCallback(async () => {
+  const loadLibrary = useCallback(async (): Promise<RemoteLibraryItemDto[] | null> => {
     const client = apiRef.current
-    if (!client) return
+    if (!client) return null
+    const authGen = authGenRef.current
+    const libGen = ++libraryGenRef.current
+    libraryAbortRef.current?.abort()
+    const ac = new AbortController()
+    libraryAbortRef.current = ac
+    setRefreshingLibrary(true)
+    try {
+      const res = await client.getLibrary('all', LIBRARY_FETCH_LIMIT, ac.signal)
+      if (authGen !== authGenRef.current || libGen !== libraryGenRef.current) return null
+      setAllLibraryItems(res.items)
+      return res.items
+    } catch (err) {
+      if (ac.signal.aborted || authGen !== authGenRef.current || libGen !== libraryGenRef.current) {
+        return null
+      }
+      if (err instanceof RemoteApiError && err.isAuthRevoked) {
+        handleSessionRevoked(err.detail)
+      }
+      return null
+    } finally {
+      if (libGen === libraryGenRef.current) {
+        setRefreshingLibrary(false)
+      }
+    }
+  }, [handleSessionRevoked])
+
+  const loadTasks = useCallback(async (): Promise<RemoteTaskDto[] | null> => {
+    const client = apiRef.current
+    if (!client) return null
     const authGen = authGenRef.current
     const tasksGen = ++tasksGenRef.current
     tasksAbortRef.current?.abort()
@@ -309,23 +299,39 @@ function RemoteAppInner({
     setRefreshingTasks(true)
     try {
       const res = await client.getTasks(ac.signal)
-      if (authGen !== authGenRef.current || tasksGen !== tasksGenRef.current) return
+      if (authGen !== authGenRef.current || tasksGen !== tasksGenRef.current) return null
       setTasks(res.tasks)
       setAddonTask(res.addon_task)
       setEngineBusy(res.engine_busy)
+      return res.tasks
     } catch (err) {
       if (ac.signal.aborted || authGen !== authGenRef.current || tasksGen !== tasksGenRef.current) {
-        return
+        return null
       }
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
       }
+      return null
     } finally {
       if (tasksGen === tasksGenRef.current) {
         setRefreshingTasks(false)
       }
     }
   }, [handleSessionRevoked])
+
+  const refreshMediaForRecovery = useCallback(async () => {
+    const [items, freshTasks] = await Promise.all([loadLibrary(), loadTasks()])
+    return { items, tasks: freshTasks }
+  }, [loadLibrary, loadTasks])
+
+  // Single global mobile <audio> player (persists continuously across all 4 tabs)
+  const player = useMobileAudioPlayer({
+    libraryItems: allLibraryItems,
+    isZh,
+    onRefreshMedia: refreshMediaForRecovery,
+    onAlert: announceAlert,
+  })
+  playerResetRef.current = player.reset
 
   const hydrateAuthenticatedData = useCallback(async () => {
     const client = apiRef.current
@@ -344,10 +350,9 @@ function RemoteAppInner({
 
     try {
       const results = await Promise.allSettled([
-        client.getPlayerState(ac.signal),
         client.getPresets(ac.signal),
         client.getTasks(ac.signal),
-        client.getLibrary(libraryFilterRef.current, 50, ac.signal),
+        client.getLibrary('all', LIBRARY_FETCH_LIMIT, ac.signal),
       ])
 
       if (ac.signal.aborted || authGen !== authGenRef.current) return
@@ -359,15 +364,7 @@ function RemoteAppInner({
         }
       }
 
-      const [psRes, presetsRes, tasksRes, libRes] = results
-      if (psRes.status === 'fulfilled') {
-        setPlayerState(psRes.value)
-        if (psRes.value.last_gesture_error?.requires_desktop_gesture) {
-          setGestureNotice(
-            psRes.value.last_gesture_error.message || txt(COPY.remote.gestureRequired, isZhRef.current),
-          )
-        }
-      }
+      const [presetsRes, tasksRes, libRes] = results
       if (presetsRes.status === 'fulfilled') {
         setPresets(presetsRes.value)
       }
@@ -377,7 +374,7 @@ function RemoteAppInner({
         setEngineBusy(tasksRes.value.engine_busy)
       }
       if (libRes.status === 'fulfilled' && libGen === libraryGenRef.current) {
-        setLibraryItems(libRes.value.items)
+        setAllLibraryItems(libRes.value.items)
       }
     } finally {
       if (libGen === libraryGenRef.current) {
@@ -490,7 +487,7 @@ function RemoteAppInner({
     }
   }, [clearSensitiveState, historyOverride, hydrateAuthenticatedData, locationOverride])
 
-  // Manage authenticated same-origin WebSocket connection
+  // Manage authenticated same-origin WebSocket connection (tasks & library updates only)
   useEffect(() => {
     if (authPhase !== 'authenticated') {
       wsRef.current?.stop()
@@ -502,58 +499,24 @@ function RemoteAppInner({
     const handleWsMessage = (msg: RemoteWsIncomingMessage) => {
       switch (msg.type) {
         case 'sync': {
-          setPlayerState(msg.player_state)
           setTasks(msg.tasks)
           setAddonTask(msg.addon_task)
           setEngineBusy(msg.engine_busy)
-          if (msg.player_state?.last_gesture_error?.requires_desktop_gesture) {
-            setGestureNotice(
-              msg.player_state.last_gesture_error.message ||
-                txt(COPY.remote.gestureRequired, isZhRef.current),
-            )
-          }
-          break
-        }
-        case 'player_state': {
-          const { type: _omit, ...rest } = msg
-          setPlayerState(rest)
-          if (rest.player?.is_playing) {
-            setGestureNotice(null)
-          } else if (rest.last_gesture_error?.requires_desktop_gesture) {
-            setGestureNotice(
-              rest.last_gesture_error.message || txt(COPY.remote.gestureRequired, isZhRef.current),
-            )
-          }
-          break
-        }
-        case 'desktop_status': {
-          setPlayerState((prev) =>
-            prev ? { ...prev, desktop_connected: msg.desktop_connected } : prev,
-          )
-          break
-        }
-        case 'command_result': {
-          if (msg.requires_desktop_gesture || msg.error_code === 'NotAllowedError') {
-            const text = msg.message || txt(COPY.remote.gestureRequired, isZhRef.current)
-            setGestureNotice(text)
-            announceAlert(text)
-          } else if (!msg.ok && msg.message) {
-            setBannerAlert(msg.message)
-            announceAlert(msg.message)
-          } else if (msg.ok) {
-            setGestureNotice(null)
-          }
           break
         }
         case 'task_update': {
           setTasks((prev) => upsertTask(prev, msg.task))
-          if (msg.task.status === 'completed' || msg.task.status === 'cancelled' || msg.task.status === 'failed') {
+          if (
+            msg.task.status === 'completed' ||
+            msg.task.status === 'cancelled' ||
+            msg.task.status === 'failed'
+          ) {
             setAddonTask(null)
           }
           break
         }
         case 'library_updated': {
-          void loadLibrary(libraryFilterRef.current)
+          void loadLibrary()
           break
         }
         default:
@@ -627,7 +590,7 @@ function RemoteAppInner({
         wsRef.current = null
       }
     }
-  }, [announceAlert, authPhase, createWebSocket, handleSessionRevoked, hydrateAuthenticatedData, loadLibrary, locationOverride])
+  }, [authPhase, createWebSocket, handleSessionRevoked, hydrateAuthenticatedData, loadLibrary, locationOverride])
 
   // Light polling for addon_task progress ONLY while tasks are active or engine_busy on Tasks tab
   const hasActiveTasks = useMemo(
@@ -686,38 +649,6 @@ function RemoteAppInner({
     setAuthPhase('unauthenticated')
     setPairError(null)
     announceStatus(txt(COPY.remote.logoutConfirmDone, isZh))
-  }
-
-  const handlePlayerCommand = async (action: string, payload: Record<string, unknown> = {}) => {
-    const client = apiRef.current
-    if (!client) return
-    setBusyAction(action)
-    setBannerAlert(null)
-    try {
-      const res = await client.sendPlayerCommand(action, payload)
-      if (res.requires_desktop_gesture || res.error_code === 'NotAllowedError') {
-        const text = res.message || txt(COPY.remote.gestureRequired, isZh)
-        setGestureNotice(text)
-        announceAlert(text)
-      } else if (!res.ok && res.message) {
-        const text = fmt(txt(COPY.remote.commandFailed, isZh), { msg: res.message })
-        setBannerAlert(text)
-        announceAlert(text)
-      } else if (res.ok) {
-        setGestureNotice(null)
-      }
-    } catch (err) {
-      if (err instanceof RemoteApiError && err.isAuthRevoked) {
-        handleSessionRevoked(err.detail)
-        return
-      }
-      const msg = err instanceof Error ? err.message : String(err)
-      const text = fmt(txt(COPY.remote.commandFailed, isZh), { msg })
-      setBannerAlert(text)
-      announceAlert(text)
-    } finally {
-      setBusyAction(null)
-    }
   }
 
   const handleCancelTask = async (task: RemoteTaskDto) => {
@@ -799,39 +730,18 @@ function RemoteAppInner({
     }
   }
 
-  const handleAuditionHandle = (title: string, mediaHandle: string) => {
-    const safeUrl = buildSafeRemoteMediaUrl(mediaHandle)
-    if (!safeUrl) {
+  const handlePlayLibraryItem = (item: RemoteLibraryItemDto) => {
+    const ok = player.playItem(item)
+    if (!ok) {
       setBannerAlert(txt(COPY.remote.libraryHandleInvalid, isZh))
-      return
     }
-    setAuditionItem({ title, mediaUrl: safeUrl })
-    setActiveTab('library')
   }
 
-  const handleAuditionItem = (item: RemoteLibraryItemDto) => {
-    const safeUrl = buildSafeRemoteMediaUrl(item.media_handle)
-    if (!safeUrl) {
+  const handlePlayTaskItem = (task: RemoteTaskDto) => {
+    const ok = player.playTask(task)
+    if (!ok) {
       setBannerAlert(txt(COPY.remote.libraryHandleInvalid, isZh))
-      return
     }
-    setAuditionItem({ itemId: item.id, title: item.title, mediaUrl: safeUrl })
-  }
-
-  const handleAuditionError = () => {
-    const current = auditionItemRef.current
-    const msg = txt(COPY.remote.auditionExpiredNotice, isZhRef.current)
-    setBannerAlert(msg)
-    announceAlert(msg)
-    void loadTasks()
-    void loadLibrary(libraryFilterRef.current).then((freshItems) => {
-      if (!freshItems || !current?.itemId) return
-      const refreshed = freshItems.find((it) => it.id === current.itemId)
-      const nextUrl = refreshed ? buildSafeRemoteMediaUrl(refreshed.media_handle) : null
-      if (nextUrl && nextUrl !== current.mediaUrl) {
-        setAuditionItem({ itemId: current.itemId, title: current.title, mediaUrl: nextUrl })
-      }
-    })
   }
 
   const handleSafeDownload = async (downloadUrl: string, title: string) => {
@@ -861,7 +771,7 @@ function RemoteAppInner({
         const msg = txt(COPY.remote.downloadExpiredNotice, isZhRef.current)
         setBannerAlert(msg)
         announceAlert(msg)
-        void loadLibrary(libraryFilterRef.current)
+        void loadLibrary()
         void loadTasks()
         return
       }
@@ -871,15 +781,10 @@ function RemoteAppInner({
     }
   }
 
-  const handleFilterChange = (next: RemoteLibraryFilter) => {
-    setLibraryFilter(next)
-    void loadLibrary(next)
-  }
-
-  const playlistSongs = useMemo(
-    () => libraryItems.filter((item) => item.kind === 'song'),
-    [libraryItems],
-  )
+  const filteredLibraryItems = useMemo(() => {
+    if (libraryFilter === 'all') return allLibraryItems
+    return allLibraryItems.filter((item) => item.kind === libraryFilter)
+  }, [allLibraryItems, libraryFilter])
 
   const activeTaskCount = useMemo(
     () => tasks.filter((t) => t.status === 'queued' || t.status === 'running').length,
@@ -893,11 +798,26 @@ function RemoteAppInner({
         ? txt(COPY.remote.wsReconnecting, isZh)
         : txt(COPY.remote.wsOffline, isZh)
 
+  const showMiniPlayer =
+    authPhase === 'authenticated' && activeTab !== 'player' && player.currentTrack !== null
+
   return (
     <div
       data-testid="remote-app-root"
       className="h-full w-full flex flex-col overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
     >
+      {/* Single Global Mobile <audio> Engine — stays mounted across all 4 tabs while authenticated */}
+      {authPhase === 'authenticated' && (
+        <audio
+          ref={player.audioRef}
+          preload="metadata"
+          playsInline
+          data-testid="remote-global-audio"
+          className="hidden"
+          {...player.audioEventHandlers}
+        />
+      )}
+
       {/* Top Bar */}
       <header className="shrink-0 px-4 py-2.5 bg-[var(--surface-card)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -1114,28 +1034,6 @@ function RemoteAppInner({
           {/* Authenticated Views */}
           {authPhase === 'authenticated' && (
             <>
-              {/* Desktop gesture unlock banner (NotAllowedError / requires_desktop_gesture) */}
-              {gestureNotice && (
-                <div
-                  role="alert"
-                  data-testid="remote-gesture-banner"
-                  className="rounded-2xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)] px-3.5 py-3 flex items-start justify-between gap-2"
-                >
-                  <div className="flex items-start gap-2 text-xs leading-relaxed">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>{gestureNotice}</span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={txt(COPY.a11y.remoteDismissAlert, isZh)}
-                    onClick={() => setGestureNotice(null)}
-                    className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-xl inline-flex items-center justify-center shrink-0 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
-              )}
-
               {/* Transient action alert */}
               {bannerAlert && (
                 <div
@@ -1163,10 +1061,28 @@ function RemoteAppInner({
                 >
                   <RemotePlayerTab
                     isZh={isZh}
-                    playerState={playerState}
-                    playlist={playlistSongs}
-                    busyAction={busyAction}
-                    onCommand={handlePlayerCommand}
+                    currentTrack={player.currentTrack}
+                    queue={player.queue}
+                    playlistScope={player.playlistScope}
+                    isPlaying={player.isPlaying}
+                    currentTime={player.currentTime}
+                    duration={player.duration}
+                    volume={player.volume}
+                    isMuted={player.isMuted}
+                    playOrder={player.playOrder}
+                    autoplayNotice={player.autoplayNotice}
+                    playbackError={player.playbackError}
+                    onDismissAutoplayNotice={player.dismissAutoplayNotice}
+                    onDismissPlaybackError={player.dismissPlaybackError}
+                    onScopeChange={player.setPlaylistScope}
+                    onPlayTrack={player.playTrack}
+                    onTogglePlay={player.togglePlay}
+                    onPrevTrack={player.prevTrack}
+                    onNextTrack={() => player.nextTrack(false)}
+                    onSeek={player.seek}
+                    onSetVolume={player.setVolume}
+                    onToggleMute={player.toggleMute}
+                    onCyclePlayOrder={player.cyclePlayOrder}
                   />
                 </div>
               )}
@@ -1184,9 +1100,13 @@ function RemoteAppInner({
                     engineBusy={engineBusy}
                     refreshing={refreshingTasks}
                     cancellingId={cancellingTaskId}
-                    onRefresh={loadTasks}
+                    currentTrackId={player.currentTrack?.id ?? null}
+                    isPlaying={player.isPlaying}
+                    onRefresh={async () => {
+                      await loadTasks()
+                    }}
                     onCancelTask={handleCancelTask}
-                    onAuditionHandle={handleAuditionHandle}
+                    onPlayTask={handlePlayTaskItem}
                     onDownload={handleSafeDownload}
                   />
                 </div>
@@ -1217,22 +1137,17 @@ function RemoteAppInner({
                 >
                   <RemoteLibraryTab
                     isZh={isZh}
-                    items={libraryItems}
+                    items={filteredLibraryItems}
                     filter={libraryFilter}
                     refreshing={refreshingLibrary}
-                    desktopConnected={Boolean(playerState?.desktop_connected)}
-                    auditionItem={auditionItem}
-                    onFilterChange={handleFilterChange}
+                    currentTrackId={player.currentTrack?.id ?? null}
+                    isPlaying={player.isPlaying}
+                    onFilterChange={setLibraryFilter}
                     onRefresh={async () => {
-                      await loadLibrary(libraryFilter)
+                      await loadLibrary()
                     }}
-                    onAudition={handleAuditionItem}
-                    onAuditionError={handleAuditionError}
-                    onCloseAudition={() => setAuditionItem(null)}
+                    onPlayItem={handlePlayLibraryItem}
                     onDownload={handleSafeDownload}
-                    onPlayOnDesktop={(item) =>
-                      handlePlayerCommand('play_item', { kind: item.kind, item_id: item.id })
-                    }
                     onLogout={handleLogout}
                   />
                 </div>
@@ -1241,6 +1156,66 @@ function RemoteAppInner({
           )}
         </div>
       </main>
+
+      {/* Persistent Cross-Tab Mini Player Bar (shown on non-player tabs when a track is loaded) */}
+      {showMiniPlayer && player.currentTrack && (
+        <div
+          data-testid="remote-mini-player"
+          className="shrink-0 bg-[var(--surface-card)] border-t border-[var(--border-strong)] px-3 py-1.5"
+        >
+          <div className="max-w-md mx-auto flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="remote-mini-player-open"
+              onClick={() => setActiveTab('player')}
+              className="flex-1 min-w-0 min-h-[44px] flex items-center gap-2.5 rounded-2xl px-2 py-1 text-left cursor-pointer hover:bg-[var(--surface-inner)] transition-colors"
+            >
+              <div className="w-9 h-9 rounded-xl overflow-hidden bg-[var(--surface-recessed)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0">
+                {player.currentTrack.coverUrl ? (
+                  <img
+                    src={player.currentTrack.coverUrl}
+                    alt=""
+                    aria-hidden="true"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <Disc3
+                    className={`w-4 h-4 text-[var(--ink-secondary)] ${player.isPlaying ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p
+                  data-testid="remote-mini-player-title"
+                  className="text-xs font-semibold text-[var(--ink-primary)] truncate"
+                >
+                  {player.currentTrack.title}
+                </p>
+                <p className="text-[11px] text-[var(--ink-secondary)] truncate">
+                  {player.isPlaying
+                    ? txt(COPY.remote.miniPlayerPlaying, isZh)
+                    : txt(COPY.remote.miniPlayerPaused, isZh)}
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="remote-mini-player-toggle"
+              aria-label={player.isPlaying ? txt(COPY.a11y.pause, isZh) : txt(COPY.a11y.play, isZh)}
+              onClick={() => void player.togglePlay()}
+              className="min-w-[44px] min-h-[44px] rounded-full bg-amber-400 text-[#0b0d12] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              {player.isPlaying ? (
+                <Pause className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Play className="w-4 h-4 translate-x-0.5" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Thumb-Zone Navigation Bar (Authenticated) */}
       {authPhase === 'authenticated' && (
@@ -1274,7 +1249,7 @@ function RemoteAppInner({
                   onClick={() => {
                     setActiveTab(id)
                     if (id === 'tasks') void loadTasks()
-                    if (id === 'library') void loadLibrary(libraryFilter)
+                    if (id === 'library') void loadLibrary()
                   }}
                   className={`min-h-[48px] min-w-[44px] rounded-2xl flex flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium cursor-pointer transition-colors relative ${
                     active

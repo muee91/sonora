@@ -1,14 +1,13 @@
 import {
   Download,
-  Headphones,
   LogOut,
   Mic,
-  MonitorPlay,
   Music2,
+  Pause,
+  Play,
   RefreshCw,
   ShieldAlert,
   Sparkles,
-  X,
 } from 'lucide-react'
 import { COPY, fmt, txt } from '../lib/copy'
 import {
@@ -20,26 +19,17 @@ import {
   type RemoteLibraryKind,
 } from './remote-client'
 
-export interface ActiveAuditionItem {
-  itemId?: string
-  title: string
-  mediaUrl: string
-}
-
 interface RemoteLibraryTabProps {
   isZh: boolean
   items: RemoteLibraryItemDto[]
   filter: RemoteLibraryFilter
   refreshing: boolean
-  desktopConnected: boolean
-  auditionItem: ActiveAuditionItem | null
+  currentTrackId: string | null
+  isPlaying: boolean
   onFilterChange: (next: RemoteLibraryFilter) => void
   onRefresh: () => Promise<void>
-  onAudition: (item: RemoteLibraryItemDto) => void
-  onAuditionError: () => void
-  onCloseAudition: () => void
+  onPlayItem: (item: RemoteLibraryItemDto) => void
   onDownload: (downloadUrl: string, title: string) => Promise<void>
-  onPlayOnDesktop: (item: RemoteLibraryItemDto) => Promise<void>
   onLogout: () => Promise<void>
 }
 
@@ -48,15 +38,12 @@ export function RemoteLibraryTab({
   items,
   filter,
   refreshing,
-  desktopConnected,
-  auditionItem,
+  currentTrackId,
+  isPlaying,
   onFilterChange,
   onRefresh,
-  onAudition,
-  onAuditionError,
-  onCloseAudition,
+  onPlayItem,
   onDownload,
-  onPlayOnDesktop,
   onLogout,
 }: RemoteLibraryTabProps) {
   const filters: { id: RemoteLibraryFilter; label: string }[] = [
@@ -124,46 +111,7 @@ export function RemoteLibraryTab({
         })}
       </div>
 
-      {/* Phone streaming audition bar (Range 206 via native <audio>) */}
-      {auditionItem && (
-        <section
-          data-testid="remote-audition-bar"
-          className="rounded-3xl bg-[var(--surface-card)] border border-[var(--status-amber-border)] p-4 space-y-2.5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-[11px] font-medium text-[var(--status-amber-ink)]">
-                {txt(COPY.remote.libraryAuditionBarTitle, isZh)}
-              </p>
-              <h2 className="text-sm font-semibold text-[var(--ink-primary)] truncate">
-                {auditionItem.title}
-              </h2>
-            </div>
-            <button
-              type="button"
-              aria-label={txt(COPY.a11y.remoteCloseAudition, isZh)}
-              onClick={onCloseAudition}
-              className="min-w-[44px] min-h-[44px] rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] inline-flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-          <audio
-            key={auditionItem.mediaUrl}
-            controls
-            preload="metadata"
-            src={auditionItem.mediaUrl}
-            onError={onAuditionError}
-            aria-label={fmt(txt(COPY.a11y.remoteAuditionAudio, isZh), {
-              title: auditionItem.title,
-            })}
-            data-testid="remote-audition-audio"
-            className="w-full h-11"
-          />
-        </section>
-      )}
-
-      {/* Library items */}
+      {/* Library items — playback routes directly to the single global mobile <audio> */}
       {items.length === 0 ? (
         <div
           data-testid="remote-library-empty"
@@ -178,13 +126,16 @@ export function RemoteLibraryTab({
             const safeDownloadUrl = buildSafeRemoteDownloadUrl(item.download_handle)
             const safeCoverUrl = buildSafeRemoteMediaUrl(item.cover_handle)
             const Icon = KindIcon(item.kind)
-            const isAuditioning = Boolean(safeMediaUrl && auditionItem?.mediaUrl === safeMediaUrl)
+            const isCurrent = currentTrackId === item.id
+            const isItemPlaying = isCurrent && isPlaying
 
             return (
               <li
                 key={`${item.kind}-${item.id}`}
                 data-testid={`remote-library-item-${item.id}`}
-                className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-4 space-y-3"
+                className={`rounded-3xl bg-[var(--surface-card)] border p-4 space-y-3 ${
+                  isCurrent ? 'border-[var(--status-amber-border)]' : 'border-[var(--border-subtle)]'
+                }`}
               >
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded-2xl overflow-hidden bg-[var(--surface-recessed)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0">
@@ -211,8 +162,10 @@ export function RemoteLibraryTab({
                     <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)] mt-1 truncate">
                       {item.title}
                     </h2>
-                    {item.subtitle && (
-                      <p className="text-xs text-[var(--ink-secondary)] truncate">{item.subtitle}</p>
+                    {(item.style || item.subtitle) && (
+                      <p className="text-xs text-[var(--ink-secondary)] truncate">
+                        {item.style || item.subtitle}
+                      </p>
                     )}
                   </div>
                 </div>
@@ -223,26 +176,28 @@ export function RemoteLibraryTab({
                       type="button"
                       aria-label={fmt(
                         txt(
-                          isAuditioning
-                            ? COPY.a11y.remoteAuditionPlayingItem
-                            : COPY.a11y.remoteAuditionItem,
+                          isItemPlaying ? COPY.a11y.remotePlayingItem : COPY.a11y.remotePlayItem,
                           isZh,
                         ),
                         { title: item.title },
                       )}
-                      data-testid={`remote-library-audition-${item.id}`}
-                      onClick={() => onAudition(item)}
-                      className={`min-h-[44px] px-3.5 rounded-full text-xs font-medium border inline-flex items-center gap-1.5 cursor-pointer ${
-                        isAuditioning
+                      data-testid={`remote-library-play-${item.id}`}
+                      onClick={() => onPlayItem(item)}
+                      className={`min-h-[44px] px-4 rounded-full text-xs font-medium border inline-flex items-center gap-1.5 cursor-pointer ${
+                        isCurrent
                           ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
                           : 'bg-[var(--surface-inner)] border-[var(--border-subtle)] text-[var(--ink-primary)]'
                       }`}
                     >
-                      <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
+                      {isItemPlaying ? (
+                        <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
                       <span>
-                        {isAuditioning
-                          ? txt(COPY.remote.libraryAuditionPlaying, isZh)
-                          : txt(COPY.remote.libraryAudition, isZh)}
+                        {isItemPlaying
+                          ? txt(COPY.remote.libraryPlaying, isZh)
+                          : txt(COPY.remote.libraryPlay, isZh)}
                       </span>
                     </button>
                   ) : (
@@ -250,19 +205,6 @@ export function RemoteLibraryTab({
                       {txt(COPY.remote.libraryHandleInvalid, isZh)}
                     </span>
                   )}
-
-                  <button
-                    type="button"
-                    disabled={!desktopConnected}
-                    aria-label={fmt(txt(COPY.a11y.remotePlayDesktopItem, isZh), {
-                      title: item.title,
-                    })}
-                    onClick={() => void onPlayOnDesktop(item)}
-                    className="min-h-[44px] px-3.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-                  >
-                    <MonitorPlay className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{txt(COPY.remote.libraryPlayOnDesktop, isZh)}</span>
-                  </button>
 
                   {safeDownloadUrl && (
                     <a

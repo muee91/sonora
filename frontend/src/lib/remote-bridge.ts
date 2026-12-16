@@ -1,129 +1,12 @@
-import type { ExternalTransportState } from '../components/beui/FloatingAudioDock'
 import type {
   AppState,
-  AudioTrack,
-  PlayerState,
   QuickTake,
   SfxHistoryItem,
   SfxTrackType,
   SongHistoryItem,
 } from '../types'
-import { COPY, txt } from './copy'
 import { pushRecentItem } from './recent'
 import { HISTORY_LIMITS } from './storage'
-
-export type PlayOrder = 'list' | 'single' | 'shuffle'
-
-export type RemotePlaybackAction =
-  | 'toggle_play'
-  | 'play'
-  | 'pause'
-  | 'stop'
-  | 'prev'
-  | 'prev_song'
-  | 'next'
-  | 'next_song'
-  | 'seek'
-  | 'select_song'
-  | 'play_item'
-  | 'cycle_order'
-  | 'set_volume'
-  | 'toggle_mute'
-  | 'set_playback_rate'
-  | 'toggle_lyrics'
-  | 'toggle_player_view'
-  | 'mixer_toggle_play'
-  | 'mixer_seek'
-  | 'mixer_stem_gain'
-  | 'mixer_stem_mute'
-  | 'mixer_stem_solo'
-
-export interface RemoteTrackSnapshotDto {
-  id: string
-  title: string
-  subtitle: string
-  artist?: string
-  album?: string
-  coverUrl?: string
-  url?: string
-  duration: number
-  source: AudioTrack['source']
-  language?: string
-  lyrics?: string
-  lyricTimings?: { index: number; start: number; end: number }[]
-}
-
-export interface RemoteSongSummaryDto {
-  id: string
-  title: string
-  artist?: string
-  stylePrompt: string
-  duration: number
-  coverUrl?: string
-  audioUrl?: string
-  createdAt: string
-}
-
-export interface RemoteMixerStemDto {
-  id: string
-  label: string
-  gain: number
-  muted: boolean
-  solo: boolean
-}
-
-export interface RemoteMixerSnapshotDto {
-  active: boolean
-  isPlaying: boolean
-  currentTime: number
-  duration: number
-  stems: RemoteMixerStemDto[]
-}
-
-export interface DesktopStateSnapshotMessage {
-  type: 'state_snapshot'
-  player: {
-    track: RemoteTrackSnapshotDto | null
-    isPlaying: boolean
-    currentTime: number
-    duration: number
-    playbackRate: number
-    playOrder: PlayOrder
-    error: string | null
-  }
-  mixerTransport: RemoteMixerSnapshotDto | null
-  playbackVolume: number
-  isMuted: boolean
-  playOrder: PlayOrder
-  playerViewOpen: boolean
-  songHistory: RemoteSongSummaryDto[]
-}
-
-export interface DesktopSnapshotInput {
-  player: PlayerState
-  mixerTransport: ExternalTransportState | null
-  volume: number
-  muted: boolean
-  playOrder: PlayOrder
-  playerViewOpen: boolean
-  songHistory: SongHistoryItem[]
-}
-
-export interface RemotePlayerCommandMessage {
-  type: 'player_command'
-  command_id?: string
-  action: string
-  payload?: Record<string, unknown>
-}
-
-export interface RemoteCommandResultMessage {
-  type: 'command_result'
-  command_id: string
-  ok: boolean
-  error_code: string
-  requires_desktop_gesture: boolean
-  message: string
-}
 
 export interface RemoteGenerationCompletedMessage {
   type: 'generation_completed'
@@ -138,25 +21,6 @@ export interface RemoteStatusPushMessage {
   active_sessions: number
 }
 
-export interface RemotePlaybackHandlers {
-  getMixerTransport: () => ExternalTransportState | null
-  isPlaying: () => boolean
-  onTogglePlay: () => void | Promise<void>
-  onPlay: () => void | Promise<void>
-  onPause: () => void
-  onStop: () => void
-  onPrevSong: () => void | Promise<void>
-  onNextSong: () => void | Promise<void>
-  onSeek: (timeSec: number) => void
-  onSelectItem: (itemId: string, kind?: string) => boolean | Promise<boolean>
-  onCyclePlayOrder: () => void
-  onSetVolume: (volume: number) => void
-  onToggleMute: () => void
-  onSetPlaybackRate: (rate: number) => void
-  onTogglePlayerView: () => void
-  onGestureRequired?: (message: string) => void
-}
-
 export interface WebSocketLike {
   readonly readyState: number
   onopen: ((ev: unknown) => void) | null
@@ -169,23 +33,18 @@ export interface WebSocketLike {
 
 export interface DesktopRemoteBridgeOptions {
   url: string | null
-  isZh: () => boolean
-  handlers: RemotePlaybackHandlers
   onGenerationCompleted: (event: RemoteGenerationCompletedMessage) => void
   onRemoteStatus?: (status: RemoteStatusPushMessage) => void
   onConnectionChange?: (connected: boolean) => void
-  throttleMs?: number
   heartbeatMs?: number
   reconnectBaseMs?: number
   reconnectMaxMs?: number
   createWebSocket?: (url: string) => WebSocketLike
-  now?: () => number
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void
 }
 
 export const WS_READY_STATE_OPEN = 1
-export const DEFAULT_SNAPSHOT_THROTTLE_MS = 1000
 export const DEFAULT_HEARTBEAT_MS = 25000
 export const DEFAULT_RECONNECT_BASE_MS = 1000
 export const DEFAULT_RECONNECT_MAX_MS = 15000
@@ -204,12 +63,6 @@ const MAX_APP_RELATIVE_URL_LEN = 512
 export const SAFE_AUDIO_URL_PREFIXES = ['/workspace_audio/', '/demo_audio/'] as const
 /** Verified against server.py (`_resolve_artwork_file`, `ARTWORK_DIR`, `/covers/{file_name}`). */
 export const SAFE_COVER_URL_PREFIXES = ['/workspace_audio/', '/covers/', '/demo_audio/'] as const
-const SAFE_SNAPSHOT_URL_PREFIXES = [
-  '/workspace_audio/',
-  '/demo_audio/',
-  '/covers/',
-  '/api/remote/media/',
-] as const
 
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 
@@ -219,11 +72,12 @@ function isValidPortString(portStr: string): boolean {
   return Number.isInteger(port) && port >= 1 && port <= 65535
 }
 
-function parseStrictOrigin(rawOrigin: string): { protocol: 'http:' | 'https:' | 'ws:' | 'wss:'; host: string; pathname: string } | null {
+function parseStrictOrigin(
+  rawOrigin: string,
+): { protocol: 'http:' | 'https:' | 'ws:' | 'wss:'; host: string; pathname: string } | null {
   const trimmed = rawOrigin.trim()
   if (!trimmed || CTRL_CHAR_RE.test(trimmed) || /\s/.test(trimmed)) return null
 
-  // Validate explicit authority port string before URL normalization hides default ports or malformed values
   const schemeSep = trimmed.indexOf('://')
   if (schemeSep <= 0) return null
   const afterScheme = trimmed.slice(schemeSep + 3)
@@ -377,342 +231,6 @@ function sanitizeRemoteId(raw: unknown): string | null {
   return id
 }
 
-/** Allow only safe app-relative media/cover URLs (reject local absolute filesystem paths, schemes & traversal). */
-export function sanitizePublicUrl(raw: string | undefined | null): string | undefined {
-  return validateAppRelativeUrl(raw, SAFE_SNAPSHOT_URL_PREFIXES) ?? undefined
-}
-
-/** Build a strict, absolute-path-free desktop state snapshot for `WS /api/remote/desktop-ws`. */
-export function buildDesktopSnapshotPayload(
-  input: DesktopSnapshotInput,
-): DesktopStateSnapshotMessage {
-  const { player, mixerTransport, volume, muted, playOrder, playerViewOpen, songHistory } = input
-  const tr = player.track
-  const trackDto: RemoteTrackSnapshotDto | null = tr
-    ? {
-        id: sanitizePublicText(tr.id, 80),
-        title: sanitizePublicText(tr.title, 160),
-        subtitle: sanitizePublicText(tr.subtitle, 200),
-        artist: tr.artist ? sanitizePublicText(tr.artist, 120) : undefined,
-        album: tr.album ? sanitizePublicText(tr.album, 120) : undefined,
-        coverUrl: sanitizePublicUrl(tr.coverUrl),
-        url: sanitizePublicUrl(tr.url),
-        duration: Number.isFinite(tr.duration) && tr.duration > 0 ? tr.duration : 0,
-        source: tr.source,
-        language: tr.language ? sanitizePublicText(tr.language, 24) : undefined,
-        lyrics: tr.lyrics ? sanitizePublicText(tr.lyrics, 4000) : undefined,
-        lyricTimings: Array.isArray(tr.lyricTimings)
-          ? tr.lyricTimings.slice(0, 300).map((t) => ({
-              index: Number(t.index) || 0,
-              start: Number(t.start) || 0,
-              end: Number(t.end) || 0,
-            }))
-          : undefined,
-      }
-    : null
-
-  const mixerDto: RemoteMixerSnapshotDto | null = mixerTransport
-    ? {
-        active: true,
-        isPlaying: Boolean(mixerTransport.isPlaying),
-        currentTime: Math.max(0, Number(mixerTransport.currentTime) || 0),
-        duration: Math.max(0, Number(mixerTransport.duration) || 0),
-        stems: Array.isArray(mixerTransport.stems)
-          ? mixerTransport.stems.slice(0, 12).map((s) => ({
-              id: sanitizePublicText(s.id, 48),
-              label: sanitizePublicText(s.label, 64),
-              gain: Math.max(0, Math.min(2, Number(s.gain) || 0)),
-              muted: Boolean(s.muted),
-              solo: Boolean(s.solo),
-            }))
-          : [],
-      }
-    : null
-
-  const compactSongs: RemoteSongSummaryDto[] = Array.isArray(songHistory)
-    ? songHistory
-        .filter((s) => Boolean(s && s.id))
-        .slice(0, 200)
-        .map((s) => ({
-          id: sanitizePublicText(s.id, 80),
-          title: sanitizePublicText(s.title || s.stylePrompt, 160),
-          artist: s.artist ? sanitizePublicText(s.artist, 120) : undefined,
-          stylePrompt: sanitizePublicText(s.stylePrompt, 200),
-          duration: Number.isFinite(s.duration) && s.duration > 0 ? s.duration : 0,
-          coverUrl: sanitizePublicUrl(s.coverUrl),
-          audioUrl: sanitizePublicUrl(s.audioUrl),
-          createdAt: sanitizePublicText(s.createdAt, 64),
-        }))
-    : []
-
-  const clampedVol = Math.max(0, Math.min(3, Number.isFinite(volume) ? volume : 1))
-
-  return {
-    type: 'state_snapshot',
-    player: {
-      track: trackDto,
-      isPlaying: Boolean(player.isPlaying),
-      currentTime: Math.max(0, Number(player.currentTime) || 0),
-      duration: Math.max(0, Number(player.duration) || 0),
-      playbackRate: Number.isFinite(player.playbackRate) && player.playbackRate > 0 ? player.playbackRate : 1,
-      playOrder,
-      error: player.error ? sanitizePublicText(player.error, 200) : null,
-    },
-    mixerTransport: mixerDto,
-    playbackVolume: Number(clampedVol.toFixed(2)),
-    isMuted: Boolean(muted),
-    playOrder,
-    playerViewOpen: Boolean(playerViewOpen),
-    songHistory: compactSongs,
-  }
-}
-
-/**
- * Signature of non-time state fields; when this changes, the bridge pushes immediately instead
- * of waiting for the 1000ms playback-time throttle window.
- */
-export function computeSnapshotTransitionKey(input: DesktopSnapshotInput): string {
-  const tr = input.player.track
-  const mixer = input.mixerTransport
-  const stemsSig = mixer?.stems
-    ? mixer.stems.map((s) => `${s.id}:${s.gain.toFixed(2)}:${s.muted ? 1 : 0}:${s.solo ? 1 : 0}`).join(',')
-    : ''
-  const songSig = input.songHistory
-    .slice(0, 200)
-    .map((s) => `${s.id}:${s.title || ''}:${s.coverUrl || ''}`)
-    .join('|')
-  return JSON.stringify([
-    tr?.id ?? null,
-    tr?.title ?? '',
-    tr?.subtitle ?? '',
-    tr?.coverUrl ?? '',
-    input.player.isPlaying,
-    Math.round((input.player.duration || 0) * 10),
-    input.player.playbackRate,
-    input.player.error ?? '',
-    mixer ? 1 : 0,
-    mixer?.isPlaying ?? false,
-    Math.round((mixer?.duration || 0) * 10),
-    stemsSig,
-    Number(input.volume.toFixed(2)),
-    input.muted,
-    input.playOrder,
-    input.playerViewOpen,
-    songSig,
-  ])
-}
-
-/** Detect WebKit / Chromium autoplay gesture restrictions (`NotAllowedError` / suspended AudioContext). */
-export function isNotAllowedError(err: unknown): boolean {
-  if (!err) return false
-  if (typeof err === 'object' && 'name' in err) {
-    const name = String((err as { name?: unknown }).name || '')
-    if (name === 'NotAllowedError') return true
-  }
-  const msg = err instanceof Error ? err.message : String(err)
-  return /NotAllowedError|AudioContext suspended|user gesture|autoplay|not allowed by the user agent/i.test(
-    msg,
-  )
-}
-
-/** Execute a mobile-originated playback command and return a structured `command_result` DTO. */
-export async function executeRemotePlayerCommand(
-  cmd: RemotePlayerCommandMessage,
-  handlers: RemotePlaybackHandlers,
-  isZh: boolean,
-): Promise<RemoteCommandResultMessage> {
-  const commandId = typeof cmd.command_id === 'string' ? cmd.command_id.slice(0, 64) : ''
-  const action = String(cmd.action || '').trim()
-  const payload = cmd.payload && typeof cmd.payload === 'object' ? cmd.payload : {}
-  const mixer = handlers.getMixerTransport()
-
-  const okResult = (message = ''): RemoteCommandResultMessage => ({
-    type: 'command_result',
-    command_id: commandId,
-    ok: true,
-    error_code: '',
-    requires_desktop_gesture: false,
-    message,
-  })
-
-  const errorResult = (
-    errorCode: string,
-    message: string,
-    requiresGesture = false,
-  ): RemoteCommandResultMessage => ({
-    type: 'command_result',
-    command_id: commandId,
-    ok: false,
-    error_code: errorCode,
-    requires_desktop_gesture: requiresGesture,
-    message,
-  })
-
-  try {
-    switch (action) {
-      case 'toggle_play': {
-        if (mixer) {
-          await Promise.resolve(mixer.onTogglePlay())
-        } else {
-          await Promise.resolve(handlers.onTogglePlay())
-        }
-        return okResult()
-      }
-      case 'play': {
-        if (mixer) {
-          if (!mixer.isPlaying) {
-            await Promise.resolve(mixer.onTogglePlay())
-          }
-        } else if (!handlers.isPlaying()) {
-          await Promise.resolve(handlers.onPlay())
-        }
-        return okResult()
-      }
-      case 'pause': {
-        if (mixer) {
-          if (mixer.isPlaying) {
-            await Promise.resolve(mixer.onTogglePlay())
-          }
-        } else if (handlers.isPlaying()) {
-          handlers.onPause()
-        }
-        return okResult()
-      }
-      case 'stop': {
-        if (mixer && mixer.isPlaying) {
-          await Promise.resolve(mixer.onTogglePlay())
-        }
-        handlers.onStop()
-        return okResult()
-      }
-      case 'prev':
-      case 'prev_song': {
-        await Promise.resolve(handlers.onPrevSong())
-        return okResult()
-      }
-      case 'next':
-      case 'next_song': {
-        await Promise.resolve(handlers.onNextSong())
-        return okResult()
-      }
-      case 'seek': {
-        const rawTime = payload.time ?? payload.currentTime
-        const t = Number(rawTime)
-        if (!Number.isFinite(t) || t < 0) {
-          return errorResult('INVALID_PAYLOAD', isZh ? '无效的跳转时间。' : 'Invalid seek time.')
-        }
-        if (mixer) mixer.onSeek(t)
-        else handlers.onSeek(t)
-        return okResult()
-      }
-      case 'select_song':
-      case 'play_item': {
-        const itemId = String(
-          payload.song_id ?? payload.songId ?? payload.item_id ?? payload.itemId ?? payload.id ?? '',
-        ).trim()
-        const kind =
-          action === 'select_song'
-            ? 'song'
-            : typeof payload.kind === 'string'
-              ? payload.kind.trim().toLowerCase()
-              : undefined
-        if (!itemId) {
-          return errorResult('INVALID_PAYLOAD', isZh ? '缺少作品 ID。' : 'Missing item ID.')
-        }
-        const found = await Promise.resolve(handlers.onSelectItem(itemId, kind))
-        if (!found) {
-          return errorResult('NOT_FOUND', isZh ? '未找到指定作品。' : 'Requested item was not found.')
-        }
-        return okResult()
-      }
-      case 'cycle_order': {
-        handlers.onCyclePlayOrder()
-        return okResult()
-      }
-      case 'set_volume': {
-        const vol = Number(payload.volume)
-        if (!Number.isFinite(vol)) {
-          return errorResult('INVALID_PAYLOAD', isZh ? '无效的音量值。' : 'Invalid volume value.')
-        }
-        handlers.onSetVolume(Math.max(0, Math.min(3, vol)))
-        return okResult()
-      }
-      case 'toggle_mute': {
-        handlers.onToggleMute()
-        return okResult()
-      }
-      case 'set_playback_rate': {
-        const rate = Number(payload.rate)
-        if (!Number.isFinite(rate)) {
-          return errorResult('INVALID_PAYLOAD', isZh ? '无效的倍速值。' : 'Invalid playback rate.')
-        }
-        handlers.onSetPlaybackRate(Math.max(0.5, Math.min(2.0, rate)))
-        return okResult()
-      }
-      case 'toggle_lyrics':
-      case 'toggle_player_view': {
-        handlers.onTogglePlayerView()
-        return okResult()
-      }
-      case 'mixer_toggle_play': {
-        if (!mixer) {
-          return errorResult('MIXER_INACTIVE', isZh ? '当前未打开分轨调音台。' : 'Stem mixer is not active.')
-        }
-        await Promise.resolve(mixer.onTogglePlay())
-        return okResult()
-      }
-      case 'mixer_seek': {
-        if (!mixer) {
-          return errorResult('MIXER_INACTIVE', isZh ? '当前未打开分轨调音台。' : 'Stem mixer is not active.')
-        }
-        const t = Number(payload.time ?? payload.currentTime)
-        if (!Number.isFinite(t) || t < 0) {
-          return errorResult('INVALID_PAYLOAD', isZh ? '无效的跳转时间。' : 'Invalid seek time.')
-        }
-        mixer.onSeek(t)
-        return okResult()
-      }
-      case 'mixer_stem_gain':
-      case 'mixer_stem_mute':
-      case 'mixer_stem_solo': {
-        if (!mixer || !mixer.onChangeStem) {
-          return errorResult('MIXER_INACTIVE', isZh ? '当前未打开分轨调音台。' : 'Stem mixer is not active.')
-        }
-        const stemId = String(payload.stem_id ?? payload.stemId ?? '').trim()
-        if (!stemId) {
-          return errorResult('INVALID_PAYLOAD', isZh ? '缺少分轨 ID。' : 'Missing stem ID.')
-        }
-        if (action === 'mixer_stem_gain') {
-          const gain = Number(payload.gain)
-          if (!Number.isFinite(gain)) {
-            return errorResult('INVALID_PAYLOAD', isZh ? '无效的分轨增益值。' : 'Invalid stem gain.')
-          }
-          mixer.onChangeStem(stemId, { volume: Math.max(0, Math.min(1.25, gain)) })
-        } else if (action === 'mixer_stem_mute') {
-          mixer.onChangeStem(stemId, { muted: Boolean(payload.enabled) })
-        } else {
-          mixer.onChangeStem(stemId, { solo: Boolean(payload.enabled) })
-        }
-        return okResult()
-      }
-      default:
-        return errorResult('UNSUPPORTED_ACTION', isZh ? '不支持的播控指令。' : 'Unsupported playback action.')
-    }
-  } catch (err) {
-    if (isNotAllowedError(err)) {
-      const msg = txt(COPY.remote.gestureRequired, isZh)
-      handlers.onGestureRequired?.(msg)
-      return errorResult('NotAllowedError', msg, true)
-    }
-    const rawMsg = err instanceof Error ? err.message : String(err)
-    return errorResult(
-      'COMMAND_FAILED',
-      sanitizePublicText(rawMsg, 200) || (isZh ? '指令执行失败。' : 'Command failed.'),
-      false,
-    )
-  }
-}
-
 function readStr(obj: Record<string, unknown>, key: string, fallback = ''): string {
   const val = obj[key]
   return typeof val === 'string' ? val : fallback
@@ -731,7 +249,7 @@ function readNullableNum(obj: Record<string, unknown>, key: string): number | nu
 
 /**
  * Pure, deduplicating merger for phone-initiated quick generations (`tts` / `sfx` / `song`)
- * into desktop `AppState` without touching any user-edited input drafts.
+ * into desktop `AppState` without touching user-edited input drafts or triggering desktop playback.
  */
 export function mergeRemoteGenerationIntoState(
   prev: AppState,
@@ -917,25 +435,20 @@ function createNativeWebSocketAdapter(url: string): WebSocketLike {
 
 /**
  * Manages the desktop-only loopback WebSocket bridge (`WS /api/remote/desktop-ws`):
- * - Connects only while remote control is enabled
+ * - Connects strictly to loopback while LAN mobile access is enabled
  * - Exponential-backoff reconnect on transient disconnects
- * - Immediate snapshot push on state transitions + 1000ms throttled push for playback time ticks
- * - Dispatches mobile playback commands and reports structured errors (including `NotAllowedError`)
- * - Relays `generation_completed` events into desktop `AppState`
+ * - Relays `generation_completed` events into desktop `AppState` (without triggering playback)
+ * - Relays `remote_status` updates
  */
 export class DesktopRemoteBridge {
   private readonly url: string | null
-  private readonly isZh: () => boolean
-  private handlers: RemotePlaybackHandlers
   private readonly onGenerationCompleted: (event: RemoteGenerationCompletedMessage) => void
   private readonly onRemoteStatus?: (status: RemoteStatusPushMessage) => void
   private readonly onConnectionChange?: (connected: boolean) => void
-  private readonly throttleMs: number
   private readonly heartbeatMs: number
   private readonly reconnectBaseMs: number
   private readonly reconnectMaxMs: number
   private readonly createWebSocket: (url: string) => WebSocketLike
-  private readonly now: () => number
   private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   private readonly clearTimer: (id: ReturnType<typeof setTimeout>) => void
 
@@ -944,36 +457,19 @@ export class DesktopRemoteBridge {
   private ws: WebSocketLike | null = null
   private reconnectAttempt = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
-  private throttleTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatTimer: ReturnType<typeof setTimeout> | null = null
-
-  private lastSnapshotInput: DesktopSnapshotInput | null = null
-  private pendingSnapshot: DesktopSnapshotInput | null = null
-  private lastTransitionKey = ''
-  private lastSentAt = 0
-  private commandQueue: RemotePlayerCommandMessage[] = []
-  private drainingCommands = false
-  private commandQueueGeneration = 0
 
   constructor(opts: DesktopRemoteBridgeOptions) {
     this.url = isLoopbackDesktopWsUrl(opts.url) ? opts.url : null
-    this.isZh = opts.isZh
-    this.handlers = opts.handlers
     this.onGenerationCompleted = opts.onGenerationCompleted
     this.onRemoteStatus = opts.onRemoteStatus
     this.onConnectionChange = opts.onConnectionChange
-    this.throttleMs = opts.throttleMs ?? DEFAULT_SNAPSHOT_THROTTLE_MS
     this.heartbeatMs = opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
     this.reconnectBaseMs = opts.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS
     this.reconnectMaxMs = opts.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS
     this.createWebSocket = opts.createWebSocket ?? createNativeWebSocketAdapter
-    this.now = opts.now ?? (() => Date.now())
     this.setTimer = opts.setTimer ?? ((fn, ms) => globalThis.setTimeout(fn, ms))
     this.clearTimer = opts.clearTimer ?? ((id) => globalThis.clearTimeout(id))
-  }
-
-  updateHandlers(handlers: RemotePlaybackHandlers): void {
-    this.handlers = handlers
   }
 
   getState(): { active: boolean; connected: boolean; reconnectAttempt: number } {
@@ -993,61 +489,12 @@ export class DesktopRemoteBridge {
 
   stop(): void {
     this.active = false
-    this.commandQueueGeneration += 1
-    this.commandQueue = []
     this.clearAllTimers()
     this.teardownSocket(true)
-    this.pendingSnapshot = null
-    this.lastTransitionKey = ''
-    this.lastSentAt = 0
   }
 
   destroy(): void {
     this.stop()
-    this.lastSnapshotInput = null
-  }
-
-  pushSnapshot(input: DesktopSnapshotInput): void {
-    this.lastSnapshotInput = input
-    if (!this.active || !this.connected || !this.ws || this.ws.readyState !== WS_READY_STATE_OPEN) {
-      return
-    }
-
-    const nextKey = computeSnapshotTransitionKey(input)
-    const isTransition = nextKey !== this.lastTransitionKey
-    const nowMs = this.now()
-
-    if (isTransition) {
-      this.clearThrottleTimer()
-      this.pendingSnapshot = null
-      this.lastTransitionKey = nextKey
-      this.sendSnapshotNow(input, nowMs)
-      return
-    }
-
-    // Playback time tick while playing: throttle to ~1000ms
-    const elapsed = nowMs - this.lastSentAt
-    if (elapsed >= this.throttleMs) {
-      this.clearThrottleTimer()
-      this.pendingSnapshot = null
-      this.sendSnapshotNow(input, nowMs)
-      return
-    }
-
-    this.pendingSnapshot = input
-    if (this.throttleTimer === null) {
-      const waitMs = Math.max(1, this.throttleMs - elapsed)
-      this.throttleTimer = this.setTimer(() => {
-        this.throttleTimer = null
-        if (!this.active || !this.connected) return
-        const queued = this.pendingSnapshot
-        this.pendingSnapshot = null
-        if (queued) {
-          this.lastTransitionKey = computeSnapshotTransitionKey(queued)
-          this.sendSnapshotNow(queued, this.now())
-        }
-      }, waitMs)
-    }
   }
 
   private connect(): void {
@@ -1069,10 +516,6 @@ export class DesktopRemoteBridge {
       this.reconnectAttempt = 0
       this.setConnected(true)
       this.scheduleHeartbeat()
-      if (this.lastSnapshotInput) {
-        this.lastTransitionKey = computeSnapshotTransitionKey(this.lastSnapshotInput)
-        this.sendSnapshotNow(this.lastSnapshotInput, this.now())
-      }
     }
 
     sock.onmessage = (ev) => {
@@ -1088,7 +531,6 @@ export class DesktopRemoteBridge {
       if (this.ws !== sock) return
       this.ws = null
       this.clearHeartbeatTimer()
-      this.clearThrottleTimer()
       this.setConnected(false)
       if (this.active) {
         this.scheduleReconnect()
@@ -1108,19 +550,6 @@ export class DesktopRemoteBridge {
     }
 
     const msgType = typeof msg.type === 'string' ? msg.type.trim().toLowerCase() : ''
-    if (msgType === 'player_command') {
-      const cmd: RemotePlayerCommandMessage = {
-        type: 'player_command',
-        command_id: typeof msg.command_id === 'string' ? msg.command_id : '',
-        action: typeof msg.action === 'string' ? msg.action : '',
-        payload:
-          msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
-            ? (msg.payload as Record<string, unknown>)
-            : {},
-      }
-      this.enqueuePlayerCommand(cmd)
-      return
-    }
 
     if (msgType === 'generation_completed') {
       const kind = msg.kind
@@ -1146,61 +575,6 @@ export class DesktopRemoteBridge {
         enabled: Boolean(msg.enabled),
         active_sessions: Number(msg.active_sessions) || 0,
       })
-    }
-  }
-
-  private enqueuePlayerCommand(cmd: RemotePlayerCommandMessage): void {
-    const coalescable = cmd.action === 'seek' || cmd.action === 'set_volume' || cmd.action === 'mixer_seek'
-    if (coalescable && this.commandQueue.length > 0) {
-      const lastIdx = this.commandQueue.length - 1
-      const prev = this.commandQueue[lastIdx]
-      if (prev && prev.action === cmd.action) {
-        // Acknowledge superseded queued slider command so backend waiters resolve cleanly
-        if (prev.command_id) {
-          this.sendJson({
-            type: 'command_result',
-            command_id: prev.command_id,
-            ok: true,
-            error_code: '',
-            requires_desktop_gesture: false,
-            message: '',
-          })
-        }
-        this.commandQueue[lastIdx] = cmd
-        return
-      }
-    }
-    this.commandQueue.push(cmd)
-    if (!this.drainingCommands) {
-      void this.drainCommandQueue()
-    }
-  }
-
-  private async drainCommandQueue(): Promise<void> {
-    if (this.drainingCommands) return
-    this.drainingCommands = true
-    const gen = this.commandQueueGeneration
-    try {
-      while (this.active && gen === this.commandQueueGeneration && this.commandQueue.length > 0) {
-        const nextCmd = this.commandQueue.shift()
-        if (!nextCmd) break
-        const result = await executeRemotePlayerCommand(nextCmd, this.handlers, this.isZh())
-        if (this.active && gen === this.commandQueueGeneration) {
-          this.sendJson(result)
-        }
-      }
-    } finally {
-      this.drainingCommands = false
-      if (this.active && gen === this.commandQueueGeneration && this.commandQueue.length > 0) {
-        void this.drainCommandQueue()
-      }
-    }
-  }
-
-  private sendSnapshotNow(input: DesktopSnapshotInput, nowMs: number): void {
-    const payload = buildDesktopSnapshotPayload(input)
-    if (this.sendJson(payload)) {
-      this.lastSentAt = nowMs
     }
   }
 
@@ -1271,13 +645,6 @@ export class DesktopRemoteBridge {
     }
   }
 
-  private clearThrottleTimer(): void {
-    if (this.throttleTimer !== null) {
-      this.clearTimer(this.throttleTimer)
-      this.throttleTimer = null
-    }
-  }
-
   private clearHeartbeatTimer(): void {
     if (this.heartbeatTimer !== null) {
       this.clearTimer(this.heartbeatTimer)
@@ -1287,7 +654,6 @@ export class DesktopRemoteBridge {
 
   private clearAllTimers(): void {
     this.clearReconnectTimer()
-    this.clearThrottleTimer()
     this.clearHeartbeatTimer()
   }
 }
