@@ -326,6 +326,7 @@ function RemoteAppInner({
 
   // Single global mobile <audio> player (persists continuously across all 4 tabs)
   const player = useMobileAudioPlayer({
+    enabled: authPhase === 'authenticated',
     libraryItems: allLibraryItems,
     isZh,
     onRefreshMedia: refreshMediaForRecovery,
@@ -635,20 +636,22 @@ function RemoteAppInner({
     }
   }
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
     const client = apiRef.current
+    // Synchronously dispatch POST /api/remote/logout with the current CSRF token before clearing auth
+    const logoutPromise = client ? client.logout() : null
+    // Immediately stop WS, wipe in-memory CSRF, pause/unload <audio> & MediaSession, clear sensitive state, and show pairing UI
     wsRef.current?.stop()
     wsRef.current = null
-    try {
-      await client?.logout()
-    } catch {
-      // Clear local state regardless of network response
-    }
     client?.clearAuth()
     clearSensitiveState()
     setAuthPhase('unauthenticated')
     setPairError(null)
     announceStatus(txt(COPY.remote.logoutConfirmDone, isZh))
+    // Drain background logout silently; never restore old state or clobber a subsequent re-pair
+    if (logoutPromise) {
+      void logoutPromise.catch(() => {})
+    }
   }
 
   const handleCancelTask = async (task: RemoteTaskDto) => {

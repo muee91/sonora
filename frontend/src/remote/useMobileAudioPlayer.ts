@@ -31,10 +31,39 @@ export interface RefreshMediaResult {
 }
 
 export interface UseMobileAudioPlayerOptions {
+  enabled?: boolean
   libraryItems: RemoteLibraryItemDto[]
   isZh: boolean
   onRefreshMedia: () => Promise<RefreshMediaResult>
   onAlert?: (msg: string) => void
+}
+
+const MEDIA_SESSION_ACTIONS: readonly MediaSessionAction[] = [
+  'play',
+  'pause',
+  'previoustrack',
+  'nexttrack',
+  'seekto',
+]
+
+function clearNavigatorMediaSession(): void {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !navigator.mediaSession) {
+    return
+  }
+  const ms = navigator.mediaSession
+  try {
+    ms.metadata = null
+    ms.playbackState = 'none'
+  } catch {
+    // Ignore unsupported mediaSession mutations
+  }
+  for (const action of MEDIA_SESSION_ACTIONS) {
+    try {
+      ms.setActionHandler(action, null)
+    } catch {
+      // Ignore unsupported MediaSessionAction
+    }
+  }
 }
 
 /** Strictly clamp HTMLAudioElement volume into [0.0, 1.0] to prevent IndexSizeError. */
@@ -105,6 +134,7 @@ export function taskToTrack(
 }
 
 export function useMobileAudioPlayer({
+  enabled = true,
   libraryItems,
   isZh,
   onRefreshMedia,
@@ -445,14 +475,7 @@ export function useMobileAudioPlayer({
     setPlaybackError(null)
     setPlaylistScopeState('song')
     setUserChoseScope(false)
-    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator && navigator.mediaSession) {
-      try {
-        navigator.mediaSession.metadata = null
-        navigator.mediaSession.playbackState = 'none'
-      } catch {
-        // Ignore unsupported mediaSession mutations
-      }
-    }
+    clearNavigatorMediaSession()
   }, [])
 
   // Handle <audio> error (e.g. 30-min opaque media handle expiry): refresh library & tasks and auto-retry ONCE
@@ -538,6 +561,10 @@ export function useMobileAudioPlayer({
 
   // Sync Media Session metadata & lock-screen transport actions (gracefully guarded)
   useEffect(() => {
+    if (!enabled) {
+      clearNavigatorMediaSession()
+      return
+    }
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !navigator.mediaSession) {
       return
     }
@@ -557,9 +584,13 @@ export function useMobileAudioPlayer({
     } catch {
       // Ignore MediaMetadata errors in headless/stub environments
     }
-  }, [currentTrack, isPlaying])
+  }, [currentTrack, enabled, isPlaying])
 
   useEffect(() => {
+    if (!enabled) {
+      clearNavigatorMediaSession()
+      return
+    }
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !navigator.mediaSession) {
       return
     }
@@ -591,13 +622,9 @@ export function useMobileAudioPlayer({
     })
 
     return () => {
-      bindAction('play', null)
-      bindAction('pause', null)
-      bindAction('previoustrack', null)
-      bindAction('nexttrack', null)
-      bindAction('seekto', null)
+      clearNavigatorMediaSession()
     }
-  }, [nextTrack, pause, prevTrack, seek, togglePlay])
+  }, [enabled, nextTrack, pause, prevTrack, seek, togglePlay])
 
   // Keep <audio> DOM events wired cleanly via props object returned to RemoteApp
   const audioEventHandlers = useMemo(

@@ -947,4 +947,209 @@ describe('RemoteApp mobile local player & security invariants', () => {
     expect(libCalls).toBeGreaterThan(libBefore)
     expect(tasksCalls).toBeGreaterThan(tasksBefore)
   })
+
+  it('immediately clears CSRF, stops WS & <audio> + MediaSession, and shows pairing screen while POST /logout is still pending, and late 500/reject never clobbers a re-paired session', async () => {
+    const sockets: FakeMobileSocket[] = []
+    const logoutRequests: Array<{
+      headers: Record<string, string>
+      credentials: RequestCredentials | undefined
+      resolve: (res: Response) => void
+      reject: (err: unknown) => void
+    }> = []
+    let pairCount = 0
+
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
+      this.dispatchEvent(new Event('play'))
+      this.dispatchEvent(new Event('playing'))
+      return Promise.resolve()
+    })
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      this.dispatchEvent(new Event('pause'))
+    })
+    const loadSpy = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+
+    const setActionHandlerSpy = vi.fn()
+    const fakeMediaSession = {
+      metadata: null as unknown,
+      playbackState: 'none' as MediaSessionPlaybackState,
+      setActionHandler: setActionHandlerSpy,
+    }
+    const origMediaSessionDesc = Object.getOwnPropertyDescriptor(navigator, 'mediaSession')
+    Object.defineProperty(navigator, 'mediaSession', {
+      configurable: true,
+      value: fakeMediaSession,
+    })
+
+    try {
+      const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = String(input)
+        const method = (init?.method || 'GET').toUpperCase()
+        if (url === '/api/remote/session') {
+          return Promise.resolve(
+            jsonResp({
+              ok: true,
+              authenticated: true,
+              desktop_connected: true,
+              session: { session_id: 'rem_init_1', device_name: 'Phone 1', created_at: 1700000000 },
+              csrf_token: 'csrf_old_logout_111',
+            }),
+          )
+        }
+        if (url === '/api/remote/pair' && method === 'POST') {
+          pairCount += 1
+          const nextCsrf = pairCount === 1 ? 'csrf_new_repaired_222' : 'csrf_new_repaired_333'
+          return Promise.resolve(
+            jsonResp({
+              ok: true,
+              session: {
+                session_id: `rem_repaired_${pairCount}`,
+                device_name: `Phone Re-paired ${pairCount}`,
+                created_at: 1700000100 + pairCount,
+              },
+              csrf_token: nextCsrf,
+            }),
+          )
+        }
+        if (url === '/api/remote/logout' && method === 'POST') {
+          return new Promise<Response>((resolve, reject) => {
+            logoutRequests.push({
+              headers: (init?.headers as Record<string, string>) ?? {},
+              credentials: init?.credentials,
+              resolve,
+              reject,
+            })
+          })
+        }
+        if (url === '/api/remote/presets') return Promise.resolve(jsonResp(SAMPLE_PRESETS))
+        if (url === '/api/remote/tasks') {
+          return Promise.resolve(jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [SAMPLE_TASK] }))
+        }
+        if (url.startsWith('/api/remote/library')) {
+          return Promise.resolve(jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length }))
+        }
+        return Promise.resolve(jsonResp({ ok: true }))
+      })
+
+      const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+
+      await act(async () => {
+        root.render(
+          <RemoteApp
+            apiClient={apiClient}
+            locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+            createWebSocket={(url) => {
+              const s = new FakeMobileSocket(url)
+              sockets.push(s)
+              return s
+            }}
+            initialLang="zh"
+            initialTheme="dark"
+            taskPollMs={0}
+          />,
+        )
+      })
+      await flushMicrotasks()
+
+      // Start playing audio so we verify active playback stops immediately on logout
+      const audioEl1 = container.querySelector('[data-testid="remote-global-audio"]') as HTMLAudioElement
+      expect(audioEl1).not.toBeNull()
+      expect(audioEl1.getAttribute('src')).toBe('/api/remote/media/mediaHandle_Valid1234')
+      await act(async () => {
+        ;(container.querySelector('[data-testid="remote-play-toggle-btn"]') as HTMLButtonElement)?.click()
+      })
+      await flushMicrotasks()
+      expect(container.querySelector('[data-testid="remote-play-status-text"]')?.textContent).toContain('正在播放')
+
+      pauseSpy.mockClear()
+      loadSpy.mockClear()
+      setActionHandlerSpy.mockClear()
+
+      // Click Logout while POST /api/remote/logout stays PENDING (unresolved)
+      const logoutBtn = container.querySelector('[data-testid="remote-header-logout"]') as HTMLButtonElement
+      await act(async () => {
+        logoutBtn.click()
+      })
+
+      // Immediate assertions BEFORE logout fetch ever resolves:
+      // 1. POST /api/remote/logout was synchronously dispatched with old CSRF token
+      expect(logoutRequests).toHaveLength(1)
+      expect(logoutRequests[0]?.headers['X-Sonora-CSRF']).toBe('csrf_old_logout_111')
+      expect(logoutRequests[0]?.credentials).toBe('same-origin')
+      // 2. In-memory CSRF token is already cleared
+      expect(apiClient.getCsrfToken()).toBeNull()
+      // 3. WS is closed
+      expect(sockets[0]?.closed).toBe(true)
+      // 4. <audio> paused, src removed, load() invoked, and MediaSession metadata + handlers cleared
+      expect(pauseSpy).toHaveBeenCalled()
+      expect(audioEl1.getAttribute('src')).toBeNull()
+      expect(loadSpy).toHaveBeenCalled()
+      expect(fakeMediaSession.metadata).toBeNull()
+      expect(fakeMediaSession.playbackState).toBe('none')
+      for (const action of ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto']) {
+        expect(setActionHandlerSpy).toHaveBeenCalledWith(action, null)
+      }
+      // 5. Pairing screen is immediately visible and sensitive views/audio are removed
+      expect(container.querySelector('[data-testid="remote-pairing-screen"]')).not.toBeNull()
+      expect(container.querySelector('[data-testid="remote-playlist"]')).toBeNull()
+      expect(container.querySelector('[data-testid="remote-global-audio"]')).toBeNull()
+
+      // While old logout #1 is STILL pending, user re-pairs manually -> succeeds with new CSRF token
+      const pairManually = async (code: string) => {
+        const codeInput = container.querySelector('#remote-pair-code') as HTMLInputElement
+        const submitBtn = container.querySelector('[data-testid="remote-pair-submit"]') as HTMLButtonElement
+        await act(async () => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+          setter?.call(codeInput, code)
+          codeInput.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await act(async () => {
+          submitBtn.click()
+        })
+        await flushMicrotasks()
+      }
+
+      await pairManually('FreshPairCode_222')
+      expect(apiClient.getCsrfToken()).toBe('csrf_new_repaired_222')
+      expect(container.querySelector('[data-testid="remote-pairing-screen"]')).toBeNull()
+      expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('夜航船')
+
+      // Case A: Old pending logout #1 resolves with HTTP 500 -> does NOT throw or clobber new session
+      await act(async () => {
+        logoutRequests[0]?.resolve(jsonResp({ detail: 'Server Error' }, 500))
+      })
+      await flushMicrotasks()
+      expect(apiClient.getCsrfToken()).toBe('csrf_new_repaired_222')
+      expect(container.querySelector('[data-testid="remote-pairing-screen"]')).toBeNull()
+      expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('夜航船')
+
+      // Case B: Logout again (pending #2) -> re-pair (#3) -> old pending logout #2 rejects with network error
+      await act(async () => {
+        ;(container.querySelector('[data-testid="remote-header-logout"]') as HTMLButtonElement)?.click()
+      })
+      expect(logoutRequests).toHaveLength(2)
+      expect(logoutRequests[1]?.headers['X-Sonora-CSRF']).toBe('csrf_new_repaired_222')
+      expect(apiClient.getCsrfToken()).toBeNull()
+      expect(container.querySelector('[data-testid="remote-pairing-screen"]')).not.toBeNull()
+
+      await pairManually('FreshPairCode_333')
+      expect(apiClient.getCsrfToken()).toBe('csrf_new_repaired_333')
+      expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('夜航船')
+
+      await act(async () => {
+        logoutRequests[1]?.reject(new TypeError('Failed to fetch'))
+      })
+      await flushMicrotasks()
+      expect(apiClient.getCsrfToken()).toBe('csrf_new_repaired_333')
+      expect(container.querySelector('[data-testid="remote-pairing-screen"]')).toBeNull()
+      expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('夜航船')
+    } finally {
+      if (origMediaSessionDesc) {
+        Object.defineProperty(navigator, 'mediaSession', origMediaSessionDesc)
+      } else {
+        Reflect.deleteProperty(navigator, 'mediaSession')
+      }
+    }
+  })
 })

@@ -30,7 +30,7 @@ interface RemoteLibraryTabProps {
   onRefresh: () => Promise<void>
   onPlayItem: (item: RemoteLibraryItemDto) => void
   onDownload: (downloadUrl: string, title: string) => Promise<void>
-  onLogout: () => Promise<void>
+  onLogout: () => void | Promise<void>
 }
 
 export function RemoteLibraryTab({

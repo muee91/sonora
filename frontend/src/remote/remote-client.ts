@@ -402,6 +402,7 @@ export interface RemoteApiClientOptions {
  */
 export class RemoteApiClient {
   private csrfToken: string | null = null
+  private authEpoch = 0
   private readonly fetchImpl: typeof fetch
   private readonly onUnauthorized?: (detail: string) => void
 
@@ -417,10 +418,12 @@ export class RemoteApiClient {
   setCsrfToken(token: string | null): void {
     const cleaned = typeof token === 'string' ? token.trim() : ''
     this.csrfToken = cleaned || null
+    this.authEpoch += 1
   }
 
   clearAuth(): void {
     this.csrfToken = null
+    this.authEpoch += 1
   }
 
   async pair(code: string, deviceName?: string): Promise<RemotePairResponse> {
@@ -450,16 +453,55 @@ export class RemoteApiClient {
     return res
   }
 
-  async logout(): Promise<void> {
-    try {
-      await this.request<{ ok: boolean }>('/api/remote/logout', {
-        method: 'POST',
-        requireCsrf: true,
-        triggerUnauthorizedCallback: false,
-      })
-    } finally {
-      this.clearAuth()
+  /**
+   * Synchronously capture current in-memory CSRF token, build `X-Sonora-CSRF` header, and dispatch
+   * `POST /api/remote/logout` with ZERO preceding `await`. Safe against subsequent `clearAuth()`
+   * or re-pairing while the logout request is still in flight (never clobbers a newer session).
+   */
+  logout(): Promise<void> {
+    const capturedCsrf = this.csrfToken
+    const capturedEpoch = this.authEpoch
+    if (!capturedCsrf) {
+      return Promise.resolve()
     }
+    let fetchPromise: Promise<Response>
+    try {
+      fetchPromise = this.fetchImpl('/api/remote/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Sonora-CSRF': capturedCsrf },
+      })
+    } catch (err) {
+      if (this.authEpoch === capturedEpoch) {
+        this.clearAuth()
+      }
+      return Promise.reject(err)
+    }
+    return fetchPromise.then(
+      async (res) => {
+        if (this.authEpoch === capturedEpoch) {
+          this.clearAuth()
+        }
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`
+          try {
+            const parsed = (await res.json()) as { detail?: unknown }
+            if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+              detail = parsed.detail.trim()
+            }
+          } catch {
+            // Keep HTTP fallback message
+          }
+          throw new RemoteApiError(res.status, detail)
+        }
+      },
+      (err) => {
+        if (this.authEpoch === capturedEpoch) {
+          this.clearAuth()
+        }
+        throw err
+      },
+    )
   }
 
   async getPresets(signal?: AbortSignal): Promise<RemotePresetsDto> {
@@ -530,6 +572,7 @@ export class RemoteApiClient {
     if (!downloadUrl.startsWith('/api/remote/download/')) {
       throw new RemoteApiError(400, 'Invalid remote download path')
     }
+    const reqEpoch = this.authEpoch
     const res = await this.fetchImpl(downloadUrl, {
       method: 'GET',
       credentials: 'same-origin',
@@ -544,7 +587,7 @@ export class RemoteApiClient {
       } catch {
         // Ignore JSON parse errors
       }
-      if (res.status === 401) {
+      if (res.status === 401 && this.authEpoch === reqEpoch) {
         this.clearAuth()
         this.onUnauthorized?.(detail)
       }
@@ -584,6 +627,7 @@ export class RemoteApiClient {
       headers['X-Sonora-CSRF'] = this.csrfToken
     }
 
+    const reqEpoch = this.authEpoch
     const res = await this.fetchImpl(path, {
       method: opts.method,
       credentials: 'same-origin',
@@ -605,7 +649,7 @@ export class RemoteApiClient {
       } catch {
         // Keep HTTP fallback message
       }
-      if (res.status === 401) {
+      if (res.status === 401 && this.authEpoch === reqEpoch) {
         this.clearAuth()
         if (opts.triggerUnauthorizedCallback !== false) {
           this.onUnauthorized?.(detail)
