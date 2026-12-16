@@ -29,6 +29,7 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiPost, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
 import { HISTORY_LIMITS } from '../lib/storage'
@@ -806,7 +807,7 @@ export function SfxView({
         'success',
         res.savedPath
           ? {
-              label: isZh ? '在访达中显示' : 'Show in Finder',
+              label: revealInFolderLabel(isZh),
               onClick: () => {
                 revealExportedPath(res.savedPath).catch((err) =>
                   onNotify(err instanceof Error ? err.message : String(err), 'error'),
@@ -1466,7 +1467,7 @@ export function SfxView({
                     </span>
                     {!isGenerating && (
                       <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                        ⌘↵
+                        {modEnterShortcutLabel()}
                       </kbd>
                     )}
                   </PillButton>

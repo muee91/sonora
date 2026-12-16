@@ -62,6 +62,7 @@ import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, fmt, txt } from '../lib/copy'
+import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import {
   CASTING_POOL,
@@ -664,7 +665,7 @@ export function QuickStudioView({
           fmt(txt(COPY.quick.exported, isZh), { format: format.toUpperCase(), path: res.savedPath }),
           'success',
           {
-            label: isZh ? '在访达中显示' : 'Show in Finder',
+            label: revealInFolderLabel(isZh),
             onClick: () => {
               revealExportedPath(res.savedPath).catch((err) =>
                 onNotify(err instanceof Error ? err.message : String(err), 'error'),
@@ -1815,7 +1816,9 @@ export function QuickStudioView({
                   }
                 }}
                 placeholder={
-                  isZh ? '输入要合成的台词… 支持 ⌘↵ 立即生成' : 'Type your script… Press ⌘↵ to synthesize'
+                  isZh
+                    ? `输入要合成的台词… 支持 ${modEnterShortcutLabel()} 立即生成`
+                    : `Type your script… Press ${modEnterShortcutLabel()} to synthesize`
                 }
                 className="w-full lg:flex-1 lg:min-h-[64px] bg-transparent text-[15px] leading-relaxed text-ink-primary placeholder:text-ink-muted focus:outline-none resize-none"
               />
@@ -2038,7 +2041,7 @@ export function QuickStudioView({
                         : txt(COPY.quick.primaryCtaGenerate, isZh)}
                     </span>
                     <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                      ⌘↵
+                      {modEnterShortcutLabel()}
                     </kbd>
                   </PillButton>
                 )}
@@ -2088,7 +2091,7 @@ export function QuickStudioView({
                   <p className="text-[12px] text-[#767f92] mt-1">
                     {isZh
                       ? txt(COPY.quick.emptyHintSteps, isZh)
-                      : 'Press ⌘↵ to synthesize, or pick a starter recipe below'}
+                      : `Press ${modEnterShortcutLabel()} to synthesize, or pick a starter recipe below`}
                   </p>
                 </div>
               ) : (

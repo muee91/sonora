@@ -5,6 +5,7 @@ import {
   Disc3,
   Download,
   FileMusic,
+  FolderOpen,
   ImageDown,
   ListMusic,
   Loader2,
@@ -31,6 +32,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import { downloadBlob, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../../lib/api'
+import { revealInFolderLabel } from '../../lib/platform'
 import { AUDIO_SPACE_PRESETS, type AudioSpaceMode } from '../../lib/audio-space'
 import { deriveSongTitle, formatTimecode, normalizeAudioUrl, stripLyricPronunciationHints } from '../../lib/audio'
 import {
@@ -879,7 +881,7 @@ export function ImmersiveMusicPlayer({
         'success',
         res.savedPath
           ? {
-              label: isZh ? '在访达中显示' : 'Show in Finder',
+              label: revealInFolderLabel(isZh),
               onClick: () => {
                 revealExportedPath(res.savedPath).catch((err) =>
                   onNotify?.(err instanceof Error ? err.message : String(err), 'error'),
@@ -1149,6 +1151,18 @@ export function ImmersiveMusicPlayer({
                 >
                   <Download className="w-3.5 h-3.5 mr-2" />
                   <span>{isZh ? '导出 FLAC（无损 · 含封面）' : 'Export FLAC (cover)'}</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => {
+                    playUiSound('tap', soundEnabled)
+                    revealExportedPath().catch((err) =>
+                      onNotify?.(err instanceof Error ? err.message : String(err), 'error'),
+                    )
+                  }}
+                >
+                  <FolderOpen className="w-3.5 h-3.5 mr-2" />
+                  <span>{isZh ? '打开导出文件夹' : 'Open Export Folder'}</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

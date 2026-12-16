@@ -167,11 +167,7 @@ export function WaveformRangeSelector({
             return
           }
           const sec = secFromClientX(e.clientX)
-          if (singleHandle) {
-            onChangeRange(Math.max(winStart, Math.min(endSec - minSpan, Number(sec.toFixed(1)))), endSec)
-          } else {
-            onPlayAt(sec)
-          }
+          onPlayAt(sec)
         }}
         className="relative flex-1 h-9 px-2 rounded-xl bg-black/5 dark:bg-[#07080c] border border-border-default dark:border-white/[0.08] overflow-hidden select-none touch-none cursor-pointer"
       >

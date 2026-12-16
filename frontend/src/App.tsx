@@ -279,15 +279,20 @@ export function App() {
   const [audioSpace, setAudioSpace] = useState<AudioSpaceMode>('studio')
   const audioSpaceRef = useRef<AudioSpaceMode>('studio')
   audioSpaceRef.current = audioSpace
-  // Keep SongStudioView and SfxView alive across tab switches so drafts & in-flight jobs never drop.
+  // Keep SongStudioView, SongLyricFixView, and SfxView alive across tab switches so drafts & in-flight jobs never drop.
   const [songEverMounted, setSongEverMounted] = useState(
     () => state.activeTab === 'song' && state.songSubMode === 'song',
   )
+  const [lyricFixEverMounted, setLyricFixEverMounted] = useState(
+    () => state.activeTab === 'song' && state.songSubMode === 'lyric_fix',
+  )
   const [sfxEverMounted, setSfxEverMounted] = useState(() => state.activeTab === 'sfx')
   const [songGenerating, setSongGenerating] = useState(false)
+  const [lyricFixBusy, setLyricFixBusy] = useState(false)
   const [backendSongActive, setBackendSongActive] = useState(false)
   const [songUnreadDone, setSongUnreadDone] = useState(false)
   const songIsActiveView = state.activeTab === 'song' && state.songSubMode === 'song'
+  const lyricFixIsActiveView = state.activeTab === 'song' && state.songSubMode === 'lyric_fix'
   const sfxIsActiveView = state.activeTab === 'sfx'
   const songIsActiveViewRef = useRef(songIsActiveView)
   songIsActiveViewRef.current = songIsActiveView
@@ -298,6 +303,10 @@ export function App() {
       setSongUnreadDone(false)
     }
   }, [songIsActiveView])
+
+  useEffect(() => {
+    if (lyricFixIsActiveView) setLyricFixEverMounted(true)
+  }, [lyricFixIsActiveView])
 
   useEffect(() => {
     if (sfxIsActiveView) setSfxEverMounted(true)
@@ -462,13 +471,38 @@ export function App() {
   songHistoryRef.current = state.songHistory
   const lastLyricsNonceRef = useRef<number | undefined>(undefined)
 
-  // Toast
-  const [toast, setToast] = useState<{
+  // Toast stack (keeps up to 3 recent items so rapid exports do not clobber reveal actions)
+  type ToastItem = {
     id: number
     message: string
     tone: 'default' | 'success' | 'warning' | 'error'
     action?: NotifyAction
-  } | null>(null)
+  }
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const toastSeqRef = useRef(0)
+  const toast = toasts[0] ?? null
+  const dismissToast = useCallback((id: number) => {
+    setToasts((curr) => curr.filter((item) => item.id !== id))
+  }, [])
+  const enqueueToast = useCallback(
+    (
+      message: string,
+      tone: 'default' | 'success' | 'warning' | 'error' = 'default',
+      action?: NotifyAction,
+      durationOverrideMs?: number,
+    ) => {
+      toastSeqRef.current += 1
+      const id = Date.now() * 1000 + (toastSeqRef.current % 1000)
+      setToasts((curr) => [{ id, message, tone, action }, ...curr].slice(0, 3))
+      const durationMs =
+        durationOverrideMs ??
+        (tone === 'error' ? 12000 : tone === 'warning' ? 6000 : action ? 15000 : 3200)
+      window.setTimeout(() => {
+        setToasts((curr) => curr.filter((item) => item.id !== id))
+      }, durationMs)
+    },
+    [],
+  )
 
   const isZh = state.lang === 'zh'
   const soundEnabled = state.uiSound
@@ -496,15 +530,14 @@ export function App() {
         // Keep the pending snapshot and retry with backoff instead of silently dropping the edit.
         if (!saveWarnedRef.current) {
           saveWarnedRef.current = true
-          const tid = Date.now()
-          setToast({
-            id: tid,
-            message: isZhRef.current
+          enqueueToast(
+            isZhRef.current
               ? '设置同步到本地服务失败，正在自动重试…'
               : 'Failed to sync settings to the local service; retrying…',
-            tone: 'warning',
-          })
-          window.setTimeout(() => setToast((curr) => (curr?.id === tid ? null : curr)), 3600)
+            'warning',
+            undefined,
+            3600,
+          )
         }
         saveRetryCountRef.current += 1
         if (attempt < MAX_STATE_SAVE_RETRIES && dirtyStateRef.current) {
@@ -883,18 +916,14 @@ export function App() {
           if (res.recovered_from_legacy) {
             const vCount = serverState.localBreezeVoices.length
             const hCount = serverState.quickHistory.length + serverState.sfxHistory.length
-            const tid = Date.now()
-            setToast({
-              id: tid,
-              message:
-                serverState.lang === 'en'
-                  ? `Recovered ${vCount} saved voices & ${hCount} history items`
-                  : `已自动找回原有 ${vCount} 个声优与 ${hCount} 条创作记录`,
-              tone: 'success',
-            })
-            window.setTimeout(() => {
-              setToast((curr) => (curr?.id === tid ? null : curr))
-            }, 4200)
+            enqueueToast(
+              serverState.lang === 'en'
+                ? `Recovered ${vCount} saved voices & ${hCount} history items`
+                : `已自动找回原有 ${vCount} 个声优与 ${hCount} 条创作记录`,
+              'success',
+              undefined,
+              4200,
+            )
           }
         }
         stateHydratedRef.current = true
@@ -1009,15 +1038,9 @@ export function App() {
       tone: 'default' | 'success' | 'warning' | 'error' = 'default',
       action?: NotifyAction,
     ) => {
-      const id = Date.now()
-      setToast({ id, message, tone, action })
-      const durationMs =
-        tone === 'error' ? 12000 : tone === 'warning' ? 6000 : action ? 8000 : 3000
-      window.setTimeout(() => {
-        setToast((curr) => (curr?.id === id ? null : curr))
-      }, durationMs)
+      enqueueToast(message, tone, action)
     },
-    [],
+    [enqueueToast],
   )
 
   const confirmDialog = useCallback((options: ConfirmOptions): Promise<boolean> => {
@@ -2542,7 +2565,8 @@ export function App() {
 
           {navPrimary.map((item) => {
             const active = state.activeTab === item.id
-            const isSongBusy = item.id === 'song' && (songGenerating || backendSongActive)
+            const isSongBusy =
+              item.id === 'song' && (songGenerating || lyricFixBusy || backendSongActive)
             const isSongDone = item.id === 'song' && !isSongBusy && songUnreadDone && !active
             return (
               <motion.button
@@ -3453,7 +3477,7 @@ export function App() {
               </div>
             }
           >
-          {/* Keep SongStudioView & SfxView mounted once opened so background generations & drafts survive tab switches. */}
+          {/* Keep SongStudioView, SongLyricFixView & SfxView mounted once opened so background generations & drafts survive tab switches. */}
           {songEverMounted && (
             <div key="view-song-keepalive" className={songIsActiveView ? 'h-full' : 'hidden'}>
               <SongStudioView
@@ -3467,12 +3491,21 @@ export function App() {
               />
             </div>
           )}
+          {lyricFixEverMounted && (
+            <div key="view-lyric-fix-keepalive" className={lyricFixIsActiveView ? 'h-full' : 'hidden'}>
+              <SongLyricFixView
+                {...sharedProps}
+                isActiveView={lyricFixIsActiveView}
+                onFixingChange={setLyricFixBusy}
+              />
+            </div>
+          )}
           {sfxEverMounted && (
             <div key="view-sfx-keepalive" className={sfxIsActiveView ? 'h-full' : 'hidden'}>
               <SfxView {...sharedProps} isActiveView={sfxIsActiveView} />
             </div>
           )}
-          {songIsActiveView || sfxIsActiveView ? null : state.activeTab === 'studio' && state.studioMode === 'quick' ? (
+          {songIsActiveView || lyricFixIsActiveView || sfxIsActiveView ? null : state.activeTab === 'studio' && state.studioMode === 'quick' ? (
               <div key="view-quick" className="h-full">
                 <QuickStudioView
                   {...sharedProps}
@@ -3537,10 +3570,6 @@ export function App() {
             ) : state.activeTab === 'song' && state.songSubMode === 'cover' ? (
               <div key="view-cover" className="h-full">
                 <VocalCoverView {...sharedProps} />
-              </div>
-            ) : state.activeTab === 'song' && state.songSubMode === 'lyric_fix' ? (
-              <div key="view-lyric-fix" className="h-full">
-                <SongLyricFixView {...sharedProps} />
               </div>
             ) : state.activeTab === 'studio' && state.studioMode === 'adr' ? (
               <div key="view-adr" className="h-full">
@@ -3819,68 +3848,73 @@ export function App() {
         </div>
       ) : null}
 
-      {/* FLOATING GLASS TOAST */}
-      <AnimatePresence>
-        {toast && (
-          <motion.div
-            key={toast.id}
-            initial={{ opacity: 0, y: -10, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -8, scale: 0.96 }}
-            transition={BEUI_SPRING_SNAPPY}
-            className={`fixed right-7 z-50 pointer-events-auto max-w-[460px] transition-[top] duration-200 ${
-              isImmersive ? 'top-[68px]' : 'top-[76px]'
-            }`}
-          >
-            <div
-              className={`min-h-9 py-2 pl-4 pr-2.5 rounded-2xl backdrop-blur-2xl border flex items-center gap-2.5 text-[12.5px] font-medium shadow-[0_14px_36px_-10px_rgba(0,0,0,0.8)] ${
-                toast.tone === 'success'
-                  ? 'bg-[#121a17]/95 border-emerald-400/35 text-emerald-200'
-                  : toast.tone === 'warning'
-                    ? 'bg-[#1c1610]/95 border-amber-400/35 text-amber-200'
-                    : toast.tone === 'error'
-                      ? 'bg-[#1f1215]/95 border-rose-400/40 text-rose-200'
-                      : 'bg-[#141722]/95 border-white/[0.12] text-[#f4f5f8]'
-              }`}
+      {/* FLOATING GLASS TOAST STACK */}
+      <div
+        className={`fixed right-7 z-50 pointer-events-none flex flex-col items-end gap-2 max-w-[460px] transition-[top] duration-200 ${
+          isImmersive ? 'top-[68px]' : 'top-[76px]'
+        }`}
+      >
+        <AnimatePresence initial={false}>
+          {toasts.map((item) => (
+            <motion.div
+              key={item.id}
+              layout
+              initial={{ opacity: 0, y: -10, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.96 }}
+              transition={BEUI_SPRING_SNAPPY}
+              className="pointer-events-auto max-w-full"
             >
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  toast.tone === 'success'
-                    ? 'bg-emerald-400'
-                    : toast.tone === 'warning'
-                      ? 'bg-amber-400'
-                      : toast.tone === 'error'
-                        ? 'bg-rose-400'
-                        : 'bg-sky-400'
+              <div
+                className={`min-h-9 py-2 pl-4 pr-2.5 rounded-2xl backdrop-blur-2xl border flex items-center gap-2.5 text-[12.5px] font-medium shadow-[0_14px_36px_-10px_rgba(0,0,0,0.8)] ${
+                  item.tone === 'success'
+                    ? 'bg-[#121a17]/95 border-emerald-400/35 text-emerald-200'
+                    : item.tone === 'warning'
+                      ? 'bg-[#1c1610]/95 border-amber-400/35 text-amber-200'
+                      : item.tone === 'error'
+                        ? 'bg-[#1f1215]/95 border-rose-400/40 text-rose-200'
+                        : 'bg-[#141722]/95 border-white/[0.12] text-[#f4f5f8]'
                 }`}
-              />
-              <span className="break-words leading-snug select-text">{toast.message}</span>
-              {toast.action && (
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    item.tone === 'success'
+                      ? 'bg-emerald-400'
+                      : item.tone === 'warning'
+                        ? 'bg-amber-400'
+                        : item.tone === 'error'
+                          ? 'bg-rose-400'
+                          : 'bg-sky-400'
+                  }`}
+                />
+                <span className="break-words leading-snug select-text">{item.message}</span>
+                {item.action && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const act = item.action
+                      dismissToast(item.id)
+                      act?.onClick()
+                    }}
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded-lg text-[11.5px] font-medium whitespace-nowrap shrink-0 bg-white/[0.1] hover:bg-white/[0.18] border border-white/[0.14] text-current transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="w-3 h-3 shrink-0" />
+                    <span>{item.action.label}</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    const act = toast.action
-                    setToast(null)
-                    act?.onClick()
-                  }}
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded-lg text-[11.5px] font-medium whitespace-nowrap shrink-0 bg-white/[0.1] hover:bg-white/[0.18] border border-white/[0.14] text-current transition-colors cursor-pointer"
+                  aria-label={isZh ? '关闭提示' : 'Dismiss notification'}
+                  onClick={() => dismissToast(item.id)}
+                  className="w-6 h-6 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
                 >
-                  <FolderOpen className="w-3 h-3 shrink-0" />
-                  <span>{toast.action.label}</span>
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              )}
-              <button
-                type="button"
-                aria-label={isZh ? '关闭提示' : 'Dismiss notification'}
-                onClick={() => setToast(null)}
-                className="w-6 h-6 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+              </div>
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
       <LaunchTransition
         locale={state.lang}
         ready={stateHydrated && backend.checked}

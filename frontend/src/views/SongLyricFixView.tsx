@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Download,
+  FolderOpen,
   Loader2,
   Music2,
   Pause,
@@ -32,9 +33,11 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { revealInFolderLabel } from '../lib/platform'
 import { COPY, fmt, txt } from '../lib/copy'
 import { HISTORY_LIMITS } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
@@ -51,7 +54,10 @@ import type {
   SongHistoryItem,
 } from '../types'
 
-type SongLyricFixViewProps = SharedViewProps
+type SongLyricFixViewProps = SharedViewProps & {
+  isActiveView?: boolean
+  onFixingChange?: (busy: boolean) => void
+}
 
 type FixMode = 'fast_repaint' | 'lock_accompaniment'
 
@@ -106,6 +112,7 @@ export function SongLyricFixView({
   onOpenSettings,
   incomingSongFix,
   onClearIncomingSongFix,
+  onFixingChange,
 }: SongLyricFixViewProps) {
   const isZh = locale === 'zh'
   const soundEnabled = state.uiSound !== false
@@ -153,6 +160,17 @@ export function SongLyricFixView({
   const fixTask = useAddonTaskProgress(fixing)
   const [result, setResult] = useState<FixResult | null>(null)
   const [savedToHistory, setSavedToHistory] = useState(false)
+  const [exportingFmt, setExportingFmt] = useState<'wav' | 'mp3' | 'flac' | null>(null)
+
+  useEffect(() => {
+    onFixingChange?.(fixing)
+  }, [fixing, onFixingChange])
+
+  useEffect(() => {
+    return () => {
+      onFixingChange?.(false)
+    }
+  }, [onFixingChange])
 
   useEffect(() => {
     if (fixing && fixTask.stage) {
@@ -1184,10 +1202,23 @@ export function SongLyricFixView({
                     <PillButton
                       size="sm"
                       variant="ghost"
+                      disabled={Boolean(exportingFmt)}
                       soundEnabled={soundEnabled}
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{isZh ? '导出' : 'Export'}</span>
+                      {exportingFmt ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {exportingFmt
+                          ? isZh
+                            ? `导出 ${exportingFmt.toUpperCase()}…`
+                            : `Exporting ${exportingFmt.toUpperCase()}…`
+                          : isZh
+                            ? '导出'
+                            : 'Export'}
+                      </span>
                     </PillButton>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
@@ -1200,7 +1231,10 @@ export function SongLyricFixView({
                     ).map((opt) => (
                       <DropdownMenuItem
                         key={opt.fmt}
+                        disabled={Boolean(exportingFmt)}
                         onSelect={() => {
+                          if (exportingFmt) return
+                          setExportingFmt(opt.fmt)
                           const srcSong = state.songHistory.find(
                             (s) => normalizeAudioUrl(s.audioUrl) === sourceAudioUrl,
                           )
@@ -1229,7 +1263,7 @@ export function SongLyricFixView({
                                 'success',
                                 res.savedPath
                                   ? {
-                                      label: isZh ? '在访达中显示' : 'Show in Finder',
+                                      label: revealInFolderLabel(isZh),
                                       onClick: () => {
                                         revealExportedPath(res.savedPath).catch((err) =>
                                           onNotify(err instanceof Error ? err.message : String(err), 'error'),
@@ -1240,12 +1274,25 @@ export function SongLyricFixView({
                               ),
                             )
                             .catch((e) => onNotify(String(e), 'error'))
+                            .finally(() => setExportingFmt(null))
                         }}
                       >
                         <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
                         <span>{isZh ? opt.zh : opt.en}</span>
                       </DropdownMenuItem>
                     ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        playUiSound('tap', soundEnabled)
+                        revealExportedPath().catch((err) =>
+                          onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                        )
+                      }}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                      <span>{isZh ? '打开导出文件夹' : 'Open Export Folder'}</span>
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>

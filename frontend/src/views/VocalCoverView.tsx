@@ -44,6 +44,7 @@ import { StatusIcon } from '@/components/motion/status-icon'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL, HISTORY_LIMITS } from '../lib/storage'
@@ -937,7 +938,7 @@ export function VocalCoverView({
         'success',
         res.savedPath
           ? {
-              label: isZh ? '在访达中显示' : 'Show in Finder',
+              label: revealInFolderLabel(isZh),
               onClick: () => {
                 revealExportedPath(res.savedPath).catch((err) =>
                   onNotify(err instanceof Error ? err.message : String(err), 'error'),
@@ -2038,7 +2039,7 @@ export function VocalCoverView({
                     </span>
                     {!converting && (
                       <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                        ⌘↵
+                        {modEnterShortcutLabel()}
                       </kbd>
                     )}
                   </PillButton>

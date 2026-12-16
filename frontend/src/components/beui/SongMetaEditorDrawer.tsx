@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Disc3, ImagePlus, Loader2, Trash2 } from 'lucide-react'
+import { Disc3, ImagePlus, Loader2, Trash2, X } from 'lucide-react'
 import { Drawer } from '@/components/motion/drawer'
 import { apiPostForm } from '../../lib/api'
 import { normalizeAudioUrl } from '../../lib/audio'
@@ -113,6 +113,7 @@ export function SongMetaEditorDrawer({
       coverUrl: metaCoverUrl,
     })
     playUiSound('success', soundEnabled)
+    onNotify?.(isZh ? '已保存歌曲信息' : 'Song metadata saved', 'success')
     onOpenChange(false)
   }
 
@@ -122,12 +123,21 @@ export function SongMetaEditorDrawer({
       onOpenChange={onOpenChange}
       side="right"
       ariaLabel={isZh ? '编辑歌曲信息' : 'Edit Song Info'}
+      labels={{ close: isZh ? '关闭' : 'Close' }}
       className="w-[360px] max-w-[92vw] bg-popover/95 backdrop-blur-2xl border-l border-border-subtle flex flex-col p-0"
     >
       <div className="shrink-0 flex items-center justify-between px-5 pt-5 pb-3.5 border-b border-border-subtle">
         <h2 className="font-display text-[15px] font-semibold text-ink-primary">
           {isZh ? '编辑歌曲信息' : 'Edit Song Info'}
         </h2>
+        <button
+          type="button"
+          onClick={() => onOpenChange(false)}
+          aria-label={isZh ? '关闭' : 'Close'}
+          className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto subtle-scroll p-5 space-y-5">
@@ -296,7 +306,7 @@ export function SongMetaEditorDrawer({
 
           <label className="block space-y-1.5">
             <span className="text-[12px] font-medium text-ink-secondary">
-              {isZh ? '演唱者 / 艺术家' : 'Artist'}
+              {isZh ? '作者 / 艺人' : 'Artist'}
             </span>
             <input
               type="text"

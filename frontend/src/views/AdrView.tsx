@@ -35,6 +35,7 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { revealInFolderLabel } from '../lib/platform'
 import { COPY, txt } from '../lib/copy'
 import { formatTimecode, normalizeAudioUrl } from '../lib/audio'
 import { getEffectivePolyphoneMap } from '../lib/storage'
@@ -778,7 +779,7 @@ export function AdrView({
         'success',
         res.savedPath
           ? {
-              label: isZh ? '在访达中显示' : 'Show in Finder',
+              label: revealInFolderLabel(isZh),
               onClick: () => {
                 revealExportedPath(res.savedPath).catch((err) =>
                   onNotify(err instanceof Error ? err.message : String(err), 'error'),

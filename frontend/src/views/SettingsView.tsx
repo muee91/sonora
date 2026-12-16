@@ -2630,11 +2630,24 @@ export function SettingsView({
                                     <PillButton
                                       variant="primary"
                                       size="xs"
+                                      disabled={localLlmBusy || localLlmInstalling}
                                       soundEnabled={soundEnabled}
-                                      onClick={() => setActiveSubTab('engines')}
+                                      onClick={() => void handleLocalLlmInstall()}
                                     >
-                                      <Download className="w-3 h-3" />
-                                      <span>{isZh ? '前往「引擎与模型」下载' : 'Download in Models'}</span>
+                                      {localLlmInstalling ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Download className="w-3 h-3" />
+                                      )}
+                                      <span>
+                                        {localLlmInstalling
+                                          ? isZh
+                                            ? '正在下载 Qwen3.5-4B…'
+                                            : 'Downloading…'
+                                          : isZh
+                                            ? '下载离线 Qwen3.5-4B (2.6 GB)'
+                                            : 'Download Qwen3.5-4B (2.6 GB)'}
+                                      </span>
                                     </PillButton>
                                   )}
                                 </div>

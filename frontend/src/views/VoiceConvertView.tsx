@@ -38,6 +38,7 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL, HISTORY_LIMITS } from '../lib/storage'
@@ -1179,7 +1180,7 @@ export function VoiceConvertView({
                   <ArrowLeftRight className="w-3.5 h-3.5" />
                   <span>{isZh ? '开始换声' : 'Swap Voice'}</span>
                   <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                    ⌘↵
+                    {modEnterShortcutLabel()}
                   </kbd>
                 </PillButton>
               )}
@@ -1225,8 +1226,8 @@ export function VoiceConvertView({
                   </div>
                   <p className="text-[12px] text-[#767f92] mt-1.5 leading-relaxed">
                     {isZh
-                      ? '上传一段人声或现场念词，选定目标音色后按 ⌘↵，即可无缝换声并 A/B 对比原声。'
-                      : 'Upload or record a vocal, pick a target voice, and press ⌘↵ to swap with instant A/B comparison.'}
+                      ? `上传一段人声或现场念词，选定目标音色后按 ${modEnterShortcutLabel()}，即可无缝换声并 A/B 对比原声。`
+                      : `Upload or record a vocal, pick a target voice, and press ${modEnterShortcutLabel()} to swap with instant A/B comparison.`}
                   </p>
                 </div>
               ) : (
@@ -1467,7 +1468,7 @@ export function VoiceConvertView({
                                       'success',
                                       res.savedPath
                                         ? {
-                                            label: isZh ? '在访达中显示' : 'Show in Finder',
+                                            label: revealInFolderLabel(isZh),
                                             onClick: () => {
                                               revealExportedPath(res.savedPath).catch((err) =>
                                                 onNotify(

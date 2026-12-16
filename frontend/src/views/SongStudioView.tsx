@@ -88,6 +88,7 @@ import {
 import { CASTING_POOL, HISTORY_LIMITS, SONG_BPM_DEFAULT, SONG_BPM_MAX, SONG_BPM_MIN } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import { analyzeMissedLyrics, analyzeSongVocalGaps, pickVocalRefWindow, trimLyricsToSeam } from '../lib/song-extend'
+import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import type { SharedViewProps, SongHistoryItem } from '../types'
 
 interface MusicAgentPlan {
@@ -807,16 +808,12 @@ export function SongStudioView({
     )
   })()
   const userPickedModeRef = useRef(false)
-  const [composerMode, setComposerMode] = useState<ComposerMode>(() => (hasLlm ? 'simple' : 'custom'))
+  const [composerMode, setComposerMode] = useState<ComposerMode>('simple')
   const [simpleIdea, setSimpleIdea] = useState<string>('')
   const [instrumental, setInstrumental] = useState<boolean>(false)
   const [ideaBatchIdx, setIdeaBatchIdx] = useState<number>(0)
   const [aiComposing, setAiComposing] = useState<boolean>(false)
-
-  useEffect(() => {
-    if (!backend.checked || userPickedModeRef.current) return
-    setComposerMode(hasLlm ? 'simple' : 'custom')
-  }, [backend.checked, hasLlm])
+  const [exportingKeys, setExportingKeys] = useState<Record<string, boolean>>({})
 
   const [stylePrompt, setStylePrompt] = useState(() =>
     isZh ? STYLE_CHIPS[0].promptZh : STYLE_CHIPS[0].promptEn,
@@ -838,6 +835,13 @@ export function SongStudioView({
   }, [isZh])
   const [language, setLanguage] = useState<'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto'>('zh')
   const [durationSec, setDurationSec] = useState<number>(-1)
+  const [durationDraft, setDurationDraft] = useState<string>('')
+  const durationEditingRef = useRef(false)
+  useEffect(() => {
+    if (!durationEditingRef.current) {
+      setDurationDraft(durationSec > 0 ? String(durationSec) : '')
+    }
+  }, [durationSec])
 
   // Portal Style Tag Picker state
   const [tagPickerOpen, setTagPickerOpen] = useState(false)
@@ -1828,7 +1832,20 @@ export function SongStudioView({
 
       // Confirm-first extend flow: when no new lyrics have been added yet and an LLM is ready,
       // draft the continuation lyrics into the editor and pause for review before burning GPU time.
-      const preOrigLineCount = countSungLines(sourceOrigLyrics)
+      const srcForTrim = sourceSongId
+        ? state.songHistory.find((s) => s.id === sourceSongId)
+        : undefined
+      const { trimmed: seamBaseLyrics, removedLines } = trimLyricsToSeam(
+        useLyrics,
+        srcForTrim?.lyricTimings,
+        repaintStart,
+      )
+      const keptOrigLyrics = trimLyricsToSeam(
+        sourceOrigLyrics,
+        srcForTrim?.lyricTimings,
+        repaintStart,
+      ).trimmed
+      const preOrigLineCount = countSungLines(keptOrigLyrics)
       const preCurLineCount = countSungLines(useLyrics)
       if (
         isAceStep &&
@@ -1842,14 +1859,6 @@ export function SongStudioView({
           setExtendingLyrics(true)
           playUiSound('tap', soundEnabled)
           try {
-            const srcForTrim = sourceSongId
-              ? state.songHistory.find((s) => s.id === sourceSongId)
-              : undefined
-            const { trimmed: seamBaseLyrics, removedLines } = trimLyricsToSeam(
-              useLyrics,
-              srcForTrim?.lyricTimings,
-              repaintStart,
-            )
             const extRes = await apiPost<{ ok: boolean; extended_lyrics: string }>(
               '/api/music/song/extend-lyrics',
               {
@@ -2223,21 +2232,21 @@ export function SongStudioView({
       onNotify(isZh ? '请先输入一句话歌曲灵感' : 'Please describe your song idea first', 'warning')
       return
     }
-    if (isAceStep && instrumental) {
+    if (supportsInstrumental && instrumental) {
       setStylePrompt(idea)
       await handleGenerateSong({ stylePrompt: idea, lyrics: '', route: 'text2music' })
       return
     }
     if (!hasLlm) {
-      userPickedModeRef.current = true
-      setStylePrompt(idea)
-      setComposerMode('custom')
-      playUiSound('switch', soundEnabled)
       onNotify(
         isZh
-          ? '已将灵感带入专业模式风格描述，直接填词即可 100% 离线写歌！'
-          : 'Copied your idea to Custom Mode style prompt — add lyrics to compose 100% offline!',
-        'default',
+          ? '尚未配置写词模型：可先在设置中下载离线 Qwen3.5-4B，或点「手动写词」直接进入专业模式填词。'
+          : 'No lyric LLM configured yet. Download offline Qwen3.5-4B in Settings, or switch to Custom mode to write lyrics.',
+        'warning',
+        {
+          label: isZh ? '去配置写词引擎' : 'Configure LLM',
+          onClick: () => onOpenSettings(false),
+        },
       )
       return
     }
@@ -2272,16 +2281,41 @@ export function SongStudioView({
     simpleIdea,
     hasLlm,
     isAceStep,
+    supportsInstrumental,
     instrumental,
     handleAiCompose,
     handleGenerateSong,
     durationSec,
-    soundEnabled,
     isZh,
     onNotify,
+    onOpenSettings,
   ])
 
-  // Global ⌘↵ trigger when on Song Studio view (guarded against hidden keep-alive & open modals)
+  const commitDurationDraft = useCallback(
+    (raw: string) => {
+      const v = raw.trim()
+      if (!v) {
+        if (isAceStep || isAceMusic) {
+          setDurationSec(-1)
+          setDurationDraft('')
+        } else {
+          setDurationDraft(durationSec > 0 ? String(durationSec) : '')
+        }
+        return
+      }
+      const n = Number(v)
+      if (Number.isFinite(n)) {
+        const clamped = Math.round(Math.max(10, Math.min(maxDurationSec, n)) * 10) / 10
+        setDurationSec(clamped)
+        setDurationDraft(String(clamped))
+      } else {
+        setDurationDraft(durationSec > 0 ? String(durationSec) : '')
+      }
+    },
+    [durationSec, isAceMusic, isAceStep, maxDurationSec],
+  )
+
+  // Global ⌘↵ / Ctrl+↵ trigger when on Song Studio view (guarded against hidden keep-alive & open modals)
   useEffect(() => {
     if (!isActiveView) return
     const onKey = (e: KeyboardEvent) => {
@@ -2289,7 +2323,11 @@ export function SongStudioView({
         if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
         e.preventDefault()
         if (composerMode === 'simple') {
-          handleSimpleDirectGenerate()
+          if (attachedSong) {
+            void handlePlanUnifiedCommand()
+          } else {
+            void handleSimpleDirectGenerate()
+          }
         } else {
           handleGenerateSong()
         }
@@ -2297,7 +2335,14 @@ export function SongStudioView({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [isActiveView, composerMode, handleSimpleDirectGenerate, handleGenerateSong])
+  }, [
+    isActiveView,
+    composerMode,
+    attachedSong,
+    handlePlanUnifiedCommand,
+    handleSimpleDirectGenerate,
+    handleGenerateSong,
+  ])
 
   const handleClearHistory = async () => {
     const ok = await confirmDialog({
@@ -3493,6 +3538,38 @@ export function SongStudioView({
                   )}
                 </AnimatePresence>
 
+                {!attachedSong && !instrumental && backend.checked && !hasLlm && (
+                  <div className="shrink-0 px-3.5 py-2.5 rounded-2xl bg-status-amber-bg border border-status-amber-border flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <span className="text-status-amber-ink leading-snug">
+                      {isZh
+                        ? '还没有配置写词模型，一句话自动写词前需先准备离线 Qwen3.5-4B 或云端密钥。'
+                        : 'No lyric LLM configured yet. Set up offline Qwen3.5-4B or an API key for one-sentence songs.'}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                      <PillButton
+                        size="xs"
+                        variant="ghost"
+                        soundEnabled={soundEnabled}
+                        onClick={() => {
+                          userPickedModeRef.current = true
+                          if (simpleIdea.trim()) setStylePrompt(simpleIdea.trim())
+                          setComposerMode('custom')
+                        }}
+                      >
+                        {isZh ? '手动写词' : 'Write Manually'}
+                      </PillButton>
+                      <PillButton
+                        size="xs"
+                        variant="primary"
+                        soundEnabled={soundEnabled}
+                        onClick={() => onOpenSettings(false)}
+                      >
+                        {isZh ? '去配置 / 下载' : 'Configure'}
+                      </PillButton>
+                    </div>
+                  </div>
+                )}
+
                 {!attachedSong && (
                 <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
                   {(isAceStep || isAceMusic) && (
@@ -3565,26 +3642,32 @@ export function SongStudioView({
                     })}
                     <span aria-hidden="true" className="w-px h-3.5 bg-white/[0.12] mx-1 shrink-0" />
                     <input
-                      type="number"
-                      min={10}
-                      max={maxDurationSec}
-                      step={1}
+                      type="text"
+                      inputMode="decimal"
                       aria-label={isZh ? '自定义时长秒数' : 'Custom duration seconds'}
-                      value={durationSec > 0 ? durationSec : ''}
+                      value={durationDraft}
+                      onFocus={() => {
+                        durationEditingRef.current = true
+                      }}
                       onChange={(e) => {
-                        const v = e.target.value.trim()
-                        if (!v) {
-                          if (isAceStep || isAceMusic) setDurationSec(-1)
-                          return
+                        const raw = e.target.value.replace(/[^\d.]/g, '')
+                        setDurationDraft(raw)
+                        if (!raw.trim() && (isAceStep || isAceMusic)) {
+                          setDurationSec(-1)
                         }
-                        const n = Number(v)
-                        if (Number.isFinite(n)) {
-                          setDurationSec(Math.round(Math.max(10, Math.min(maxDurationSec, n)) * 10) / 10)
+                      }}
+                      onBlur={(e) => {
+                        durationEditingRef.current = false
+                        commitDurationDraft(e.target.value)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.currentTarget.blur()
                         }
                       }}
                       placeholder={isZh ? '秒' : 'sec'}
                       title={isZh ? `输入 10–${maxDurationSec} 任意秒数（支持小数）` : `Enter any duration 10–${maxDurationSec}s`}
-                      className="w-9 h-full pr-2 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      className="w-12 h-full pr-2 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none"
                     />
                   </div>
                 </div>
@@ -3678,7 +3761,7 @@ export function SongStudioView({
                       )}
                       <span>{isZh ? '解析指令' : 'Run Command'}</span>
                       <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                        ⌘↵
+                        {modEnterShortcutLabel()}
                       </kbd>
                     </PillButton>
                   ) : (
@@ -3702,7 +3785,7 @@ export function SongStudioView({
                             : 'Generate'}
                       </span>
                       <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                        ⌘↵
+                        {modEnterShortcutLabel()}
                       </kbd>
                     </PillButton>
                   )}
@@ -4714,26 +4797,32 @@ export function SongStudioView({
                       })}
                       <span aria-hidden="true" className="w-px h-3.5 bg-white/[0.12] mx-1 shrink-0" />
                       <input
-                        type="number"
-                        min={10}
-                        max={maxDurationSec}
-                        step={1}
+                        type="text"
+                        inputMode="decimal"
                         aria-label={isZh ? '自定义时长秒数' : 'Custom duration seconds'}
-                        value={durationSec > 0 ? durationSec : ''}
+                        value={durationDraft}
+                        onFocus={() => {
+                          durationEditingRef.current = true
+                        }}
                         onChange={(e) => {
-                          const v = e.target.value.trim()
-                          if (!v) {
-                            if (isAceStep || isAceMusic) setDurationSec(-1)
-                            return
+                          const raw = e.target.value.replace(/[^\d.]/g, '')
+                          setDurationDraft(raw)
+                          if (!raw.trim() && (isAceStep || isAceMusic)) {
+                            setDurationSec(-1)
                           }
-                          const n = Number(v)
-                          if (Number.isFinite(n)) {
-                            setDurationSec(Math.round(Math.max(10, Math.min(maxDurationSec, n)) * 10) / 10)
+                        }}
+                        onBlur={(e) => {
+                          durationEditingRef.current = false
+                          commitDurationDraft(e.target.value)
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.currentTarget.blur()
                           }
                         }}
                         placeholder={isZh ? '秒' : 'sec'}
                         title={isZh ? `输入 10–${maxDurationSec} 任意秒数（支持小数）` : `Enter any duration 10–${maxDurationSec}s`}
-                        className="w-8 h-full pr-1.5 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        className="w-12 h-full pr-1.5 rounded-r-full border-0 bg-transparent text-center font-mono-tabular text-[11px] text-[#e7eaf2] placeholder:text-[#7c8497] focus:outline-none"
                       />
                     </div>
                   )}
@@ -4795,35 +4884,21 @@ export function SongStudioView({
             )}
             </AnimatePresence>
 
-            {/* CARD 2: LYRICS COMPOSER (expands flush to bottom edge; body collapses when Style or Extend fine-tune is expanded) */}
+            {/* CARD 2: LYRICS COMPOSER (stays visible during extend fine-tune so lyrics never vanish!) */}
             {(() => {
-              const lyricsBodyCollapsed =
-                styleExpanded || (effectiveRoute === 'extend' && extendTuneOpen && !lyricsExpanded)
+              const lyricsBodyCollapsed = styleExpanded
               return (
             <ConcentricCard
               level="outer"
               padding="none"
-              className={`flex flex-col p-3.5 xl:p-4 ${lyricsBodyCollapsed ? 'shrink-0 py-2.5 xl:py-3' : 'lg:flex-1 lg:min-h-0'}`}
+              className={`flex flex-col p-3.5 xl:p-4 ${
+                lyricsBodyCollapsed
+                  ? 'shrink-0 py-2.5 xl:py-3'
+                  : effectiveRoute === 'extend' && extendTuneOpen
+                    ? 'lg:flex-1 lg:min-h-[260px]'
+                    : 'lg:flex-1 lg:min-h-0'
+              }`}
             >
-              {effectiveRoute === 'extend' && extendTuneOpen && !styleExpanded && !lyricsExpanded && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    playUiSound('tap', soundEnabled)
-                    setExtendTuneOpen(false)
-                  }}
-                  className="mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-surface-inner/80 hover:bg-surface-hover border border-border-subtle text-[11.5px] text-ink-secondary cursor-pointer transition-colors"
-                >
-                  <span className="truncate">
-                    {isZh
-                      ? `歌词编排（已收起避让微调面板）· ${countSungLines(lyrics)} 句`
-                      : `Lyrics collapsed while tuning · ${countSungLines(lyrics)} lines`}
-                  </span>
-                  <span className="shrink-0 text-amber-600 dark:text-amber-300 font-medium">
-                    {isZh ? '收起微调' : 'Done tuning'}
-                  </span>
-                </button>
-              )}
               <AnimatePresence initial={false}>
               {!lyricsBodyCollapsed && (
               <motion.div
@@ -4926,7 +5001,9 @@ export function SongStudioView({
                           repaintStart,
                         ).trimmed
                         const addedN = Math.max(0, countSungLines(lyrics) - countSungLines(keptOrig))
-                        const renamedOutro = /\[outro[^\]]*\]/i.test(sourceOrigLyrics)
+                        const renamedOutro =
+                          /\[outro[^\]]*\]/i.test(sourceOrigLyrics) &&
+                          !/\[outro[^\]]*\]/i.test(lyrics)
                         return isZh
                           ? `已 AI 草拟 ${addedN} 行后段歌词${renamedOutro ? '（原 [outro] 已改为 [refrain]）' : ''}，确认后点「确认续写加长」`
                           : `Drafted ${addedN} new lines — review and click Confirm Extend`
@@ -5090,7 +5167,14 @@ export function SongStudioView({
                               : hasLlm &&
                                   !instrumental &&
                                   sourceOrigLyrics.trim() &&
-                                  countSungLines(lyrics) <= countSungLines(sourceOrigLyrics)
+                                  countSungLines(lyrics) <=
+                                    countSungLines(
+                                      trimLyricsToSeam(
+                                        sourceOrigLyrics,
+                                        sourceSongItem?.lyricTimings,
+                                        repaintStart,
+                                      ).trimmed,
+                                    )
                                 ? isZh
                                   ? 'AI 续词并预览'
                                   : 'Draft Lyrics First'
@@ -5110,7 +5194,7 @@ export function SongStudioView({
                                   : 'Generate Song'}
                     </span>
                     <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                      ⌘↵
+                      {modEnterShortcutLabel()}
                     </kbd>
                   </PillButton>
                 )}
@@ -5192,8 +5276,8 @@ export function SongStudioView({
                     </div>
                     <p className="text-[12px] text-[#767f92] mt-1.5 leading-relaxed">
                       {isZh
-                        ? '挑选曲风预设、写下 [verse] 与 [chorus] 歌词，按 ⌘↵ 即可本地生成完整带人声立体声歌曲。'
-                        : 'Pick a style chip, write [verse] and [chorus] lyrics, and press ⌘↵ to compose a full vocal track.'}
+                        ? `挑选曲风预设、写下 [verse] 与 [chorus] 歌词，按 ${modEnterShortcutLabel()} 即可本地生成完整带人声立体声歌曲。`
+                        : `Pick a style chip, write [verse] and [chorus] lyrics, and press ${modEnterShortcutLabel()} to compose a full vocal track.`}
                     </p>
                   </div>
                 ) : (
@@ -5590,13 +5674,26 @@ export function SongStudioView({
                                   <PillButton
                                     size="xs"
                                     variant="ghost"
+                                    disabled={Boolean(exportingKeys[`song:${item.id}`])}
                                     soundEnabled={soundEnabled}
                                     aria-label={isZh ? '导出音频' : 'Export audio'}
                                     title={isZh ? '导出 WAV / MP3 / FLAC' : 'Export WAV / MP3 / FLAC'}
                                     className="w-7 px-0 xl:w-auto xl:px-2 text-[11px] whitespace-nowrap"
                                   >
-                                    <Download className="w-3 h-3 shrink-0" />
-                                    <span className="hidden xl:inline">{isZh ? '导出' : 'Export'}</span>
+                                    {exportingKeys[`song:${item.id}`] ? (
+                                      <Loader2 className="w-3 h-3 shrink-0 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3 h-3 shrink-0" />
+                                    )}
+                                    <span className="hidden xl:inline">
+                                      {exportingKeys[`song:${item.id}`]
+                                        ? isZh
+                                          ? '导出中…'
+                                          : 'Exporting…'
+                                        : isZh
+                                          ? '导出'
+                                          : 'Export'}
+                                    </span>
                                   </PillButton>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
@@ -5609,7 +5706,11 @@ export function SongStudioView({
                                   ).map((opt) => (
                                     <DropdownMenuItem
                                       key={opt.fmt}
+                                      disabled={Boolean(exportingKeys[`song:${item.id}`])}
                                       onSelect={() => {
+                                        const expKey = `song:${item.id}`
+                                        if (exportingKeys[expKey]) return
+                                        setExportingKeys((p) => ({ ...p, [expKey]: true }))
                                         playUiSound('tap', soundEnabled)
                                         exportSongWithMetadata({
                                           audioUrl: item.audioUrl,
@@ -5620,7 +5721,7 @@ export function SongStudioView({
                                           year: item.year,
                                           genre: item.genre,
                                           comment: item.comment,
-                                          coverUrl: item.coverUrl,
+                                          coverUrl: coverThumb,
                                           fallbackStem: `sonora_song_${item.id}`,
                                         })
                                           .then((res) =>
@@ -5635,7 +5736,7 @@ export function SongStudioView({
                                               'success',
                                               res.savedPath
                                                 ? {
-                                                    label: isZh ? '在访达中显示' : 'Show in Finder',
+                                                    label: revealInFolderLabel(isZh),
                                                     onClick: () => {
                                                       revealExportedPath(res.savedPath).catch((err) =>
                                                         onNotify(
@@ -5650,6 +5751,13 @@ export function SongStudioView({
                                           )
                                           .catch((err) =>
                                             onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                          )
+                                          .finally(() =>
+                                            setExportingKeys((p) => {
+                                              const next = { ...p }
+                                              delete next[expKey]
+                                              return next
+                                            }),
                                           )
                                       }}
                                     >
@@ -5828,23 +5936,34 @@ export function SongStudioView({
                                   <DropdownMenuItem
                                     tone="destructive"
                                     onSelect={() => {
-                                      setState((prev) => ({
-                                        ...prev,
-                                        songHistory: prev.songHistory.filter((it) => it.id !== item.id),
-                                      }))
-                                      if (attachedSongId === item.id) {
-                                        setAttachedSongId(null)
-                                        setAgentPlan(null)
-                                      } else if (agentPlan?.target_song_id === item.id) {
-                                        setAgentPlan(null)
-                                      }
-                                      if (sourceSongId === item.id) {
-                                        setSourceSongId('')
-                                        setSourceSongUrl('')
-                                        setSourceSongName('')
-                                        setSourceSongDuration(0)
-                                        setSourceOrigLyrics('')
-                                      }
+                                      void (async () => {
+                                        const ok = await confirmDialog({
+                                          title: isZh ? `删除「${displayTitle}」？` : `Delete "${displayTitle}"?`,
+                                          message: isZh
+                                            ? '将从本页歌曲列表移除该记录，已导出的音频文件不受影响。'
+                                            : 'Removes this entry from the list. Exported audio files remain untouched.',
+                                          okLabel: isZh ? '删除' : 'Delete',
+                                          danger: true,
+                                        })
+                                        if (!ok) return
+                                        setState((prev) => ({
+                                          ...prev,
+                                          songHistory: prev.songHistory.filter((it) => it.id !== item.id),
+                                        }))
+                                        if (attachedSongId === item.id) {
+                                          setAttachedSongId(null)
+                                          setAgentPlan(null)
+                                        } else if (agentPlan?.target_song_id === item.id) {
+                                          setAgentPlan(null)
+                                        }
+                                        if (sourceSongId === item.id) {
+                                          setSourceSongId('')
+                                          setSourceSongUrl('')
+                                          setSourceSongName('')
+                                          setSourceSongDuration(0)
+                                          setSourceOrigLyrics('')
+                                        }
+                                      })()
                                     }}
                                   >
                                     <Trash2 className="w-3.5 h-3.5 mr-2" />
@@ -5930,8 +6049,12 @@ export function SongStudioView({
                                         </button>
                                         <button
                                           type="button"
+                                          disabled={Boolean(exportingKeys[`stem:${item.id}:${st.key}`])}
                                           aria-label={isZh ? `导出 ${stemTitle} WAV` : `Export ${stemTitle} WAV`}
                                           onClick={() => {
+                                            const expKey = `stem:${item.id}:${st.key}`
+                                            if (exportingKeys[expKey]) return
+                                            setExportingKeys((p) => ({ ...p, [expKey]: true }))
                                             playUiSound('tap', soundEnabled)
                                             exportSongWithMetadata({
                                               audioUrl: st.url,
@@ -5956,7 +6079,7 @@ export function SongStudioView({
                                                   'success',
                                                   res.savedPath
                                                     ? {
-                                                        label: isZh ? '在访达中显示' : 'Show in Finder',
+                                                        label: revealInFolderLabel(isZh),
                                                         onClick: () => {
                                                           revealExportedPath(res.savedPath).catch((err) =>
                                                             onNotify(
@@ -5975,11 +6098,22 @@ export function SongStudioView({
                                                   'error',
                                                 ),
                                               )
+                                              .finally(() =>
+                                                setExportingKeys((p) => {
+                                                  const next = { ...p }
+                                                  delete next[expKey]
+                                                  return next
+                                                }),
+                                              )
                                           }}
                                           title={isZh ? `导出 ${stemTitle}.wav` : `Export ${stemTitle}.wav`}
-                                          className="w-6 h-6 shrink-0 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer transition-colors"
+                                          className="w-6 h-6 shrink-0 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer transition-colors disabled:opacity-50"
                                         >
-                                          <Download className="w-3 h-3" />
+                                          {exportingKeys[`stem:${item.id}:${st.key}`] ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : (
+                                            <Download className="w-3 h-3" />
+                                          )}
                                         </button>
                                       </div>
                                     )
