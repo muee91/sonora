@@ -69,9 +69,12 @@ import {
   PillButton,
   SaveSingerVoiceModal,
   SlidingTabs,
+  SongCardLyricTicker,
+  SongMetaEditorDrawer,
   WaveformPlayer,
   WaveformRangeSelector,
   playUiSound,
+  type SongMetaPatch,
 } from '../components/beui'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, txt } from '../lib/copy'
@@ -698,6 +701,7 @@ export interface SongStudioViewProps extends SharedViewProps {
     audioUrl?: string
     initialAbc?: string
   }) => void
+  onUpdateSongMeta?: (songId: string, patch: SongMetaPatch) => void
   /** False when kept mounted via hidden while user browses another tab. */
   isActiveView?: boolean
   onGeneratingChange?: (busy: boolean) => void
@@ -719,6 +723,7 @@ export function SongStudioView({
   onSendSongToCover,
   onSendSongToLyricFix,
   onOpenScore,
+  onUpdateSongMeta,
   refreshHealth,
   onAlignSongLyrics,
   isActiveView = true,
@@ -738,6 +743,7 @@ export function SongStudioView({
     lang?: string
     duration?: number
   } | null>(null)
+  const [metaTarget, setMetaTarget] = useState<SongHistoryItem | null>(null)
   const pendingImportActionRef = useRef<'none' | 'attach' | 'revoice' | 'instrumental' | 'instrumental6' | 'score'>('none')
   const pendingRevoiceItemRef = useRef<{
     item: SongHistoryItem
@@ -5288,13 +5294,31 @@ export function SongStudioView({
                             className="p-4"
                           >
                           <div className="flex items-start justify-between gap-2.5 mb-2.5">
-                            {coverThumb && (
-                              <img
-                                src={coverThumb}
-                                alt=""
-                                className="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/[0.08] mt-0.5"
-                              />
-                            )}
+                            {coverThumb &&
+                              (onUpdateSongMeta ? (
+                                <button
+                                  type="button"
+                                  title={isZh ? '编辑歌曲信息 / 更换封面' : 'Edit song info / cover'}
+                                  aria-label={isZh ? '编辑歌曲信息' : 'Edit song info'}
+                                  onClick={() => {
+                                    playUiSound('switch', soundEnabled)
+                                    setMetaTarget(item)
+                                  }}
+                                  className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-white/[0.08] mt-0.5 hover:border-amber-400/60 hover:ring-1 hover:ring-amber-400/25 transition-all cursor-pointer group/cover"
+                                >
+                                  <img
+                                    src={coverThumb}
+                                    alt=""
+                                    className="w-full h-full object-cover"
+                                  />
+                                </button>
+                              ) : (
+                                <img
+                                  src={coverThumb}
+                                  alt=""
+                                  className="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/[0.08] mt-0.5"
+                                />
+                              ))}
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <span className="text-[13.5px] font-semibold text-ink-primary truncate">
@@ -5365,16 +5389,31 @@ export function SongStudioView({
                                   {item.stylePrompt}
                                 </p>
                               )}
-                              <p className="mt-1.5 text-[12px] text-[#9ea5b6] line-clamp-2 leading-relaxed">
-                                {previewLyrics ||
-                                  (item.modelId === 'imported'
-                                    ? isZh
-                                      ? '已导入音频（可点下方「换音色 / 纯伴奏 / 乐谱」）'
-                                      : 'Imported audio (ready for Re-voice / Inst. / Score)'
-                                    : isZh
-                                      ? '纯音乐作品'
-                                      : 'Instrumental track')}
-                              </p>
+                              {isThisActive &&
+                              !item.instrumental &&
+                              Boolean(previewLyrics) &&
+                              (player.isPlaying || player.currentTime > 0.5) ? (
+                                <SongCardLyricTicker
+                                  lyrics={item.lyrics}
+                                  timings={item.lyricTimings}
+                                  duration={item.duration}
+                                  currentTime={player.currentTime}
+                                  isPlaying={player.isPlaying}
+                                  isZh={isZh}
+                                  onSeek={(t) => onSeek(t)}
+                                />
+                              ) : (
+                                <p className="mt-1.5 text-[12px] text-[#9ea5b6] line-clamp-2 leading-relaxed">
+                                  {previewLyrics ||
+                                    (item.modelId === 'imported'
+                                      ? isZh
+                                        ? '已导入音频（可点下方「换音色 / 纯伴奏 / 乐谱」）'
+                                        : 'Imported audio (ready for Re-voice / Inst. / Score)'
+                                      : isZh
+                                        ? '纯音乐作品'
+                                        : 'Instrumental track')}
+                                </p>
+                              )}
                             </div>
                             {formatSongTimestamp(item, isZh) && (
                               <span
@@ -5624,6 +5663,20 @@ export function SongStudioView({
                                   </button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end" className="w-52 bg-surface-card border border-border-strong">
+                                  {onUpdateSongMeta && (
+                                    <>
+                                      <DropdownMenuItem
+                                        onSelect={() => {
+                                          playUiSound('switch', soundEnabled)
+                                          setMetaTarget(item)
+                                        }}
+                                      >
+                                        <SlidersHorizontal className="w-3.5 h-3.5 mr-2 text-amber-400" />
+                                        {isZh ? '编辑歌曲信息' : 'Edit Song Info'}
+                                      </DropdownMenuItem>
+                                      <DropdownMenuSeparator />
+                                    </>
+                                  )}
                                   <DropdownMenuItem
                                     onSelect={() => {
                                       playUiSound('switch', soundEnabled)
@@ -5920,6 +5973,36 @@ export function SongStudioView({
       </div>
 
       {tuningPopover}
+      <SongMetaEditorDrawer
+        open={Boolean(metaTarget)}
+        onOpenChange={(open) => {
+          if (!open) setMetaTarget(null)
+        }}
+        target={
+          metaTarget
+            ? {
+                id: metaTarget.id,
+                title:
+                  metaTarget.title ||
+                  deriveSongTitle(metaTarget.lyrics, metaTarget.stylePrompt, isZh, metaTarget.title),
+                artist: metaTarget.artist ?? '',
+                album: metaTarget.album ?? '',
+                year: metaTarget.year ?? '',
+                genre: metaTarget.genre ?? '',
+                comment: metaTarget.comment ?? '',
+                coverUrl: metaTarget.coverUrl,
+              }
+            : null
+        }
+        defaultCoverUrl={state.defaultSongMetadata?.coverUrl}
+        locale={locale}
+        soundEnabled={soundEnabled}
+        onSave={(songId, patch) => {
+          onUpdateSongMeta?.(songId, patch)
+          setMetaTarget(null)
+        }}
+        onNotify={(msg, tone) => onNotify(msg, tone)}
+      />
       <SaveSingerVoiceModal
         open={Boolean(singerModalTarget)}
         locale={locale}

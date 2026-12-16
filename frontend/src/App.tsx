@@ -3429,6 +3429,7 @@ export function App() {
                 onSongCreated={handleSongCreated}
                 onAlignSongLyrics={requestSongAlignment}
                 onOpenScore={(target) => setScoreDrawerTarget(target)}
+                onUpdateSongMeta={handleUpdateSongMeta}
               />
             </div>
           )}

@@ -13,6 +13,13 @@ export { ReplicateModal, type ReplicateModalProps } from './ReplicateModal'
 export { ExportModal, type ExportModalProps } from './ExportModal'
 export { NewProjectModal, type NewProjectModalProps } from './NewProjectModal'
 export { SaveSingerVoiceModal, type SaveSingerVoiceModalProps } from './SaveSingerVoiceModal'
+export {
+  SongMetaEditorDrawer,
+  type SongMetaEditorDrawerProps,
+  type SongMetaEditorTarget,
+  type SongMetaPatch,
+} from './SongMetaEditorDrawer'
+export { SongCardLyricTicker, type SongCardLyricTickerProps } from './SongCardLyricTicker'
 export { LyricPosterModal, type LyricPosterModalProps } from './LyricPosterModal'
 export { CoverGalleryPicker, type CoverGalleryPickerProps } from './CoverGalleryPicker'
 export { playUiSound, type UiSoundKind } from './uiSound'
