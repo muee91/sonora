@@ -78,6 +78,7 @@ import {
 } from '../components/beui'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, txt } from '../lib/copy'
+import { isStoredLlmKeyHostUnbound } from '../lib/llm'
 import {
   deriveSongTitle,
   formatTimecode,
@@ -800,7 +801,10 @@ export function SongStudioView({
       const m = (state.llm?.model || '').trim()
       return Boolean(m && m !== 'gemini-4-hydrogen')
     }
-    return Boolean(backend.has_llm_api_key || state.llm?.api_key?.trim())
+    if (state.llm?.api_key?.trim()) return true
+    return Boolean(
+      backend.has_llm_api_key && !isStoredLlmKeyHostUnbound(baseUrl, backend.llm_key_hosts),
+    )
   })()
   const userPickedModeRef = useRef(false)
   const [composerMode, setComposerMode] = useState<ComposerMode>(() => (hasLlm ? 'simple' : 'custom'))

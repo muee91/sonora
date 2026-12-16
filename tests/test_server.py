@@ -5430,3 +5430,46 @@ class BlindReviewFixTests(unittest.TestCase):
 
 
 
+
+
+class BackendIdentityAndLlmHostTests(unittest.TestCase):
+    """Contract used by desktop shells to reject stale orphan backends and by the UI to warn on unbound keys."""
+
+    def test_health_exposes_pid_launcher_hosts_without_leaking_key(self):
+        client = TestClient(server.app)
+        secret = "sk-identity-leak-check-9876"
+        with patch.dict(
+            os.environ,
+            {
+                "SONORA_LAUNCHER_PID": "424242",
+                "OPENAI_COMPAT_API_KEY": secret,
+                "OPENAI_COMPAT_API_HOSTS": "accgate.ddnsto.com,llm.corp.example",
+            },
+        ):
+            r = client.get("/api/health")
+            self.assertEqual(r.status_code, 200)
+            raw = r.text
+            h = r.json()
+            self.assertEqual(h["pid"], os.getpid())
+            self.assertEqual(h["launcher_pid"], 424242)
+            self.assertTrue(str(h.get("instance_id") or ""))
+            hosts = h["llm_key_hosts"]
+            self.assertIn("accgate.ddnsto.com", hosts)
+            self.assertIn("llm.corp.example", hosts)
+            self.assertIn("api.deepseek.com", hosts)
+            self.assertNotIn(secret, raw)
+            for host in hosts:
+                self.assertIsInstance(host, str)
+                self.assertNotIn("sk-", host)
+            self.assertEqual(h["llm_api_key_masked"], "••••••••9876")
+        with patch.dict(os.environ, {"SONORA_LAUNCHER_PID": ""}):
+            self.assertEqual(client.get("/api/health").json()["launcher_pid"], 0)
+
+    def test_addons_task_status_contract_for_shell_probe(self):
+        client = TestClient(server.app)
+        r = client.get("/api/local/addons/task-status")
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertTrue(body.get("ok"))
+        self.assertIn("active", body)
+        self.assertIsInstance(body["active"], bool)

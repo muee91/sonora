@@ -189,6 +189,18 @@ def _read_app_version(version_path: Optional[Path] = None) -> str:
 
 APP_VERSION = _read_app_version()
 GITHUB_REPO = os.environ.get("SONORA_GITHUB_REPO", "muee91/sonora").strip() or "muee91/sonora"
+# Per-process identity for desktop shells (Swift/WKWebView shell + Tauri): lets a freshly
+# launched app tell its own sidecar / a live sibling app apart from a stale orphan backend
+# left behind by a previous launcher before deciding whether to adopt or replace it.
+SERVER_INSTANCE_ID = uuid.uuid4().hex
+
+
+def _current_launcher_pid() -> int:
+    try:
+        pid = int(str(os.environ.get("SONORA_LAUNCHER_PID", "")).strip() or "0")
+        return pid if pid > 0 else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 def _get_keyed_lock(key: str) -> threading.Lock:
@@ -2446,6 +2458,12 @@ def api_health():
         "masked_gemini_key": _mask_secret(raw_key),
         "has_llm_api_key": bool(raw_llm_key),
         "llm_api_key_masked": _mask_secret(raw_llm_key),
+        # Host allowlist only (never the key) so the UI can warn when the stored key is not
+        # bound to the currently entered base_url host and would therefore not be sent.
+        "llm_key_hosts": sorted(_stored_llm_key_hosts()),
+        "pid": os.getpid(),
+        "launcher_pid": _current_launcher_pid(),
+        "instance_id": SERVER_INSTANCE_ID,
         "ffmpeg_ready": bool(_resolve_ffmpeg()),
         "gemini_transcribe_ready": has_key,
         "qwen3_asr_ready": qwen3_ready,

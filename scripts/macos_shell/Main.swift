@@ -229,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var mouseDownMonitor: Any?
     private var mouseUpMonitor: Any?
 
-    private let port = 8788
+    private var port = 8788
     private var healthURL: URL { URL(string: "http://127.0.0.1:\(port)/api/health")! }
     private var appURL: URL { URL(string: "http://127.0.0.1:\(port)/?desktop=1")! }
     private var pidFileURL: URL {
@@ -491,29 +491,207 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
     }
 
+    private struct BackendIdentity {
+        let pid: Int32
+        let launcherPid: Int32
+    }
+
+    private func fetchJSON(url: URL, completion: @escaping ([String: Any]?) -> Void) {
+        directSession.dataTask(with: url) { data, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  http.statusCode == 200,
+                  let data = data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                completion(nil)
+                return
+            }
+            completion(obj)
+        }.resume()
+    }
+
+    private func probeBackend(completion: @escaping (BackendIdentity?) -> Void) {
+        let probedPort = port
+        fetchJSON(url: healthURL) { obj in
+            guard let obj = obj,
+                  (obj["ok"] as? Bool) == true,
+                  obj["breeze_ready"] != nil || obj["github_repo"] != nil || obj["sfx_ready"] != nil else {
+                completion(nil)
+                return
+            }
+            let jsonPid = (obj["pid"] as? NSNumber)?.int32Value ?? 0
+            let launcherPid = (obj["launcher_pid"] as? NSNumber)?.int32Value ?? 0
+            let resolvedPid = jsonPid > 0 ? jsonPid : (self.listeningPid(on: probedPort) ?? 0)
+            completion(BackendIdentity(pid: resolvedPid, launcherPid: launcherPid))
+        }
+    }
+
+    private func listeningPid(on port: Int) -> Int32? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        proc.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let first = text.split(separator: "\n").first,
+              let pid = Int32(String(first).trimmingCharacters(in: .whitespaces)) else {
+            return nil
+        }
+        return pid > 0 ? pid : nil
+    }
+
+    private func fetchAddonTaskActive(completion: @escaping (Bool?) -> Void) {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/api/local/addons/task-status") else {
+            completion(nil)
+            return
+        }
+        fetchJSON(url: url) { obj in
+            if let obj = obj, let active = obj["active"] as? Bool {
+                completion(active)
+            } else {
+                completion(nil)
+            }
+        }
+    }
+
+    private func isOtherSonoraAppAlive(launcherPid: Int32) -> Bool {
+        guard launcherPid > 0, launcherPid != Int32(getpid()) else { return false }
+        guard let app = NSRunningApplication(processIdentifier: pid_t(launcherPid)), !app.isTerminated else {
+            return false
+        }
+        if let mine = Bundle.main.bundleIdentifier, let other = app.bundleIdentifier {
+            return mine == other
+        }
+        return true
+    }
+
+    private func terminateBackendPid(_ pid: Int32) {
+        guard pid > 0, pid != Int32(getpid()) else { return }
+        _ = Darwin.kill(pid, SIGTERM)
+    }
+
+    private func canBindLocalPort(_ port: Int) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var yes: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let rc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return rc == 0
+    }
+
+    private func allocateFreeLocalPort() -> Int {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return port + 1 }
+        defer { Darwin.close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let bindRc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindRc == 0 else { return port + 1 }
+        var bound = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameRc = withUnsafeMutablePointer(to: &bound) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.getsockname(fd, sa, &len)
+            }
+        }
+        guard nameRc == 0 else { return port + 1 }
+        let resolved = Int(UInt16(bigEndian: bound.sin_port))
+        return resolved > 0 ? resolved : port + 1
+    }
+
+    private func waitForPortReleased(_ port: Int, timeout: TimeInterval, completion: @escaping (Bool) -> Void) {
+        let deadline = Date().addingTimeInterval(timeout)
+        func probe() {
+            if canBindLocalPort(port) {
+                completion(true)
+                return
+            }
+            if Date() >= deadline {
+                completion(false)
+                return
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+                probe()
+            }
+        }
+        DispatchQueue.global().async { probe() }
+    }
+
     private func ensureBackendAndLoad() {
-        checkHealth { [weak self] healthy in
+        probeBackend { [weak self] identity in
             guard let self = self else { return }
-            if healthy {
+            guard let identity = identity else {
                 DispatchQueue.main.async {
-                    self.loadStudioURL()
+                    self.startBackendProcess()
+                    self.pollHealth(attemptsLeft: 80)
                 }
                 return
             }
-            self.startBackendProcess()
-            self.pollHealth(attemptsLeft: 80)
+            if self.isOtherSonoraAppAlive(launcherPid: identity.launcherPid) {
+                // A still-running sibling Sonora.app owns this backend; share it.
+                DispatchQueue.main.async { self.loadStudioURL() }
+                return
+            }
+            // Stale/orphan backend (e.g. started outside our app or left by an older build).
+            self.fetchAddonTaskActive { taskActive in
+                let decision = decideExistingBackend(
+                    launcherIsLiveOtherApp: false,
+                    taskActive: taskActive
+                )
+                if decision == .avoidBusyOrphan {
+                    // Never kill a backend that is mid-generation (or whose task state is unknown):
+                    // leave it running and bring up our own backend on a separate local port.
+                    DispatchQueue.main.async {
+                        self.port = self.allocateFreeLocalPort()
+                        self.startBackendProcess()
+                        self.pollHealth(attemptsLeft: 80)
+                    }
+                    return
+                }
+                // Idle orphan: terminate gracefully, then reclaim the port (or fall back to a free one).
+                self.terminateBackendPid(identity.pid)
+                self.waitForPortReleased(self.port, timeout: 3.0) { released in
+                    DispatchQueue.main.async {
+                        if !released {
+                            self.port = self.allocateFreeLocalPort()
+                        }
+                        self.startBackendProcess()
+                        self.pollHealth(attemptsLeft: 80)
+                    }
+                }
+            }
         }
     }
 
     private func checkHealth(completion: @escaping (Bool) -> Void) {
-        let task = directSession.dataTask(with: healthURL) { _, response, error in
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, error == nil {
-                completion(true)
-            } else {
-                completion(false)
-            }
+        probeBackend { identity in
+            completion(identity != nil)
         }
-        task.resume()
     }
 
     private func shellSingleQuote(_ value: String) -> String {
@@ -537,6 +715,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         [ -f "$HOME/.zshrc" ] && source "$HOME/.zshrc" >/dev/null 2>&1 || true
         PROJ_DIR=\(qDir)
         LOG_FILE=\(qLog)
+        export PORT=\(port)
+        export SONORA_LAUNCHER_PID=\(getpid())
         cd "$PROJ_DIR" || exit 1
         if [ -x "$PROJ_DIR/.venv/bin/python" ]; then
           PY="$PROJ_DIR/.venv/bin/python"

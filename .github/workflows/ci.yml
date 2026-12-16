@@ -98,3 +98,7 @@ jobs:
 
       - name: Cargo test (src-tauri)
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: macOS shell backend policy & compile check
+        if: runner.os == 'macOS'
+        run: bash scripts/macos_shell/test_backend_policy.sh

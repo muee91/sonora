@@ -281,6 +281,10 @@ export interface BackendHealth {
   masked_gemini_key?: string
   has_llm_api_key?: boolean
   llm_api_key_masked?: string
+  llm_key_hosts?: string[]
+  pid?: number
+  launcher_pid?: number
+  instance_id?: string
   ffmpeg_ready: boolean
   gemini_transcribe_ready?: boolean
   asr_default?: string

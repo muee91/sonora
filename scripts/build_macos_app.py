@@ -86,6 +86,7 @@ def render_app_icon(icns_path: Path) -> None:
 
 def build_app() -> None:
     swift_src = PROJECT_DIR / "scripts" / "macos_shell" / "Main.swift"
+    policy_src = PROJECT_DIR / "scripts" / "macos_shell" / "ShellBackendPolicy.swift"
     with tempfile.TemporaryDirectory() as stage_tmp:
         staged_app = Path(stage_tmp) / APP_NAME
         contents = staged_app / "Contents"
@@ -93,6 +94,12 @@ def build_app() -> None:
         res_dir = contents / "Resources"
         macos_dir.mkdir(parents=True, exist_ok=True)
         res_dir.mkdir(parents=True, exist_ok=True)
+        # swiftc only allows top-level application code in a file named main.swift when
+        # compiling multiple sources, so stage Main.swift under that name alongside the policy.
+        swift_stage = Path(stage_tmp) / "swift"
+        swift_stage.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(swift_src, swift_stage / "main.swift")
+        shutil.copy2(policy_src, swift_stage / "ShellBackendPolicy.swift")
 
         launcher_path = macos_dir / "Sonora"
         subprocess.run(
@@ -105,7 +112,8 @@ def build_app() -> None:
                 "Cocoa",
                 "-framework",
                 "WebKit",
-                str(swift_src),
+                str(swift_stage / "main.swift"),
+                str(swift_stage / "ShellBackendPolicy.swift"),
                 "-o",
                 str(launcher_path),
             ],

@@ -27,6 +27,7 @@ import {
   Repeat,
   RotateCcw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -66,6 +67,7 @@ import { SystemSetupPanel, type BundleTarget } from '../components/settings/Syst
 import { apiDelete, apiGet, apiPost, apiPostForm } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, fmt, txt } from '../lib/copy'
+import { isStoredLlmKeyHostUnbound } from '../lib/llm'
 import type {
   AddonId,
   AddonModelInfo,
@@ -900,6 +902,8 @@ export function SettingsView({
   const [discoverDone, setDiscoverDone] = useState(false)
   const [showLlmKey, setShowLlmKey] = useState(false)
   const [llmKeyDraft, setLlmKeyDraft] = useState('')
+  const llmKeyHostUnbound =
+    Boolean(backend.has_llm_api_key) && isStoredLlmKeyHostUnbound(state.llm.base_url, backend.llm_key_hosts)
   const [savingLlmKey, setSavingLlmKey] = useState(false)
   const [fetchingModels, setFetchingModels] = useState(false)
   const [fetchedModels, setFetchedModels] = useState<string[]>([])
@@ -2924,6 +2928,20 @@ export function SettingsView({
                                     </div>
                                   </div>
                                 </div>
+
+                                {llmKeyHostUnbound && (
+                                  <p
+                                    role="alert"
+                                    className="flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-300"
+                                  >
+                                    <ShieldAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                                    <span>
+                                      {isZh
+                                        ? '密钥已保存，但当前地址未绑定，需重新保存密钥'
+                                        : 'Key is saved, but the current base URL host is not bound — save the key again to bind it.'}
+                                    </span>
+                                  </p>
+                                )}
 
                                 {/* Row 3: Model Fetch & Selection Row + Test Connection */}
                                 <div className="space-y-1">

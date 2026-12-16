@@ -118,54 +118,210 @@ fn is_local_url_for_port(url: &Url, allowed_port: u16) -> bool {
     }
 }
 
-fn check_sonora_health(port: u16) -> bool {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExistingBackendDecision {
+    /// A still-running sibling app launched the backend -> reuse it.
+    Adopt,
+    /// No live launcher owns it and no generation task is active -> terminate + respawn.
+    ReplaceOrphanIdle,
+    /// A generation task is active (or task state is unknown) -> never kill; use another port.
+    AvoidBusyOrphan,
+}
 
-    let req = format!(
-        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
-    if stream.write_all(req.as_bytes()).is_err() {
-        return false;
+fn decide_existing_backend(
+    launcher_pid: u64,
+    self_pid: u32,
+    launcher_alive: bool,
+    task_active: Option<bool>,
+) -> ExistingBackendDecision {
+    let live_sibling = launcher_pid > 0 && launcher_pid != self_pid as u64 && launcher_alive;
+    if live_sibling {
+        ExistingBackendDecision::Adopt
+    } else if task_active == Some(false) {
+        ExistingBackendDecision::ReplaceOrphanIdle
+    } else {
+        ExistingBackendDecision::AvoidBusyOrphan
     }
+}
 
-    let mut buf = Vec::with_capacity(2048);
-    let mut chunk = [0u8; 1024];
-    while buf.len() < 8192 {
+fn http_get_json(port: u16, path: &str, timeout: Duration) -> Option<serde_json::Value> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    loop {
         match stream.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > 262_144 {
+                    break;
+                }
+            }
             Err(_) => break,
         }
     }
-    if buf.is_empty() {
-        return false;
+    let text = String::from_utf8_lossy(&buf);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let first_line = head.lines().next().unwrap_or("");
+    let ok = first_line.starts_with("HTTP/1.1 200")
+        || first_line.starts_with("HTTP/1.0 200")
+        || first_line.starts_with("HTTP/1.1 206");
+    if !ok {
+        return None;
     }
-
-    let resp = String::from_utf8_lossy(&buf);
-    let first_line = resp.lines().next().unwrap_or("");
-    let is_200 = first_line.starts_with("HTTP/1.1 200") || first_line.starts_with("HTTP/1.0 200");
-    let has_ok = resp.contains("\"ok\":true") || resp.contains("\"ok\": true");
-    let is_sonora = resp.contains("\"breeze_ready\"")
-        || resp.contains("\"github_repo\"")
-        || resp.contains("\"sfx_ready\"");
-    is_200 && has_ok && is_sonora
+    serde_json::from_str::<serde_json::Value>(body.trim()).ok()
 }
 
-fn pick_port() -> Result<(u16, bool), String> {
-    if check_sonora_health(DEFAULT_PORT) {
-        return Ok((DEFAULT_PORT, true));
-    }
+fn is_sonora_health(v: &serde_json::Value) -> bool {
+    let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+    let has_marker = v.get("breeze_ready").is_some()
+        || v.get("github_repo").is_some()
+        || v.get("sfx_ready").is_some();
+    ok && has_marker
+}
 
-    if let Ok(listener) = TcpListener::bind(("127.0.0.1", DEFAULT_PORT)) {
-        drop(listener);
-        return Ok((DEFAULT_PORT, false));
-    }
+fn check_sonora_health(port: u16) -> bool {
+    http_get_json(port, "/api/health", Duration::from_millis(1200))
+        .map(|v| is_sonora_health(&v))
+        .unwrap_or(false)
+}
 
+#[cfg(unix)]
+fn find_listener_pid(port: u16) -> Option<u32> {
+    let out = Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| line.trim().parse::<u32>().ok())
+        .filter(|&pid| pid > 0)
+}
+
+#[cfg(not(unix))]
+fn find_listener_pid(_port: u16) -> Option<u32> {
+    None
+}
+
+fn probe_backend_identity(port: u16) -> Option<(u32, u64)> {
+    let v = http_get_json(port, "/api/health", Duration::from_millis(1200))?;
+    if !is_sonora_health(&v) {
+        return None;
+    }
+    let pid = v
+        .get("pid")
+        .and_then(|x| x.as_u64())
+        .filter(|&p| p > 0 && p <= u32::MAX as u64)
+        .map(|p| p as u32)
+        .or_else(|| find_listener_pid(port))
+        .unwrap_or(0);
+    let launcher_pid = v.get("launcher_pid").and_then(|x| x.as_u64()).unwrap_or(0);
+    Some((pid, launcher_pid))
+}
+
+fn addons_task_active(port: u16) -> Option<bool> {
+    let v = http_get_json(
+        port,
+        "/api/local/addons/task-status",
+        Duration::from_millis(1200),
+    )?;
+    v.get("active").and_then(|x| x.as_bool())
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+        .unwrap_or(false)
+}
+
+#[cfg(all(not(unix), not(target_os = "windows")))]
+fn is_pid_alive(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn terminate_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let _ = Command::new("/bin/kill")
+        .args(["-TERM", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(target_os = "windows")]
+fn terminate_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+#[cfg(all(not(unix), not(target_os = "windows")))]
+fn terminate_pid(_pid: u32) {}
+
+fn wait_port_released(port: u16, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            drop(listener);
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn allocate_ephemeral_port() -> Result<u16, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| format!("无法分配本地端口: {e}"))?;
     let port = listener
@@ -173,7 +329,42 @@ fn pick_port() -> Result<(u16, bool), String> {
         .map_err(|e| format!("无法读取本地端口: {e}"))?
         .port();
     drop(listener);
-    Ok((port, false))
+    Ok(port)
+}
+
+fn pick_port() -> Result<(u16, bool), String> {
+    if let Some((pid, launcher_pid)) = probe_backend_identity(DEFAULT_PORT) {
+        let self_pid = std::process::id();
+        let launcher_alive = launcher_pid > 0
+            && launcher_pid != self_pid as u64
+            && launcher_pid <= u32::MAX as u64
+            && is_pid_alive(launcher_pid as u32);
+        let task_active = addons_task_active(DEFAULT_PORT);
+        match decide_existing_backend(launcher_pid, self_pid, launcher_alive, task_active) {
+            ExistingBackendDecision::Adopt => return Ok((DEFAULT_PORT, true)),
+            ExistingBackendDecision::AvoidBusyOrphan => {
+                // Never kill a backend mid-generation (or of unknown task state): leave it
+                // untouched and run our own fresh backend on a separate local port.
+                return Ok((allocate_ephemeral_port()?, false));
+            }
+            ExistingBackendDecision::ReplaceOrphanIdle => {
+                // Stale/orphan backend (e.g. started outside the app or from an older build):
+                // terminate gracefully, then reclaim the preferred port for a fresh backend.
+                terminate_pid(pid);
+                if wait_port_released(DEFAULT_PORT, Duration::from_secs(3)) {
+                    return Ok((DEFAULT_PORT, false));
+                }
+                return Ok((allocate_ephemeral_port()?, false));
+            }
+        }
+    }
+
+    if let Ok(listener) = TcpListener::bind(("127.0.0.1", DEFAULT_PORT)) {
+        drop(listener);
+        return Ok((DEFAULT_PORT, false));
+    }
+
+    Ok((allocate_ephemeral_port()?, false))
 }
 
 fn is_real_binary(path: &Path) -> bool {
@@ -276,6 +467,7 @@ fn build_sidecar_command(
     cmd.env("HOST", "127.0.0.1")
         .env("PORT", port.to_string())
         .env("SONORA_DATA_DIR", data_dir)
+        .env("SONORA_LAUNCHER_PID", std::process::id().to_string())
         .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null());
 
@@ -559,8 +751,66 @@ mod tests {
     }
 
     #[test]
-    fn test_pick_port_returns_nonzero_port() {
-        let (port, _already_running) = pick_port().expect("pick_port should succeed");
+    fn test_decide_existing_backend_policy() {
+        // Live sibling app launcher owns the backend -> share it.
+        assert_eq!(
+            decide_existing_backend(4242, 9999, true, Some(true)),
+            ExistingBackendDecision::Adopt
+        );
+        // Idle orphan -> replace gracefully.
+        assert_eq!(
+            decide_existing_backend(4242, 9999, false, Some(false)),
+            ExistingBackendDecision::ReplaceOrphanIdle
+        );
+        // Busy orphan -> never kill; use another port.
+        assert_eq!(
+            decide_existing_backend(4242, 9999, false, Some(true)),
+            ExistingBackendDecision::AvoidBusyOrphan
+        );
+        // Unknown task state fails safe (no kill).
+        assert_eq!(
+            decide_existing_backend(4242, 9999, false, None),
+            ExistingBackendDecision::AvoidBusyOrphan
+        );
+        // Backend with no launcher metadata (standalone/old build) is never adopted.
+        assert_eq!(
+            decide_existing_backend(0, 9999, true, Some(false)),
+            ExistingBackendDecision::ReplaceOrphanIdle
+        );
+        // A launcher PID equal to ourselves is never treated as a sibling.
+        assert_eq!(
+            decide_existing_backend(9999, 9999, true, Some(true)),
+            ExistingBackendDecision::AvoidBusyOrphan
+        );
+    }
+
+    #[test]
+    fn test_http_get_json_reads_local_health_payload() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind fake backend");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req);
+                let body = r#"{"ok":true,"breeze_ready":false,"pid":4321,"launcher_pid":8765}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let v = http_get_json(port, "/api/health", Duration::from_secs(2)).expect("health json");
+        assert!(is_sonora_health(&v));
+        assert_eq!(v.get("pid").and_then(|x| x.as_u64()), Some(4321));
+        assert_eq!(v.get("launcher_pid").and_then(|x| x.as_u64()), Some(8765));
+        server.join().expect("fake server thread");
+    }
+
+    #[test]
+    fn test_allocate_ephemeral_port_returns_nonzero_port() {
+        let port = allocate_ephemeral_port().expect("ephemeral port");
         assert!(port > 0);
     }
 }
