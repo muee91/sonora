@@ -59,6 +59,11 @@ from paths_config import (
     unique_export_path,
     validate_directory_target,
 )
+from remote_control import (
+    RemoteControlManager,
+    ServerBackendBridge,
+    register_desktop_remote_routes,
+)
 from sfx_engine import SfxEngineManager
 
 logger = logging.getLogger("sonora")
@@ -2071,6 +2076,7 @@ def _shutdown_all_local_engines(fast: bool = True) -> None:
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
     yield
+    await remote_manager.shutdown()
     _shutdown_all_local_engines(fast=True)
 
 
@@ -10311,6 +10317,9 @@ def api_music_song_export(req: SongExportReq):
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
 
+
+remote_manager = RemoteControlManager(ServerBackendBridge(sys.modules[__name__]))
+register_desktop_remote_routes(app, remote_manager)
 
 app.mount("/demo_audio", StaticFiles(directory=str(DEMO_DIR), check_dir=False), name="demo_audio")
 app.mount("/workspace_audio/takes", StaticFiles(directory=str(TAKES_DIR), check_dir=False), name="workspace_takes")

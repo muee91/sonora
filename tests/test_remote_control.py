@@ -1,0 +1,1292 @@
+"""Comprehensive security, concurrency, lifecycle, and protocol tests for LAN remote control (PR 1)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+import logging
+import socket
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+import wave
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+import remote_control as rc
+import server
+
+
+def _make_wav_bytes(duration_sec: float = 0.2, sample_rate: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    nframes = max(1, int(duration_sec * sample_rate))
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(b"\x01\x02" * nframes)
+    return buf.getvalue()
+
+
+class _FakeClock:
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = float(start)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += float(seconds)
+
+
+class _LogCaptureHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.messages: List[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(self.format(record))
+
+
+def _assert_no_sensitive_leaks(
+    tc: unittest.TestCase,
+    payload_text: str,
+    *,
+    forbidden_substrings: Tuple[str, ...] = (),
+) -> None:
+    for port_tok in (":8788", ":17868", ":17869", ":17871", ":17872"):
+        tc.assertNotIn(port_tok, payload_text, f"Internal port {port_tok} leaked in LAN response")
+    for tok in (
+        "http://127.0.0.1",
+        "http://localhost",
+        "workspace_audio/",
+        "demo_audio/",
+        "Traceback (most recent call last)",
+        "AIza",
+        "sk-secret",
+    ):
+        tc.assertNotIn(tok, payload_text, f"Sensitive token {tok!r} leaked in LAN response")
+    for extra in forbidden_substrings:
+        if extra:
+            tc.assertNotIn(extra, payload_text, f"Forbidden substring {extra!r} leaked in LAN response")
+
+
+class NetworkDiscoveryTests(unittest.TestCase):
+    """Tests strict private IPv4 interface detection, VPN deprioritization, and 0.0.0.0 ban."""
+
+    def test_classify_private_ipv4_filters_unsafe_ranges(self):
+        self.assertEqual(rc.classify_private_ipv4("192.168.1.25"), (True, False))
+        self.assertEqual(rc.classify_private_ipv4("10.0.0.42"), (True, False))
+        self.assertEqual(rc.classify_private_ipv4("172.20.10.2"), (True, False))
+        self.assertEqual(rc.classify_private_ipv4("100.64.0.9"), (True, True))
+
+        for bad in (
+            "",
+            "0.0.0.0",
+            "::",
+            "localhost",
+            "127.0.0.1",
+            "127.0.1.1",
+            "169.254.10.20",
+            "198.18.0.1",
+            "198.19.255.254",
+            "8.8.8.8",
+            "1.1.1.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "fe80::1",
+            "fd00::1",
+            "not-an-ip",
+        ):
+            self.assertEqual(rc.classify_private_ipv4(bad), (False, False), f"Expected reject for {bad}")
+
+    def test_os_output_parsers_and_vpn_deprioritization(self):
+        macos_out = """
+lo0: flags=8049<UP,LOOPBACK,RUNNING> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
+\tinet 192.168.1.44 netmask 0xffffff00 broadcast 192.168.1.255
+\tinet6 fe80::1234%en0 prefixlen 64
+utun4: flags=8051<UP,POINTOPOINT,RUNNING> mtu 9000
+\tinet 198.18.0.1 --> 198.18.0.1 netmask 0xfffffffc
+utun5: flags=8051<UP,POINTOPOINT,RUNNING> mtu 1280
+\tinet 100.100.12.3 --> 100.100.12.3 netmask 0xffffffff
+bridge0: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
+\tinet 169.254.12.34 netmask 0xffff0000
+"""
+        pairs = rc.parse_ifconfig_output(macos_out)
+        ifaces = rc.detect_private_interfaces(raw_pairs=pairs, default_route_ip="192.168.1.44")
+        ips = [i["ip"] for i in ifaces]
+        self.assertEqual(ips, ["192.168.1.44", "100.100.12.3"])
+        self.assertTrue(ifaces[0]["recommended"])
+        self.assertFalse(ifaces[0]["is_virtual"])
+        self.assertFalse(ifaces[0]["is_vpn"])
+        self.assertTrue(ifaces[1]["is_virtual"])
+        self.assertTrue(ifaces[1]["is_vpn"])
+
+        linux_out = """
+1: lo    inet 127.0.0.1/8 scope host lo
+2: eth0  inet 10.10.0.8/24 brd 10.10.0.255 scope global eth0
+3: wg0   inet 10.99.0.2/24 scope global wg0
+4: docker0 inet 172.17.0.1/16 scope global docker0
+"""
+        l_ifaces = rc.detect_private_interfaces(
+            raw_pairs=rc.parse_ip_addr_output(linux_out),
+            default_route_ip="10.10.0.8",
+        )
+        self.assertEqual(l_ifaces[0]["ip"], "10.10.0.8")
+        self.assertFalse(l_ifaces[0]["is_vpn"])
+        wg = next(i for i in l_ifaces if i["interface"] == "wg0")
+        self.assertTrue(wg["is_vpn"])
+        self.assertTrue(wg["is_virtual"])
+
+        win_out = """
+Wireless LAN adapter Wi-Fi:
+   IPv4 Address. . . . . . . . . . . : 192.168.50.12
+Ethernet adapter vEthernet (WSL):
+   IPv4 Address. . . . . . . . . . . : 172.24.0.1
+"""
+        w_ifaces = rc.detect_private_interfaces(
+            raw_pairs=rc.parse_ipconfig_output(win_out),
+            default_route_ip="192.168.50.12",
+        )
+        self.assertEqual(w_ifaces[0]["ip"], "192.168.50.12")
+        wsl = next(i for i in w_ifaces if i["ip"] == "172.24.0.1")
+        self.assertTrue(wsl["is_virtual"])
+
+    def test_validate_bind_ip_rejects_wildcard_and_unknown_nic(self):
+        available = [{"ip": "192.168.1.10", "interface": "en0"}]
+        self.assertEqual(rc.validate_bind_ip("192.168.1.10", available), "192.168.1.10")
+        for forbidden in ("0.0.0.0", "127.0.0.1", "169.254.1.1", "198.18.0.1", "8.8.8.8", "192.168.1.99"):
+            with self.assertRaises(ValueError):
+                rc.validate_bind_ip(forbidden, available)
+
+
+class RemoteControlSecurityAndApiTests(unittest.TestCase):
+    """End-to-end tests against isolated RemoteControlManager, remote_app, and :8788 desktop routes."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.work_dir = self.root / "workspace"
+        self.runtime_dir = self.root / "runtime"
+        self.dist_dir = self.root / "frontend_dist"
+        for sub in ("takes", "voices", "adr", "sfx", "songs", "covers", "artwork", "vc"):
+            (self.work_dir / sub).mkdir(parents=True, exist_ok=True)
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        (self.dist_dir / "assets").mkdir(parents=True, exist_ok=True)
+        (self.dist_dir / "index.html").write_text(
+            '<!doctype html><html><body><div id="root"></div><script src="/assets/app.js"></script></body></html>',
+            encoding="utf-8",
+        )
+        (self.dist_dir / "assets" / "app.js").write_text("console.log('sonora');", encoding="utf-8")
+        (self.dist_dir / "assets" / "style.css").write_text("body{color:#fff;}", encoding="utf-8")
+
+        self.song_wav = self.work_dir / "songs" / "demo_song.wav"
+        self.song_wav.write_bytes(_make_wav_bytes(0.25))
+        self.sfx_wav = self.work_dir / "sfx" / "demo_sfx.wav"
+        self.sfx_wav.write_bytes(_make_wav_bytes(0.15))
+        self.cover_jpg = self.work_dir / "artwork" / "cover_demo.jpg"
+        self.cover_jpg.write_bytes(b"\xff\xd8\xff\xe0" + b"\x11" * 128 + b"\xff\xd9")
+
+        self.state_file = self.runtime_dir / "studio_state.json"
+        self.state_file.write_text(
+            json.dumps(
+                {
+                    "llm": {
+                        "provider": "openai_compat",
+                        "base_url": "http://127.0.0.1:17871/v1",
+                        "api_key": "sk-secret-should-never-leak",
+                    },
+                    "localBreezeVoices": [
+                        {
+                            "id": "breeze_clone_alice",
+                            "name": "Alice Studio",
+                            "lang": "zh-CN",
+                            "gender": "female",
+                            "refAudio": "/workspace_audio/voices/alice_ref.wav",
+                            "refText": "你好世界",
+                            "source": "clone",
+                        }
+                    ],
+                    "songHistory": [
+                        {
+                            "id": "song_001",
+                            "title": "夜航船",
+                            "artist": "Sonora",
+                            "stylePrompt": "Indie Folk",
+                            "lyrics": "[Verse]\n风起夜航",
+                            "audioUrl": "/workspace_audio/songs/demo_song.wav",
+                            "coverUrl": "/workspace_audio/artwork/cover_demo.jpg",
+                            "duration": 0.25,
+                            "createdAt": "2026-12-16T08:00:00Z",
+                        }
+                    ],
+                    "sfxHistory": [
+                        {
+                            "id": "sfx_001",
+                            "prompt": "Rain on tin roof",
+                            "audioUrl": "/workspace_audio/sfx/demo_sfx.wav",
+                            "duration": 0.15,
+                            "trackType": "sfx",
+                            "createdAt": "2026-12-16T08:01:00Z",
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        self._patches = [
+            patch.object(server, "WORK_DIR", self.work_dir),
+            patch.object(server, "RUNTIME_DIR", self.runtime_dir),
+            patch.object(server, "TAKES_DIR", self.work_dir / "takes"),
+            patch.object(server, "VOICES_DIR", self.work_dir / "voices"),
+            patch.object(server, "ADR_DIR", self.work_dir / "adr"),
+            patch.object(server, "SFX_DIR", self.work_dir / "sfx"),
+            patch.object(server, "SONGS_DIR", self.work_dir / "songs"),
+            patch.object(server, "COVERS_DIR", self.work_dir / "covers"),
+            patch.object(server, "ARTWORK_DIR", self.work_dir / "artwork"),
+            patch.object(server, "VC_DIR", self.work_dir / "vc"),
+            patch.object(server, "STUDIO_STATE_FILE", self.state_file),
+            patch.object(server, "WEB_DIST_DIR", self.dist_dir),
+            patch.object(server, "APP_BUNDLE_DIR", self.root),
+        ]
+        for p in self._patches:
+            p.start()
+
+        self.clock = _FakeClock(1000.0)
+        self.fake_interfaces = [
+            {
+                "ip": "192.168.10.20",
+                "interface": "en0",
+                "label": "en0 (192.168.10.20)",
+                "is_virtual": False,
+                "is_vpn": False,
+                "is_cgnat": False,
+                "is_default_route": True,
+                "recommended": True,
+                "priority": 140,
+            },
+            {
+                "ip": "10.0.0.55",
+                "interface": "en1",
+                "label": "en1 (10.0.0.55)",
+                "is_virtual": False,
+                "is_vpn": False,
+                "is_cgnat": False,
+                "is_default_route": False,
+                "recommended": False,
+                "priority": 110,
+            },
+        ]
+        self.mgr = rc.RemoteControlManager(
+            rc.ServerBackendBridge(server),
+            clock=self.clock,
+            interface_detector=lambda: [dict(x) for x in self.fake_interfaces],
+        )
+
+    def tearDown(self):
+        asyncio.run(self.mgr.shutdown())
+        for p in reversed(self._patches):
+            p.stop()
+        self._tmp.cleanup()
+
+    def _enable_in_memory(self, bind_ip: str = "192.168.10.20", port: int = 8799) -> Dict[str, Any]:
+        return asyncio.run(self.mgr.enable(bind_ip=bind_ip, port=port, start_server=False))
+
+    def _make_remote_client(self, ip: str = "192.168.10.20", port: int = 8799) -> TestClient:
+        return TestClient(self.mgr.remote_app, base_url=f"http://{ip}:{port}")
+
+    def _pair_client(
+        self,
+        client: TestClient,
+        code: str,
+        *,
+        ip: str = "192.168.10.20",
+        port: int = 8799,
+        device_name: str = "iPhone Test",
+    ) -> Tuple[Any, str]:
+        origin = f"http://{ip}:{port}"
+        res = client.post(
+            "/api/remote/pair",
+            json={"code": code, "device_name": device_name},
+            headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"},
+        )
+        csrf = res.json().get("csrf_token", "") if res.status_code == 200 else ""
+        return res, csrf
+
+    # 1. Default disabled + Host/Origin/Sec-Fetch-Site/CSRF/404 boundaries ----
+
+    def test_default_disabled_and_remote_fails_closed(self):
+        status = self.mgr.get_status()
+        self.assertFalse(status["enabled"])
+        self.assertIsNone(status["bind_ip"])
+        self.assertIsNone(status["port"])
+        self.assertEqual(status["active_sessions"], 0)
+        self.assertIsNone(status["pairing_code"])
+        # Default global server.remote_manager is also disabled by default
+        self.assertFalse(server.remote_manager.enabled)
+
+        client = self._make_remote_client()
+        self.assertEqual(client.get("/remote").status_code, 403)
+        self.assertEqual(client.get("/api/remote/session").status_code, 403)
+
+    def test_host_origin_sec_fetch_csrf_and_forbidden_routes(self):
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        code = st["pairing_code"]
+        origin = "http://192.168.10.20:8799"
+        client = self._make_remote_client("192.168.10.20", 8799)
+
+        # OpenAPI / Swagger & main-app sensitive routes must be 404 on remote_app
+        for blocked in (
+            "/docs",
+            "/redoc",
+            "/openapi.json",
+            "/",
+            "/api/state",
+            "/api/settings/gemini-key",
+            "/api/settings/llm-key",
+            "/api/storage/paths",
+            "/api/storage/cleanup",
+            "/api/local/breeze/status",
+            "/api/app/update",
+            "/workspace_audio/songs/demo_song.wav",
+            "/demo_audio/casting/v01.wav",
+        ):
+            self.assertEqual(client.get(blocked).status_code, 404, f"Expected 404 for {blocked}")
+
+        # Host / DNS Rebinding -> 403
+        for bad_host in (
+            "evil.example",
+            "evil.example:8799",
+            "127.0.0.1:8799",
+            "localhost:8799",
+            "0.0.0.0:8799",
+            "192.168.10.20:8788",
+            "192.168.10.20",
+            "testserver",
+        ):
+            r = client.get("/favicon.ico", headers={"Host": bad_host})
+            self.assertEqual(r.status_code, 403, f"Expected 403 for Host={bad_host}")
+
+        # Case-insensitive exact Host allowed
+        self.assertEqual(client.get("/favicon.ico", headers={"Host": "192.168.10.20:8799"}).status_code, 200)
+
+        # Write without Origin / Origin: null / cross-origin / bad Sec-Fetch-Site -> 403
+        self.assertEqual(client.post("/api/remote/pair", json={"code": code}).status_code, 403)
+        self.assertEqual(
+            client.post("/api/remote/pair", json={"code": code}, headers={"Origin": "null"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/remote/pair",
+                json={"code": code},
+                headers={"Origin": "http://evil.example"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/remote/pair",
+                json={"code": code},
+                headers={"Origin": "https://192.168.10.20:8799"},
+            ).status_code,
+            403,
+        )
+        for bad_sfs in ("cross-site", "same-site", "none"):
+            self.assertEqual(
+                client.post(
+                    "/api/remote/pair",
+                    json={"code": code},
+                    headers={"Origin": origin, "Sec-Fetch-Site": bad_sfs},
+                ).status_code,
+                403,
+                f"Expected 403 for Sec-Fetch-Site={bad_sfs}",
+            )
+
+        # Unauthenticated endpoints return 401 (not 403) even with valid Origin/Sec-Fetch-Site
+        self.assertEqual(client.get("/api/remote/session").status_code, 401)
+        self.assertEqual(
+            client.post(
+                "/api/remote/player/command",
+                json={"action": "toggle_play"},
+                headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"},
+            ).status_code,
+            401,
+        )
+
+        # Pair cleanly
+        pair_res, csrf = self._pair_client(client, code)
+        self.assertEqual(pair_res.status_code, 200, pair_res.text)
+        self.assertTrue(csrf)
+
+        # Authenticated write missing or wrong X-Sonora-CSRF -> 403
+        r_no_csrf = client.post(
+            "/api/remote/player/command",
+            json={"action": "toggle_play"},
+            headers={"Origin": origin, "Sec-Fetch-Site": "same-origin"},
+        )
+        self.assertEqual(r_no_csrf.status_code, 403)
+
+        r_bad_csrf = client.post(
+            "/api/remote/player/command",
+            json={"action": "toggle_play"},
+            headers={"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": "wrong-csrf"},
+        )
+        self.assertEqual(r_bad_csrf.status_code, 403)
+
+        # Valid CSRF reaches handler (503 because desktop WS not connected yet, NOT 401/403)
+        r_ok_csrf = client.post(
+            "/api/remote/player/command",
+            json={"action": "toggle_play"},
+            headers={"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": csrf},
+        )
+        self.assertEqual(r_ok_csrf.status_code, 503)
+
+    def test_remote_csp_headers_and_asset_traversal_protection(self):
+        self._enable_in_memory("192.168.10.20", 8799)
+        client = self._make_remote_client("192.168.10.20", 8799)
+
+        for path in ("/remote", "/remote/player", "/remote/library"):
+            r = client.get(path)
+            self.assertEqual(r.status_code, 200, path)
+            csp = r.headers.get("content-security-policy", "")
+            self.assertIn("connect-src 'self' ws://192.168.10.20:8799", csp)
+            self.assertNotIn("ws:;", csp)
+            self.assertNotIn("ws: ", csp)
+            self.assertNotIn("127.0.0.1", csp)
+            self.assertIn("frame-ancestors 'none'", csp)
+            self.assertIn("object-src 'none'", csp)
+            self.assertIn("base-uri 'none'", csp)
+            self.assertIn("no-store", r.headers.get("cache-control", ""))
+            self.assertEqual(r.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(r.headers.get("referrer-policy"), "no-referrer")
+
+        # Valid assets & traversal blocked
+        self.assertEqual(client.get("/assets/app.js").status_code, 200)
+        self.assertEqual(client.get("/assets/style.css").status_code, 200)
+        for bad_asset in ("/assets/../../server.py", "/assets/%2e%2e/index.html", "/assets/nonexistent.js"):
+            self.assertEqual(client.get(bad_asset).status_code, 404, bad_asset)
+
+        # Missing frontend build -> explicit 503 without absolute path leak
+        with tempfile.TemporaryDirectory() as empty_td:
+            with (
+                patch.object(server, "WEB_DIST_DIR", Path(empty_td) / "missing"),
+                patch.object(server, "APP_BUNDLE_DIR", Path(empty_td)),
+            ):
+                r503 = client.get("/remote")
+                self.assertEqual(r503.status_code, 503)
+                _assert_no_sensitive_leaks(self, r503.text, forbidden_substrings=(empty_td,))
+
+    # 2. Pairing one-time burn, expiry, dual-tier rate limit, log redaction --
+
+    def test_pairing_one_time_expiry_cookie_and_log_redaction(self):
+        handler = _LogCaptureHandler()
+        rc.logger.addHandler(handler)
+        orig_level = rc.logger.level
+        rc.logger.setLevel(logging.INFO)
+        try:
+            st = self._enable_in_memory("192.168.10.20", 8799)
+            code = st["pairing_code"]
+            self.assertTrue(st["pairing_url"].endswith(f"/remote#pair={code}"))
+
+            client = self._make_remote_client("192.168.10.20", 8799)
+            res, csrf = self._pair_client(client, code)
+            self.assertEqual(res.status_code, 200)
+
+            # Verify HttpOnly; SameSite=Strict; Path=/ cookie and NO raw token in JSON
+            set_cookie = res.headers.get("set-cookie", "")
+            self.assertIn(f"{rc.SESSION_COOKIE_NAME}=", set_cookie)
+            self.assertIn("httponly", set_cookie.lower())
+            self.assertIn("samesite=strict", set_cookie.lower())
+            self.assertIn("path=/", set_cookie.lower())
+            raw_token = client.cookies.get(rc.SESSION_COOKIE_NAME)
+            self.assertTrue(raw_token)
+            self.assertNotIn(raw_token, res.text)
+            body = res.json()
+            self.assertEqual(body["csrf_token"], csrf)
+            self.assertIn("session_id", body["session"])
+
+            # Server stores ONLY SHA-256 hash of session token
+            expected_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+            self.assertIn(expected_hash, self.mgr._sessions_by_hash)
+            self.assertNotIn(raw_token, self.mgr._sessions_by_hash)
+
+            # Query string token NEVER authenticates without cookie
+            unauth_client = self._make_remote_client("192.168.10.20", 8799)
+            self.assertEqual(unauth_client.get(f"/api/remote/session?token={raw_token}").status_code, 401)
+
+            # Consume-on-use (核销即焚): reusing the same code fails with 401
+            reuse_res, _ = self._pair_client(unauth_client, code)
+            self.assertEqual(reuse_res.status_code, 401)
+            reuse_err = reuse_res.json()["detail"]
+
+            # Rotate code -> expires after 300s -> constant error message identical to invalid/reused
+            rot = self.mgr.refresh_pairing_code()
+            new_code = rot["pairing_code"]
+            self.assertNotEqual(new_code, code)
+            # Existing session stays valid after refresh
+            self.assertEqual(client.get("/api/remote/session").status_code, 200)
+
+            self.clock.advance(301.0)
+            exp_res, _ = self._pair_client(unauth_client, new_code)
+            self.assertEqual(exp_res.status_code, 401)
+            self.assertEqual(exp_res.json()["detail"], reuse_err)
+
+            # Idle session TTL (12h) expires session
+            self.clock.advance(rc.SESSION_IDLE_TTL_SEC + 5.0)
+            self.assertEqual(client.get("/api/remote/session").status_code, 401)
+
+            # Log redaction: no pairing code, session token, or CSRF token in any log line
+            all_logs = "\n".join(handler.messages)
+            for secret in (code, new_code, raw_token, csrf):
+                self.assertNotIn(secret, all_logs, "Secret leaked into remote control logs!")
+        finally:
+            rc.logger.removeHandler(handler)
+            rc.logger.setLevel(orig_level)
+
+    def test_pairing_rate_limit_per_ip_exponential_backoff_and_global_window(self):
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        valid_code = st["pairing_code"]
+        client = self._make_remote_client("192.168.10.20", 8799)
+        origin = "http://192.168.10.20:8799"
+        headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin"}
+
+        # First 4 wrong attempts -> 401
+        for i in range(4):
+            r = client.post("/api/remote/pair", json={"code": f"wrong-{i}"}, headers=headers)
+            self.assertEqual(r.status_code, 401)
+
+        # 5th consecutive failure -> 429 + 60s lockout
+        r5 = client.post("/api/remote/pair", json={"code": "wrong-4"}, headers=headers)
+        self.assertEqual(r5.status_code, 429)
+        self.assertEqual(r5.json()["detail"], rc.ERR_PAIR_RATE_LIMITED)
+        self.assertGreaterEqual(int(r5.headers.get("retry-after", "0")), 60)
+
+        # Even the VALID code is blocked while locked out
+        r_valid_locked = client.post("/api/remote/pair", json={"code": valid_code}, headers=headers)
+        self.assertEqual(r_valid_locked.status_code, 429)
+
+        # Advance past first 60s lockout, fail 5 more times -> exponential backoff (>= 120s)
+        self.clock.advance(61.0)
+        for i in range(4):
+            r = client.post("/api/remote/pair", json={"code": f"wrong2-{i}"}, headers=headers)
+            self.assertEqual(r.status_code, 401)
+        r10 = client.post("/api/remote/pair", json={"code": "wrong2-4"}, headers=headers)
+        self.assertEqual(r10.status_code, 429)
+        self.assertGreaterEqual(int(r10.headers.get("retry-after", "0")), 120)
+
+        # Global sliding-window anti-distributed brute-force check
+        limiter = rc.PairingRateLimiter(
+            fail_threshold=5,
+            base_lockout_sec=60.0,
+            global_window_sec=60.0,
+            global_max_fails=6,
+            global_lockout_sec=60.0,
+            clock=self.clock,
+        )
+        for idx in range(5):
+            ok, _ = limiter.check_allowed(f"192.168.1.{idx + 10}")
+            self.assertTrue(ok)
+            self.assertEqual(limiter.record_failure(f"192.168.1.{idx + 10}"), 0)
+        # 6th failure from a 6th distinct IP trips global lockout
+        self.assertGreaterEqual(limiter.record_failure("192.168.1.99"), 60)
+        allowed_fresh, retry_after = limiter.check_allowed("192.168.1.200")
+        self.assertFalse(allowed_fresh)
+        self.assertGreaterEqual(retry_after, 60)
+
+    # 3. NIC switch, disable, logout, and revocation -------------------------
+
+    def test_switch_nic_disable_and_logout_revoke_sessions_and_handles(self):
+        st1 = self._enable_in_memory("192.168.10.20", 8799)
+        client1 = self._make_remote_client("192.168.10.20", 8799)
+        res1, csrf1 = self._pair_client(client1, st1["pairing_code"], ip="192.168.10.20", port=8799)
+        self.assertEqual(res1.status_code, 200)
+        old_cookie = client1.cookies.get(rc.SESSION_COOKIE_NAME)
+
+        # Mint a handle under NIC 1
+        lib1 = client1.get("/api/remote/library").json()
+        old_handle = lib1["items"][0]["media_handle"]
+
+        # Switch to NIC 2 -> old session + old handles revoked immediately
+        st2 = self._enable_in_memory("10.0.0.55", 8799)
+        self.assertEqual(st2["bind_ip"], "10.0.0.55")
+        self.assertEqual(st2["active_sessions"], 0)
+
+        client2 = self._make_remote_client("10.0.0.55", 8799)
+        client2.cookies.set(rc.SESSION_COOKIE_NAME, old_cookie)
+        self.assertEqual(client2.get("/api/remote/session").status_code, 401)
+        self.assertEqual(client2.get(f"/api/remote/media/{old_handle}").status_code, 401)
+
+        # Pair on NIC 2, then test logout
+        client2.cookies.clear()
+        res2, csrf2 = self._pair_client(client2, st2["pairing_code"], ip="10.0.0.55", port=8799)
+        self.assertEqual(res2.status_code, 200)
+        saved_cookie2 = client2.cookies.get(rc.SESSION_COOKIE_NAME)
+        logout_res = client2.post(
+            "/api/remote/logout",
+            headers={"Origin": "http://10.0.0.55:8799", "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": csrf2},
+        )
+        self.assertEqual(logout_res.status_code, 200)
+        client2.cookies.set(rc.SESSION_COOKIE_NAME, saved_cookie2)
+        self.assertEqual(client2.get("/api/remote/session").status_code, 401)
+
+        # Pair again, then disable -> re-enable -> old cookie still 401
+        st3 = self.mgr.refresh_pairing_code()
+        client2.cookies.clear()
+        res3, _ = self._pair_client(client2, st3["pairing_code"], ip="10.0.0.55", port=8799)
+        self.assertEqual(res3.status_code, 200)
+        cookie3 = client2.cookies.get(rc.SESSION_COOKIE_NAME)
+
+        asyncio.run(self.mgr.disable())
+        self.assertFalse(self.mgr.enabled)
+        self.assertEqual(self.mgr.get_status()["active_sessions"], 0)
+
+        self._enable_in_memory("10.0.0.55", 8799)
+        client2.cookies.set(rc.SESSION_COOKIE_NAME, cookie3)
+        self.assertEqual(client2.get("/api/remote/session").status_code, 401)
+
+    # 4. Opaque Handles, Range 206, Download Attachment, Cross-Session Deny --
+
+    def test_library_opaque_handles_range_206_download_and_cross_session_isolation(self):
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        client_a = self._make_remote_client("192.168.10.20", 8799)
+        res_a, _ = self._pair_client(client_a, st["pairing_code"], device_name="Phone A")
+        self.assertEqual(res_a.status_code, 200)
+
+        # Rotate code & pair Phone B
+        st_b = self.mgr.refresh_pairing_code()
+        client_b = self._make_remote_client("192.168.10.20", 8799)
+        res_b, _ = self._pair_client(client_b, st_b["pairing_code"], device_name="Phone B")
+        self.assertEqual(res_b.status_code, 200)
+
+        # Fetch library as Phone A -> verify DTO whitelist (zero local paths/secrets/ports)
+        lib_res = client_a.get("/api/remote/library")
+        self.assertEqual(lib_res.status_code, 200)
+        _assert_no_sensitive_leaks(
+            self,
+            lib_res.text,
+            forbidden_substrings=(str(self.root), str(self.work_dir), "demo_song.wav", "cover_demo.jpg"),
+        )
+        items = lib_res.json()["items"]
+        song_item = next(i for i in items if i["id"] == "song_001")
+        media_h = song_item["media_handle"]
+        dl_h = song_item["download_handle"]
+        cover_h = song_item["cover_handle"]
+        self.assertTrue(media_h and dl_h and cover_h)
+
+        # Presets DTO also has zero path/secret leaks
+        presets_res = client_a.get("/api/remote/presets")
+        self.assertEqual(presets_res.status_code, 200)
+        _assert_no_sensitive_leaks(
+            self,
+            presets_res.text,
+            forbidden_substrings=(str(self.root), "alice_ref.wav", "sk-secret"),
+        )
+
+        # Range 206 Partial Content streaming on media handle
+        r_range = client_a.get(f"/api/remote/media/{media_h}", headers={"Range": "bytes=0-63"})
+        self.assertEqual(r_range.status_code, 206)
+        self.assertEqual(len(r_range.content), 64)
+        self.assertTrue(r_range.headers.get("content-range", "").startswith("bytes 0-63/"))
+        self.assertIn("no-store", r_range.headers.get("cache-control", ""))
+
+        # Cover handle streaming
+        r_cover = client_a.get(f"/api/remote/media/{cover_h}")
+        self.assertEqual(r_cover.status_code, 200)
+        self.assertTrue(r_cover.content.startswith(b"\xff\xd8\xff\xe0"))
+
+        # Attachment download ignores attacker-supplied filename/path params
+        r_dl = client_a.get(f"/api/remote/download/{dl_h}?filename=../../etc/passwd&path=/etc/shadow")
+        self.assertEqual(r_dl.status_code, 200)
+        disp = r_dl.headers.get("content-disposition", "")
+        self.assertTrue(disp.startswith("attachment;"))
+        self.assertNotIn("passwd", disp)
+        self.assertNotIn("shadow", disp)
+        self.assertNotIn("..", disp)
+
+        # Purpose mismatch rejected with 403
+        self.assertEqual(client_a.get(f"/api/remote/download/{media_h}").status_code, 403)
+        self.assertEqual(client_a.get(f"/api/remote/media/{dl_h}").status_code, 403)
+
+        # Cross-session handle theft rejected with 403
+        self.assertEqual(client_b.get(f"/api/remote/media/{media_h}").status_code, 403)
+        self.assertEqual(client_b.get(f"/api/remote/download/{dl_h}").status_code, 403)
+        self.assertEqual(client_b.get(f"/api/remote/media/{cover_h}").status_code, 403)
+
+        # Handle expiration -> 404
+        self.clock.advance(rc.HANDLE_TTL_SEC + 10.0)
+        self.assertEqual(client_a.get(f"/api/remote/media/{media_h}").status_code, 404)
+
+    def test_concurrent_pairing_code_single_winner_and_desktop_kickout(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        code = st["pairing_code"]
+
+        def _try_pair(idx: int) -> bool:
+            try:
+                self.mgr.verify_and_consume_pair(
+                    code=code,
+                    client_ip=f"192.168.10.{50 + idx}",
+                    device_name=f"Phone-{idx}",
+                )
+                return True
+            except Exception:
+                return False
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(_try_pair, range(8)))
+        self.assertEqual(sum(outcomes), 1, "One-time pairing code must succeed for exactly one concurrent caller")
+
+        # Pair two phones cleanly, then verify single-session kickout & revoke-all
+        from fastapi import FastAPI
+
+        desk_app = FastAPI()
+        rc.register_desktop_remote_routes(desk_app, self.mgr)
+        desk_client = TestClient(desk_app)
+
+        asyncio.run(self.mgr.revoke_all_sessions())
+        c1 = self._make_remote_client("192.168.10.20", 8799)
+        p1, _ = self._pair_client(c1, self.mgr.refresh_pairing_code()["pairing_code"], device_name="Phone 1")
+        self.assertEqual(p1.status_code, 200)
+        sid1 = p1.json()["session"]["session_id"]
+
+        c2 = self._make_remote_client("192.168.10.20", 8799)
+        p2, _ = self._pair_client(c2, self.mgr.refresh_pairing_code()["pairing_code"], device_name="Phone 2")
+        self.assertEqual(p2.status_code, 200)
+
+        # Kick only Phone 1
+        r_kick1 = desk_client.delete(f"/api/remote/sessions/{sid1}")
+        self.assertEqual(r_kick1.status_code, 200)
+        self.assertEqual(r_kick1.json()["active_sessions"], 1)
+        self.assertEqual(c1.get("/api/remote/session").status_code, 401)
+        self.assertEqual(c2.get("/api/remote/session").status_code, 200)
+
+        # Kick all remaining sessions
+        r_kick_all = desk_client.delete("/api/remote/sessions")
+        self.assertEqual(r_kick_all.status_code, 200)
+        self.assertEqual(r_kick_all.json()["active_sessions"], 0)
+        self.assertEqual(c2.get("/api/remote/session").status_code, 401)
+
+    def test_remote_input_validation_and_body_size_cap(self):
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        origin = "http://192.168.10.20:8799"
+        client = self._make_remote_client("192.168.10.20", 8799)
+        pair_res, csrf = self._pair_client(client, st["pairing_code"])
+        self.assertEqual(pair_res.status_code, 200)
+        headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": csrf}
+
+        # Unknown player command action -> 400
+        r_bad_cmd = client.post("/api/remote/player/command", json={"action": "exec_shell"}, headers=headers)
+        self.assertEqual(r_bad_cmd.status_code, 400)
+
+        # Unknown / untrusted voice_id -> 400 (cannot inject arbitrary local ref_audio path)
+        with patch.object(server.breeze_manager, "get_status", return_value={"ready": True}):
+            r_bad_voice = client.post(
+                "/api/remote/generate/tts",
+                json={"text": "hello", "voice_id": "../../etc/passwd"},
+                headers=headers,
+            )
+            self.assertEqual(r_bad_voice.status_code, 400)
+
+        # Oversize Content-Length (>256KB) -> 413
+        r_big = client.post(
+            "/api/remote/player/command",
+            content=b"x" * 16,
+            headers={**headers, "Content-Type": "application/json", "Content-Length": str(rc.MAX_LAN_JSON_BODY_BYTES + 1)},
+        )
+        self.assertEqual(r_big.status_code, 413)
+
+    # 5. Desktop WS <-> Mobile WS Bridge & NotAllowedError passthrough -------
+
+    def test_dual_ws_bridge_playback_sync_and_gesture_error_passthrough(self):
+        with patch.object(server, "remote_manager", self.mgr):
+            # Register a temporary test app pointing to self.mgr for desktop routes
+            from fastapi import FastAPI
+
+            desk_app = FastAPI()
+            rc.register_desktop_remote_routes(desk_app, self.mgr)
+
+            st = self._enable_in_memory("192.168.10.20", 8799)
+            origin = "http://192.168.10.20:8799"
+            phone_client = self._make_remote_client("192.168.10.20", 8799)
+            pair_res, csrf = self._pair_client(phone_client, st["pairing_code"])
+            self.assertEqual(pair_res.status_code, 200)
+            cookie_val = phone_client.cookies.get(rc.SESSION_COOKIE_NAME)
+
+            # Mobile WS rejects bad Host, bad Origin, bad Sec-Fetch-Site, and missing Cookie / query-token bypass
+            with self.assertRaises(Exception):
+                with phone_client.websocket_connect(
+                    "/api/remote/ws",
+                    headers={"Host": "evil.example:8799", "Origin": origin, "Sec-Fetch-Site": "same-origin"},
+                ):
+                    pass
+            with self.assertRaises(Exception):
+                with phone_client.websocket_connect(
+                    f"/api/remote/ws?token={cookie_val}",
+                    headers={"Host": "192.168.10.20:8799", "Origin": "http://evil.example"},
+                ):
+                    pass
+            with self.assertRaises(Exception):
+                with phone_client.websocket_connect(
+                    "/api/remote/ws",
+                    headers={"Host": "192.168.10.20:8799", "Origin": origin, "Sec-Fetch-Site": "cross-site"},
+                ):
+                    pass
+            unauth_phone = self._make_remote_client("192.168.10.20", 8799)
+            with self.assertRaises(Exception):
+                with unauth_phone.websocket_connect(
+                    f"/api/remote/ws?token={cookie_val}",
+                    headers={"Host": "192.168.10.20:8799", "Origin": origin, "Sec-Fetch-Site": "same-origin"},
+                ):
+                    pass
+
+            # Desktop WS rejects cross-origin
+            desk_client = TestClient(desk_app)
+            with self.assertRaises(Exception):
+                with desk_client.websocket_connect(
+                    "/api/remote/desktop-ws",
+                    headers={"Origin": "https://evil.example"},
+                ):
+                    pass
+
+            # Open desktop WS and phone WS simultaneously
+            with desk_client.websocket_connect(
+                "/api/remote/desktop-ws",
+                headers={"Origin": "http://127.0.0.1:8788"},
+            ) as desk_ws:
+                hello = desk_ws.receive_json()
+                self.assertEqual(hello["type"], "connected")
+
+                with phone_client.websocket_connect(
+                    "/api/remote/ws",
+                    headers={
+                        "Host": "192.168.10.20:8799",
+                        "Origin": origin,
+                        "Sec-Fetch-Site": "same-origin",
+                        "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_val}",
+                    },
+                ) as mob_ws:
+                    sync_msg = mob_ws.receive_json()
+                    self.assertEqual(sync_msg["type"], "sync")
+                    self.assertTrue(sync_msg["player_state"]["desktop_connected"])
+                    # Desktop receives remote_status update
+                    _ = desk_ws.receive_json()
+
+                    # Desktop sends state_snapshot -> Phone receives sanitized player_state
+                    desk_ws.send_json(
+                        {
+                            "type": "state_snapshot",
+                            "player": {
+                                "track": {
+                                    "id": "song_001",
+                                    "title": "夜航船",
+                                    "subtitle": "Indie Folk",
+                                    "url": "/workspace_audio/songs/demo_song.wav",
+                                    "coverUrl": "/workspace_audio/artwork/cover_demo.jpg",
+                                    "duration": 120.5,
+                                    "source": "song",
+                                },
+                                "isPlaying": True,
+                                "currentTime": 12.3,
+                                "duration": 120.5,
+                                "playbackRate": 1.0,
+                            },
+                            "mixerTransport": {
+                                "active": True,
+                                "isPlaying": True,
+                                "currentTime": 12.3,
+                                "duration": 120.5,
+                                "stems": [{"id": "vocals", "label": "人声", "gain": 1.0, "muted": False, "solo": False}],
+                            },
+                            "playbackVolume": 0.85,
+                            "isMuted": False,
+                            "playerViewOpen": True,
+                        }
+                    )
+                    ps_msg = mob_ws.receive_json()
+                    self.assertEqual(ps_msg["type"], "player_state")
+                    self.assertEqual(ps_msg["player"]["track"]["title"], "夜航船")
+                    self.assertTrue(ps_msg["player"]["track"]["cover_handle"])
+                    self.assertTrue(ps_msg["mixer_transport"]["active"])
+                    _assert_no_sensitive_leaks(self, json.dumps(ps_msg, ensure_ascii=False))
+
+                    # Phone sends player_command via WS -> Desktop receives command -> responds NotAllowedError
+                    mob_ws.send_json({"type": "player_command", "action": "play", "payload": {}})
+                    cmd_msg = desk_ws.receive_json()
+                    self.assertEqual(cmd_msg["type"], "player_command")
+                    self.assertEqual(cmd_msg["action"], "play")
+                    ack_msg = mob_ws.receive_json()
+                    self.assertEqual(ack_msg["type"], "command_ack")
+
+                    desk_ws.send_json(
+                        {
+                            "type": "command_result",
+                            "command_id": cmd_msg["command_id"],
+                            "ok": False,
+                            "error_code": "NotAllowedError",
+                            "message": "请先在桌面端点击一次播放以解锁音频输出。",
+                        }
+                    )
+                    err_msg = mob_ws.receive_json()
+                    self.assertEqual(err_msg["type"], "command_result")
+                    self.assertFalse(err_msg["ok"])
+                    self.assertEqual(err_msg["error_code"], "NotAllowedError")
+                    self.assertTrue(err_msg["requires_desktop_gesture"])
+
+                    # HTTP player/state reflects last_gesture_error
+                    http_ps = phone_client.get("/api/remote/player/state").json()
+                    self.assertTrue(http_ps["last_gesture_error"]["requires_desktop_gesture"])
+                    self.assertEqual(http_ps["last_gesture_error"]["error_code"], "NotAllowedError")
+
+                    # Disabling remote control immediately closes connected phone WS
+                    asyncio.run(self.mgr.disable())
+                    with self.assertRaises(Exception):
+                        mob_ws.receive_json()
+
+    # 6. Async RemoteTaskQueue, Capability Gating & Cancellation -------------
+
+    def test_generate_capability_gating_async_queue_and_cancellation(self):
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        origin = "http://192.168.10.20:8799"
+        with self._make_remote_client("192.168.10.20", 8799) as client:
+            pair_res, csrf = self._pair_client(client, st["pairing_code"])
+            self.assertEqual(pair_res.status_code, 200)
+            headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": csrf}
+
+            # 1) Capability gating when engines are not ready -> 503 with safe DTO
+            with (
+                patch.object(server.breeze_manager, "get_status", return_value={"ready": False}),
+                patch.object(server.sfx_manager, "get_status", return_value={"ready": False}),
+                patch.object(
+                    server.addon_manager,
+                    "get_status",
+                    return_value={"song_ready": False, "addons": [], "song_model": "ace_step"},
+                ),
+                patch.object(server.addon_manager, "is_installed", return_value=False),
+                patch.dict(server.os.environ, {"GEMINI_API_KEY": ""}, clear=False),
+            ):
+                r_tts = client.post(
+                    "/api/remote/generate/tts",
+                    json={"text": "你好", "voice_id": "breeze_preset_06"},
+                    headers=headers,
+                )
+                self.assertEqual(r_tts.status_code, 503)
+                r_sfx = client.post("/api/remote/generate/sfx", json={"prompt": "thunder"}, headers=headers)
+                self.assertEqual(r_sfx.status_code, 503)
+                r_song = client.post(
+                    "/api/remote/generate/song",
+                    json={"style_prompt": "lofi", "instrumental": True},
+                    headers=headers,
+                )
+                self.assertEqual(r_song.status_code, 503)
+
+            # 2) Async execution (TTS + SFX + Song) + completion + session-bound handles + desktop sync
+            completed_events: List[Dict[str, Any]] = []
+
+            async def _fake_send_desktop(payload: Dict[str, Any]) -> int:
+                completed_events.append(payload)
+                return 1
+
+            def _fake_synth(req: server.SynthesizeReq) -> Dict[str, Any]:
+                out_wav = server.TAKES_DIR / "remote_take_01.wav"
+                out_wav.write_bytes(_make_wav_bytes(0.2))
+                return {"ok": True, "audio_url": "/workspace_audio/takes/remote_take_01.wav", "duration": 0.2}
+
+            def _fake_sfx(req: server.SfxGenerateReq) -> Dict[str, Any]:
+                out_wav = server.SFX_DIR / "remote_sfx_01.wav"
+                out_wav.write_bytes(_make_wav_bytes(0.2))
+                return {
+                    "ok": True,
+                    "id": "sfx_rem01",
+                    "audio_url": "/workspace_audio/sfx/remote_sfx_01.wav",
+                    "duration": 0.2,
+                    "sample_rate": 44100,
+                    "steps": req.steps,
+                    "cfg_scale": req.cfg_scale,
+                    "track_type": req.track_type,
+                }
+
+            async def _fake_song(req: server.MusicSongReq) -> Dict[str, Any]:
+                out_wav = server.SONGS_DIR / "remote_song_01.wav"
+                out_wav.write_bytes(_make_wav_bytes(0.2))
+                return {
+                    "ok": True,
+                    "id": "song_rem01",
+                    "audio_url": "/workspace_audio/songs/remote_song_01.wav",
+                    "duration": 0.2,
+                    "model_id": "ace_step",
+                }
+
+            with (
+                patch.object(server.breeze_manager, "get_status", return_value={"ready": True}),
+                patch.object(server.sfx_manager, "get_status", return_value={"ready": True, "max_duration": 60.0}),
+                patch.object(
+                    server.addon_manager,
+                    "get_status",
+                    return_value={"song_ready": True, "addons": [], "song_model": "ace_step"},
+                ),
+                patch.object(server, "api_synthesize", side_effect=_fake_synth),
+                patch.object(server, "api_sfx_generate", side_effect=_fake_sfx),
+                patch.object(server, "api_music_song", side_effect=_fake_song),
+                patch.object(self.mgr.hub, "send_to_desktop", side_effect=_fake_send_desktop),
+                patch.object(
+                    server.addon_manager,
+                    "get_task_status",
+                    return_value={
+                        "active": True,
+                        "task_type": "song",
+                        "model_id": "ace_step",
+                        "step": 4,
+                        "total_steps": 8,
+                        "percent": 50.0,
+                        "stage": "diffusing",
+                        "elapsed_sec": 3.2,
+                    },
+                ),
+            ):
+                r_enq_tts = client.post(
+                    "/api/remote/generate/tts",
+                    json={"text": "手机快捷配音测试", "voice_id": "breeze_preset_06"},
+                    headers=headers,
+                )
+                self.assertEqual(r_enq_tts.status_code, 202, r_enq_tts.text)
+                tid_tts = r_enq_tts.json()["task_id"]
+
+                r_enq_sfx = client.post(
+                    "/api/remote/generate/sfx",
+                    json={"prompt": "warm vinyl crackle", "duration": 4.0},
+                    headers=headers,
+                )
+                self.assertEqual(r_enq_sfx.status_code, 202, r_enq_sfx.text)
+                tid_sfx = r_enq_sfx.json()["task_id"]
+
+                r_enq_song = client.post(
+                    "/api/remote/generate/song",
+                    json={"title": "夜色霓虹", "style_prompt": "synthwave", "instrumental": True, "duration_sec": 30.0},
+                    headers=headers,
+                )
+                self.assertEqual(r_enq_song.status_code, 202, r_enq_song.text)
+                tid_song = r_enq_song.json()["task_id"]
+
+                # Poll briefly until all 3 queued background jobs finish
+                wanted = {tid_tts, tid_sfx, tid_song}
+                done_map: Dict[str, Dict[str, Any]] = {}
+                for _ in range(50):
+                    t_res = client.get("/api/remote/tasks")
+                    self.assertEqual(t_res.status_code, 200)
+                    t_json = t_res.json()
+                    self.assertTrue(t_json["addon_task"]["active"])
+                    self.assertEqual(t_json["addon_task"]["percent"], 50.0)
+                    for item in t_json["tasks"]:
+                        if item["task_id"] in wanted and item["status"] == "completed":
+                            done_map[item["task_id"]] = item
+                    if len(done_map) == len(wanted):
+                        break
+                    time.sleep(0.02)
+
+                self.assertEqual(set(done_map.keys()), wanted)
+                for tid_k, task_dto in done_map.items():
+                    self.assertTrue(task_dto["result"]["media_handle"], tid_k)
+                    self.assertTrue(task_dto["result"]["download_handle"], tid_k)
+                    _assert_no_sensitive_leaks(self, json.dumps(task_dto, ensure_ascii=False))
+                    self.assertEqual(client.get(task_dto["result"]["media_url"]).status_code, 200)
+
+                completed_kinds = {
+                    e.get("kind") for e in completed_events if e.get("type") == "generation_completed"
+                }
+                self.assertEqual(completed_kinds, {"tts", "sfx", "song"})
+
+            with patch.object(
+                server.addon_manager,
+                "cancel_active_task",
+                return_value={"ok": True, "cancelled": True, "was_busy": True},
+            ) as mock_cancel:
+                r_ac = client.post("/api/remote/tasks/addon_active/cancel", headers=headers)
+                self.assertEqual(r_ac.status_code, 200)
+                self.assertTrue(r_ac.json()["cancelled"])
+                mock_cancel.assert_called_once()
+
+        # 3) Queue cancellation (cancel queued + cancel running)
+        async def _test_cancel_flow():
+            gate = asyncio.Event()
+            started = asyncio.Event()
+            second_ran = False
+
+            async def _slow_job():
+                started.set()
+                await gate.wait()
+                return {"audio_url": "/workspace_audio/songs/demo_song.wav", "duration": 1.0}
+
+            async def _second_job():
+                nonlocal second_ran
+                second_ran = True
+                return {"audio_url": "/workspace_audio/songs/demo_song.wav", "duration": 1.0}
+
+            q = rc.RemoteTaskQueue()
+            try:
+                t1 = q.enqueue(kind="song", title="Slow Song", prompt_preview="slow", runner=_slow_job)
+                t2 = q.enqueue(kind="sfx", title="Queued SFX", prompt_preview="queued", runner=_second_job)
+                await asyncio.wait_for(started.wait(), timeout=2.0)
+
+                # Cancel queued job 2 -> immediately cancelled and never executes
+                c2 = await q.cancel(t2.task_id)
+                self.assertEqual(c2.status, "cancelled")
+
+                # Cancel running job 1 -> transitions to cancelled
+                c1 = await q.cancel(t1.task_id)
+                self.assertEqual(c1.status, "cancelled")
+                await asyncio.sleep(0.05)
+                self.assertFalse(second_ran)
+            finally:
+                await q.shutdown()
+
+        asyncio.run(_test_cancel_flow())
+
+
+class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
+    """Tests real single-NIC uvicorn socket binding/teardown and :8788 security zero-regression."""
+
+    def test_live_single_nic_uvicorn_bind_port_fallback_and_shutdown(self):
+        real_ifaces = rc.detect_private_interfaces()
+        if not real_ifaces:
+            self.skipTest("No active private IPv4 interface available in this test environment.")
+        real_ip = real_ifaces[0]["ip"]
+        self.assertNotEqual(real_ip, "0.0.0.0")
+
+        # Occupy a probe port on real_ip to verify automatic fallback to next port
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        blocker.bind((real_ip, 0))
+        blocker.listen(1)
+        busy_port = blocker.getsockname()[1]
+
+        mgr = rc.RemoteControlManager(
+            rc.ServerBackendBridge(server),
+            default_port=busy_port,
+            interface_detector=lambda: [dict(real_ifaces[0])],
+        )
+
+        async def _run_live():
+            try:
+                st = await mgr.enable(bind_ip=real_ip, port=busy_port, start_server=True)
+                self.assertTrue(st["enabled"])
+                self.assertEqual(st["bind_ip"], real_ip)
+                self.assertNotEqual(st["bind_ip"], "0.0.0.0")
+                bound_port = st["port"]
+                self.assertNotEqual(bound_port, busy_port)
+
+                # Real HTTP request with valid Host -> 200
+                def _fetch(host_hdr: Optional[str] = None) -> int:
+                    req = urllib.request.Request(f"http://{real_ip}:{bound_port}/favicon.ico")
+                    if host_hdr:
+                        req.add_header("Host", host_hdr)
+                    try:
+                        with urllib.request.urlopen(req, timeout=3.0) as resp:
+                            return resp.status
+                    except urllib.error.HTTPError as exc:
+                        code = exc.code
+                        exc.close()
+                        return code
+
+                self.assertEqual(await asyncio.to_thread(_fetch), 200)
+                self.assertEqual(await asyncio.to_thread(_fetch, "evil.example:8799"), 403)
+
+                # Disable stops listener and releases the port
+                st_off = await mgr.disable()
+                self.assertFalse(st_off["enabled"])
+                await asyncio.sleep(0.05)
+
+                # Verify port can now be bound again (no leaked listener)
+                rebind = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                try:
+                    rebind.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    rebind.bind((real_ip, bound_port))
+                finally:
+                    rebind.close()
+            finally:
+                await mgr.shutdown()
+
+        try:
+            asyncio.run(_run_live())
+        finally:
+            blocker.close()
+
+    def test_main_8788_management_routes_and_security_boundary_intact(self):
+        with TestClient(server.app) as client:
+            # Desktop management routes are protected by :8788 _local_request_guard_middleware
+            self.assertEqual(client.get("/api/remote/status", headers={"Host": "evil.example"}).status_code, 403)
+            self.assertEqual(
+                client.post(
+                    "/api/remote/enable",
+                    json={"bind_ip": "0.0.0.0"},
+                    headers={"Origin": "https://evil.example"},
+                ).status_code,
+                403,
+            )
+            # Valid local request sees remote control disabled by default
+            st = client.get("/api/remote/status")
+            self.assertEqual(st.status_code, 200)
+            self.assertFalse(st.json()["enabled"])
+
+            # Attempting to bind 0.0.0.0 from desktop returns 400
+            r_wild = client.post("/api/remote/enable", json={"bind_ip": "0.0.0.0"})
+            self.assertEqual(r_wild.status_code, 400)
+            self.assertFalse(server.remote_manager.enabled)
+
+            # Refresh pairing while disabled returns 409
+            r_ref = client.post("/api/remote/pairing/refresh")
+            self.assertEqual(r_ref.status_code, 409)
+
+            # Delete nonexistent session returns 404
+            self.assertEqual(client.delete("/api/remote/sessions/rem_doesnotexist").status_code, 404)
+
+            # Delete all sessions returns 200
+            r_del_all = client.delete("/api/remote/sessions")
+            self.assertEqual(r_del_all.status_code, 200)
+            self.assertEqual(r_del_all.json()["active_sessions"], 0)
+
+            # Original :8788 CSP and local-only boundaries remain intact
+            self.assertIn("http://127.0.0.1:*", server._UI_CSP)
+            self.assertNotIn("0.0.0.0", server._UI_CSP)
+
+    def test_main_lifespan_shutdown_disables_remote_manager(self):
+        fake_ifaces = [
+            {
+                "ip": "192.168.10.20",
+                "interface": "en0",
+                "label": "en0 (192.168.10.20)",
+                "is_virtual": False,
+                "is_vpn": False,
+                "is_cgnat": False,
+                "is_default_route": True,
+                "recommended": True,
+                "priority": 140,
+            }
+        ]
+        orig_detector = server.remote_manager._interface_detector
+        server.remote_manager._interface_detector = lambda: [dict(x) for x in fake_ifaces]
+        try:
+            with TestClient(server.app):
+                asyncio.run(server.remote_manager.enable(bind_ip="192.168.10.20", port=8799, start_server=False))
+                self.assertTrue(server.remote_manager.enabled)
+            # Exiting TestClient triggers _app_lifespan teardown -> remote_manager cleanly disabled
+            self.assertFalse(server.remote_manager.enabled)
+            self.assertEqual(server.remote_manager.get_status()["active_sessions"], 0)
+        finally:
+            server.remote_manager._interface_detector = orig_detector
+            asyncio.run(server.remote_manager.shutdown())
+
+
+if __name__ == "__main__":
+    unittest.main()
