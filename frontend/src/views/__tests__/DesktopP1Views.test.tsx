@@ -762,4 +762,43 @@ describe('Desktop blind review P1 view behaviors', () => {
     })
     expect(onChange).toHaveBeenCalledWith('c')
   })
+
+  it('P2 follow-up: QuickStudio clone dropzone rejects empty-MIME non-audio file before upload/consent', async () => {
+    const fetchMock = installDefaultFetchMock()
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    const onNotify = vi.fn()
+    const base = makeSharedProps({
+      state: { ...getDefaultState(), lang: 'zh' },
+      backend: makeBackend({ breeze_ready: true }),
+      onNotify,
+    })
+    await act(async () => {
+      root.render(
+        <QuickStudioView
+          {...base}
+          selectedVoiceId="breeze_preset_01"
+          setSelectedVoiceId={vi.fn()}
+          quickMode="clone"
+          setQuickMode={vi.fn()}
+          scriptText=""
+          setScriptText={vi.fn()}
+          stylePrompt=""
+          setStylePrompt={vi.fn()}
+          onApplyRecipe={vi.fn()}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    const dropzone = container.querySelector('[data-testid="clone-dropzone"]') as HTMLElement | null
+    expect(dropzone).not.toBeNull()
+    const fakeFile = new File(['not audio'], 'notes.txt', { type: '' })
+    await act(async () => {
+      const ev = new Event('drop', { bubbles: true, cancelable: true }) as Event & { dataTransfer?: unknown }
+      ev.dataTransfer = { files: [fakeFile] }
+      dropzone?.dispatchEvent(ev)
+    })
+    expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('仅支持音频文件'), 'warning')
+    const uploadCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/local/breeze/upload-ref'))
+    expect(uploadCalls.length).toBe(0)
+  })
 })

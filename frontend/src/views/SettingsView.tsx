@@ -3800,7 +3800,16 @@ export function SettingsView({
                               }}
                               className="w-[104px]"
                             >
-                              <SelectTrigger className="h-7 px-3 text-[11.5px] font-medium bg-surface-inner border-border-default">
+                              <SelectTrigger
+                                aria-label={`${isZh ? '空闲自动卸载时间' : 'Idle auto-unload time'}: ${
+                                  Number(backend.idle_unload_minutes ?? 10) === 0
+                                    ? isZh ? '关闭' : 'Off'
+                                    : isZh
+                                      ? `${backend.idle_unload_minutes ?? 10} 分钟`
+                                      : `${backend.idle_unload_minutes ?? 10}m`
+                                }`}
+                                className="h-7 px-3 text-[11.5px] font-medium bg-surface-inner border-border-default"
+                              >
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
@@ -4921,6 +4930,13 @@ export function SettingsView({
                       className="w-[270px] shrink-0"
                     >
                       <SelectTrigger
+                        aria-label={`${isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}: ${
+                          state.asrEngine === 'qwen3_asr'
+                            ? isZh ? '本地 Qwen3-ASR + 对齐' : 'Local Qwen3-ASR + Aligner'
+                            : state.asrEngine === 'gemini_transcribe'
+                              ? isZh ? '云端 Gemini Transcribe' : 'Cloud Gemini Transcribe'
+                              : isZh ? '自动（仅本地 Qwen3-ASR；云端需手动开启）' : 'Auto (Local Qwen3-ASR; cloud opt-in only)'
+                        }`}
                         title={isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}
                         className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default"
                       >

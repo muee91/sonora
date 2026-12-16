@@ -164,4 +164,64 @@ describe('FloatingAudioDock (#9, #24)', () => {
     const lastArg = onVolumeChange.mock.calls[onVolumeChange.mock.calls.length - 1]?.[0]
     expect(lastArg).toBeLessThanOrEqual(1)
   })
+
+  it('clamps drag, keyboard and aria-valuemax to 0-100% unity', async () => {
+    const onVolumeChange = vi.fn()
+    const songTrack: AudioTrack = {
+      id: 'song-1',
+      url: '/demo_audio/song.wav',
+      title: 'Midnight Rain',
+      subtitle: 'Ballad',
+      duration: 120,
+      source: 'song',
+      lyrics: '[verse]\nHello',
+    }
+    await act(async () => {
+      root.render(
+        <FloatingAudioDock
+          player={makePlayer(songTrack)}
+          locale="zh"
+          soundEnabled={false}
+          volume={1}
+          muted={false}
+          onVolumeChange={onVolumeChange}
+          onToggleMute={vi.fn()}
+          onTogglePlay={vi.fn()}
+          onSeek={vi.fn()}
+          onCycleRate={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      )
+    })
+    const slider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement
+    expect(slider.getAttribute('aria-valuemax')).toBe('100')
+
+    // Pointer drag near the very top of the track must never exceed 1.0 (100%)
+    const track = slider
+    Object.defineProperty(track, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 0, bottom: 100, left: 0, right: 20, width: 20, height: 100, x: 0, y: 0, toJSON: () => ({}) }),
+    })
+    slider.setPointerCapture = vi.fn()
+    await act(async () => {
+      slider.dispatchEvent(
+        Object.assign(new Event('pointerdown', { bubbles: true, cancelable: true }), {
+          button: 0,
+          pointerType: 'mouse',
+          pointerId: 1,
+          clientY: 0,
+        }),
+      )
+    })
+    const dragVal = onVolumeChange.mock.calls[onVolumeChange.mock.calls.length - 1]?.[0]
+    expect(dragVal).toBeLessThanOrEqual(1)
+    expect(dragVal).toBeGreaterThanOrEqual(0)
+
+    // Keyboard ArrowUp at 100% stays clamped at 1
+    onVolumeChange.mockClear()
+    await act(async () => {
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    })
+    expect(onVolumeChange).toHaveBeenCalledWith(1)
+  })
 })

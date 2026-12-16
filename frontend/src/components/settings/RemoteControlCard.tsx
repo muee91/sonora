@@ -778,6 +778,11 @@ export function RemoteControlCard({
                       onValueChange={(val) => void handleInterfaceChange(val)}
                     >
                       <SelectTrigger
+                        aria-label={`${txt(COPY.a11y.remoteInterfaceSelect, isZh)}: ${
+                          activeInterface
+                            ? formatInterfaceOptionLabel(activeInterface, isZh)
+                            : selectedIp
+                        }`}
                         title={txt(COPY.a11y.remoteInterfaceSelect, isZh)}
                         data-testid="remote-interface-trigger"
                         className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default"

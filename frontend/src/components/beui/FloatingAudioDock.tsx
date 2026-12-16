@@ -77,14 +77,12 @@ function volToTrackPct(vol: number): number {
   return VOL_UNITY_PCT + ((v - 1) / 2) * (100 - VOL_UNITY_PCT)
 }
 function trackPctToVol(pct: number): number {
-  const p = Math.max(0, Math.min(100, pct))
-  let raw =
-    p <= VOL_UNITY_PCT
-      ? p / VOL_UNITY_PCT
-      : 1 + ((p - VOL_UNITY_PCT) / (100 - VOL_UNITY_PCT)) * 2
+  // Clamp pointer dragging to the 0–100% unity region; boost above 100% is no longer reachable by drag
+  const p = Math.max(0, Math.min(VOL_UNITY_PCT, pct))
+  let raw = p / VOL_UNITY_PCT
   // Gentle magnetic snap to exact 100% unity gain
   if (Math.abs(raw - 1) < 0.05) raw = 1
-  return Math.round(raw * 20) / 20
+  return Math.min(1, Math.max(0, Math.round(raw * 20) / 20))
 }
 
 export function FloatingAudioDock({
@@ -582,7 +580,7 @@ export function FloatingAudioDock({
                       tabIndex={0}
                       aria-label={txt(COPY.a11y.volume, isZh)}
                       aria-valuemin={0}
-                      aria-valuemax={300}
+                      aria-valuemax={100}
                       aria-valuenow={volumePct}
                       aria-valuetext={`${volumePct}%`}
                       onPointerDown={(e) => {
@@ -624,7 +622,7 @@ export function FloatingAudioDock({
                       onKeyDown={(e) => {
                         if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
                           e.preventDefault()
-                          onVolumeChange(Math.min(3, Math.round((effectiveVolume + 0.05) * 20) / 20))
+                          onVolumeChange(Math.min(1, Math.round((effectiveVolume + 0.05) * 20) / 20))
                         } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
                           e.preventDefault()
                           onVolumeChange(Math.max(0, Math.round((effectiveVolume - 0.05) * 20) / 20))
