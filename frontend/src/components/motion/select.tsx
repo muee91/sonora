@@ -334,6 +334,8 @@ export interface SelectTriggerProps {
   "aria-label"?: string;
   /** Optional accessible description ID(s) for the trigger button. */
   "aria-describedby"?: string;
+  /** Optional accessible labelling ID(s) for the trigger button. */
+  "aria-labelledby"?: string;
   /** Optional tooltip title for the trigger button. */
   title?: string;
   /** Optional test identifier. */
@@ -345,6 +347,7 @@ export function SelectTrigger({
   className,
   "aria-label": ariaLabel,
   "aria-describedby": ariaDescribedBy,
+  "aria-labelledby": ariaLabelledBy,
   title,
   "data-testid": dataTestId,
   children,
@@ -369,6 +372,7 @@ export function SelectTrigger({
       id={ctx.triggerId}
       disabled={ctx.disabled}
       aria-label={ariaLabel}
+      aria-labelledby={ariaLabelledBy}
       aria-describedby={ariaDescribedBy}
       title={title}
       data-testid={dataTestId}

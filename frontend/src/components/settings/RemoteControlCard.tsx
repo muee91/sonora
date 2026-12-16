@@ -778,7 +778,6 @@ export function RemoteControlCard({
                       onValueChange={(val) => void handleInterfaceChange(val)}
                     >
                       <SelectTrigger
-                        aria-describedby="remote-interface-label"
                         title={txt(COPY.a11y.remoteInterfaceSelect, isZh)}
                         data-testid="remote-interface-trigger"
                         className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default"
@@ -872,7 +871,9 @@ export function RemoteControlCard({
                     ) : (
                       <div
                         data-testid="remote-pairing-expired-box"
-                        className="w-full h-full rounded-xl bg-slate-100 text-slate-700 flex flex-col items-center justify-center p-3 text-center gap-2"
+                        role="status"
+                        aria-label={txt(COPY.remote.qrExpiredOverlayHint, isZh)}
+                        className="w-full h-full rounded-xl bg-slate-100 text-slate-700 flex flex-col items-center justify-center p-3 text-center gap-2 border border-dashed border-slate-300"
                       >
                         <RefreshCw className="w-5 h-5 text-slate-500" aria-hidden="true" />
                         <span className="text-[11px] font-medium leading-snug">

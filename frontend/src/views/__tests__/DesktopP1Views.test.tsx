@@ -19,6 +19,9 @@ import { SfxView } from '../SfxView'
 import { SongStudioView } from '../SongStudioView'
 import { VocalCoverView } from '../VocalCoverView'
 import { VoicesView } from '../VoicesView'
+import { AdrView } from '../AdrView'
+import { VoiceConvertView } from '../VoiceConvertView'
+import { SlidingTabs } from '../../components/beui/SlidingTabs'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -691,5 +694,72 @@ describe('Desktop blind review P1 view behaviors', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('保留原词翻唱')
     expect(container.textContent).not.toContain('原词换声')
+  })
+
+  it('P2 #31: SongStudio simple-mode empty state avoids [verse] tags; ADR shows model banner; VoiceConvert shows disabled reason; SlidingTabs arrow-key switching', async () => {
+    globalThis.fetch = installDefaultFetchMock() as unknown as typeof fetch
+    const onOpenSettings = vi.fn()
+    const base = makeSharedProps({
+      state: { ...getDefaultState(), lang: 'zh' },
+      backend: makeBackend({ breeze_ready: false, has_gemini_key: false }),
+      onOpenSettings,
+    })
+
+    // SongStudioView simple mode empty state must NOT teach [verse] labels
+    await act(async () => {
+      root.render(<SongStudioView {...base} isActiveView />)
+    })
+    await flushMicrotasks()
+    expect(container.textContent).not.toContain('[verse]')
+    expect(container.textContent).toContain('专业模式')
+
+    // AdrView model banner + settings jump
+    await act(async () => {
+      root.render(<AdrView {...base} adrSession={null} setAdrSession={vi.fn()} />)
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="adr-model-banner"]')).not.toBeNull()
+    const openSettingsBtn = Array.from(
+      container.querySelector('[data-testid="adr-model-banner"]')?.querySelectorAll('button') || [],
+    )[0] as HTMLButtonElement | undefined
+    await act(async () => {
+      openSettingsBtn?.click()
+    })
+    expect(onOpenSettings).toHaveBeenCalledWith('breeze')
+
+    // VoiceConvertView disabled reason shown next to disabled primary button
+    await act(async () => {
+      root.render(<VoiceConvertView {...base} />)
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="vc-disabled-reason"]')?.textContent).toContain('原音频')
+
+    // SlidingTabs ArrowRight / ArrowLeft switches tabs
+    const onChange = vi.fn()
+    await act(async () => {
+      root.render(
+        <SlidingTabs
+          layoutId="t"
+          ariaLabel="测试页签"
+          soundEnabled={false}
+          value="a"
+          onChange={onChange}
+          options={[
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+            { value: 'c', label: 'C' },
+          ]}
+        />,
+      )
+    })
+    const firstTab = container.querySelector('[role="tab"]') as HTMLButtonElement
+    await act(async () => {
+      firstTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    })
+    expect(onChange).toHaveBeenCalledWith('b')
+    await act(async () => {
+      firstTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    })
+    expect(onChange).toHaveBeenCalledWith('c')
   })
 })

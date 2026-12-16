@@ -2967,4 +2967,89 @@ describe('RemoteApp mobile local player & security invariants', () => {
     const durSelect = container.querySelector('#remote-song-duration') as HTMLSelectElement
     expect(durSelect.value).toBe('60')
   })
+
+  it('P2 #31: library shows created date, local search, sort cycle, and broken cover fallback', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/remote/session') {
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: 'rem_p31', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'csrf_p31',
+        })
+      }
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
+      if (url.startsWith('/api/remote/library')) {
+        return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
+      }
+      return jsonResp({ ok: true })
+    })
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => new FakeMobileSocket(url)}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-library"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+
+    expect(container.querySelector('[data-testid="remote-library-date-song_01"]')?.textContent).toMatch(/2026/)
+    const search = container.querySelector('[data-testid="remote-library-search"]') as HTMLInputElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(search, '晨光')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.querySelector('[data-testid="remote-library-item-song_02"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="remote-library-item-song_01"]')).toBeNull()
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(search, '不存在的关键词')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.querySelector('[data-testid="remote-library-search-empty"]')).not.toBeNull()
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(search, '')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const sortBtn = container.querySelector('[data-testid="remote-library-sort"]') as HTMLButtonElement
+    expect(sortBtn.textContent).toContain('最新优先')
+    await act(async () => {
+      sortBtn.click()
+    })
+    expect(sortBtn.textContent).toContain('最早优先')
+    const firstIdAfterOldest = container
+      .querySelector('[data-testid="remote-library-list"] li')
+      ?.getAttribute('data-testid')
+    expect(firstIdAfterOldest).toContain('take_bad_handle')
+    await act(async () => {
+      sortBtn.click()
+    })
+    expect(sortBtn.textContent).toContain('按标题')
+
+    // Cover image onError falls back to icon placeholder
+    const coverImg = container.querySelector('[data-testid="remote-library-item-song_01"] img') as HTMLImageElement | null
+    if (coverImg) {
+      await act(async () => {
+        coverImg.dispatchEvent(new Event('error'))
+      })
+    }
+    expect(container.querySelector('[data-testid="remote-library-cover-fallback-song_01"]')).not.toBeNull()
+  })
 })

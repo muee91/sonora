@@ -55,6 +55,7 @@ export function AdrView({
   locale,
   state,
   setState,
+  backend,
   cloudVoices,
   player,
   onPlayTrack,
@@ -62,6 +63,7 @@ export function AdrView({
   onSeek,
   onNotify,
   confirmDialog,
+  onOpenSettings,
   adrSession,
   setAdrSession,
 }: AdrViewProps) {
@@ -69,6 +71,7 @@ export function AdrView({
   const soundEnabled = state.uiSound
   const adrLang = state.adrLanguage
   const isGemini = state.model === 'gemini-3.8-flash-tts'
+  const patchModelReady = isGemini ? Boolean(backend.has_gemini_key) : Boolean(backend.breeze_ready)
 
   const [monitorMode, setMonitorMode] = useState<AdrMonitorMode>('patched')
   const [isImporting, setIsImporting] = useState(false)
@@ -932,6 +935,31 @@ export function AdrView({
               <span>{isZh ? '清除失效会话' : 'Clear session'}</span>
             </PillButton>
           </div>
+        </div>
+      )}
+
+      {backend.checked && !patchModelReady && (
+        <div
+          data-testid="adr-model-banner"
+          className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200"
+        >
+          <span>
+            {isGemini
+              ? isZh
+                ? '当前为 Gemini 云端引擎，但尚未配置 API Key，无法进行云端补录。'
+                : 'Gemini Cloud engine selected, but no API Key configured for cloud patching.'
+              : isZh
+                ? '尚未下载 Breeze-TTS-2 本地补录模型（约 5.1 GB），无法执行局部补录。'
+                : 'Breeze-TTS-2 local patch model (~5.1 GB) is not installed yet.'}
+          </span>
+          <PillButton
+            size="xs"
+            variant="primary"
+            soundEnabled={soundEnabled}
+            onClick={() => onOpenSettings(isGemini ? 'api' : 'breeze')}
+          >
+            {isZh ? '前往引擎与设置' : 'Open Settings'}
+          </PillButton>
         </div>
       )}
 

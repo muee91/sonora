@@ -119,4 +119,49 @@ describe('FloatingAudioDock (#9, #24)', () => {
     })
     expect(onTogglePlayerView).toHaveBeenCalledTimes(1)
   })
+
+  it('P2 #31: volume capsule is always visible and wheel scrolling clamps at 100% unity', async () => {
+    const onVolumeChange = vi.fn()
+    const songTrack: AudioTrack = {
+      id: 'song-1',
+      url: '/demo_audio/song.wav',
+      title: 'Midnight Rain',
+      subtitle: 'Ballad',
+      duration: 120,
+      source: 'song',
+      lyrics: '[verse]\nHello',
+    }
+    await act(async () => {
+      root.render(
+        <FloatingAudioDock
+          player={makePlayer(songTrack)}
+          locale="zh"
+          soundEnabled={false}
+          volume={1}
+          muted={false}
+          onVolumeChange={onVolumeChange}
+          onToggleMute={vi.fn()}
+          onTogglePlay={vi.fn()}
+          onSeek={vi.fn()}
+          onCycleRate={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      )
+    })
+    const capsule = container.querySelector('[data-testid="dock-volume-capsule"]') as HTMLElement | null
+    expect(capsule).not.toBeNull()
+    expect(capsule?.className).toContain('opacity-100')
+    expect(capsule?.className).not.toContain('opacity-0')
+
+    const volSlider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement | null
+    expect(volSlider).not.toBeNull()
+    await act(async () => {
+      volSlider?.parentElement?.parentElement?.dispatchEvent(
+        new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true }),
+      )
+    })
+    expect(onVolumeChange).toHaveBeenCalled()
+    const lastArg = onVolumeChange.mock.calls[onVolumeChange.mock.calls.length - 1]?.[0]
+    expect(lastArg).toBeLessThanOrEqual(1)
+  })
 })

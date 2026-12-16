@@ -2303,7 +2303,7 @@ export function SettingsView({
                       className="w-[220px] shrink-0"
                     >
                       <SelectTrigger
-                        aria-label={isZh ? '选择默认配音引擎' : 'Default speech engine'}
+                        title={isZh ? '选择默认配音引擎' : 'Default speech engine'}
                         className="h-8.5 px-3 rounded-xl bg-surface-inner border-border-default text-[12.5px] font-medium text-ink-primary"
                       >
                         <SelectValue />
@@ -4920,7 +4920,10 @@ export function SettingsView({
                       }}
                       className="w-[270px] shrink-0"
                     >
-                      <SelectTrigger className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default">
+                      <SelectTrigger
+                        title={isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}
+                        className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default"
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>

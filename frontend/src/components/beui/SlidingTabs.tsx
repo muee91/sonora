@@ -1,4 +1,4 @@
-import type React from 'react'
+import React from 'react'
 import { motion } from 'framer-motion'
 import { BEUI_SPRING_SNAPPY } from './springs'
 import { playUiSound } from './uiSound'
@@ -25,6 +25,35 @@ export interface SlidingTabsProps<T extends string> {
   activeTextClassName?: string
 }
 
+function handleTabArrowKey<T extends string>(
+  e: React.KeyboardEvent<HTMLButtonElement>,
+  options: SlidingTabOption<T>[],
+  current: T,
+  onChange: (value: T) => void,
+  soundEnabled: boolean,
+  listRef: React.RefObject<HTMLDivElement | null>,
+) {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return
+  const enabled = options.filter((o) => !o.disabled)
+  if (enabled.length === 0) return
+  e.preventDefault()
+  const idx = enabled.findIndex((o) => o.value === current)
+  let nextIdx = idx < 0 ? 0 : idx
+  if (e.key === 'ArrowRight') nextIdx = (idx + 1 + enabled.length) % enabled.length
+  else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + enabled.length) % enabled.length
+  else if (e.key === 'Home') nextIdx = 0
+  else nextIdx = enabled.length - 1
+  const next = enabled[nextIdx]
+  if (!next || next.value === current) return
+  if (soundEnabled) playUiSound('switch', true)
+  onChange(next.value)
+  const list = listRef.current
+  if (list) {
+    const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]:not([disabled])'))
+    buttons[nextIdx]?.focus()
+  }
+}
+
 export function SlidingTabs<T extends string>({
   options,
   value,
@@ -37,6 +66,7 @@ export function SlidingTabs<T extends string>({
   className = '',
   activeTextClassName = 'text-[#f8f9fb]',
 }: SlidingTabsProps<T>) {
+  const listRef = React.useRef<HTMLDivElement | null>(null)
   const isUnderline = variant === 'underline'
   const heightCls = isUnderline
     ? size === 'xs'
@@ -56,6 +86,7 @@ export function SlidingTabs<T extends string>({
   if (isUnderline) {
     return (
       <div
+        ref={listRef}
         role="tablist"
         aria-label={ariaLabel}
         className={`inline-flex items-center gap-5 ${className}`.trim()}
@@ -76,6 +107,7 @@ export function SlidingTabs<T extends string>({
                   onChange(opt.value)
                 }
               }}
+              onKeyDown={(e) => handleTabArrowKey(e, options, value, onChange, soundEnabled, listRef)}
               className={`relative inline-flex items-center justify-center gap-1.5 font-medium transition-colors select-none whitespace-nowrap rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400/80 ${heightCls} ${
                 disabled
                   ? 'opacity-45 cursor-not-allowed text-ink-muted'
@@ -113,6 +145,7 @@ export function SlidingTabs<T extends string>({
 
   return (
     <div
+      ref={listRef}
       role="tablist"
       aria-label={ariaLabel}
       className={`inline-flex items-center gap-0.5 ${outerRadius} bg-[#0b0d12]/90 ${padCls} border border-white/[0.07] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] ${className}`.trim()}
@@ -133,6 +166,7 @@ export function SlidingTabs<T extends string>({
                 onChange(opt.value)
               }
             }}
+            onKeyDown={(e) => handleTabArrowKey(e, options, value, onChange, soundEnabled, listRef)}
             className={`relative inline-flex items-center justify-center gap-1.5 ${itemRadius} font-medium transition-colors select-none whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400/80 ${heightCls} ${
               disabled
                 ? 'opacity-45 cursor-not-allowed text-[#8c93a4]'

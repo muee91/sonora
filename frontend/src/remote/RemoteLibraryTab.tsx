@@ -1,4 +1,6 @@
+import { useEffect, useMemo, useState } from 'react'
 import {
+  ArrowDownUp,
   Download,
   Loader2,
   LogOut,
@@ -7,8 +9,10 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Search,
   ShieldAlert,
   Sparkles,
+  X,
 } from 'lucide-react'
 import { COPY, fmt, txt } from '../lib/copy'
 import {
@@ -74,6 +78,56 @@ export function RemoteLibraryTab({
     return Music2
   }
 
+  const [query, setQuery] = useState('')
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'title'>('newest')
+  const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({})
+
+  // Reset broken cover markers when list refreshes with new handles
+  useEffect(() => {
+    setBrokenCovers({})
+  }, [items])
+
+  const formatCreatedAt = (raw: string): string => {
+    const t = Date.parse(raw)
+    if (!raw || !Number.isFinite(t)) return txt(COPY.remote.libraryDateUnknown, isZh)
+    try {
+      return new Date(t).toLocaleDateString(isZh ? 'zh-CN' : 'en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      })
+    } catch {
+      return txt(COPY.remote.libraryDateUnknown, isZh)
+    }
+  }
+
+  const visibleItems = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const filtered = q
+      ? items.filter((it) =>
+          [it.title, it.style, it.subtitle, it.artist, kindLabel(it.kind)]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(q),
+        )
+      : items
+    const sorted = filtered.slice()
+    if (sortBy === 'title') {
+      sorted.sort((a, b) => a.title.localeCompare(b.title, isZh ? 'zh-CN' : 'en-US'))
+    } else {
+      const dir = sortBy === 'oldest' ? 1 : -1
+      sorted.sort((a, b) => {
+        const ta = Date.parse(a.created_at)
+        const tb = Date.parse(b.created_at)
+        const va = Number.isFinite(ta) ? ta : 0
+        const vb = Number.isFinite(tb) ? tb : 0
+        return (va - vb) * dir
+      })
+    }
+    return sorted
+  }, [items, query, sortBy, isZh])
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
@@ -118,6 +172,53 @@ export function RemoteLibraryTab({
         })}
       </div>
 
+      {/* Local search & sort controls */}
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1 min-w-0">
+          <Search
+            className="w-3.5 h-3.5 text-[var(--ink-secondary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label={txt(COPY.a11y.remoteLibrarySearch, isZh)}
+            data-testid="remote-library-search"
+            placeholder={txt(COPY.remote.librarySearchPlaceholder, isZh)}
+            className="w-full min-h-[44px] rounded-full bg-[var(--surface-card)] border border-[var(--border-subtle)] pl-9 pr-9 text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label={txt(COPY.remote.librarySearchClear, isZh)}
+              onClick={() => setQuery('')}
+              className="absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[var(--ink-secondary)] cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          data-testid="remote-library-sort"
+          title={txt(COPY.a11y.remoteLibrarySort, isZh)}
+          onClick={() =>
+            setSortBy((prev) => (prev === 'newest' ? 'oldest' : prev === 'oldest' ? 'title' : 'newest'))
+          }
+          className="min-h-[44px] px-3 rounded-full bg-[var(--surface-card)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+        >
+          <ArrowDownUp className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>
+            {sortBy === 'newest'
+              ? txt(COPY.remote.librarySortNewest, isZh)
+              : sortBy === 'oldest'
+                ? txt(COPY.remote.librarySortOldest, isZh)
+                : txt(COPY.remote.librarySortTitle, isZh)}
+          </span>
+        </button>
+      </div>
+
       {/* Load error banner with Retry */}
       {loadError && (
         <div
@@ -148,16 +249,18 @@ export function RemoteLibraryTab({
           <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
           <span>{txt(COPY.remote.libraryLoading, isZh)}</span>
         </div>
-      ) : items.length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <div
-          data-testid="remote-library-empty"
+          data-testid={items.length === 0 ? 'remote-library-empty' : 'remote-library-search-empty'}
           className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-6 text-center text-sm text-[var(--ink-secondary)]"
         >
-          {txt(COPY.remote.libraryEmpty, isZh)}
+          {items.length === 0
+            ? txt(COPY.remote.libraryEmpty, isZh)
+            : txt(COPY.remote.librarySearchEmpty, isZh)}
         </div>
       ) : (
         <ul className="space-y-3" data-testid="remote-library-list">
-          {items.map((item) => {
+          {visibleItems.map((item) => {
             const safeMediaUrl = buildSafeRemoteMediaUrl(item.media_handle)
             const safeDownloadUrl = buildSafeRemoteDownloadUrl(item.download_handle)
             const safeCoverUrl = buildSafeRemoteMediaUrl(item.cover_handle)
@@ -176,15 +279,22 @@ export function RemoteLibraryTab({
               >
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded-2xl overflow-hidden bg-[var(--surface-recessed)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0">
-                    {safeCoverUrl ? (
+                    {safeCoverUrl && !brokenCovers[`${item.kind}-${item.id}`] ? (
                       <img
                         src={safeCoverUrl}
                         alt=""
                         aria-hidden="true"
+                        onError={() =>
+                          setBrokenCovers((prev) => ({ ...prev, [`${item.kind}-${item.id}`]: true }))
+                        }
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <Icon className="w-5 h-5 text-[var(--ink-secondary)]" aria-hidden="true" />
+                      <Icon
+                        data-testid={`remote-library-cover-fallback-${item.id}`}
+                        className="w-5 h-5 text-[var(--ink-secondary)]"
+                        aria-hidden="true"
+                      />
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
@@ -194,6 +304,12 @@ export function RemoteLibraryTab({
                       </span>
                       <span className="text-xs font-mono-tabular text-[var(--ink-secondary)]">
                         {formatDurationMmSs(item.duration)}
+                      </span>
+                      <span
+                        data-testid={`remote-library-date-${item.id}`}
+                        className="text-[11px] text-[var(--ink-secondary)]"
+                      >
+                        {formatCreatedAt(item.created_at)}
                       </span>
                     </div>
                     <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)] mt-1 truncate">
