@@ -13,6 +13,8 @@
  * - Mobile WebSocket connects strictly to same-origin `ws(s)://<window.location.host>/api/remote/ws`.
  */
 
+import { COPY, fmt, txt } from '../lib/copy'
+
 export type RemotePlayOrder = 'list' | 'single' | 'shuffle'
 export type RemoteTaskKind = 'tts' | 'sfx' | 'song'
 export type RemoteTaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
@@ -258,6 +260,145 @@ export function buildSafeRemoteDownloadUrl(handle: unknown): string | null {
   return `/api/remote/download/${handle}`
 }
 
+export type ManualPairingCodeResult =
+  | { ok: true; code: string }
+  | { ok: false; reason: 'empty' | 'invalid' }
+
+/**
+ * Parse manual pairing input that may be either a bare one-time pairing code
+ * or a pasted full pairing link / fragment (`http://<lan>:<port>/remote#pair=<code>` or `#pair=<code>`).
+ * Never persists or logs the extracted code.
+ */
+export function parseManualPairingCode(rawInput: string): ManualPairingCodeResult {
+  const trimmed = typeof rawInput === 'string' ? rawInput.trim() : ''
+  if (!trimmed) return { ok: false, reason: 'empty' }
+
+  let candidate = trimmed
+  const hashIdx = trimmed.indexOf('#')
+  const looksLikeUrlOrParam =
+    hashIdx >= 0 ||
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.includes('/') ||
+    trimmed.includes('?') ||
+    trimmed.startsWith('pair=')
+
+  if (looksLikeUrlOrParam) {
+    let segment = ''
+    if (hashIdx >= 0) {
+      segment = trimmed.slice(hashIdx + 1)
+    } else if (trimmed.startsWith('pair=')) {
+      segment = trimmed
+    } else if (trimmed.includes('?')) {
+      segment = trimmed.slice(trimmed.indexOf('?') + 1)
+    } else {
+      return { ok: false, reason: 'invalid' }
+    }
+
+    let extracted: string | null = null
+    for (const part of segment.split('&')) {
+      const eqIdx = part.indexOf('=')
+      if (eqIdx <= 0) continue
+      const key = part.slice(0, eqIdx).trim()
+      if (key !== 'pair') continue
+      const rawVal = part.slice(eqIdx + 1)
+      let decoded = rawVal
+      try {
+        decoded = decodeURIComponent(rawVal)
+      } catch {
+        decoded = rawVal
+      }
+      extracted = decoded.trim()
+      break
+    }
+    if (!extracted) return { ok: false, reason: 'invalid' }
+    candidate = extracted
+  }
+
+  if (CTRL_OR_SPACE_RE.test(candidate) || !PAIR_CODE_RE.test(candidate)) {
+    return { ok: false, reason: 'invalid' }
+  }
+  return { ok: true, code: candidate }
+}
+
+const TECHNICAL_JARGON_RE =
+  /failed to fetch|networkerror|load failed|fetch failed|econnrefused|typeerror|missing csrf|invalid remote|^http\s+\d{3}\b|资源句柄|0\.0\.0\.0|server\.py|traceback|exception/i
+
+function isCleanUserFacingDetail(detail: string, isZh: boolean): boolean {
+  const trimmed = detail.trim()
+  if (!trimmed || trimmed.length > 180) return false
+  if (TECHNICAL_JARGON_RE.test(trimmed)) return false
+  if (isZh) {
+    // Require Chinese characters in zh mode so raw English backend errors never leak through
+    return /[\u4e00-\u9fff]/.test(trimmed)
+  }
+  // In English mode, avoid leaking Chinese-only backend details
+  return !/[\u4e00-\u9fff]/.test(trimmed)
+}
+
+/**
+ * Translate any network / HTTP / API error into clear, jargon-free bilingual user copy.
+ */
+export function formatRemoteError(
+  err: unknown,
+  isZh: boolean,
+  context: 'pair' | 'request' | 'download' = 'request',
+): string {
+  if (err instanceof RemoteApiError) {
+    if (err.detail === 'INVALID_PAIRING_CODE') {
+      return txt(COPY.remote.pairCodeInvalid, isZh)
+    }
+    if (err.status === 429) {
+      if (err.retryAfterSec && err.retryAfterSec > 0) {
+        return fmt(txt(COPY.remote.pairRateLimited, isZh), { seconds: err.retryAfterSec })
+      }
+      return txt(COPY.remote.errRateLimited, isZh)
+    }
+    if (err.status === 401) {
+      return context === 'pair'
+        ? txt(COPY.remote.pairFailedDefault, isZh)
+        : txt(COPY.remote.errSessionExpired, isZh)
+    }
+    if (err.status === 403) {
+      if (context === 'download') return txt(COPY.remote.downloadExpiredNotice, isZh)
+      return txt(COPY.remote.errForbidden, isZh)
+    }
+    if (err.status === 404) {
+      if (context === 'download') return txt(COPY.remote.downloadExpiredNotice, isZh)
+      return txt(COPY.remote.errNotFound, isZh)
+    }
+    if (err.status === 409) {
+      return txt(COPY.remote.errConflictBusy, isZh)
+    }
+    if (err.status >= 500) {
+      return txt(COPY.remote.errServer, isZh)
+    }
+    if (isCleanUserFacingDetail(err.detail, isZh)) {
+      return err.detail.trim()
+    }
+    return context === 'pair'
+      ? txt(COPY.remote.pairFailedDefault, isZh)
+      : context === 'download'
+        ? txt(COPY.remote.downloadFailedNotice, isZh)
+        : txt(COPY.remote.errGeneric, isZh)
+  }
+
+  const raw = err instanceof Error ? err.message : String(err || '')
+  if (
+    err instanceof TypeError ||
+    /failed to fetch|networkerror|load failed|fetch failed|network unreachable|econnrefused/i.test(raw)
+  ) {
+    return txt(COPY.remote.errNetwork, isZh)
+  }
+  if (isCleanUserFacingDetail(raw, isZh)) {
+    return raw.trim()
+  }
+  return context === 'pair'
+    ? txt(COPY.remote.pairFailedDefault, isZh)
+    : context === 'download'
+      ? txt(COPY.remote.downloadFailedNotice, isZh)
+      : txt(COPY.remote.errGeneric, isZh)
+}
+
 export type PairingCodeExtractionResult =
   | { status: 'none' }
   | { status: 'ok'; code: string }
@@ -427,7 +568,11 @@ export class RemoteApiClient {
   }
 
   async pair(code: string, deviceName?: string): Promise<RemotePairResponse> {
-    const payload: { code: string; device_name?: string } = { code: code.trim() }
+    const parsed = parseManualPairingCode(code)
+    if (!parsed.ok) {
+      throw new RemoteApiError(400, 'INVALID_PAIRING_CODE')
+    }
+    const payload: { code: string; device_name?: string } = { code: parsed.code }
     const cleanedName = (deviceName || '').trim()
     if (cleanedName) {
       payload.device_name = cleanedName.slice(0, 64)

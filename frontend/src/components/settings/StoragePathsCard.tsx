@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useState } from 'react'
-import { FolderOpen, FolderSearch, HardDrive, Loader2, RotateCcw } from 'lucide-react'
+import { AlertTriangle, FolderOpen, FolderSearch, HardDrive, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
 import { Checkbox } from '@/components/motion/checkbox'
 import { Switch } from '@/components/motion/switch'
 import { apiGet, apiPost } from '../../lib/api'
 import { COPY, txt } from '../../lib/copy'
 import type { Locale, StoragePathsInfo } from '../../types'
 import { ConcentricCard, PillButton, playUiSound } from '../beui'
+
+function formatStorageError(err: unknown, isZh: boolean): string {
+  const raw = err instanceof Error ? err.message : String(err || '')
+  if (!raw || /failed to fetch|networkerror|load failed|fetch failed/i.test(raw)) {
+    return isZh
+      ? '无法连接本地服务，请确认 Sonora 正常运行后重试。'
+      : 'Unable to reach local service. Check that Sonora is running and retry.'
+  }
+  return raw
+}
 
 interface StoragePathsCardProps {
   locale: Locale
@@ -28,6 +38,7 @@ export function StoragePathsCard({
   const isZh = locale === 'zh'
   const [info, setInfo] = useState<StoragePathsInfo | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [modelsDraft, setModelsDraft] = useState('')
   const [workspaceDraft, setWorkspaceDraft] = useState('')
   const [exportDraft, setExportDraft] = useState('')
@@ -44,15 +55,28 @@ export function StoragePathsCard({
 
   const fetchPaths = useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     try {
-      const res = await apiGet<StoragePathsInfo>('/api/storage/paths')
-      if (res?.ok) applyServerInfo(res)
+      const res = await apiGet<StoragePathsInfo & { detail?: string; error?: string }>('/api/storage/paths')
+      if (res?.ok) {
+        applyServerInfo(res)
+        setLoadError(null)
+      } else {
+        const msg =
+          res?.detail ||
+          res?.error ||
+          (isZh ? '读取存储目录失败，请稍后重试。' : 'Failed to load storage paths. Please try again.')
+        setLoadError(msg)
+        onNotify(msg, 'error')
+      }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      const msg = formatStorageError(err, isZh)
+      setLoadError(msg)
+      onNotify(msg, 'error')
     } finally {
       setLoading(false)
     }
-  }, [applyServerInfo, onNotify])
+  }, [applyServerInfo, isZh, onNotify])
 
   useEffect(() => {
     void fetchPaths()
@@ -99,14 +123,24 @@ export function StoragePathsCard({
     playUiSound('switch', soundEnabled)
     setInfo((prev) => (prev ? { ...prev, auto_save_to_export_dir: next } : prev))
     try {
-      const res = await apiPost<StoragePathsInfo>('/api/storage/paths', {
+      const res = await apiPost<StoragePathsInfo & { detail?: string; error?: string }>('/api/storage/paths', {
         auto_save_to_export_dir: next,
         migrate: false,
       })
-      if (res?.ok) applyServerInfo(res)
+      if (res?.ok) {
+        applyServerInfo(res)
+      } else {
+        setInfo((prev) => (prev ? { ...prev, auto_save_to_export_dir: !next } : prev))
+        onNotify(
+          res?.detail ||
+            res?.error ||
+            (isZh ? '保存导出设置失败，请重试。' : 'Failed to update export setting.'),
+          'error',
+        )
+      }
     } catch (err) {
       setInfo((prev) => (prev ? { ...prev, auto_save_to_export_dir: !next } : prev))
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatStorageError(err, isZh), 'error')
     }
   }
 
@@ -119,7 +153,7 @@ export function StoragePathsCard({
       if (modelsDirty) payload.models_dir = modelsDraft.trim()
       if (workspaceDirty) payload.workspace_dir = workspaceDraft.trim()
       if (exportDirty) payload.export_dir = exportDraft.trim()
-      const res = await apiPost<StoragePathsInfo>('/api/storage/paths', payload)
+      const res = await apiPost<StoragePathsInfo & { detail?: string; error?: string }>('/api/storage/paths', payload)
       if (res?.ok) {
         applyServerInfo(res)
         playUiSound('success', soundEnabled)
@@ -144,9 +178,16 @@ export function StoragePathsCard({
           parts.push(isZh ? '目录设置已保存' : 'Folder settings saved')
         }
         onNotify(parts.join('；'), res.restart_required ? 'warning' : 'success')
+      } else {
+        onNotify(
+          res?.detail ||
+            res?.error ||
+            (isZh ? '保存目录设置失败，请检查路径权限后重试。' : 'Failed to save folder settings. Check path permissions and retry.'),
+          'error',
+        )
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatStorageError(err, isZh), 'error')
     } finally {
       setSaving(false)
     }
@@ -229,6 +270,27 @@ export function StoragePathsCard({
           <div className="px-5 py-6 flex items-center gap-2 text-[12.5px] text-ink-muted">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
             <span>{isZh ? '正在读取目录信息…' : 'Loading storage paths…'}</span>
+          </div>
+        ) : !info && loadError ? (
+          <div
+            role="alert"
+            data-testid="storage-paths-error"
+            className="px-5 py-5 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 min-w-0 text-[12.5px] text-status-rose-ink">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{loadError}</span>
+            </div>
+            <PillButton
+              size="xs"
+              variant="secondary"
+              soundEnabled={soundEnabled}
+              data-testid="storage-paths-retry-btn"
+              onClick={() => void fetchPaths()}
+            >
+              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+              <span>{txt(COPY.actions.retry, isZh)}</span>
+            </PillButton>
           </div>
         ) : (
           <div className="divide-y divide-white/[0.06]">

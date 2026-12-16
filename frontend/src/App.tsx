@@ -72,6 +72,7 @@ import {
   STATE_SAVE_DEBOUNCE_MS,
   computeBackoffDelayMs,
   computeStateRichness,
+  consumeErrorBoundaryReset,
   decideStateHydration,
   readLocalSavedAt,
   writeLocalSavedAt,
@@ -881,6 +882,7 @@ export function App() {
   // Hydrate durable studio state & automatic legacy WKWebView recovery on boot
   useEffect(() => {
     let cancelled = false
+    const forceStudioReset = consumeErrorBoundaryReset()
     apiGet<{
       ok: boolean
       state: unknown | null
@@ -904,7 +906,11 @@ export function App() {
               recoveredFromLegacy: Boolean(res.recovered_from_legacy),
             }) === 'local'
           if (preferLocal) {
-            dirtyStateRef.current = localCurr
+            const nextLocal: AppState = forceStudioReset
+              ? { ...localCurr, activeTab: 'studio', studioMode: 'quick' }
+              : localCurr
+            if (forceStudioReset) setState(nextLocal)
+            dirtyStateRef.current = nextLocal
             writeLocalSavedAt(Date.now())
             stateHydratedRef.current = true
             // Previously local-won state was never pushed back; sync it now so server catches up.
@@ -912,10 +918,18 @@ export function App() {
               if (dirtyStateRef.current) pushStateToServer(dirtyStateRef.current)
             }, 50)
           } else {
-            writeLocalSavedAt(serverSavedAt || Date.now())
+            const adoptedState: AppState = forceStudioReset
+              ? { ...serverState, activeTab: 'studio', studioMode: 'quick' }
+              : serverState
+            writeLocalSavedAt(forceStudioReset ? Date.now() : serverSavedAt || Date.now())
             stateHydratedRef.current = true
-            if (serverSavedAt <= 0) dirtyStateRef.current = serverState
-            setState(serverState)
+            if (serverSavedAt <= 0 || forceStudioReset) {
+              dirtyStateRef.current = adoptedState
+              stateSaveTimerRef.current = window.setTimeout(() => {
+                if (dirtyStateRef.current) pushStateToServer(dirtyStateRef.current)
+              }, 50)
+            }
+            setState(adoptedState)
           }
           if (res.recovered_from_legacy) {
             const vCount = serverState.localBreezeVoices.length
@@ -3448,11 +3462,11 @@ export function App() {
             <div className="flex items-center gap-2.5 text-[12.5px] text-rose-200">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
               <span>
-                <strong>{isZh ? '本地后端服务未连接' : 'Local backend unreachable'}</strong>
+                <strong>{isZh ? '本地语音引擎服务未连接' : 'Local audio service unreachable'}</strong>
                 {' — '}
                 {isZh
-                  ? '请重启 Sonora 或运行 server.py，否则无法合成语音与识别音频。'
-                  : 'Restart Sonora or start server.py to synthesize and transcribe.'}
+                  ? '请尝试重启 Sonora，否则暂时无法合成语音与识别音频。'
+                  : 'Try restarting Sonora to restore voice synthesis and transcription.'}
               </span>
             </div>
             <PillButton

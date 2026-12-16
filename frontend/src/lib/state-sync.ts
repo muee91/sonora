@@ -3,6 +3,9 @@ import type { AppState } from '../types'
 /** localStorage key holding the epoch-ms timestamp of the last local state edit. */
 export const STATE_SAVED_AT_KEY = 'sonora_state_saved_at'
 
+/** One-time sessionStorage flag set by ErrorBoundary when resetting back to Quick Studio. */
+export const ERROR_BOUNDARY_RESET_KEY = 'sonora_error_boundary_reset_studio'
+
 /** Debounce before pushing state to the backend. */
 export const STATE_SAVE_DEBOUNCE_MS = 450
 /** Tolerance when comparing local vs server timestamps (clock skew / in-flight writes). */
@@ -11,12 +14,40 @@ export const SAVE_TS_TOLERANCE_MS = 1000
 export const MAX_STATE_SAVE_RETRIES = 4
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
+type SessionStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 function defaultStorage(): StorageLike | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null
   } catch {
     return null
+  }
+}
+
+function defaultSessionStorage(): SessionStorageLike | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage : null
+  } catch {
+    return null
+  }
+}
+
+export function markErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): void {
+  try {
+    storage?.setItem(ERROR_BOUNDARY_RESET_KEY, '1')
+  } catch {
+    // ignore storage failures
+  }
+}
+
+export function consumeErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): boolean {
+  try {
+    if (!storage) return false
+    const active = storage.getItem(ERROR_BOUNDARY_RESET_KEY) === '1'
+    if (active) storage.removeItem(ERROR_BOUNDARY_RESET_KEY)
+    return active
+  } catch {
+    return false
   }
 }
 

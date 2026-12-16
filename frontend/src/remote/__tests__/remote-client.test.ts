@@ -8,8 +8,10 @@ import {
   buildSafeRemoteDownloadUrl,
   buildSafeRemoteMediaUrl,
   extractAndScrubPairingCode,
+  formatRemoteError,
   isSameOriginMobileWsUrl,
   isValidOpaqueHandle,
+  parseManualPairingCode,
   type RemoteWebSocketLike,
 } from '../remote-client'
 
@@ -182,6 +184,47 @@ describe('remote-client security validators', () => {
     expect(buildMobileWsUrl({ protocol: 'http:', host: 'user:pass@192.168.1.24:8799' })).toBeNull()
     expect(buildMobileWsUrl({ protocol: 'http:', host: '192.168.1.24:99999' })).toBeNull()
     expect(buildMobileWsUrl({ protocol: 'http:', host: '192.168.1.24:8799/evil' })).toBeNull()
+  })
+
+  it('parses bare pairing codes and full #pair= URLs while rejecting malformed links (#1)', () => {
+    expect(parseManualPairingCode('  AbCdEf123456  ')).toEqual({ ok: true, code: 'AbCdEf123456' })
+    expect(parseManualPairingCode('http://192.168.1.24:8799/remote#pair=AbCdEf123456')).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
+    })
+    expect(parseManualPairingCode('  #pair=AbCdEf123456&foo=bar  ')).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
+    })
+    expect(parseManualPairingCode('pair=AbCdEf123456')).toEqual({ ok: true, code: 'AbCdEf123456' })
+    expect(parseManualPairingCode('   ')).toEqual({ ok: false, reason: 'empty' })
+    expect(parseManualPairingCode('http://192.168.1.24:8799/remote')).toEqual({
+      ok: false,
+      reason: 'invalid',
+    })
+    expect(parseManualPairingCode('http://192.168.1.24:8799/remote#pair=bad')).toEqual({
+      ok: false,
+      reason: 'invalid',
+    })
+    expect(parseManualPairingCode('../etc/passwd')).toEqual({ ok: false, reason: 'invalid' })
+  })
+
+  it('formats network and HTTP errors into bilingual human copy without leaking technical jargon (#8)', () => {
+    const netZh = formatRemoteError(new TypeError('Failed to fetch'), true)
+    expect(netZh).toContain('Wi-Fi')
+    expect(netZh).not.toContain('Failed to fetch')
+
+    const netEn = formatRemoteError(new TypeError('Failed to fetch'), false)
+    expect(netEn).toContain('Wi-Fi')
+    expect(netEn).not.toContain('Failed to fetch')
+
+    expect(formatRemoteError(new RemoteApiError(401, 'Missing CSRF token'), true)).not.toContain('CSRF')
+    expect(formatRemoteError(new RemoteApiError(403, 'Forbidden'), true)).toContain('访问被拒绝')
+    expect(formatRemoteError(new RemoteApiError(404, 'Not Found'), true, 'download')).toContain('下载链接已过期')
+    expect(formatRemoteError(new RemoteApiError(409, 'Busy'), true)).toContain('其他任务')
+    expect(formatRemoteError(new RemoteApiError(429, 'Too many', 12), true)).toContain('12')
+    expect(formatRemoteError(new RemoteApiError(500, 'Internal Server Error'), true)).not.toContain('Internal Server Error')
+    expect(formatRemoteError(new RemoteApiError(400, 'INVALID_PAIRING_CODE'), false)).toContain('Invalid pairing code')
   })
 })
 

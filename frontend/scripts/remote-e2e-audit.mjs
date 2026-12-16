@@ -31,6 +31,7 @@ const argValue = (flag, fallback) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback
 }
 const OUT_PATH = argValue('--out', '')
+const SCREENSHOTS_DIR = argValue('--screenshots', '')
 
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice']
 const MOBILE_VIEWPORT = { width: 390, height: 844 }
@@ -852,6 +853,10 @@ async function main() {
       for (const tab of tabs) {
         await page.locator(`[data-testid="remote-nav-${tab}"]`).click()
         await page.waitForTimeout(250)
+        if (SCREENSHOTS_DIR && theme === 'dark') {
+          fs.mkdirSync(path.resolve(SCREENSHOTS_DIR), { recursive: true })
+          await page.screenshot({ path: path.resolve(SCREENSHOTS_DIR, `mobile_${tab}_dark.png`) })
+        }
         const violations = await runAxe(page)
         const touchAudit = await auditTouchTargetsAndNames(page)
         report.a11y[theme][tab] = {
@@ -864,11 +869,90 @@ async function main() {
       }
     }
 
+    // 7b. Blind-review P0/P1 mobile UX regressions:
+    // - viewport-fit=cover, >=16px input font-size, draft persistence + scroll reset, task pause without restart, no header logout
+    const viewportMeta = await page.evaluate(() =>
+      document.querySelector('meta[name="viewport"]')?.getAttribute('content') || '',
+    )
+    assert(viewportMeta.includes('viewport-fit=cover'), `Missing viewport-fit=cover: ${viewportMeta}`)
+    assert(
+      (await page.locator('[data-testid="remote-header-logout"]').count()) === 0,
+      'Header logout button should be removed to prevent accidental taps (#20)',
+    )
+
+    // Verify Create inputs >= 16px and draft survives tab switch + scroll resets
+    await page.locator('[data-testid="remote-nav-create"]').click()
+    await page.waitForSelector('#remote-tts-text', { timeout: 4000 })
+    const createFontSizes = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('input:not([type="range"]), textarea, select')).map((el) => ({
+        id: el.id,
+        fontSize: parseFloat(getComputedStyle(el).fontSize),
+      })),
+    )
+    for (const item of createFontSizes) {
+      assert(item.fontSize >= 16, `Mobile form field #${item.id} font-size ${item.fontSize}px < 16px (#15)`)
+    }
+    await page.locator('#remote-tts-text').fill('E2E 草稿跨页保留测试')
+    await page.locator('[data-testid="remote-nav-library"]').click()
+    await page.waitForSelector('[data-testid="remote-library-list"]', { timeout: 4000 })
+    await page.evaluate(() => {
+      const m = document.querySelector('main')
+      if (m) m.scrollTop = 240
+    })
+    await page.locator('[data-testid="remote-nav-create"]').click()
+    await page.waitForSelector('#remote-tts-text', { timeout: 4000 })
+    const preservedDraft = await page.locator('#remote-tts-text').inputValue()
+    assert(preservedDraft === 'E2E 草稿跨页保留测试', `Create draft lost across tab switch: "${preservedDraft}"`)
+    const scrollAfterSwitch = await page.evaluate(() => document.querySelector('main')?.scrollTop ?? -1)
+    assert(scrollAfterSwitch === 0, `Expected <main> scrollTop 0 after tab switch, got ${scrollAfterSwitch}`)
+
+    // Verify Tasks tab playing button pauses instead of restarting from 0:00
+    await page.locator('[data-testid="remote-nav-tasks"]').click()
+    await page.waitForSelector('[data-testid^="remote-task-play-"]', { timeout: 4000 })
+    const firstTaskPlay = page.locator('[data-testid^="remote-task-play-"]').first()
+    await firstTaskPlay.click()
+    await page.waitForFunction(
+      () => {
+        const a = document.querySelector('[data-testid="remote-global-audio"]')
+        return a && !a.paused
+      },
+      null,
+      { timeout: 4000 },
+    )
+    await page.evaluate(() => {
+      const a = document.querySelector('[data-testid="remote-global-audio"]')
+      if (a) a.currentTime = 1.0
+    })
+    await firstTaskPlay.click()
+    const pausedTime = await page.evaluate(() => {
+      const a = document.querySelector('[data-testid="remote-global-audio"]')
+      return a ? { paused: a.paused, currentTime: a.currentTime } : null
+    })
+    assert(pausedTime?.paused === true, 'Clicking playing task should pause instead of restarting (#12)')
+    assert(pausedTime.currentTime >= 0.8, `Pausing task reset currentTime to ${pausedTime.currentTime}`)
+
     // 8. Server-side revocation (WS 4001) clears state & returns to pairing view -> audit pairing screen in both themes
     const revokeRes = await fetch(`${info.desk_origin}/__e2e/revoke_all`, { method: 'POST' })
     assert(revokeRes.ok, 'Desktop revoke_all failed')
     await page.waitForSelector('[data-testid="remote-revoked-banner"]', { timeout: 6000 })
     await page.waitForSelector('[data-testid="remote-pairing-screen"]', { timeout: 6000 })
+    assert(
+      (await page.locator('[data-testid="remote-pair-error"]').count()) === 0,
+      'Revoked screen must NOT render duplicate red alert box (#8)',
+    )
+    const pairFontSizes = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#remote-pair-code, #remote-device-name')).map((el) => ({
+        id: el.id,
+        fontSize: parseFloat(getComputedStyle(el).fontSize),
+      })),
+    )
+    for (const item of pairFontSizes) {
+      assert(item.fontSize >= 16, `Pairing input #${item.id} font-size ${item.fontSize}px < 16px (#15)`)
+    }
+    if (SCREENSHOTS_DIR) {
+      fs.mkdirSync(path.resolve(SCREENSHOTS_DIR), { recursive: true })
+      await page.screenshot({ path: path.resolve(SCREENSHOTS_DIR, 'mobile_revoked_single_banner.png') })
+    }
     assert((await page.locator('[data-testid="remote-global-audio"]').count()) === 0, 'Global <audio> not cleared after revocation')
     assert((await page.locator('[data-testid="remote-library-list"]').count()) === 0, 'Library not cleared after revocation')
 
@@ -894,10 +978,11 @@ async function main() {
       }
     }
 
-    // 9. Late-logout 200 race regression: pending logout -> re-pair -> release logout 200 -> new session & CSRF stay valid while old cookie is 401
+    // 9. Late-logout 200 race regression + pasting full #pair= URL (#1): pending logout -> re-pair -> release logout 200 -> new session & CSRF stay valid while old cookie is 401
     const refreshed1 = await (await fetch(`${info.desk_origin}/__e2e/refresh_pair`, { method: 'POST' })).json()
     assert(Boolean(refreshed1.pairing_code), 'Failed to refresh pairing code #1')
-    await page.locator('#remote-pair-code').fill(refreshed1.pairing_code)
+    const fullPastedPairUrl = `  ${info.remote_origin}/remote#pair=${refreshed1.pairing_code}  `
+    await page.locator('#remote-pair-code').fill(fullPastedPairUrl)
     await page.locator('[data-testid="remote-pair-submit"]').click()
     await page.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
 
@@ -931,8 +1016,20 @@ async function main() {
     }
     await page.route('**/api/remote/logout', delayedLogoutHandler)
 
-    // Click Logout -> UI MUST immediately clear state and show pairing screen while POST /logout response is still held
-    await page.locator('[data-testid="remote-header-logout"]').click()
+    // Navigate to Library -> open Logout confirm modal -> screenshot & test cancel -> then confirm logout
+    await page.locator('[data-testid="remote-nav-library"]').click()
+    await page.waitForSelector('[data-testid="remote-library-logout-btn"]', { timeout: 4000 })
+    await page.locator('[data-testid="remote-library-logout-btn"]').click()
+    await page.waitForSelector('[data-testid="remote-logout-confirm-dialog"]', { timeout: 3000 })
+    if (SCREENSHOTS_DIR) {
+      await page.screenshot({ path: path.resolve(SCREENSHOTS_DIR, 'mobile_logout_confirm.png') })
+    }
+    await page.locator('[data-testid="remote-logout-cancel-btn"]').click()
+    assert((await page.locator('[data-testid="remote-logout-confirm-dialog"]').count()) === 0, 'Cancel did not dismiss logout confirm')
+    await page.locator('[data-testid="remote-library-logout-btn"]').click()
+    await page.waitForSelector('[data-testid="remote-logout-confirm-btn"]', { timeout: 3000 })
+    // Confirm Logout -> UI MUST immediately clear state and show pairing screen while POST /logout response is still held
+    await page.locator('[data-testid="remote-logout-confirm-btn"]').click()
     await logoutInterceptedPromise
     assert(
       interceptedLogoutCookie.includes(`sonora_remote_session=${oldSessionCookie.value}`),
@@ -1012,12 +1109,16 @@ async function main() {
       `Expected revoked old cookie to return 401, got ${oldCookieProbeRes.status}`,
     )
 
-    // 10. Normal explicit logout clears UI immediately and revokes session server-side (401)
+    // 10. Normal explicit logout (via Library bottom + confirmation) clears UI immediately and revokes session server-side (401)
+    await page.locator('[data-testid="remote-nav-library"]').click()
+    await page.waitForSelector('[data-testid="remote-library-logout-btn"]', { timeout: 4000 })
+    await page.locator('[data-testid="remote-library-logout-btn"]').click()
+    await page.waitForSelector('[data-testid="remote-logout-confirm-btn"]', { timeout: 3000 })
     const finalLogoutRespPromise = page.waitForResponse(
       (res) => new URL(res.url()).pathname === '/api/remote/logout' && res.request().method() === 'POST',
       { timeout: 6000 },
     )
-    await page.locator('[data-testid="remote-header-logout"]').click()
+    await page.locator('[data-testid="remote-logout-confirm-btn"]').click()
     await page.waitForSelector('[data-testid="remote-pairing-screen"]', { timeout: 6000 })
     const finalLogoutResp = await finalLogoutRespPromise
     assert(finalLogoutResp.status() === 200, `Final logout expected 200, got ${finalLogoutResp.status()}`)

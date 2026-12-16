@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   Check,
   Copy,
+  KeyRound,
   Loader2,
   Network,
   RefreshCw,
@@ -23,6 +25,7 @@ import { Switch } from '@/components/motion/switch'
 import { apiDelete, apiGet, apiPost } from '../../lib/api'
 import { COPY, fmt, txt } from '../../lib/copy'
 import type {
+  ConfirmOptions,
   Locale,
   RemoteNetworkInterface,
   RemoteRevokeSessionResponse,
@@ -36,6 +39,7 @@ export interface RemoteControlCardProps {
   locale: Locale
   soundEnabled: boolean
   onNotify: (msg: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
+  confirmDialog?: (opts: ConfirmOptions) => Promise<boolean>
   onRemoteEnabledChange?: (enabled: boolean) => void
   /** Override poll interval (ms) for tests; defaults to 5000ms while enabled. */
   pollIntervalMs?: number
@@ -209,28 +213,62 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+function formatDesktopRemoteError(err: unknown, isZh: boolean, fallbackEntry = COPY.remote.actionFailed): string {
+  const raw = err instanceof Error ? err.message : String(err || '')
+  if (
+    !raw ||
+    /failed to fetch|networkerror|load failed|fetch failed|econnrefused/i.test(raw)
+  ) {
+    return txt(COPY.remote.loadStatusFailed, isZh)
+  }
+  if (/^HTTP\s+5\d\d\b/i.test(raw)) {
+    return txt(COPY.remote.errServer, isZh)
+  }
+  if (/^HTTP\s+\d{3}\b/i.test(raw)) {
+    return txt(fallbackEntry, isZh)
+  }
+  return raw
+}
+
+function extractPairingCodeFromUrl(pairingUrl: string | null): string | null {
+  if (!pairingUrl) return null
+  const idx = pairingUrl.indexOf('#pair=')
+  if (idx < 0) return null
+  const code = pairingUrl.slice(idx + '#pair='.length).trim()
+  return code || null
+}
+
 export function RemoteControlCard({
   locale,
   soundEnabled,
   onNotify,
+  confirmDialog,
   onRemoteEnabledChange,
   pollIntervalMs = 5000,
 }: RemoteControlCardProps) {
   const isZh = locale === 'zh'
   const [status, setStatus] = useState<RemoteStatusResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [pollError, setPollError] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<'toggle' | 'switch-nic' | 'refresh' | 'revoke' | null>(null)
   const [selectedIp, setSelectedIp] = useState<string>('')
   const [countdownSec, setCountdownSec] = useState<number>(0)
   const [copied, setCopied] = useState(false)
+  const [copiedCode, setCopiedCode] = useState(false)
   const [revokingId, setRevokingId] = useState<string | null>(null)
 
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copyCodeResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const statusRef = useRef<RemoteStatusResponse | null>(status)
+  statusRef.current = status
   const onRemoteEnabledChangeRef = useRef(onRemoteEnabledChange)
   onRemoteEnabledChangeRef.current = onRemoteEnabledChange
 
   const applyStatus = useCallback((next: RemoteStatusResponse) => {
     setStatus(next)
+    setLoadError(null)
+    setPollError(null)
     setCountdownSec(next.enabled && next.pairing_url ? Math.max(0, Math.floor(next.pairing_expires_in || 0)) : 0)
     setSelectedIp((prev) => {
       const availableIps = new Set((next.interfaces || []).map((i) => i.ip))
@@ -247,21 +285,40 @@ export function RemoteControlCard({
 
   const fetchStatus = useCallback(
     async (silent = false) => {
-      if (!silent) setLoading(true)
+      if (!silent) {
+        setLoading(true)
+        setLoadError(null)
+      }
       try {
-        const res = await apiGet<RemoteStatusResponse>('/api/remote/status')
+        const res = await apiGet<RemoteStatusResponse & { detail?: string; error?: string }>('/api/remote/status')
         if (res?.ok) {
           applyStatus(res)
+        } else {
+          const msg = res?.detail || res?.error || txt(COPY.remote.loadStatusFailed, isZh)
+          if (!statusRef.current) {
+            setLoadError(msg)
+          } else {
+            setPollError(txt(COPY.remote.pollStatusFailed, isZh))
+          }
+          if (!silent) {
+            onNotify(msg, 'error')
+          }
         }
       } catch (err) {
+        const msg = formatDesktopRemoteError(err, isZh, COPY.remote.loadStatusFailed)
+        if (!statusRef.current) {
+          setLoadError(msg)
+        } else {
+          setPollError(txt(COPY.remote.pollStatusFailed, isZh))
+        }
         if (!silent) {
-          onNotify(err instanceof Error ? err.message : String(err), 'error')
+          onNotify(msg, 'error')
         }
       } finally {
         if (!silent) setLoading(false)
       }
     },
-    [applyStatus, onNotify],
+    [applyStatus, isZh, onNotify],
   )
 
   // Initial load
@@ -269,11 +326,14 @@ export function RemoteControlCard({
     void fetchStatus(false)
   }, [fetchStatus])
 
-  // Clear copy feedback timer on unmount
+  // Clear copy feedback timers on unmount
   useEffect(() => {
     return () => {
       if (copyResetTimerRef.current !== null) {
         clearTimeout(copyResetTimerRef.current)
+      }
+      if (copyCodeResetTimerRef.current !== null) {
+        clearTimeout(copyCodeResetTimerRef.current)
       }
     }
   }, [])
@@ -302,27 +362,44 @@ export function RemoteControlCard({
 
   const handleToggleEnabled = async (nextChecked: boolean) => {
     if (busyAction !== null) return
+    const activeSessionsCount = status?.sessions?.length ?? 0
+    if (!nextChecked && activeSessionsCount > 0 && confirmDialog) {
+      const ok = await confirmDialog({
+        title: txt(COPY.remote.confirmDisableTitle, isZh),
+        message: fmt(txt(COPY.remote.confirmDisableMsg, isZh), { count: activeSessionsCount }),
+        okLabel: txt(COPY.remote.confirmDisableOk, isZh),
+        cancelLabel: txt(COPY.actions.cancel, isZh),
+        danger: true,
+      })
+      if (!ok) return
+    }
     setBusyAction('toggle')
     playUiSound('switch', soundEnabled)
     try {
       if (nextChecked) {
         const body = selectedIp ? { bind_ip: selectedIp } : {}
-        const res = await apiPost<RemoteStatusResponse>('/api/remote/enable', body)
+        const res = await apiPost<RemoteStatusResponse & { detail?: string; error?: string }>('/api/remote/enable', body)
         if (res?.ok) {
           applyStatus(res)
           playUiSound('success', soundEnabled)
           const addr = res.bind_ip && res.port ? `${res.bind_ip}:${res.port}` : ''
           onNotify(fmt(txt(COPY.remote.enabledToast, isZh), { addr }), 'success')
+        } else {
+          onNotify(res?.detail || res?.error || txt(COPY.remote.actionFailed, isZh), 'error')
+          void fetchStatus(true)
         }
       } else {
-        const res = await apiPost<RemoteStatusResponse>('/api/remote/disable')
+        const res = await apiPost<RemoteStatusResponse & { detail?: string; error?: string }>('/api/remote/disable')
         if (res?.ok) {
           applyStatus(res)
           onNotify(txt(COPY.remote.disabledToast, isZh), 'default')
+        } else {
+          onNotify(res?.detail || res?.error || txt(COPY.remote.actionFailed, isZh), 'error')
+          void fetchStatus(true)
         }
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopRemoteError(err, isZh), 'error')
       void fetchStatus(true)
     } finally {
       setBusyAction(null)
@@ -331,20 +408,39 @@ export function RemoteControlCard({
 
   const handleInterfaceChange = async (nextIp: string) => {
     if (!nextIp || nextIp === selectedIp) return
+    const activeSessionsCount = status?.sessions?.length ?? 0
+    if (isEnabled && activeSessionsCount > 0 && confirmDialog) {
+      const ok = await confirmDialog({
+        title: txt(COPY.remote.confirmSwitchNicTitle, isZh),
+        message: fmt(txt(COPY.remote.confirmSwitchNicMsg, isZh), {
+          count: activeSessionsCount,
+          ip: nextIp,
+        }),
+        okLabel: txt(COPY.remote.confirmSwitchNicOk, isZh),
+        cancelLabel: txt(COPY.actions.cancel, isZh),
+        danger: true,
+      })
+      if (!ok) return
+    }
     setSelectedIp(nextIp)
     playUiSound('switch', soundEnabled)
     if (!isEnabled) return
 
     setBusyAction('switch-nic')
     try {
-      const res = await apiPost<RemoteStatusResponse>('/api/remote/enable', { bind_ip: nextIp })
+      const res = await apiPost<RemoteStatusResponse & { detail?: string; error?: string }>('/api/remote/enable', {
+        bind_ip: nextIp,
+      })
       if (res?.ok) {
         applyStatus(res)
         const addr = res.bind_ip && res.port ? `${res.bind_ip}:${res.port}` : nextIp
         onNotify(fmt(txt(COPY.remote.switchedInterfaceToast, isZh), { addr }), 'warning')
+      } else {
+        onNotify(res?.detail || res?.error || txt(COPY.remote.actionFailed, isZh), 'error')
+        void fetchStatus(true)
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopRemoteError(err, isZh), 'error')
       void fetchStatus(true)
     } finally {
       setBusyAction(null)
@@ -356,14 +452,18 @@ export function RemoteControlCard({
     setBusyAction('refresh')
     playUiSound('tick', soundEnabled)
     try {
-      const res = await apiPost<RemoteStatusResponse>('/api/remote/pairing/refresh')
+      const res = await apiPost<RemoteStatusResponse & { detail?: string; error?: string }>(
+        '/api/remote/pairing/refresh',
+      )
       if (res?.ok) {
         applyStatus(res)
         playUiSound('success', soundEnabled)
         onNotify(txt(COPY.remote.refreshedQrToast, isZh), 'success')
+      } else {
+        onNotify(res?.detail || res?.error || txt(COPY.remote.actionFailed, isZh), 'error')
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopRemoteError(err, isZh), 'error')
     } finally {
       setBusyAction(null)
     }
@@ -383,18 +483,36 @@ export function RemoteControlCard({
     }
   }
 
+  const handleCopyPairCode = async (code: string) => {
+    if (!code || countdownSec <= 0) return
+    playUiSound('tick', soundEnabled)
+    const ok = await copyTextToClipboard(code)
+    if (ok) {
+      setCopiedCode(true)
+      onNotify(txt(COPY.remote.copiedPairCode, isZh), 'success')
+      if (copyCodeResetTimerRef.current !== null) clearTimeout(copyCodeResetTimerRef.current)
+      copyCodeResetTimerRef.current = globalThis.setTimeout(() => setCopiedCode(false), 2000)
+    } else {
+      onNotify(txt(COPY.remote.copyFailed, isZh), 'warning')
+    }
+  }
+
   const handleRevokeSession = async (session: RemoteSessionInfo) => {
     if (busyAction !== null || revokingId !== null) return
     setRevokingId(session.session_id)
     playUiSound('tick', soundEnabled)
     try {
-      await apiDelete<RemoteRevokeSessionResponse>(
+      const res = await apiDelete<RemoteRevokeSessionResponse & { detail?: string; error?: string }>(
         `/api/remote/sessions/${encodeURIComponent(session.session_id)}`,
       )
-      onNotify(fmt(txt(COPY.remote.kickedDevice, isZh), { name: session.device_name }), 'default')
+      if (res && res.ok === false) {
+        onNotify(res.detail || res.error || txt(COPY.remote.actionFailed, isZh), 'error')
+      } else {
+        onNotify(fmt(txt(COPY.remote.kickedDevice, isZh), { name: session.device_name }), 'default')
+      }
       await fetchStatus(true)
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopRemoteError(err, isZh), 'error')
     } finally {
       setRevokingId(null)
     }
@@ -402,15 +520,31 @@ export function RemoteControlCard({
 
   const handleRevokeAll = async () => {
     if (busyAction !== null || !status?.sessions?.length) return
+    if (confirmDialog) {
+      const ok = await confirmDialog({
+        title: txt(COPY.remote.confirmKickAllTitle, isZh),
+        message: fmt(txt(COPY.remote.confirmKickAllMsg, isZh), { count: status.sessions.length }),
+        okLabel: txt(COPY.remote.confirmKickAllOk, isZh),
+        cancelLabel: txt(COPY.actions.cancel, isZh),
+        danger: true,
+      })
+      if (!ok) return
+    }
     setBusyAction('revoke')
     playUiSound('tick', soundEnabled)
     try {
-      const res = await apiDelete<RemoteRevokeSessionsResponse>('/api/remote/sessions')
-      const count = res?.revoked_count ?? status.sessions.length
-      onNotify(fmt(txt(COPY.remote.kickedAll, isZh), { count }), 'default')
+      const res = await apiDelete<RemoteRevokeSessionsResponse & { detail?: string; error?: string }>(
+        '/api/remote/sessions',
+      )
+      if (res && res.ok === false) {
+        onNotify(res.detail || res.error || txt(COPY.remote.actionFailed, isZh), 'error')
+      } else {
+        const count = res?.revoked_count ?? status.sessions.length
+        onNotify(fmt(txt(COPY.remote.kickedAll, isZh), { count }), 'default')
+      }
       await fetchStatus(true)
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopRemoteError(err, isZh), 'error')
     } finally {
       setBusyAction(null)
     }
@@ -419,14 +553,30 @@ export function RemoteControlCard({
   const interfaces = status?.interfaces ?? []
   const sessions = status?.sessions ?? []
   const activeInterface = interfaces.find((i) => i.ip === (status?.bind_ip || selectedIp)) ?? null
+  const recommendedPhysicalNic = useMemo(
+    () =>
+      interfaces.find((i) => i.recommended && !i.is_vpn && !i.is_cgnat && !i.is_virtual) ??
+      interfaces.find((i) => !i.is_vpn && !i.is_cgnat && !i.is_virtual) ??
+      null,
+    [interfaces],
+  )
+  const isVpnOrVirtualSelected = Boolean(
+    activeInterface && (activeInterface.is_vpn || activeInterface.is_cgnat || activeInterface.is_virtual),
+  )
   const boundAddress =
     isEnabled && status?.bind_ip && status?.port ? `${status.bind_ip}:${status.port}` : null
   const qrActive = isEnabled && Boolean(validPairingUrl) && countdownSec > 0
+  const activePairingCode = useMemo(() => {
+    if (!qrActive) return null
+    const explicit = typeof status?.pairing_code === 'string' ? status.pairing_code.trim() : ''
+    if (explicit) return explicit
+    return extractPairingCodeFromUrl(validPairingUrl)
+  }, [qrActive, status?.pairing_code, validPairingUrl])
   const qrModel = useMemo(
     () => (qrActive && validPairingUrl ? buildQrSvgModel(validPairingUrl) : null),
     [qrActive, validPairingUrl],
   )
-  const canEnable = interfaces.length > 0
+  const canEnable = Boolean(status) && interfaces.length > 0
 
   return (
     <section
@@ -475,8 +625,66 @@ export function RemoteControlCard({
             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
             <span>{txt(COPY.remote.loadingStatus, isZh)}</span>
           </div>
+        ) : !status && loadError ? (
+          <div
+            role="alert"
+            data-testid="remote-load-error"
+            className="px-5 py-5 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 min-w-0 text-[12.5px] text-status-rose-ink">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{loadError}</span>
+            </div>
+            <PillButton
+              size="xs"
+              variant="secondary"
+              soundEnabled={soundEnabled}
+              data-testid="remote-retry-status-btn"
+              onClick={() => void fetchStatus(false)}
+            >
+              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+              <span>{txt(COPY.actions.retry, isZh)}</span>
+            </PillButton>
+          </div>
         ) : (
           <div className="divide-y divide-white/[0.06]">
+            {pollError && (
+              <div
+                role="status"
+                data-testid="remote-poll-error"
+                className="px-5 py-2.5 bg-status-amber-bg/45 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-status-amber-ink"
+              >
+                <span className="flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{pollError}</span>
+                </span>
+                <PillButton
+                  size="xs"
+                  variant="ghost"
+                  soundEnabled={soundEnabled}
+                  data-testid="remote-poll-retry-btn"
+                  onClick={() => void fetchStatus(false)}
+                  className="border border-status-amber-border"
+                >
+                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  <span>{txt(COPY.actions.retry, isZh)}</span>
+                </PillButton>
+              </div>
+            )}
+
+            {status?.last_error && (
+              <div
+                role="alert"
+                data-testid="remote-last-error"
+                className="px-5 py-2.5 bg-status-rose-bg/45 flex items-start gap-2 text-[11.5px] text-status-rose-ink"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  {fmt(txt(COPY.remote.lastErrorPrefix, isZh), { msg: status.last_error })}
+                </span>
+              </div>
+            )}
+
             {/* Row 1: Master Switch & Bound Address */}
             <div className="px-5 py-3.5 flex items-center justify-between gap-4">
               <div className="min-w-0 space-y-1">
@@ -497,6 +705,14 @@ export function RemoteControlCard({
                 <p className="text-[11.5px] text-ink-muted leading-relaxed">
                   {txt(COPY.remote.toggleDesc, isZh)}
                 </p>
+                {status && !isEnabled && !canEnable && (
+                  <p
+                    data-testid="remote-switch-disabled-reason"
+                    className="text-[11px] text-status-amber-ink"
+                  >
+                    {txt(COPY.remote.switchDisabledNoNic, isZh)}
+                  </p>
+                )}
               </div>
               <Switch
                 size="sm"
@@ -563,15 +779,50 @@ export function RemoteControlCard({
                       </SelectContent>
                     </Select>
                   </div>
-                ) : (
+                ) : status ? (
                   <span
                     role="status"
+                    data-testid="remote-no-interfaces"
                     className="text-[11.5px] text-status-amber-ink bg-status-amber-bg border border-status-amber-border px-3 py-1 rounded-full"
                   >
                     {txt(COPY.remote.noInterfaces, isZh)}
                   </span>
-                )}
+                ) : null}
               </div>
+
+              {isVpnOrVirtualSelected && activeInterface && (
+                <div
+                  role="status"
+                  data-testid="remote-vpn-nic-warning"
+                  className="rounded-2xl bg-status-amber-bg/55 border border-status-amber-border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[11.5px] text-status-amber-ink"
+                >
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span className="leading-relaxed">
+                      {fmt(txt(COPY.remote.vpnNicWarning, isZh), {
+                        iface: `${activeInterface.interface} (${activeInterface.ip})`,
+                      })}
+                    </span>
+                  </div>
+                  {recommendedPhysicalNic && recommendedPhysicalNic.ip !== activeInterface.ip && (
+                    <PillButton
+                      size="xs"
+                      variant="secondary"
+                      disabled={busyAction !== null}
+                      soundEnabled={soundEnabled}
+                      data-testid="remote-switch-recommended-nic-btn"
+                      onClick={() => void handleInterfaceChange(recommendedPhysicalNic.ip)}
+                      className="shrink-0"
+                    >
+                      <span>
+                        {fmt(txt(COPY.remote.switchRecommendedNic, isZh), {
+                          iface: recommendedPhysicalNic.interface,
+                        })}
+                      </span>
+                    </PillButton>
+                  )}
+                </div>
+              )}
 
               {interfaces.length > 1 && (
                 <p
@@ -666,6 +917,43 @@ export function RemoteControlCard({
                     </div>
                   )}
 
+                  {qrActive && activePairingCode && (
+                    <div
+                      data-testid="remote-pairing-code-box"
+                      className="rounded-2xl bg-surface-inner border border-border-default px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                          <KeyRound className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>{txt(COPY.remote.pairCodeTitle, isZh)}</span>
+                        </div>
+                        <code
+                          data-testid="remote-pairing-code"
+                          className="block font-mono-tabular text-[15px] font-semibold tracking-wider text-ink-primary break-all select-all"
+                        >
+                          {activePairingCode}
+                        </code>
+                      </div>
+                      <PillButton
+                        size="xs"
+                        variant="secondary"
+                        disabled={busyAction !== null}
+                        soundEnabled={soundEnabled}
+                        aria-label={txt(COPY.a11y.remoteCopyCode, isZh)}
+                        data-testid="remote-copy-code-btn"
+                        onClick={() => void handleCopyPairCode(activePairingCode)}
+                        className="shrink-0"
+                      >
+                        {copiedCode ? (
+                          <Check className="w-3 h-3 text-status-emerald-ink" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{txt(COPY.remote.copyPairCode, isZh)}</span>
+                      </PillButton>
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <PillButton
                       size="xs"
@@ -701,6 +989,20 @@ export function RemoteControlCard({
                         <span>{txt(COPY.remote.copyPairLink, isZh)}</span>
                       </PillButton>
                     )}
+                  </div>
+
+                  <div
+                    data-testid="remote-qr-tips"
+                    className="rounded-2xl bg-surface-inner/70 border border-border-subtle px-3.5 py-2.5 space-y-1 text-[11px] text-ink-muted leading-relaxed"
+                  >
+                    <div className="font-medium text-ink-secondary">
+                      {txt(COPY.remote.qrTipsTitle, isZh)}
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      <li>{txt(COPY.remote.qrTipCamera, isZh)}</li>
+                      <li>{txt(COPY.remote.qrTipWifi, isZh)}</li>
+                      <li>{txt(COPY.remote.qrTipVpn, isZh)}</li>
+                    </ul>
                   </div>
                 </div>
               </div>

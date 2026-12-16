@@ -506,4 +506,224 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
       )
     }
   })
+
+  it('displays explicit pairing_code with copy button and 3-item connection tips when QR is active (#1, #19)', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    globalThis.fetch = vi.fn(async () =>
+      jsonResp(
+        makeStatus({
+          enabled: true,
+          bind_ip: PHYSICAL_NIC.ip,
+          port: 8799,
+          url: 'http://192.168.1.24:8799/remote',
+          pairing_url: 'http://192.168.1.24:8799/remote#pair=ExplicitCode_998877',
+          pairing_code: 'ExplicitCode_998877',
+          pairing_expires_in: 240,
+        }),
+      ),
+    ) as unknown as typeof fetch
+
+    const onNotify = vi.fn()
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={onNotify}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe(
+      'ExplicitCode_998877',
+    )
+    const copyCodeBtn = container.querySelector('[data-testid="remote-copy-code-btn"]') as HTMLButtonElement | null
+    expect(copyCodeBtn).not.toBeNull()
+    await act(async () => {
+      copyCodeBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(writeText).toHaveBeenCalledWith('ExplicitCode_998877')
+    expect(onNotify).toHaveBeenCalledWith(txt(COPY.remote.copiedPairCode, true), 'success')
+
+    const tips = container.querySelector('[data-testid="remote-qr-tips"]')?.textContent || ''
+    expect(tips).toContain('微信扫一扫')
+    expect(tips).toContain('访客网络')
+    expect(tips).toContain('VPN')
+  })
+
+  it('shows inline loadError + retry (NOT fake no-interfaces) on fetch failure, surfaces last_error, and warns on VPN NIC with 1-click switch (#7, #19)', async () => {
+    let mode: 'fail' | 'vpn' | 'physical' = 'fail'
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/remote/status') {
+        if (mode === 'fail') throw new TypeError('Failed to fetch')
+        if (mode === 'vpn') {
+          return jsonResp(
+            makeStatus({
+              enabled: true,
+              bind_ip: VPN_NIC.ip,
+              port: 8799,
+              url: `http://${VPN_NIC.ip}:8799/remote`,
+              pairing_url: `http://${VPN_NIC.ip}:8799/remote#pair=VpnCode_123456`,
+              pairing_code: 'VpnCode_123456',
+              pairing_expires_in: 300,
+              last_error: '绑定 192.168.1.24:8799 失败',
+            }),
+          )
+        }
+        return jsonResp(
+          makeStatus({
+            enabled: true,
+            bind_ip: PHYSICAL_NIC.ip,
+            port: 8799,
+            url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+            pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=PhysCode_123456`,
+            pairing_code: 'PhysCode_123456',
+            pairing_expires_in: 300,
+          }),
+        )
+      }
+      if (url === '/api/remote/enable' && (init?.method || '').toUpperCase() === 'POST') {
+        mode = 'physical'
+        return jsonResp(
+          makeStatus({
+            enabled: true,
+            bind_ip: PHYSICAL_NIC.ip,
+            port: 8799,
+            url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+            pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=PhysCode_123456`,
+            pairing_code: 'PhysCode_123456',
+            pairing_expires_in: 300,
+          }),
+        )
+      }
+      return jsonResp({ ok: true })
+    }) as unknown as typeof fetch
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // Initial load failure -> error box + retry, NOT fake "no interfaces"
+    expect(container.querySelector('[data-testid="remote-load-error"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="remote-no-interfaces"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-load-error"]')?.textContent).not.toContain('Failed to fetch')
+
+    // Retry -> loads VPN status with last_error & VPN warning
+    mode = 'vpn'
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-retry-status-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+
+    expect(container.querySelector('[data-testid="remote-load-error"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-last-error"]')?.textContent).toContain('绑定 192.168.1.24:8799 失败')
+    expect(container.querySelector('[data-testid="remote-vpn-nic-warning"]')).not.toBeNull()
+
+    // 1-click switch back to recommended physical NIC
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-switch-recommended-nic-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-bound-address"]')?.textContent).toBe('192.168.1.24:8799')
+    expect(container.querySelector('[data-testid="remote-vpn-nic-warning"]')).toBeNull()
+  })
+
+  it('requires confirmDialog before disabling, switching NIC, or kicking all when active sessions exist (#20)', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status') {
+        return jsonResp(
+          makeStatus({
+            enabled: true,
+            bind_ip: PHYSICAL_NIC.ip,
+            port: 8799,
+            url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+            pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=ActiveCode_1234`,
+            pairing_code: 'ActiveCode_1234',
+            pairing_expires_in: 300,
+            active_sessions: 1,
+            sessions: [
+              {
+                session_id: 'rem_live',
+                device_name: 'iPhone',
+                client_ip: '192.168.1.50',
+                created_at: 1700000000,
+                last_seen_at: 1700000100,
+                ws_connected: true,
+              },
+            ],
+          }),
+        )
+      }
+      if (url === '/api/remote/disable' && method === 'POST') return jsonResp(makeStatus())
+      if (url === '/api/remote/sessions' && method === 'DELETE') {
+        return jsonResp({ ok: true, revoked_count: 1, active_sessions: 0 })
+      }
+      return jsonResp({ ok: true })
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    let confirmAnswer = false
+    const confirmDialog = vi.fn(async () => confirmAnswer)
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          confirmDialog={confirmDialog}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    const toggle = container.querySelector('[role="switch"]') as HTMLButtonElement
+    // Cancel disable -> POST /disable NOT called
+    await act(async () => {
+      toggle.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/remote/disable', expect.anything())
+
+    // Cancel kick all -> DELETE /sessions NOT called
+    const kickAllBtn = container.querySelector(
+      `button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`,
+    ) as HTMLButtonElement
+    await act(async () => {
+      kickAllBtn.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(2)
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/remote/sessions', expect.anything())
+
+    // Confirm disable -> POST /disable IS called
+    confirmAnswer = true
+    await act(async () => {
+      toggle.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(3)
+    expect(fetchMock).toHaveBeenCalledWith('/api/remote/disable', expect.anything())
+  })
 })
