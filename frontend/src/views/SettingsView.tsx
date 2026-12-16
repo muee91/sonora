@@ -2932,7 +2932,7 @@ export function SettingsView({
                                 {llmKeyHostUnbound && (
                                   <p
                                     role="alert"
-                                    className="flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-300"
+                                    className="flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300"
                                   >
                                     <ShieldAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                                     <span>
