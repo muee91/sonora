@@ -13,16 +13,63 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import posixpath
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 BINARIES_DIR = PROJECT_DIR / "src-tauri" / "binaries"
 RESOURCES_DIR = PROJECT_DIR / "src-tauri" / "resources"
+
+MACOS_SYSTEM_DYLIB_PREFIXES: Tuple[str, ...] = (
+    "/usr/lib/",
+    "/System/Library/",
+)
+MACOS_RELATIVE_DYLIB_PREFIXES: Tuple[str, ...] = (
+    "@executable_path/",
+    "@loader_path/",
+    "@rpath/",
+)
+
+HIDDEN_IMPORTS: Tuple[str, ...] = (
+    "uvicorn",
+    "uvicorn.logging",
+    "uvicorn.loops",
+    "uvicorn.loops.auto",
+    "uvicorn.loops.asyncio",
+    "uvicorn.protocols",
+    "uvicorn.protocols.http",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.http.h11_impl",
+    "uvicorn.protocols.http.httptools_impl",
+    "uvicorn.protocols.websockets",
+    "uvicorn.protocols.websockets.auto",
+    "uvicorn.lifespan",
+    "uvicorn.lifespan.on",
+    "uvicorn.lifespan.off",
+    "fastapi",
+    "starlette",
+    "starlette.background",
+    "starlette.staticfiles",
+    "pydantic",
+    "multipart",
+    "python_multipart",
+    "huggingface_hub",
+    "numpy",
+    "audiocpp_addons",
+    "breeze_engine",
+    "download_mirrors",
+    "local_llm_engine",
+    "paths_config",
+    "remote_control",
+    "sfx_engine",
+    "email.mime.multipart",
+    "email.mime.text",
+)
 
 
 def detect_target_triple(explicit: Optional[str] = None) -> str:
@@ -73,20 +120,140 @@ def resolve_ffmpeg_pair() -> tuple[Optional[Path], Optional[Path]]:
     return ff_path, fp_path
 
 
-def stage_ffmpeg_resources() -> None:
+def _extract_otool_dep_path(line: str) -> str:
+    stripped = line.strip()
+    if stripped.endswith(")") and " (" in stripped:
+        return stripped.rsplit(" (", 1)[0].strip()
+    return stripped
+
+
+def _is_allowed_macos_dylib(dep_path: str) -> bool:
+    if dep_path.startswith(MACOS_RELATIVE_DYLIB_PREFIXES):
+        return True
+    if dep_path.startswith("/"):
+        normalized = posixpath.normpath(dep_path)
+        return normalized.startswith(MACOS_SYSTEM_DYLIB_PREFIXES)
+    return False
+
+
+def verify_macos_static_binary(
+    bin_path: Path,
+    *,
+    allow_dynamic_ffmpeg: bool = False,
+) -> List[str]:
+    """Verify a macOS binary links only system/bundle-relative dylibs via `otool -L`.
+
+    Returns the list of disallowed non-system dynamic library paths (empty when valid
+    or when skipped on non-macOS platforms). Fails closed with RuntimeError unless
+    `allow_dynamic_ffmpeg=True`, in which case a prominent [WARNING] is emitted.
+    """
+    if sys.platform != "darwin":
+        return []
+
+    def _fail_or_warn_tool_error(reason: str) -> List[str]:
+        if allow_dynamic_ffmpeg:
+            print(
+                f"[WARNING] Bypassing macOS otool -L verification failure for '{bin_path}' "
+                f"because --allow-dynamic-ffmpeg is enabled: {reason}",
+                file=sys.stderr,
+            )
+            return []
+        raise RuntimeError(
+            f"Failed to verify macOS binary '{bin_path}' with `otool -L`: {reason}. "
+            "Ensure a valid static macOS Mach-O FFmpeg binary is provided (e.g. via SONORA_FFMPEG_BIN)."
+        )
+
+    try:
+        proc = subprocess.run(
+            ["otool", "-L", str(bin_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _fail_or_warn_tool_error(str(exc))
+
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+        return _fail_or_warn_tool_error(f"exit code {proc.returncode}: {detail}")
+
+    self_names = {bin_path.name}
+    self_paths = {str(bin_path)}
+    try:
+        resolved = bin_path.resolve()
+        self_paths.add(str(resolved))
+        self_names.add(resolved.name)
+    except OSError:
+        pass
+
+    saw_header = False
+    saw_any_dep = False
+    disallowed: List[str] = []
+
+    for raw_line in proc.stdout.splitlines():
+        if not raw_line.strip():
+            continue
+        if not raw_line[0].isspace():
+            if raw_line.rstrip().endswith(":"):
+                saw_header = True
+                continue
+            return _fail_or_warn_tool_error(f"unexpected otool output: {raw_line.strip()}")
+
+        dep = _extract_otool_dep_path(raw_line)
+        if not dep:
+            continue
+        saw_any_dep = True
+        if dep in self_paths or posixpath.basename(dep) in self_names:
+            continue
+        if not _is_allowed_macos_dylib(dep) and dep not in disallowed:
+            disallowed.append(dep)
+
+    if not saw_header and not saw_any_dep:
+        return _fail_or_warn_tool_error("otool -L produced empty output")
+
+    if disallowed:
+        if allow_dynamic_ffmpeg:
+            print(
+                f"[WARNING] Allowing non-static macOS binary '{bin_path}' because "
+                f"--allow-dynamic-ffmpeg is enabled (local debugging only; will fail on other Macs). "
+                f"Non-system dynamic libraries: {', '.join(disallowed)}",
+                file=sys.stderr,
+            )
+            return disallowed
+        libs_formatted = "\n".join(f"  - {lib}" for lib in disallowed)
+        raise RuntimeError(
+            f"Refusing to bundle non-static macOS binary '{bin_path}': "
+            f"found non-system dynamic library dependencies:\n{libs_formatted}\n"
+            "Use a statically linked FFmpeg build, or set SONORA_FFMPEG_BIN to a downloaded "
+            "static macOS FFmpeg binary. For local development debugging only, pass "
+            "--allow-dynamic-ffmpeg."
+        )
+
+    return []
+
+
+def stage_ffmpeg_resources(allow_dynamic_ffmpeg: bool = False) -> None:
     ff_path, fp_path = resolve_ffmpeg_pair()
     if ff_path is None:
         raise RuntimeError("Could not locate ffmpeg binary for --bundle-ffmpeg.")
+    ff_resolved = ff_path.resolve()
+    verify_macos_static_binary(ff_resolved, allow_dynamic_ffmpeg=allow_dynamic_ffmpeg)
+    fp_resolved: Optional[Path] = None
+    if fp_path is not None:
+        fp_resolved = fp_path.resolve()
+        verify_macos_static_binary(fp_resolved, allow_dynamic_ffmpeg=allow_dynamic_ffmpeg)
+
     RESOURCES_DIR.mkdir(parents=True, exist_ok=True)
     is_win = sys.platform == "win32"
     dst_ff = RESOURCES_DIR / ("ffmpeg.exe" if is_win else "ffmpeg")
-    shutil.copy2(ff_path.resolve(), dst_ff)
+    shutil.copy2(ff_resolved, dst_ff)
     if not is_win:
         dst_ff.chmod(0o755)
     print(f"Staged ffmpeg resource: {dst_ff}")
-    if fp_path is not None:
+    if fp_resolved is not None:
         dst_fp = RESOURCES_DIR / ("ffprobe.exe" if is_win else "ffprobe")
-        shutil.copy2(fp_path.resolve(), dst_fp)
+        shutil.copy2(fp_resolved, dst_fp)
         if not is_win:
             dst_fp.chmod(0o755)
         print(f"Staged ffprobe resource: {dst_fp}")
@@ -116,7 +283,11 @@ def ensure_frontend_dist() -> Path:
     return dist_dir
 
 
-def build_sidecar(target_triple: str, bundle_ffmpeg: bool = False) -> Path:
+def build_sidecar(
+    target_triple: str,
+    bundle_ffmpeg: bool = False,
+    allow_dynamic_ffmpeg: bool = False,
+) -> Path:
     ensure_frontend_dist()
     BINARIES_DIR.mkdir(parents=True, exist_ok=True)
     is_win = "windows" in target_triple or sys.platform == "win32"
@@ -130,41 +301,6 @@ def build_sidecar(target_triple: str, bundle_ffmpeg: bool = False) -> Path:
         ("VERSION", "."),
         ("sfx_worker.py", "."),
         ("demo_audio", "demo_audio"),
-    ]
-
-    hidden_imports = [
-        "uvicorn",
-        "uvicorn.logging",
-        "uvicorn.loops",
-        "uvicorn.loops.auto",
-        "uvicorn.loops.asyncio",
-        "uvicorn.protocols",
-        "uvicorn.protocols.http",
-        "uvicorn.protocols.http.auto",
-        "uvicorn.protocols.http.h11_impl",
-        "uvicorn.protocols.http.httptools_impl",
-        "uvicorn.protocols.websockets",
-        "uvicorn.protocols.websockets.auto",
-        "uvicorn.lifespan",
-        "uvicorn.lifespan.on",
-        "uvicorn.lifespan.off",
-        "fastapi",
-        "starlette",
-        "starlette.background",
-        "starlette.staticfiles",
-        "pydantic",
-        "multipart",
-        "python_multipart",
-        "huggingface_hub",
-        "numpy",
-        "audiocpp_addons",
-        "breeze_engine",
-        "download_mirrors",
-        "local_llm_engine",
-        "paths_config",
-        "sfx_engine",
-        "email.mime.multipart",
-        "email.mime.text",
     ]
 
     with tempfile.TemporaryDirectory(prefix="sonora_pyi_") as tmp:
@@ -195,7 +331,7 @@ def build_sidecar(target_triple: str, bundle_ffmpeg: bool = False) -> Path:
             src_abs = PROJECT_DIR / src_rel
             if src_abs.exists():
                 cmd += ["--add-data", f"{src_abs}{sep}{dst_rel}"]
-        for mod in hidden_imports:
+        for mod in HIDDEN_IMPORTS:
             cmd += ["--hidden-import", mod]
         for pkg in ("uvicorn",):
             cmd += ["--collect-all", pkg]
@@ -216,12 +352,12 @@ def build_sidecar(target_triple: str, bundle_ffmpeg: bool = False) -> Path:
     print(f"Built sidecar: {final_path} ({size_mb} MB)")
 
     if bundle_ffmpeg:
-        stage_ffmpeg_resources()
+        stage_ffmpeg_resources(allow_dynamic_ffmpeg=allow_dynamic_ffmpeg)
 
     return final_path
 
 
-def main() -> None:
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build Sonora PyInstaller sidecar for Tauri 2")
     parser.add_argument("--target", default="", help="Override Rust target triple (e.g. x86_64-pc-windows-msvc)")
     parser.add_argument(
@@ -229,9 +365,26 @@ def main() -> None:
         action="store_true",
         help="Also copy ffmpeg/ffprobe into src-tauri/resources/ for bundling",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--allow-dynamic-ffmpeg",
+        action="store_true",
+        default=False,
+        help=(
+            "macOS local debugging only: allow bundling FFmpeg/FFprobe binaries linked against "
+            "non-system dylibs (e.g. Homebrew). Never enable in CI or release builds."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    args = parse_args(argv)
     triple = detect_target_triple(args.target)
-    build_sidecar(triple, bundle_ffmpeg=args.bundle_ffmpeg)
+    build_sidecar(
+        triple,
+        bundle_ffmpeg=args.bundle_ffmpeg,
+        allow_dynamic_ffmpeg=args.allow_dynamic_ffmpeg,
+    )
 
 
 if __name__ == "__main__":
