@@ -655,22 +655,30 @@ class PairingRateLimiter:
         for ip in stale:
             self._ip_states.pop(ip, None)
 
-        # Pass 2: hard cap enforcement via LRU (oldest last_touch_mono, preferring unlocked entries).
+        # Pass 2: hard cap enforcement via LRU strictly among UNLOCKED buckets.
+        # Active lockouts (`locked_until_mono > now`) are NEVER evicted.
         overflow = len(self._ip_states) - target_cap
         if overflow > 0:
-            victims = sorted(
-                self._ip_states.items(),
-                key=lambda item: (item[1].locked_until_mono > now, item[1].last_touch_mono, item[0]),
+            unlocked_victims = sorted(
+                ((ip, st) for ip, st in self._ip_states.items() if st.locked_until_mono <= now),
+                key=lambda item: (item[1].last_touch_mono, item[0]),
             )
-            for ip, _ in victims[:overflow]:
+            for ip, _ in unlocked_victims[:overflow]:
                 self._ip_states.pop(ip, None)
+
+    def _earliest_lock_retry_after_locked(self, now: float) -> int:
+        active_rem = [st.locked_until_mono - now for st in self._ip_states.values() if st.locked_until_mono > now]
+        if not active_rem:
+            return max(1, int(self._base_lockout_sec))
+        return max(1, int(min(active_rem) + 0.999))
 
     def check_allowed(self, client_ip: str) -> Tuple[bool, int]:
         """Return `(allowed, retry_after_sec)`."""
         now = self._clock()
         key = (client_ip or "unknown").strip() or "unknown"
         with self._lock:
-            self._prune(now)
+            is_new = key not in self._ip_states
+            self._prune(now, reserve_slots=1 if is_new else 0)
             retry_after = 0.0
             if self._global_locked_until_mono > now:
                 retry_after = max(retry_after, self._global_locked_until_mono - now)
@@ -679,6 +687,9 @@ class PairingRateLimiter:
                 st.last_touch_mono = now
                 if st.locked_until_mono > now:
                     retry_after = max(retry_after, st.locked_until_mono - now)
+            elif len(self._ip_states) >= self._max_tracked_ips:
+                # Fail-closed when all capacity is occupied by active lockouts (never evict a locked IP).
+                retry_after = max(retry_after, float(self._earliest_lock_retry_after_locked(now)))
             if retry_after > 0.0:
                 return False, max(1, int(retry_after + 0.999))
             return True, 0
@@ -690,13 +701,27 @@ class PairingRateLimiter:
         with self._lock:
             is_new = key not in self._ip_states
             self._prune(now, reserve_slots=1 if is_new else 0)
+            retry_after = 0.0
+
+            if is_new and len(self._ip_states) >= self._max_tracked_ips:
+                # Fail-closed: table is full of active lockouts; refuse allocation without evicting locked IPs.
+                self._global_fails.append(now)
+                if len(self._global_fails) >= self._global_max_fails:
+                    self._global_locked_until_mono = max(
+                        self._global_locked_until_mono, now + self._global_lockout_sec
+                    )
+                    self._global_fails.clear()
+                if self._global_locked_until_mono > now:
+                    retry_after = max(retry_after, self._global_locked_until_mono - now)
+                retry_after = max(retry_after, float(self._earliest_lock_retry_after_locked(now)))
+                return max(1, int(retry_after + 0.999))
+
             st = self._ip_states.get(key)
             if st is None:
                 st = _IpFailureState(last_touch_mono=now)
                 self._ip_states[key] = st
             st.consecutive_failures += 1
             st.last_touch_mono = now
-            retry_after = 0.0
             if st.consecutive_failures >= self._fail_threshold:
                 st.lockout_level += 1
                 st.consecutive_failures = 0
@@ -713,9 +738,12 @@ class PairingRateLimiter:
             return max(0, int(retry_after + 0.999)) if retry_after > 0.0 else 0
 
     def record_success(self, client_ip: str) -> None:
+        now = self._clock()
         key = (client_ip or "unknown").strip() or "unknown"
         with self._lock:
-            self._ip_states.pop(key, None)
+            st = self._ip_states.get(key)
+            if st is not None and st.locked_until_mono <= now:
+                self._ip_states.pop(key, None)
 
     def reset_all(self) -> None:
         with self._lock:
@@ -2541,6 +2569,26 @@ class RemoteControlManager:
 
     # -- Task Queue Callbacks & Safe DTO Builders ----------------------------
 
+    def _get_session_addon_view(self, session_id: str) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Return `(addon_task_or_none, engine_busy)` strictly scoped to `session_id`.
+
+        Only exposes `addon_task` model/step/stage progress when the active remote task is a `song`
+        owned by `session_id`. Desktop-initiated or other-session addon tasks are never disclosed
+        to this mobile session (`addon_task` is `None`; only non-sensitive `engine_busy` is returned).
+        """
+        raw_addon = self.bridge.get_addon_task_status()
+        active_remote = self.tasks.get_active_record()
+        is_owned_song = (
+            active_remote is not None
+            and active_remote.kind == "song"
+            and bool(active_remote.owner_session_id)
+            and hmac.compare_digest(active_remote.owner_session_id, session_id)
+        )
+        engine_busy = bool(raw_addon.get("active", False)) or (active_remote is not None)
+        if is_owned_song:
+            return raw_addon, engine_busy
+        return None, engine_busy
+
     def _on_cancel_running_task(self, rec: RemoteTaskRecord) -> None:
         if rec.kind == "song":
             try:
@@ -3143,11 +3191,13 @@ class RemoteControlManager:
                 )
 
             try:
+                addon_task, engine_busy = mgr._get_session_addon_view(session.session_id)
                 await websocket.send_json(
                     {
                         "type": "sync",
                         "player_state": mgr.hub.build_public_player_state(handle_minter=_minter),
-                        "addon_task": mgr.bridge.get_addon_task_status(),
+                        "addon_task": addon_task,
+                        "engine_busy": engine_busy,
                         "tasks": [
                             mgr._serialize_task_dto(t, session_id=session.session_id)
                             for t in mgr.tasks.list_records(owner_session_id=session.session_id)
@@ -3201,9 +3251,11 @@ class RemoteControlManager:
         @sub.get("/api/remote/tasks")
         def remote_tasks(request: Request):
             session = mgr.require_session(request, require_csrf=False)
+            addon_task, engine_busy = mgr._get_session_addon_view(session.session_id)
             return {
                 "ok": True,
-                "addon_task": mgr.bridge.get_addon_task_status(),
+                "addon_task": addon_task,
+                "engine_busy": engine_busy,
                 "tasks": [
                     mgr._serialize_task_dto(t, session_id=session.session_id)
                     for t in mgr.tasks.list_records(owner_session_id=session.session_id)
@@ -3215,19 +3267,20 @@ class RemoteControlManager:
             session = mgr.require_session(request, require_csrf=True)
             if task_id == "addon_active":
                 active_remote = mgr.tasks.get_active_record()
-                if active_remote is not None and active_remote.kind == "song":
-                    if not active_remote.owner_session_id or not hmac.compare_digest(
-                        active_remote.owner_session_id, session.session_id
-                    ):
-                        raise HTTPException(status_code=404, detail="未找到指定任务。")
-                    rec = await mgr.tasks.cancel(active_remote.task_id, owner_session_id=session.session_id)
-                    return {
-                        "ok": True,
-                        "cancelled": True,
-                        "was_busy": True,
-                        "task": mgr._serialize_task_dto(rec, session_id=session.session_id),
-                    }
-                return mgr.bridge.cancel_addon_task()
+                if (
+                    active_remote is None
+                    or active_remote.kind != "song"
+                    or not active_remote.owner_session_id
+                    or not hmac.compare_digest(active_remote.owner_session_id, session.session_id)
+                ):
+                    raise HTTPException(status_code=404, detail="未找到指定任务。")
+                rec = await mgr.tasks.cancel(active_remote.task_id, owner_session_id=session.session_id)
+                return {
+                    "ok": True,
+                    "cancelled": True,
+                    "was_busy": True,
+                    "task": mgr._serialize_task_dto(rec, session_id=session.session_id),
+                }
             rec = await mgr.tasks.cancel(task_id, owner_session_id=session.session_id)
             return {"ok": True, "task": mgr._serialize_task_dto(rec, session_id=session.session_id)}
 

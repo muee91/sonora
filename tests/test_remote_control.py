@@ -1087,8 +1087,7 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
                     t_res = client.get("/api/remote/tasks")
                     self.assertEqual(t_res.status_code, 200)
                     t_json = t_res.json()
-                    self.assertTrue(t_json["addon_task"]["active"])
-                    self.assertEqual(t_json["addon_task"]["percent"], 50.0)
+                    self.assertIn("engine_busy", t_json)
                     for item in t_json["tasks"]:
                         if item["task_id"] in wanted and item["status"] == "completed":
                             done_map[item["task_id"]] = item
@@ -1108,15 +1107,15 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
                 }
                 self.assertEqual(completed_kinds, {"tts", "sfx", "song"})
 
+            # When no remote song owned by this session is active, addon_active cancel MUST 404 (never touch desktop)
             with patch.object(
                 server.addon_manager,
                 "cancel_active_task",
                 return_value={"ok": True, "cancelled": True, "was_busy": True},
             ) as mock_cancel:
                 r_ac = client.post("/api/remote/tasks/addon_active/cancel", headers=headers)
-                self.assertEqual(r_ac.status_code, 200)
-                self.assertTrue(r_ac.json()["cancelled"])
-                mock_cancel.assert_called_once()
+                self.assertEqual(r_ac.status_code, 404)
+                mock_cancel.assert_not_called()
 
         # 3) Queue cancellation (cancel queued + cancel running)
         async def _test_cancel_flow():
@@ -1517,6 +1516,231 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
                     },
                 ):
                     pass
+
+    # 8. Round 2 Remediation: Strict addon_active Boundary & Fail-Closed Lockout Table --
+
+    def test_addon_active_strict_boundary_desktop_and_cross_session(self):
+        import threading
+
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        origin = "http://192.168.10.20:8799"
+        addon_progress = {
+            "active": True,
+            "task_type": "song",
+            "model_id": "ace_step",
+            "step": 5,
+            "total_steps": 8,
+            "percent": 62.5,
+            "stage": "diffusing",
+            "elapsed_sec": 4.1,
+        }
+
+        with (
+            self._make_remote_client("192.168.10.20", 8799) as client_a,
+            self._make_remote_client("192.168.10.20", 8799) as client_b,
+        ):
+            res_a, csrf_a = self._pair_client(client_a, st["pairing_code"], device_name="Phone A")
+            self.assertEqual(res_a.status_code, 200)
+            cookie_a = client_a.cookies.get(rc.SESSION_COOKIE_NAME)
+            hdrs_a = {"Origin": origin, "X-Sonora-CSRF": csrf_a}
+
+            res_b, csrf_b = self._pair_client(
+                client_b, self.mgr.refresh_pairing_code()["pairing_code"], device_name="Phone B"
+            )
+            self.assertEqual(res_b.status_code, 200)
+            cookie_b = client_b.cookies.get(rc.SESSION_COOKIE_NAME)
+            hdrs_b = {"Origin": origin, "X-Sonora-CSRF": csrf_b}
+
+            # Scenario A: Desktop-initiated addon task is running (no remote song task active).
+            with (
+                patch.object(server.addon_manager, "get_task_status", return_value=dict(addon_progress)),
+                patch.object(
+                    server.addon_manager,
+                    "cancel_active_task",
+                    return_value={"ok": True, "cancelled": True, "was_busy": True},
+                ) as mock_cancel_desktop,
+            ):
+                r_tasks = client_a.get("/api/remote/tasks")
+                self.assertEqual(r_tasks.status_code, 200)
+                body = r_tasks.json()
+                self.assertIsNone(body["addon_task"])
+                self.assertTrue(body["engine_busy"])
+                self.assertNotIn("ace_step", r_tasks.text)
+                self.assertNotIn("diffusing", r_tasks.text)
+
+                with client_a.websocket_connect(
+                    "/api/remote/ws",
+                    headers={
+                        "Host": "192.168.10.20:8799",
+                        "Origin": origin,
+                        "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_a}",
+                    },
+                ) as ws_a:
+                    sync_a = ws_a.receive_json()
+                    self.assertEqual(sync_a["type"], "sync")
+                    self.assertIsNone(sync_a["addon_task"])
+                    self.assertTrue(sync_a["engine_busy"])
+                    self.assertNotIn("ace_step", json.dumps(sync_a))
+
+                # Attempting addon_active cancel MUST 404 and NEVER touch desktop addon_manager
+                r_cancel = client_a.post("/api/remote/tasks/addon_active/cancel", headers=hdrs_a)
+                self.assertEqual(r_cancel.status_code, 404)
+                mock_cancel_desktop.assert_not_called()
+
+            # Scenario B: Phone A is running a remote song task.
+            song_started = threading.Event()
+            song_release = threading.Event()
+
+            async def _slow_remote_song(req: server.MusicSongReq) -> Dict[str, Any]:
+                song_started.set()
+                try:
+                    await asyncio.to_thread(song_release.wait, 5.0)
+                except asyncio.CancelledError:
+                    raise
+                return {
+                    "ok": True,
+                    "id": "song_a_running",
+                    "audio_url": "/workspace_audio/songs/demo_song.wav",
+                    "duration": 0.25,
+                    "model_id": "ace_step",
+                }
+
+            with (
+                patch.object(
+                    server.addon_manager,
+                    "get_status",
+                    return_value={"song_ready": True, "addons": [], "song_model": "ace_step"},
+                ),
+                patch.object(server.addon_manager, "get_task_status", return_value=dict(addon_progress)),
+                patch.object(server, "api_music_song", side_effect=_slow_remote_song),
+                patch.object(
+                    server.addon_manager,
+                    "cancel_active_task",
+                    return_value={"ok": True, "cancelled": True, "was_busy": True},
+                ) as mock_cancel_song,
+            ):
+                r_enq = client_a.post(
+                    "/api/remote/generate/song",
+                    json={"title": "Phone A Song", "style_prompt": "ambient", "instrumental": True},
+                    headers=hdrs_a,
+                )
+                self.assertEqual(r_enq.status_code, 202, r_enq.text)
+                song_tid = r_enq.json()["task_id"]
+                self.assertTrue(song_started.wait(timeout=2.0))
+
+                # Phone A (owner) DOES see its own addon_task progress on HTTP and WS sync
+                r_tasks_a = client_a.get("/api/remote/tasks")
+                self.assertEqual(r_tasks_a.status_code, 200)
+                self.assertEqual(r_tasks_a.json()["addon_task"]["model_id"], "ace_step")
+                self.assertEqual(r_tasks_a.json()["addon_task"]["percent"], 62.5)
+                self.assertTrue(r_tasks_a.json()["engine_busy"])
+
+                with client_a.websocket_connect(
+                    "/api/remote/ws",
+                    headers={
+                        "Host": "192.168.10.20:8799",
+                        "Origin": origin,
+                        "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_a}",
+                    },
+                ) as ws_a2:
+                    sync_a2 = ws_a2.receive_json()
+                    self.assertEqual(sync_a2["addon_task"]["model_id"], "ace_step")
+                    self.assertTrue(sync_a2["engine_busy"])
+
+                # Phone B (non-owner) MUST NOT see Phone A's addon_task on HTTP or WS sync
+                r_tasks_b = client_b.get("/api/remote/tasks")
+                self.assertEqual(r_tasks_b.status_code, 200)
+                self.assertIsNone(r_tasks_b.json()["addon_task"])
+                self.assertTrue(r_tasks_b.json()["engine_busy"])
+                self.assertNotIn("ace_step", r_tasks_b.text)
+                self.assertNotIn("diffusing", r_tasks_b.text)
+
+                with client_b.websocket_connect(
+                    "/api/remote/ws",
+                    headers={
+                        "Host": "192.168.10.20:8799",
+                        "Origin": origin,
+                        "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_b}",
+                    },
+                ) as ws_b2:
+                    sync_b2 = ws_b2.receive_json()
+                    self.assertIsNone(sync_b2["addon_task"])
+                    self.assertTrue(sync_b2["engine_busy"])
+                    self.assertNotIn("ace_step", json.dumps(sync_b2))
+
+                # Phone B calling addon_active cancel MUST 404, NOT call cancel_active_task, and NOT cancel Phone A's song
+                r_b_cancel = client_b.post("/api/remote/tasks/addon_active/cancel", headers=hdrs_b)
+                self.assertEqual(r_b_cancel.status_code, 404)
+                mock_cancel_song.assert_not_called()
+                self.assertEqual(self.mgr.tasks.get(song_tid).status, "running")
+
+                # Phone A (owner) calling addon_active cancel succeeds and cancels its own running song
+                r_a_cancel = client_a.post("/api/remote/tasks/addon_active/cancel", headers=hdrs_a)
+                self.assertEqual(r_a_cancel.status_code, 200, r_a_cancel.text)
+                self.assertTrue(r_a_cancel.json()["cancelled"])
+                self.assertEqual(r_a_cancel.json()["task"]["task_id"], song_tid)
+                self.assertEqual(r_a_cancel.json()["task"]["status"], "cancelled")
+                mock_cancel_song.assert_called_once()
+                song_release.set()
+
+    def test_pairing_rate_limiter_never_evicts_active_locks_and_fails_closed(self):
+        lim = rc.PairingRateLimiter(
+            fail_threshold=2,
+            base_lockout_sec=60.0,
+            global_max_fails=10000,
+            max_tracked_ips=3,
+            clock=self.clock,
+        )
+
+        # Fill all 3 slots with active 60s lockouts
+        locked_ips = ("10.1.0.1", "10.1.0.2", "10.1.0.3")
+        for ip in locked_ips:
+            self.assertEqual(lim.record_failure(ip), 0)
+            self.assertGreaterEqual(lim.record_failure(ip), 60)
+            self.clock.advance(1.0)
+        self.assertEqual(len(lim._ip_states), 3)
+
+        # Flood 20 new unknown IPs: ALL fail closed (429 / retry > 0) and ZERO locked IPs are evicted
+        for idx in range(20):
+            new_ip = f"10.2.0.{idx + 1}"
+            allowed, retry_check = lim.check_allowed(new_ip)
+            self.assertFalse(allowed, f"New IP {new_ip} must fail closed when table is full of active locks")
+            self.assertGreater(retry_check, 0)
+            retry_rec = lim.record_failure(new_ip)
+            self.assertGreater(retry_rec, 0)
+            self.assertEqual(len(lim._ip_states), 3)
+
+        # Original 3 locked IPs MUST all remain present and locked
+        for ip in locked_ips:
+            self.assertIn(ip, lim._ip_states)
+            allowed, retry = lim.check_allowed(ip)
+            self.assertFalse(allowed, f"Original locked IP {ip} must NOT be evicted")
+            self.assertGreater(retry, 0)
+
+        # Verify end-to-end manager verify_and_consume_pair also returns 429 ERR_PAIR_RATE_LIMITED
+        mgr = rc.RemoteControlManager(
+            rc.ServerBackendBridge(server),
+            clock=self.clock,
+            interface_detector=lambda: [dict(x) for x in self.fake_interfaces],
+            rate_limiter=lim,
+        )
+        try:
+            st = asyncio.run(mgr.enable(bind_ip="192.168.10.20", port=8799, start_server=False))
+            with self.assertRaises(server.HTTPException) as ctx:
+                mgr.verify_and_consume_pair(code=st["pairing_code"], client_ip="10.9.9.9")
+            self.assertEqual(ctx.exception.status_code, 429)
+            self.assertEqual(ctx.exception.detail, rc.ERR_PAIR_RATE_LIMITED)
+        finally:
+            asyncio.run(mgr.shutdown())
+
+        # Once active locks expire, capacity is reclaimed and new IPs are admitted cleanly
+        self.clock.advance(61.0)
+        allowed_after, retry_after = lim.check_allowed("10.9.9.9")
+        self.assertTrue(allowed_after)
+        self.assertEqual(retry_after, 0)
+        self.assertEqual(lim.record_failure("10.9.9.9"), 0)
+        self.assertIn("10.9.9.9", lim._ip_states)
+        self.assertLessEqual(len(lim._ip_states), 3)
 
 
 class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
