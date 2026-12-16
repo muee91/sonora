@@ -472,9 +472,11 @@ export function RemoteControlCard({
         onNotify(txt(COPY.remote.refreshedQrToast, isZh), 'success')
       } else {
         onNotify(res?.detail || res?.error || txt(COPY.remote.actionFailed, isZh), 'error')
+        void fetchStatus(true)
       }
     } catch (err) {
       onNotify(formatDesktopRemoteError(err, isZh), 'error')
+      void fetchStatus(true)
     } finally {
       setBusyAction(null)
     }

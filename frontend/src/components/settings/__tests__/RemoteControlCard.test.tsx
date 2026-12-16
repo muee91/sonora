@@ -808,4 +808,101 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('FreshCode_222222')
     vi.useRealTimers()
   })
+
+  it('triggers status recovery GET on refresh pairing !res.ok and network catch while still protecting newer generations (Round3 #2)', async () => {
+    let refreshMode: 'not_ok' | 'throw' | 'ok' = 'not_ok'
+    let statusGetCalls = 0
+    let resolveDelayedRecoveryGet: ((res: Response) => void) | null = null
+
+    const baseStatus = makeStatus({
+      enabled: true,
+      bind_ip: PHYSICAL_NIC.ip,
+      port: 8799,
+      url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=BaseCode_111111`,
+      pairing_code: 'BaseCode_111111',
+      pairing_expires_in: 200,
+    })
+    const recoveredStatus1 = makeStatus({
+      ...baseStatus,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=Recovered_222222`,
+      pairing_code: 'Recovered_222222',
+    })
+    const newerSuccessStatus = makeStatus({
+      ...baseStatus,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=NewerWin_333333`,
+      pairing_code: 'NewerWin_333333',
+    })
+
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status' && method === 'GET') {
+        statusGetCalls += 1
+        if (statusGetCalls === 1) return Promise.resolve(jsonResp(baseStatus))
+        if (statusGetCalls === 2) return Promise.resolve(jsonResp(recoveredStatus1))
+        // Third GET (triggered by catch branch): hold open so we verify a newer POST wins over it
+        return new Promise<Response>((resolve) => {
+          resolveDelayedRecoveryGet = resolve
+        })
+      }
+      if (url === '/api/remote/pairing/refresh' && method === 'POST') {
+        if (refreshMode === 'not_ok') return Promise.resolve(jsonResp({ ok: false, detail: '刷新受限' }))
+        if (refreshMode === 'throw') return Promise.reject(new TypeError('Failed to fetch'))
+        return Promise.resolve(jsonResp(newerSuccessStatus))
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    }) as unknown as typeof fetch
+
+    const onNotify = vi.fn()
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={onNotify}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(statusGetCalls).toBe(1)
+
+    const refreshBtn = container.querySelector(
+      `button[aria-label="${txt(COPY.a11y.remoteRefreshQr, true)}"]`,
+    ) as HTMLButtonElement
+
+    // Branch 1: !res.ok -> shows error AND fetches status to recover server state
+    refreshMode = 'not_ok'
+    await act(async () => {
+      refreshBtn.click()
+    })
+    await flushMicrotasks()
+    expect(onNotify).toHaveBeenCalledWith('刷新受限', 'error')
+    expect(statusGetCalls).toBe(2)
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('Recovered_222222')
+
+    // Branch 2: catch network throw -> shows error AND triggers status recovery GET (#3)
+    refreshMode = 'throw'
+    await act(async () => {
+      refreshBtn.click()
+    })
+    await flushMicrotasks()
+    expect(statusGetCalls).toBe(3)
+    expect(resolveDelayedRecoveryGet).not.toBeNull()
+
+    // Newer refresh POST succeeds before delayed recovery GET #3 returns -> newer state MUST NOT be overwritten
+    refreshMode = 'ok'
+    await act(async () => {
+      refreshBtn.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('NewerWin_333333')
+
+    await act(async () => {
+      resolveDelayedRecoveryGet?.(jsonResp(baseStatus))
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('NewerWin_333333')
+  })
 })

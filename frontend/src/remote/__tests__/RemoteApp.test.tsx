@@ -1568,7 +1568,276 @@ describe('RemoteApp mobile local player & security invariants', () => {
     expect(container.querySelector('[data-testid="remote-tasks-empty"]')).not.toBeNull()
   })
 
-  it('traps focus in Logout confirm modal (initial focus on Cancel, Tab cycle, Escape/Cancel restores focus) and revokes pending Blob URLs on early unmount (Round2 #2, #4)', async () => {
+  it('guards SFX, Song, download, reconnect, and manual pair late responses across logout + re-pair via authGenRef (Round3 #3)', async () => {
+    const sockets: FakeMobileSocket[] = []
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:should-not-fire')
+    let resolveOldSfx: ((res: Response) => void) | null = null
+    let resolveOldSong: ((res: Response) => void) | null = null
+    let resolveOldDownload: ((res: Response) => void) | null = null
+    let resolveOldReconnectSession: ((res: Response) => void) | null = null
+    let resolveStalePair: ((res: Response) => void) | null = null
+    let holdNextSession = false
+    let holdNextPair = false
+    let sessionNum = 1
+
+    const allReadyPresets: RemotePresetsDto = {
+      ...SAMPLE_PRESETS,
+      capabilities: { ...SAMPLE_PRESETS.capabilities, sfx: true, song: true },
+    }
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/session') {
+        if (holdNextSession) {
+          holdNextSession = false
+          return new Promise<Response>((resolve) => {
+            resolveOldReconnectSession = resolve
+          })
+        }
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            authenticated: true,
+            desktop_connected: true,
+            session: { session_id: `rem_ext_${sessionNum}`, device_name: `Phone ${sessionNum}`, created_at: 1700000000 },
+            csrf_token: `csrf_ext_${sessionNum}`,
+          }),
+        )
+      }
+      if (url === '/api/remote/pair' && method === 'POST') {
+        if (holdNextPair) {
+          holdNextPair = false
+          return new Promise<Response>((resolve) => {
+            resolveStalePair = resolve
+          })
+        }
+        sessionNum += 1
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            session: { session_id: `rem_ext_${sessionNum}`, device_name: `Phone ${sessionNum}`, created_at: 1700000100 },
+            csrf_token: `csrf_ext_${sessionNum}`,
+          }),
+        )
+      }
+      if (url === '/api/remote/logout' && method === 'POST') return Promise.resolve(jsonResp({ ok: true }))
+      if (url === '/api/remote/presets') return Promise.resolve(jsonResp(allReadyPresets))
+      if (url === '/api/remote/tasks') return Promise.resolve(jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] }))
+      if (url.startsWith('/api/remote/library')) {
+        return Promise.resolve(jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length }))
+      }
+      if (url === '/api/remote/generate/sfx' && method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          resolveOldSfx = resolve
+        })
+      }
+      if (url === '/api/remote/generate/song' && method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          resolveOldSong = resolve
+        })
+      }
+      if (url.startsWith('/api/remote/download/')) {
+        return new Promise<Response>((resolve) => {
+          resolveOldDownload = resolve
+        })
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => {
+            const s = new FakeMobileSocket(url)
+            sockets.push(s)
+            return s
+          }}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // 1. Trigger slow SFX generate in Session 1
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-create"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-create-mode-sfx"]') as HTMLButtonElement)?.click()
+    })
+    const sfxInput = container.querySelector('#remote-sfx-prompt') as HTMLTextAreaElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(sfxInput, '雷雨声')
+      sfxInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-sfx-submit"]') as HTMLButtonElement)?.click()
+    })
+    expect(resolveOldSfx).not.toBeNull()
+
+    // 2. Trigger slow download in Session 1
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-library"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-library-download-song_01"]') as HTMLAnchorElement)?.click()
+    })
+    expect(resolveOldDownload).not.toBeNull()
+
+    // 3. Trigger slow manual reconnect in Session 1 (WS close -> click Reconnect)
+    await act(async () => {
+      sockets[0]?.emitClose(1006, 'drop')
+    })
+    holdNextSession = true
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-reconnect-btn"]') as HTMLButtonElement)?.click()
+    })
+    expect(resolveOldReconnectSession).not.toBeNull()
+
+    // 4. Logout from Session 1 while SFX, download, and reconnect are in flight
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-library-logout-btn"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-logout-confirm-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+
+    // 5. Re-pair as Session 2, then trigger slow Song generate in Session 2 and logout + re-pair to Session 3
+    const pairCode = async (code: string) => {
+      const input = container.querySelector('#remote-pair-code') as HTMLInputElement
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+        setter?.call(input, code)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => {
+        ;(container.querySelector('[data-testid="remote-pair-submit"]') as HTMLButtonElement)?.click()
+      })
+      await flushMicrotasks()
+    }
+    await pairCode('SessionTwo_222')
+
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-create"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-create-mode-song"]') as HTMLButtonElement)?.click()
+    })
+    const songStyle = container.querySelector('#remote-song-style') as HTMLTextAreaElement
+    const songLyrics = container.querySelector('#remote-song-lyrics') as HTMLTextAreaElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(songStyle, '民谣木吉他')
+      songStyle.dispatchEvent(new Event('input', { bubbles: true }))
+      setter?.call(songLyrics, '[主歌]\n旧会话歌词')
+      songLyrics.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-song-submit"]') as HTMLButtonElement)?.click()
+    })
+    expect(resolveOldSong).not.toBeNull()
+
+    // Logout from Session 2 -> trigger slow manual pair attempt that gets superseded -> verify late pair ignored
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-library"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-library-logout-btn"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-logout-confirm-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+
+    // Trigger held manual pair (Attempt A) then supersede by revoking/re-pairing cleanly
+    holdNextPair = true
+    await pairCode('StalePair_999')
+    expect(resolveStalePair).not.toBeNull()
+
+    // Resolve all old Session 1 & 2 late responses: SFX, Song, download, reconnect
+    await act(async () => {
+      resolveOldSfx?.(
+        jsonResp({
+          ok: true,
+          task_id: 'rtask_old_sfx',
+          task: { ...SAMPLE_TASK, kind: 'sfx', task_id: 'rtask_old_sfx', title: '旧音效' },
+        }),
+      )
+      resolveOldSong?.(
+        jsonResp({
+          ok: true,
+          task_id: 'rtask_old_song',
+          task: { ...SAMPLE_TASK, kind: 'song', task_id: 'rtask_old_song', title: '旧歌曲' },
+        }),
+      )
+      resolveOldDownload?.(
+        new Response(new Blob(['RIFF'], { type: 'audio/wav' }), {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="old.wav"' },
+        }),
+      )
+      resolveOldReconnectSession?.(
+        jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: false,
+          session: { session_id: 'rem_ext_1', device_name: 'Old', created_at: 1700000000 },
+          csrf_token: 'csrf_old_ignored',
+        }),
+      )
+    })
+    await flushMicrotasks()
+
+    // Old download MUST NOT create blob URL; screen remains on pairing view (not hijacked by old tasks/reconnect)
+    expect(createObjectUrlSpy).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="remote-pairing-screen"]')).not.toBeNull()
+
+    // Submit a newer manual pair (Session 3) while StalePair_999 is still pending -> advances authGenRef
+    const form = container.querySelector('[data-testid="remote-pairing-screen"] form') as HTMLFormElement
+    const codeInput = container.querySelector('#remote-pair-code') as HTMLInputElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(codeInput, 'FreshSessionThree_333')
+      codeInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('#remote-panel-player')).not.toBeNull()
+
+    // Now resolve the older stale manual pair with a different device name & failure/success -> MUST be ignored!
+    await act(async () => {
+      resolveStalePair?.(
+        jsonResp({
+          ok: true,
+          session: { session_id: 'rem_ext_stale', device_name: 'StaleHijackDevice', created_at: 1700000300 },
+          csrf_token: 'csrf_ext_stale',
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(container.textContent).not.toContain('StaleHijackDevice')
+    expect(container.querySelector('#remote-panel-player')).not.toBeNull()
+    expect(container.querySelector('[data-testid="remote-desktop-offline-banner"]')).toBeNull()
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-tasks"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-task-card-rtask_old_sfx"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-task-card-rtask_old_song"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-tasks-empty"]')).not.toBeNull()
+  })
+
+  it('traps focus in Logout confirm modal (initial focus on Cancel, Tab cycle, Escape/Cancel/backdrop restore focus) and revokes pending Blob URLs on early unmount (Round2 #2/#4, Round3 #3)', async () => {
     const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-audio-url-1')
     const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout')
@@ -1650,9 +1919,33 @@ describe('RemoteApp mobile local player & security invariants', () => {
     })
     expect(document.activeElement).toBe(confirmBtn)
 
-    // Escape closes modal and restores focus to logoutTrigger
+    // 1) Escape closes modal and restores focus to logoutTrigger
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(container.querySelector('[data-testid="remote-logout-confirm-dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(logoutTrigger)
+
+    // 2) Clicking Cancel button closes modal and restores focus to logoutTrigger
+    await act(async () => {
+      logoutTrigger.click()
+    })
+    const cancelBtn2 = container.querySelector('[data-testid="remote-logout-cancel-btn"]') as HTMLButtonElement
+    expect(document.activeElement).toBe(cancelBtn2)
+    await act(async () => {
+      cancelBtn2.click()
+    })
+    expect(container.querySelector('[data-testid="remote-logout-confirm-dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(logoutTrigger)
+
+    // 3) Clicking backdrop closes modal and restores focus to logoutTrigger
+    await act(async () => {
+      logoutTrigger.click()
+    })
+    const backdrop = container.querySelector('[data-testid="remote-logout-confirm-dialog"]') as HTMLDivElement
+    expect(backdrop).not.toBeNull()
+    await act(async () => {
+      backdrop.click()
     })
     expect(container.querySelector('[data-testid="remote-logout-confirm-dialog"]')).toBeNull()
     expect(document.activeElement).toBe(logoutTrigger)

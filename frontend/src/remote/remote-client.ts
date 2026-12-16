@@ -288,40 +288,59 @@ function isAllowedPrivateLanIpv4(rawIp: string): boolean {
 
 function extractPairCodeFromFragment(fragment: string): string | null {
   const cleaned = fragment.startsWith('#') ? fragment.slice(1) : fragment
-  if (!cleaned) return null
-  for (const part of cleaned.split('&')) {
-    const eqIdx = part.indexOf('=')
-    if (eqIdx <= 0) continue
-    const key = part.slice(0, eqIdx).trim()
-    if (key !== 'pair') continue
-    const rawVal = part.slice(eqIdx + 1)
-    let decoded = rawVal
-    try {
-      decoded = decodeURIComponent(rawVal)
-    } catch {
-      decoded = rawVal
-    }
-    const candidate = decoded.trim()
-    if (candidate && !CTRL_OR_SPACE_RE.test(candidate) && PAIR_CODE_RE.test(candidate)) {
-      return candidate
-    }
+  if (!cleaned || cleaned.includes('&')) return null
+  if (!cleaned.startsWith('pair=')) return null
+  const rawVal = cleaned.slice('pair='.length)
+  if (!rawVal || rawVal.includes('=')) return null
+  let decoded = rawVal
+  try {
+    decoded = decodeURIComponent(rawVal)
+  } catch {
     return null
   }
-  return null
+  if (CTRL_OR_SPACE_RE.test(decoded) || !PAIR_CODE_RE.test(decoded)) {
+    return null
+  }
+  return decoded
+}
+
+function buildNormalizedOrigin(
+  loc?: Pick<RemoteLocationLike, 'protocol' | 'host'>,
+): string | null {
+  if (!loc) return null
+  const proto = typeof loc.protocol === 'string' ? loc.protocol.trim().toLowerCase() : ''
+  const host = typeof loc.host === 'string' ? loc.host.trim() : ''
+  if ((proto !== 'http:' && proto !== 'https:') || !host) return null
+  if (CTRL_OR_SPACE_RE.test(host) || host.includes('@') || host.includes('/') || host.includes('\\')) {
+    return null
+  }
+  const authMatch = EXPLICIT_AUTHORITY_RE.exec(host)
+  if (!authMatch) return null
+  const explicitPort = authMatch[2]
+  if (explicitPort !== undefined && !isValidPortStr(explicitPort)) return null
+  try {
+    const parsed = new URL(`${proto}//${host}`)
+    if (parsed.username !== '' || parsed.password !== '') return null
+    if (parsed.protocol !== proto) return null
+    return parsed.origin.toLowerCase()
+  } catch {
+    return null
+  }
 }
 
 /**
  * Strictly parse manual pairing input. Accepts ONLY:
  * (a) a bare one-time pairing code (`^[A-Za-z0-9_-]{6,128}$`),
- * (b) a pure `#pair=<code>` fragment, or
- * (c) a full `http://` LAN URL whose host is a valid private IPv4 (RFC1918 / CGNAT) or matches
- *     the current same-origin `location.host`, whose path is `/remote` (optional trailing `/`),
- *     with no query/userinfo and a valid `#pair=<code>` fragment.
+ * (b) an exact single `#pair=<code>` fragment (no extra fragment parameters), or
+ * (c) a full URL with path `/remote` (optional trailing `/`), zero query/userinfo, exact single `#pair=<code>`
+ *     fragment, and either:
+ *     - exact same-origin (`protocol` + `host` + canonical port) as the current page, OR
+ *     - `http:` protocol with a valid private LAN IPv4 host (RFC1918 / CGNAT) and valid port.
  * Never persists or logs the extracted code.
  */
 export function parseManualPairingCode(
   rawInput: string,
-  loc?: Pick<RemoteLocationLike, 'host'>,
+  loc?: Pick<RemoteLocationLike, 'protocol' | 'host'>,
 ): ManualPairingCodeResult {
   const trimmed = typeof rawInput === 'string' ? rawInput.trim() : ''
   if (!trimmed) return { ok: false, reason: 'empty' }
@@ -332,14 +351,25 @@ export function parseManualPairingCode(
     return { ok: true, code: trimmed }
   }
 
-  // (b) Pure #pair=... fragment
+  // (b) Exact single #pair=<code> fragment
   if (trimmed.startsWith('#')) {
     const code = extractPairCodeFromFragment(trimmed)
     return code ? { ok: true, code } : { ok: false, reason: 'invalid' }
   }
 
-  // (c) Full http:// LAN URL pointing to /remote (or /remote/)
-  if (!/^http:\/\//i.test(trimmed) || trimmed.includes('\\') || trimmed.includes('@') || trimmed.includes('?')) {
+  // (c) Full http(s):// URL pointing to /remote (or /remote/) with no query/userinfo/backslash
+  if (!/^https?:\/\//i.test(trimmed) || trimmed.includes('\\') || trimmed.includes('@') || trimmed.includes('?')) {
+    return { ok: false, reason: 'invalid' }
+  }
+
+  // Validate raw authority & explicit port before URL normalization (rejects leading-zero ports like :08799)
+  const schemeEnd = trimmed.indexOf('://')
+  const afterScheme = trimmed.slice(schemeEnd + 3)
+  const authorityEnd = afterScheme.search(/[/?#]/)
+  const rawAuthority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd)
+  const rawAuthMatch = EXPLICIT_AUTHORITY_RE.exec(rawAuthority)
+  if (!rawAuthMatch) return { ok: false, reason: 'invalid' }
+  if (rawAuthMatch[2] !== undefined && !isValidPortStr(rawAuthMatch[2])) {
     return { ok: false, reason: 'invalid' }
   }
 
@@ -349,7 +379,9 @@ export function parseManualPairingCode(
   } catch {
     return { ok: false, reason: 'invalid' }
   }
-  if (parsed.protocol !== 'http:') return { ok: false, reason: 'invalid' }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'invalid' }
+  }
   if (parsed.username !== '' || parsed.password !== '') return { ok: false, reason: 'invalid' }
   if (parsed.search !== '') return { ok: false, reason: 'invalid' }
   if (parsed.pathname !== '/remote' && parsed.pathname !== '/remote/') {
@@ -360,10 +392,10 @@ export function parseManualPairingCode(
   }
 
   const targetLoc = loc ?? (typeof window !== 'undefined' ? window.location : undefined)
-  const sameOriginHost =
-    targetLoc && typeof targetLoc.host === 'string' ? targetLoc.host.trim().toLowerCase() : ''
-  const isSameOrigin = Boolean(sameOriginHost) && parsed.host.toLowerCase() === sameOriginHost
-  if (!isAllowedPrivateLanIpv4(parsed.hostname) && !isSameOrigin) {
+  const currentOrigin = buildNormalizedOrigin(targetLoc)
+  const isSameOrigin = Boolean(currentOrigin) && parsed.origin.toLowerCase() === currentOrigin
+  const isPrivateLanHttp = parsed.protocol === 'http:' && isAllowedPrivateLanIpv4(parsed.hostname)
+  if (!isSameOrigin && !isPrivateLanHttp) {
     return { ok: false, reason: 'invalid' }
   }
 

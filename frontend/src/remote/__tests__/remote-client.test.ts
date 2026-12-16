@@ -186,35 +186,62 @@ describe('remote-client security validators', () => {
     expect(buildMobileWsUrl({ protocol: 'http:', host: '192.168.1.24:8799/evil' })).toBeNull()
   })
 
-  it('strictly parses bare pairing codes, pure #pair= fragments, and valid private LAN / same-origin http /remote URLs while rejecting evil/wrong-path/https URLs (#1, Round2 #3)', () => {
-    const loc = { host: '192.168.1.24:8799' }
+  it('strictly parses bare pairing codes, exact single #pair= fragments, and full same-origin or private-LAN http /remote URLs (Round3 #1)', () => {
+    const lanLoc = { protocol: 'http:', host: '192.168.1.24:8799' }
+    const httpsLoc = { protocol: 'https:', host: 'sonora.example:8799' }
+
     // Valid (a) bare pairing code
-    expect(parseManualPairingCode('  AbCdEf123456  ', loc)).toEqual({ ok: true, code: 'AbCdEf123456' })
-    // Valid (b) pure #pair=... fragment
-    expect(parseManualPairingCode('  #pair=AbCdEf123456&foo=bar  ', loc)).toEqual({
+    expect(parseManualPairingCode('  AbCdEf123456  ', lanLoc)).toEqual({ ok: true, code: 'AbCdEf123456' })
+    // Valid (b) exact single #pair=... fragment
+    expect(parseManualPairingCode('  #pair=AbCdEf123456  ', lanLoc)).toEqual({
       ok: true,
       code: 'AbCdEf123456',
     })
-    // Valid (c) full http:// private LAN /remote (or /remote/) URL or same-origin host
-    expect(parseManualPairingCode('http://192.168.1.24:8799/remote#pair=AbCdEf123456', loc)).toEqual({
+    // Valid (c) full http:// private LAN /remote (or /remote/) URL or exact same-origin URL
+    expect(parseManualPairingCode('http://192.168.1.24:8799/remote#pair=AbCdEf123456', lanLoc)).toEqual({
       ok: true,
       code: 'AbCdEf123456',
     })
-    expect(parseManualPairingCode('http://10.0.0.5:8799/remote/#pair=AbCdEf123456', loc)).toEqual({
+    expect(parseManualPairingCode('http://10.0.0.5:8799/remote/#pair=AbCdEf123456', lanLoc)).toEqual({
       ok: true,
       code: 'AbCdEf123456',
     })
-    expect(parseManualPairingCode('http://127.0.0.1:8799/remote#pair=AbCdEf123456', { host: '127.0.0.1:8799' })).toEqual({
+    expect(
+      parseManualPairingCode('http://127.0.0.1:8799/remote#pair=AbCdEf123456', {
+        protocol: 'http:',
+        host: '127.0.0.1:8799',
+      }),
+    ).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
+    })
+    expect(
+      parseManualPairingCode('https://sonora.example:8799/remote#pair=AbCdEf123456', httpsLoc),
+    ).toEqual({
       ok: true,
       code: 'AbCdEf123456',
     })
 
-    // Rejected: empty, external domain, non-http scheme, wrong path, public IP, query params, bare key=value
-    expect(parseManualPairingCode('   ', loc)).toEqual({ ok: false, reason: 'empty' })
+    // Protocol mismatch on same host MUST be rejected when current origin is https://sonora.example:8799
+    expect(
+      parseManualPairingCode('http://sonora.example:8799/remote#pair=AbCdEf123456', httpsLoc),
+    ).toEqual({ ok: false, reason: 'invalid' })
+
+    // Rejected: empty, extra fragment params, duplicate pair=, external domain, protocol mismatch,
+    // userinfo, invalid/leading-zero/out-of-range port, wrong path, public IP, query params, bare key=value
+    expect(parseManualPairingCode('   ', lanLoc)).toEqual({ ok: false, reason: 'empty' })
     const rejected = [
+      '#pair=AbCdEf123456&foo=bar',
+      '#pair=AbCdEf123456&pair=OtherCode123',
+      '#foo=bar&pair=AbCdEf123456',
+      'http://192.168.1.24:8799/remote#pair=AbCdEf123456&extra=1',
       'https://evil.example/#pair=AbCdEf123456',
       'https://192.168.1.24:8799/remote#pair=AbCdEf123456',
       'http://evil.example/remote#pair=AbCdEf123456',
+      'http://user:pass@192.168.1.24:8799/remote#pair=AbCdEf123456',
+      'http://192.168.1.24:0/remote#pair=AbCdEf123456',
+      'http://192.168.1.24:08799/remote#pair=AbCdEf123456',
+      'http://192.168.1.24:65536/remote#pair=AbCdEf123456',
       'http://8.8.8.8:8799/remote#pair=AbCdEf123456',
       'http://192.168.1.24:8799/admin#pair=AbCdEf123456',
       'http://192.168.1.24:8799/remote',
@@ -225,7 +252,7 @@ describe('remote-client security validators', () => {
       '../etc/passwd',
     ]
     for (const bad of rejected) {
-      expect(parseManualPairingCode(bad, loc), bad).toEqual({ ok: false, reason: 'invalid' })
+      expect(parseManualPairingCode(bad, lanLoc), bad).toEqual({ ok: false, reason: 'invalid' })
     }
   })
 

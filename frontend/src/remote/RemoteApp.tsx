@@ -289,6 +289,7 @@ function RemoteAppInner({
     setRefreshingLibrary(false)
     setCancellingTaskId(null)
     setCreateSubmitting(false)
+    setPairSubmitting(false)
     downloadingUrlsRef.current.clear()
     setDownloadingUrls(new Set())
     setLogoutConfirmOpen(false)
@@ -808,7 +809,7 @@ function RemoteAppInner({
       )
       return
     }
-    const gen = authGenRef.current
+    const gen = ++authGenRef.current
     setPairSubmitting(true)
     setPairError(null)
     try {
