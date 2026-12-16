@@ -1151,6 +1151,219 @@ async function main() {
     }
 
     await context.close()
+
+    // 11. Real Dual-Tab Shared-Cookie Out-of-Order Set-Cookie Race (Round 5):
+    // Same BrowserContext (shared HttpOnly cookie jar) with Tab 1 holding POST /pair (Code A),
+    // Tab 2 pairing Code B (Session B) & Tab 3 pairing Code C (Session C), then releasing Tab 1's
+    // Set-Cookie so Session A overwrites the shared cookie -> Tab 2 & Tab 3 MUST fail closed
+    // with 401 session_mismatch on session/tasks/library/write/logout and NEVER recover Session A's
+    // CSRF, tasks, or library items, while Session A on Tab 1 stays intact.
+    const dualCtx = await browser.newContext({
+      viewport: MOBILE_VIEWPORT,
+      isMobile: true,
+      hasTouch: true,
+      locale: 'zh-CN',
+    })
+    try {
+      const tab1 = await dualCtx.newPage()
+      const tab2 = await dualCtx.newPage()
+      const tab3 = await dualCtx.newPage()
+      for (const p of [tab1, tab2, tab3]) {
+        p.on('pageerror', (err) => report.pageErrors.push(`dualTab: ${String(err)}`))
+      }
+
+      // Prepare Code A and intercept/hold Tab 1's POST /api/remote/pair AFTER backend mints Session A
+      const codeAResp = await (await fetch(`${info.desk_origin}/__e2e/refresh_pair`, { method: 'POST' })).json()
+      assert(Boolean(codeAResp.pairing_code), 'Dual-tab E2E: failed to mint Code A')
+
+      let pairASessionId = ''
+      let pairACsrf = ''
+      let releaseTab1Pair = null
+      let resolveTab1Intercepted = null
+      const tab1InterceptedPromise = new Promise((resolve) => {
+        resolveTab1Intercepted = resolve
+      })
+      const tab1ReleaseGate = new Promise((resolve) => {
+        releaseTab1Pair = resolve
+      })
+
+      const tab1PairRoute = async (route) => {
+        const realResp = await route.fetch()
+        assert(realResp.status() === 200, `Dual-tab E2E: Tab 1 POST /pair expected 200, got ${realResp.status()}`)
+        const parsedA = await realResp.json()
+        pairASessionId = parsedA?.session?.session_id || ''
+        pairACsrf = parsedA?.csrf_token || ''
+        assert(Boolean(pairASessionId && pairACsrf), 'Dual-tab E2E: missing Session A metadata')
+        resolveTab1Intercepted?.()
+        await tab1ReleaseGate
+        await route.fulfill({ response: realResp })
+      }
+      await tab1.route('**/api/remote/pair', tab1PairRoute)
+
+      await tab1.goto(`${info.remote_origin}/remote`, { waitUntil: 'networkidle' })
+      await tab1.waitForSelector('#remote-pair-code', { timeout: 6000 })
+      await tab1.locator('#remote-pair-code').fill(codeAResp.pairing_code)
+      await tab1.locator('[data-testid="remote-pair-submit"]').click()
+      await tab1InterceptedPromise
+
+      // Prepare Code B and complete pairing on Tab 2 (Session B)
+      const codeBResp = await (await fetch(`${info.desk_origin}/__e2e/refresh_pair`, { method: 'POST' })).json()
+      assert(Boolean(codeBResp.pairing_code), 'Dual-tab E2E: failed to mint Code B')
+      const tab2PairRespPromise = tab2.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/remote/pair' && res.request().method() === 'POST',
+        { timeout: 8000 },
+      )
+      await tab2.goto(`${info.remote_origin}/remote#pair=${codeBResp.pairing_code}`, { waitUntil: 'networkidle' })
+      const tab2PairJson = await (await tab2PairRespPromise).json()
+      const sidB = tab2PairJson?.session?.session_id || ''
+      const csrfB = tab2PairJson?.csrf_token || ''
+      assert(Boolean(sidB && csrfB) && sidB !== pairASessionId, 'Dual-tab E2E: Tab 2 Session B mismatch')
+      await tab2.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
+
+      // Prepare Tab 2 Create form (ready for a real UI write after Cookie overwrite)
+      await tab2.locator('[data-testid="remote-nav-create"]').click()
+      await tab2.locator('#remote-tts-text').fill('Tab2 会话B 写请求应被拒绝')
+
+      // Prepare Code C and complete pairing on Tab 3 (Session C) so we also verify real UI read refresh fail-closed
+      const codeCResp = await (await fetch(`${info.desk_origin}/__e2e/refresh_pair`, { method: 'POST' })).json()
+      assert(Boolean(codeCResp.pairing_code), 'Dual-tab E2E: failed to mint Code C')
+      const tab3PairRespPromise = tab3.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/remote/pair' && res.request().method() === 'POST',
+        { timeout: 8000 },
+      )
+      await tab3.goto(`${info.remote_origin}/remote#pair=${codeCResp.pairing_code}`, { waitUntil: 'networkidle' })
+      const tab3PairJson = await (await tab3PairRespPromise).json()
+      const sidC = tab3PairJson?.session?.session_id || ''
+      assert(Boolean(sidC) && sidC !== pairASessionId && sidC !== sidB, 'Dual-tab E2E: Tab 3 Session C mismatch')
+      await tab3.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
+      await tab3.locator('[data-testid="remote-nav-tasks"]').click()
+      await tab3.locator('#remote-panel-tasks').getByRole('button', { name: '刷新' }).waitFor({ state: 'visible', timeout: 6000 })
+
+      const cookieBeforeOverwrite = (await dualCtx.cookies(info.remote_origin)).find(
+        (c) => c.name === 'sonora_remote_session',
+      )?.value
+      assert(Boolean(cookieBeforeOverwrite), 'Dual-tab E2E: missing shared cookie before Tab 1 release')
+
+      // Release Tab 1's held POST /pair (Session A) -> browser processes Session A's Set-Cookie, overwriting shared cookie!
+      releaseTab1Pair?.()
+      await tab1.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
+      await tab1.unroute('**/api/remote/pair', tab1PairRoute)
+
+      const cookieAfterOverwrite = (await dualCtx.cookies(info.remote_origin)).find(
+        (c) => c.name === 'sonora_remote_session',
+      )?.value
+      assert(
+        Boolean(cookieAfterOverwrite) && cookieAfterOverwrite !== cookieBeforeOverwrite,
+        'Dual-tab E2E: Tab 1 late Set-Cookie did not overwrite shared BrowserContext cookie',
+      )
+
+      // On Tab 1 (Session A), create a Session-A-only task so any cross-session leak would be immediately visible
+      await tab1.locator('[data-testid="remote-nav-create"]').click()
+      await tab1.locator('#remote-tts-text').fill('会话A独有敏感任务_ONLY_A')
+      await tab1.locator('[data-testid="remote-tts-submit"]').click()
+      await tab1.waitForSelector('[data-testid="remote-tasks-list"]', { timeout: 6000 })
+
+      // Probe GET /session, /tasks, /library, POST /generate/tts, POST /logout from Tab 2 with X-Sonora-Session-Id: sidB
+      const mismatchProbes = await tab2.evaluate(
+        async ({ expectedSid, expectedCsrf }) => {
+          const check = async (path, init) => {
+            const res = await fetch(path, { credentials: 'same-origin', ...init })
+            let body = null
+            try {
+              body = await res.json()
+            } catch {
+              body = null
+            }
+            return {
+              path,
+              status: res.status,
+              error: body?.error || null,
+              hasCsrf: Boolean(body && 'csrf_token' in body),
+              hasTasks: Boolean(body && 'tasks' in body),
+              hasItems: Boolean(body && 'items' in body),
+            }
+          }
+          const readHdrs = { 'X-Sonora-Session-Id': expectedSid }
+          const writeHdrs = {
+            'Content-Type': 'application/json',
+            'X-Sonora-Session-Id': expectedSid,
+            'X-Sonora-CSRF': expectedCsrf,
+          }
+          return Promise.all([
+            check('/api/remote/session', { method: 'GET', headers: readHdrs }),
+            check('/api/remote/tasks', { method: 'GET', headers: readHdrs }),
+            check('/api/remote/library?kind=all&limit=20', { method: 'GET', headers: readHdrs }),
+            check('/api/remote/generate/tts', {
+              method: 'POST',
+              headers: writeHdrs,
+              body: JSON.stringify({ voice_id: 'breeze:gentle_female', text: 'must fail' }),
+            }),
+            check('/api/remote/logout', { method: 'POST', headers: writeHdrs }),
+          ])
+        },
+        { expectedSid: sidB, expectedCsrf: csrfB },
+      )
+      for (const probe of mismatchProbes) {
+        assert(probe.status === 401, `Dual-tab E2E: expected 401 on ${probe.path}, got ${probe.status}`)
+        assert(probe.error === 'session_mismatch', `Dual-tab E2E: expected session_mismatch on ${probe.path}, got ${probe.error}`)
+        assert(!probe.hasCsrf && !probe.hasTasks && !probe.hasItems, `Dual-tab E2E: leaked payload on ${probe.path}`)
+      }
+
+      // Real Tab 2 UI write -> hits 401 session_mismatch -> immediately revokes UI to re-pair prompt
+      const tab2WriteRespPromise = tab2.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/remote/generate/tts' && res.request().method() === 'POST',
+        { timeout: 6000 },
+      )
+      await tab2.locator('[data-testid="remote-tts-submit"]').click()
+      const tab2WriteResp = await tab2WriteRespPromise
+      assert(tab2WriteResp.status() === 401, `Dual-tab E2E: Tab 2 UI write expected 401, got ${tab2WriteResp.status()}`)
+      assert((await tab2WriteResp.json())?.error === 'session_mismatch', 'Dual-tab E2E: Tab 2 UI write missing session_mismatch')
+      await tab2.waitForSelector('[data-testid="remote-revoked-banner"]', { timeout: 6000 })
+      await tab2.waitForSelector('[data-testid="remote-pairing-screen"]', { timeout: 6000 })
+      assert(
+        !(await tab2.evaluate(() => document.body.innerText.includes('会话A独有敏感任务_ONLY_A'))),
+        'Dual-tab E2E: Tab 2 leaked Session A task text',
+      )
+
+      // Real Tab 3 UI tasks refresh -> hits 401 session_mismatch -> immediately revokes UI without leaking Session A tasks
+      const tab3TasksRespPromise = tab3.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/remote/tasks' && res.request().method() === 'GET',
+        { timeout: 6000 },
+      )
+      await tab3.locator('#remote-panel-tasks').getByRole('button', { name: '刷新' }).click()
+      const tab3TasksResp = await tab3TasksRespPromise
+      assert(tab3TasksResp.status() === 401, `Dual-tab E2E: Tab 3 UI refresh expected 401, got ${tab3TasksResp.status()}`)
+      assert((await tab3TasksResp.json())?.error === 'session_mismatch', 'Dual-tab E2E: Tab 3 UI refresh missing session_mismatch')
+      await tab3.waitForSelector('[data-testid="remote-revoked-banner"]', { timeout: 6000 })
+      await tab3.waitForSelector('[data-testid="remote-pairing-screen"]', { timeout: 6000 })
+      assert(
+        !(await tab3.evaluate(() => document.body.innerText.includes('会话A独有敏感任务_ONLY_A'))),
+        'Dual-tab E2E: Tab 3 leaked Session A task text',
+      )
+
+      // Verify Tab 1 (Session A) stayed alive and was NOT logged out by Tab 2's mismatch or logout attempt
+      const tab1Alive = await tab1.evaluate(async (expectedSidA) => {
+        const res = await fetch('/api/remote/session', {
+          credentials: 'same-origin',
+          headers: { 'X-Sonora-Session-Id': expectedSidA },
+        })
+        return { status: res.status }
+      }, pairASessionId)
+      assert(tab1Alive.status === 200, `Dual-tab E2E: Tab 1 Session A should stay 200, got ${tab1Alive.status}`)
+
+      report.checks.dualTabCookieRace = {
+        ok: true,
+        sessionAId: pairASessionId,
+        sessionBId: sidB,
+        sessionCId: sidC,
+        mismatchProbes: mismatchProbes.map((p) => `${p.path}:${p.status}/${p.error}`),
+        tab2UiWriteStatus: tab2WriteResp.status(),
+        tab3UiRefreshStatus: tab3TasksResp.status(),
+        tab1StillAliveStatus: tab1Alive.status,
+      }
+    } finally {
+      await dualCtx.close()
+    }
   } finally {
     await browser.close()
     proc.kill('SIGTERM')
@@ -1191,6 +1404,7 @@ async function main() {
   console.log(`- Library <audio> Range 206 (${report.checks.libraryStreamAndDownload.rangeResult.contentRange}) + attachment download (${report.checks.libraryStreamAndDownload.suggestedFilename}): PASS`)
   console.log(`- Page reload recovery (HttpOnly cookie -> GET /api/remote/session -> fresh CSRF write): PASS`)
   console.log(`- Server revocation (WS 4001) + delayed logout 200 race (new session 200 + CSRF write 202 + old cookie 401) + logout (0 desktop commands total): PASS`)
+  console.log(`- Dual-tab shared-cookie out-of-order Set-Cookie race (Tab 2/3 fail closed 401 session_mismatch, Tab 1 intact): PASS`)
   for (const theme of ['dark', 'light']) {
     const summary = Object.entries(report.a11y[theme])
       .map(([v, d]) => `${v}:${d.violationCount}/${d.interactiveCount}`)

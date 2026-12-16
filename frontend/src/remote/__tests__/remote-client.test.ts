@@ -547,6 +547,100 @@ describe('RemoteApiClient', () => {
     await client.cancelTask('rtask_c')
     expect(cancelCsrfHeaders).toEqual(['csrf_B'])
   })
+
+  it('binds session_id in memory, attaches X-Sonora-Session-Id on reads/writes/logout, and fails closed on session_mismatch (Round5)', async () => {
+    const seenHeaders: Array<{ url: string; method: string; headers: Record<string, string> }> = []
+    let nextSessionResp: { session_id: string; csrf_token: string } = {
+      session_id: 'rem_boot_1',
+      csrf_token: 'csrf_boot_1',
+    }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      const headers = { ...((init?.headers || {}) as Record<string, string>) }
+      seenHeaders.push({ url, method, headers })
+
+      if (url === '/api/remote/session') {
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: nextSessionResp.session_id, device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: nextSessionResp.csrf_token,
+        })
+      }
+      if (url === '/api/remote/pair') {
+        return jsonResp({
+          ok: true,
+          session: { session_id: 'rem_pair_B', device_name: 'Phone B', created_at: 1700000100 },
+          csrf_token: 'csrf_pair_B',
+        })
+      }
+      if (url === '/api/remote/logout') {
+        return jsonResp({ ok: true })
+      }
+      if (url.startsWith('/api/remote/download/')) {
+        return new Response(new Blob(['RIFF'], { type: 'audio/wav' }), {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="a.wav"' },
+        })
+      }
+      return jsonResp({ ok: true, tasks: [], items: [], total: 0 })
+    })
+
+    const client = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+
+    // 1. Initial boot checkSession() omits X-Sonora-Session-Id (backward compatible) and binds rem_boot_1
+    await client.checkSession()
+    expect(seenHeaders[0]?.headers['X-Sonora-Session-Id']).toBeUndefined()
+    expect(client.getBoundSessionId()).toBe('rem_boot_1')
+    expect(client.getCsrfToken()).toBe('csrf_boot_1')
+
+    // 2. Subsequent authenticated reads, writes & downloads all carry X-Sonora-Session-Id
+    await client.getTasks()
+    await client.getLibrary('all', 20)
+    await client.getPresets()
+    await client.cancelTask('rtask_1')
+    await client.fetchDownloadBlob('/api/remote/download/dl_handle_123456')
+    for (const req of seenHeaders.slice(1)) {
+      expect(req.headers['X-Sonora-Session-Id'], req.url).toBe('rem_boot_1')
+    }
+
+    // 3. logout() synchronously sends BOTH X-Sonora-CSRF and X-Sonora-Session-Id before clearing both
+    const logoutPromise = client.logout()
+    expect(client.getCsrfToken()).toBeNull()
+    expect(client.getBoundSessionId()).toBeNull()
+    await logoutPromise
+    const logoutReq = seenHeaders.find((r) => r.url === '/api/remote/logout')
+    expect(logoutReq?.headers['X-Sonora-CSRF']).toBe('csrf_boot_1')
+    expect(logoutReq?.headers['X-Sonora-Session-Id']).toBe('rem_boot_1')
+
+    // 4. pair() does NOT send old X-Sonora-Session-Id and binds rem_pair_B
+    await client.pair('PairCode_B_222')
+    const pairReq = seenHeaders.find((r) => r.url === '/api/remote/pair')
+    expect(pairReq?.headers['X-Sonora-Session-Id']).toBeUndefined()
+    expect(client.getBoundSessionId()).toBe('rem_pair_B')
+    expect(client.getCsrfToken()).toBe('csrf_pair_B')
+
+    // 5. Client-side defense-in-depth: if checkSession() returns another session_id (e.g. rem_other_A),
+    // client MUST reject with 401 session_mismatch, invalidate auth, and NEVER commit CSRF A
+    nextSessionResp = { session_id: 'rem_other_A', csrf_token: 'csrf_other_A' }
+    await expect(client.checkSession()).rejects.toMatchObject({
+      status: 401,
+      detail: 'session_mismatch',
+    })
+    expect(client.getCsrfToken()).toBeNull()
+    expect(client.getBoundSessionId()).toBeNull()
+
+    // 6. formatRemoteError maps 401 session_mismatch to clean localized copy without raw code leak
+    const zhErr = formatRemoteError(new RemoteApiError(401, 'session_mismatch'), true)
+    const enErr = formatRemoteError(new RemoteApiError(401, 'session_mismatch'), false)
+    expect(zhErr).not.toContain('session_mismatch')
+    expect(enErr).not.toContain('session_mismatch')
+    expect(zhErr.length).toBeGreaterThan(4)
+    expect(enErr.length).toBeGreaterThan(4)
+  })
 })
 
 describe('MobileRemoteWsClient', () => {

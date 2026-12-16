@@ -195,6 +195,7 @@ export interface RemoteGenerateSongInput {
 export type RemoteWsIncomingMessage =
   | {
       type: 'sync'
+      session_id?: string
       desktop_connected?: boolean
       addon_task: RemoteAddonTaskDto | null
       engine_busy: boolean
@@ -643,6 +644,7 @@ function createLinkedAbortController(externalSignal?: AbortSignal): {
  */
 export class RemoteApiClient {
   private csrfToken: string | null = null
+  private boundSessionId: string | null = null
   private authEpoch = 0
   private pairAbort: AbortController | null = null
   private sessionAbort: AbortController | null = null
@@ -656,6 +658,10 @@ export class RemoteApiClient {
 
   getCsrfToken(): string | null {
     return this.csrfToken
+  }
+
+  getBoundSessionId(): string | null {
+    return this.boundSessionId
   }
 
   setCsrfToken(token: string | null): void {
@@ -678,12 +684,13 @@ export class RemoteApiClient {
   }
 
   /**
-   * Invalidate the current authentication generation: clear in-memory CSRF,
+   * Invalidate the current authentication generation: clear in-memory CSRF and bound session ID,
    * bump `authEpoch`, and abort all in-flight `pair()` / `checkSession()` calls
    * so no late response from a superseded session can write back a stale CSRF token.
    */
   invalidateAuth(): void {
     this.csrfToken = null
+    this.boundSessionId = null
     this.authEpoch += 1
     this.abortPendingAuthRequests()
   }
@@ -715,14 +722,17 @@ export class RemoteApiClient {
         method: 'POST',
         body: payload,
         requireCsrf: false,
+        includeSessionId: false,
         triggerUnauthorizedCallback: false,
         signal: controller.signal,
       })
       if (this.authEpoch !== reqEpoch || controller.signal.aborted) {
         throw createStaleAuthError()
       }
-      const cleaned = typeof res.csrf_token === 'string' ? res.csrf_token.trim() : ''
-      this.csrfToken = cleaned || null
+      const cleanedCsrf = typeof res.csrf_token === 'string' ? res.csrf_token.trim() : ''
+      const cleanedSid = typeof res.session?.session_id === 'string' ? res.session.session_id.trim() : ''
+      this.csrfToken = cleanedCsrf || null
+      this.boundSessionId = cleanedSid || null
       return res
     } finally {
       cleanup()
@@ -739,6 +749,7 @@ export class RemoteApiClient {
       prev.abort()
     }
     const reqEpoch = this.authEpoch
+    const expectedSessionId = this.boundSessionId
     const { controller, cleanup } = createLinkedAbortController(signal)
     this.sessionAbort = controller
 
@@ -746,14 +757,23 @@ export class RemoteApiClient {
       const res = await this.request<RemoteSessionResponse>('/api/remote/session', {
         method: 'GET',
         requireCsrf: false,
+        includeSessionId: true,
         triggerUnauthorizedCallback: false,
         signal: controller.signal,
       })
       if (this.authEpoch !== reqEpoch || controller.signal.aborted) {
         throw createStaleAuthError()
       }
-      const cleaned = typeof res.csrf_token === 'string' ? res.csrf_token.trim() : ''
-      this.csrfToken = cleaned || null
+      const returnedSid = typeof res.session?.session_id === 'string' ? res.session.session_id.trim() : ''
+      if (expectedSessionId && returnedSid !== expectedSessionId) {
+        this.invalidateAuth()
+        throw new RemoteApiError(401, 'session_mismatch')
+      }
+      const cleanedCsrf = typeof res.csrf_token === 'string' ? res.csrf_token.trim() : ''
+      this.csrfToken = cleanedCsrf || null
+      if (!expectedSessionId && returnedSid) {
+        this.boundSessionId = returnedSid
+      }
       return res
     } finally {
       cleanup()
@@ -764,23 +784,30 @@ export class RemoteApiClient {
   }
 
   /**
-   * Synchronously capture current in-memory CSRF token, build `X-Sonora-CSRF` header, and dispatch
-   * `POST /api/remote/logout` with ZERO preceding `await`. Immediately invalidates local auth
-   * generation & aborts in-flight `pair()` / `checkSession()` right after dispatch so no late
-   * response can restore stale CSRF and a subsequent re-pair is never clobbered.
+   * Synchronously capture current in-memory CSRF token and bound session ID, build
+   * `X-Sonora-CSRF` + `X-Sonora-Session-Id` headers, and dispatch `POST /api/remote/logout`
+   * with ZERO preceding `await`. Immediately invalidates local auth generation & aborts
+   * in-flight `pair()` / `checkSession()` right after dispatch so no late response can restore
+   * stale CSRF, a subsequent re-pair is never clobbered, and a cross-tab cookie overwrite can
+   * never mistakenly log out another tab's session.
    */
   logout(): Promise<void> {
     const capturedCsrf = this.csrfToken
+    const capturedSessionId = this.boundSessionId
     if (!capturedCsrf) {
       this.invalidateAuth()
       return Promise.resolve()
+    }
+    const headers: Record<string, string> = { 'X-Sonora-CSRF': capturedCsrf }
+    if (capturedSessionId) {
+      headers['X-Sonora-Session-Id'] = capturedSessionId
     }
     let fetchPromise: Promise<Response>
     try {
       fetchPromise = this.fetchImpl('/api/remote/logout', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'X-Sonora-CSRF': capturedCsrf },
+        headers,
       })
     } catch (err) {
       this.invalidateAuth()
@@ -792,12 +819,15 @@ export class RemoteApiClient {
       async (res) => {
         if (this.authEpoch === invalidatedEpoch) {
           this.csrfToken = null
+          this.boundSessionId = null
         }
         if (!res.ok) {
           let detail = `HTTP ${res.status}`
           try {
-            const parsed = (await res.json()) as { detail?: unknown }
-            if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+            const parsed = (await res.json()) as { error?: unknown; detail?: unknown }
+            if (typeof parsed.error === 'string' && parsed.error.trim() === 'session_mismatch') {
+              detail = 'session_mismatch'
+            } else if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
               detail = parsed.detail.trim()
             }
           } catch {
@@ -809,6 +839,7 @@ export class RemoteApiClient {
       (err) => {
         if (this.authEpoch === invalidatedEpoch) {
           this.csrfToken = null
+          this.boundSessionId = null
         }
         throw err
       },
@@ -884,15 +915,22 @@ export class RemoteApiClient {
       throw new RemoteApiError(400, 'Invalid remote download path')
     }
     const reqEpoch = this.authEpoch
+    const headers: Record<string, string> = {}
+    if (this.boundSessionId) {
+      headers['X-Sonora-Session-Id'] = this.boundSessionId
+    }
     const res = await this.fetchImpl(downloadUrl, {
       method: 'GET',
       credentials: 'same-origin',
+      headers,
     })
     if (!res.ok) {
       let detail = `HTTP ${res.status}`
       try {
-        const parsed = (await res.json()) as { detail?: unknown }
-        if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+        const parsed = (await res.json()) as { error?: unknown; detail?: unknown }
+        if (typeof parsed.error === 'string' && parsed.error.trim() === 'session_mismatch') {
+          detail = 'session_mismatch'
+        } else if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
           detail = parsed.detail.trim()
         }
       } catch {
@@ -916,6 +954,7 @@ export class RemoteApiClient {
       method: 'GET' | 'POST'
       body?: unknown
       requireCsrf: boolean
+      includeSessionId?: boolean
       triggerUnauthorizedCallback?: boolean
       signal?: AbortSignal
     },
@@ -926,6 +965,9 @@ export class RemoteApiClient {
     const headers: Record<string, string> = {}
     if (opts.body !== undefined) {
       headers['Content-Type'] = 'application/json'
+    }
+    if (opts.includeSessionId !== false && this.boundSessionId) {
+      headers['X-Sonora-Session-Id'] = this.boundSessionId
     }
     if (opts.requireCsrf) {
       if (!this.csrfToken) {
@@ -953,8 +995,10 @@ export class RemoteApiClient {
     if (!res.ok) {
       let detail = `HTTP ${res.status}`
       try {
-        const parsed = (await res.json()) as { detail?: unknown }
-        if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+        const parsed = (await res.json()) as { error?: unknown; detail?: unknown }
+        if (typeof parsed.error === 'string' && parsed.error.trim() === 'session_mismatch') {
+          detail = 'session_mismatch'
+        } else if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
           detail = parsed.detail.trim()
         }
       } catch {

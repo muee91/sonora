@@ -658,6 +658,11 @@ function RemoteAppInner({
     const handleWsMessage = (msg: RemoteWsIncomingMessage) => {
       switch (msg.type) {
         case 'sync': {
+          const boundSid = apiRef.current?.getBoundSessionId()
+          if (boundSid && msg.session_id && msg.session_id !== boundSid) {
+            handleSessionRevoked('session_mismatch')
+            return
+          }
           if (typeof msg.desktop_connected === 'boolean') {
             setDesktopConnected(msg.desktop_connected)
           }
@@ -776,7 +781,6 @@ function RemoteAppInner({
 
   const handleManualReconnect = useCallback(async () => {
     const authGen = authGenRef.current
-    wsRef.current?.ensureConnected()
     const client = apiRef.current
     if (client) {
       try {
@@ -794,6 +798,7 @@ function RemoteAppInner({
       }
     }
     if (authGen !== authGenRef.current) return
+    wsRef.current?.ensureConnected()
     void hydrateAuthenticatedData()
   }, [handleSessionRevoked, hydrateAuthenticatedData])
 
