@@ -798,7 +798,39 @@ async function main() {
     }, dlHref)
     assert(dlResult.status === 200, `Download failed with ${dlResult.status}`)
     assert(dlResult.contentDisposition.toLowerCase().includes('attachment'), `Missing attachment header: ${dlResult.contentDisposition}`)
-    report.checks.libraryStreamAndDownload = { ok: true, rangeResult, dlResult }
+
+    // Also click the download button to verify in-page blob download triggers a real browser download without navigating away
+    const downloadPromise = page.waitForEvent('download', { timeout: 6000 })
+    await page.locator('[data-testid="remote-library-download-song_e2e_1"]').click()
+    const download = await downloadPromise
+    assert(Boolean(download.suggestedFilename()), 'Browser download missing suggested filename')
+    assert((await page.evaluate(() => window.location.pathname)) === '/remote', 'Download navigated away from /remote')
+    report.checks.libraryStreamAndDownload = {
+      ok: true,
+      rangeResult,
+      dlResult,
+      suggestedFilename: download.suggestedFilename(),
+    }
+
+    // 4b. [P2-1] Real page.reload() session recovery via HttpOnly cookie + fresh in-memory CSRF write command
+    let sawReloadSessionGet = false
+    const onReloadResp = (res) => {
+      if (new URL(res.url()).pathname === '/api/remote/session' && res.status() === 200) {
+        sawReloadSessionGet = true
+      }
+    }
+    page.on('response', onReloadResp)
+    await page.reload({ waitUntil: 'networkidle' })
+    page.off('response', onReloadResp)
+    await page.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
+    assert(sawReloadSessionGet, 'Expected GET /api/remote/session (200) after page.reload()')
+    await page.locator('[data-testid="remote-mute-btn"]').click()
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="remote-mute-btn"]')?.getAttribute('aria-pressed') === 'true',
+      null,
+      { timeout: 5000 },
+    )
+    report.checks.reloadSessionRecovery = { ok: true, sawReloadSessionGet, writeCommandAfterReload: true }
 
     // 5. Dual-theme axe-core (390x844) across all 4 authenticated views
     const tabs = ['player', 'tasks', 'create', 'library']
@@ -905,7 +937,8 @@ async function main() {
   console.log(`- Pairing / hash scrub / HttpOnly SameSite=Strict / zero storage leaks: PASS`)
   console.log(`- Playback + NotAllowedError desktop gesture + cycle_order + playlist tap: PASS`)
   console.log(`- Quick generate + capability gate + live queue + cancel + desktop sync: PASS`)
-  console.log(`- Library <audio> Range 206 (${report.checks.libraryStreamAndDownload.rangeResult.contentRange}) + attachment download: PASS`)
+  console.log(`- Library <audio> Range 206 (${report.checks.libraryStreamAndDownload.rangeResult.contentRange}) + attachment download (${report.checks.libraryStreamAndDownload.suggestedFilename}): PASS`)
+  console.log(`- Page reload recovery (HttpOnly cookie -> GET /api/remote/session -> fresh CSRF write): PASS`)
   console.log(`- Server revocation (WS 4001) + manual re-pair + logout: PASS`)
   for (const theme of ['dark', 'light']) {
     const summary = Object.entries(report.a11y[theme])

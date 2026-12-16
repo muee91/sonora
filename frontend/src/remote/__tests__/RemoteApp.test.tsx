@@ -197,9 +197,16 @@ describe('RemoteApp mobile UI & security invariants', () => {
     const sentCommands: Array<{ action: string; payload: Record<string, unknown> }> = []
     let currentTasks: RemoteTaskDto[] = [SAMPLE_TASK]
 
+    const locationMock = {
+      protocol: 'http:',
+      host: '192.168.1.24:8799',
+      pathname: '/remote',
+      hash: '#pair=ValidPairCode_1234',
+    }
     const historyMock = {
       replaceState: vi.fn((_data: unknown, _unused: string, url?: string | URL | null) => {
         timeline.push(`replaceState:${String(url)}`)
+        locationMock.hash = ''
       }),
     }
 
@@ -278,12 +285,7 @@ describe('RemoteApp mobile UI & security invariants', () => {
       root.render(
         <RemoteApp
           apiClient={apiClient}
-          locationOverride={{
-            protocol: 'http:',
-            host: '192.168.1.24:8799',
-            pathname: '/remote',
-            hash: '#pair=ValidPairCode_1234',
-          }}
+          locationOverride={locationMock}
           historyOverride={historyMock}
           createWebSocket={(url) => {
             const s = new FakeMobileSocket(url)
@@ -559,5 +561,263 @@ describe('RemoteApp mobile UI & security invariants', () => {
     expect(notice).toContain('受信任私有网络')
     expect(notice).toContain('不提供端到端加密')
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed when history.replaceState throws during #pair= scrub: zero fetch calls and error shown (P1-1)', async () => {
+    const fetchMock = vi.fn(async () => jsonResp({ ok: true }))
+    const apiClient = new RemoteApiClient({
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{
+            protocol: 'http:',
+            host: '192.168.1.24:8799',
+            pathname: '/remote',
+            hash: '#pair=ShouldNeverBeSent_1234',
+          }}
+          historyOverride={{
+            replaceState: () => {
+              throw new Error('Blocked replaceState')
+            },
+          }}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    expect(fetchMock).toHaveBeenCalledTimes(0)
+    expect(container.querySelector('[data-testid="remote-pairing-screen"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="remote-pair-error"]')?.textContent).toContain(
+      '擦除',
+    )
+  })
+
+  it('probes /session on WS close(1006): 401 revokes & stops timers while network error keeps session reconnecting (P1-2)', async () => {
+    vi.useFakeTimers()
+    let sessionMode: 'ok' | 'network_err' | '401' = 'ok'
+    const sockets: FakeMobileSocket[] = []
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/remote/session') {
+        if (sessionMode === '401') return jsonResp({ detail: '会话已吊销' }, 401)
+        if (sessionMode === 'network_err') throw new TypeError('Failed to fetch')
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: 'rem_ws', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'csrf_probe_123',
+        })
+      }
+      if (url === '/api/remote/player/state') return jsonResp({ ok: true, ...SAMPLE_PLAYER_STATE })
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
+      if (url.startsWith('/api/remote/library')) return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
+      return jsonResp({ ok: true })
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => {
+            const s = new FakeMobileSocket(url)
+            sockets.push(s)
+            return s
+          }}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(sockets).toHaveLength(1)
+
+    // Case A: close(1006) + network error -> keeps session authenticated and reconnects after backoff
+    sessionMode = 'network_err'
+    await act(async () => {
+      sockets[0].emitClose(1006, 'offline')
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-revoked-banner"]')).toBeNull()
+    expect(apiClient.getCsrfToken()).toBe('csrf_probe_123')
+
+    await act(async () => {
+      vi.advanceTimersByTime(1300)
+    })
+    expect(sockets).toHaveLength(2)
+
+    // Case B: close(1006) + /session returns 401 -> immediately revoked, CSRF cleared, zero further reconnects
+    sessionMode = '401'
+    await act(async () => {
+      sockets[1].emitClose(1006, 'revoked')
+    })
+    await flushMicrotasks()
+    expect(apiClient.getCsrfToken()).toBeNull()
+    expect(container.querySelector('[data-testid="remote-revoked-banner"]')).not.toBeNull()
+
+    await act(async () => {
+      vi.advanceTimersByTime(30000)
+    })
+    expect(sockets).toHaveLength(2)
+    vi.useRealTimers()
+  })
+
+  it('triggers hydrate sync on document visibilitychange -> visible and displays unified mixer_transport state (P1-3, P1-6, P2-4)', async () => {
+    const sockets: FakeMobileSocket[] = []
+    let playerStateCalls = 0
+    const sentCommands: string[] = []
+    const mixerPlayerState: RemotePlayerStateDto = {
+      ...SAMPLE_PLAYER_STATE,
+      player: {
+        ...SAMPLE_PLAYER_STATE.player!,
+        is_playing: false,
+        current_time: 10,
+        duration: 120,
+      },
+      mixer_transport: {
+        active: true,
+        is_playing: true,
+        current_time: 42,
+        duration: 180,
+        stems: [{ id: 'vocals', label: '人声', gain: 1.0, muted: false, solo: false }],
+      },
+    }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/session') {
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: 'rem_mix', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'csrf_mix_123',
+        })
+      }
+      if (url === '/api/remote/player/state') {
+        playerStateCalls += 1
+        return jsonResp({ ok: true, ...mixerPlayerState })
+      }
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
+      if (url.startsWith('/api/remote/library')) return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
+      if (url === '/api/remote/player/command' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as { action: string }
+        sentCommands.push(body.action)
+        return jsonResp({ ok: true, command_id: 'c_mix', dispatched: true })
+      }
+      return jsonResp({ ok: true })
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => {
+            const s = new FakeMobileSocket(url)
+            sockets.push(s)
+            return s
+          }}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // P1-6: Primary player reflects mixer_transport (playing, 00:42 / 03:00, mixer mode badge, zero duplicate play btn)
+    expect(container.querySelector('[data-testid="remote-mixer-mode-badge"]')?.textContent).toContain('分轨混音模式')
+    expect(container.querySelector('[data-testid="remote-play-status-text"]')?.textContent).toContain('正在播放')
+    expect(container.textContent).toContain('00:42')
+    expect(container.textContent).toContain('03:00')
+    const mixerSection = container.querySelector('[data-testid="remote-mixer-section"]')
+    expect(mixerSection).not.toBeNull()
+    const mixerButtons = Array.from(mixerSection?.querySelectorAll('button') ?? []).map((b) => b.textContent)
+    expect(mixerButtons).toEqual(['静音', '独奏'])
+
+    // Clicking primary play toggle dispatches toggle_play
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-play-toggle-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(sentCommands).toContain('toggle_play')
+
+    // P2-4: Volume slider max is 3 (300%)
+    expect(container.querySelector('[data-testid="remote-volume-slider"]')?.getAttribute('max')).toBe('3')
+
+    // P1-3: visibilitychange -> visible triggers hydrateAuthenticatedData
+    const beforeCalls = playerStateCalls
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await flushMicrotasks()
+    expect(playerStateCalls).toBeGreaterThan(beforeCalls)
+  })
+
+  it('shows retryable offline view on non-401 network failure during checkSession without clearing session (P2-2)', async () => {
+    let fail = true
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/remote/session') {
+        if (fail) throw new TypeError('Network unreachable')
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: 'rem_off', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'csrf_off_123',
+        })
+      }
+      if (url === '/api/remote/player/state') return jsonResp({ ok: true, ...SAMPLE_PLAYER_STATE })
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
+      if (url.startsWith('/api/remote/library')) return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
+      return jsonResp({ ok: true })
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => new FakeMobileSocket(url)}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    expect(container.querySelector('[data-testid="remote-offline-screen"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="remote-pairing-screen"]')).toBeNull()
+
+    // Click Retry after network recovers -> authenticated cleanly
+    fail = false
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-offline-retry"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('夜航船')
   })
 })

@@ -951,6 +951,9 @@ export class DesktopRemoteBridge {
   private pendingSnapshot: DesktopSnapshotInput | null = null
   private lastTransitionKey = ''
   private lastSentAt = 0
+  private commandQueue: RemotePlayerCommandMessage[] = []
+  private drainingCommands = false
+  private commandQueueGeneration = 0
 
   constructor(opts: DesktopRemoteBridgeOptions) {
     this.url = isLoopbackDesktopWsUrl(opts.url) ? opts.url : null
@@ -990,6 +993,8 @@ export class DesktopRemoteBridge {
 
   stop(): void {
     this.active = false
+    this.commandQueueGeneration += 1
+    this.commandQueue = []
     this.clearAllTimers()
     this.teardownSocket(true)
     this.pendingSnapshot = null
@@ -1113,9 +1118,7 @@ export class DesktopRemoteBridge {
             ? (msg.payload as Record<string, unknown>)
             : {},
       }
-      void executeRemotePlayerCommand(cmd, this.handlers, this.isZh()).then((result) => {
-        this.sendJson(result)
-      })
+      this.enqueuePlayerCommand(cmd)
       return
     }
 
@@ -1143,6 +1146,54 @@ export class DesktopRemoteBridge {
         enabled: Boolean(msg.enabled),
         active_sessions: Number(msg.active_sessions) || 0,
       })
+    }
+  }
+
+  private enqueuePlayerCommand(cmd: RemotePlayerCommandMessage): void {
+    const coalescable = cmd.action === 'seek' || cmd.action === 'set_volume' || cmd.action === 'mixer_seek'
+    if (coalescable && this.commandQueue.length > 0) {
+      const lastIdx = this.commandQueue.length - 1
+      const prev = this.commandQueue[lastIdx]
+      if (prev && prev.action === cmd.action) {
+        // Acknowledge superseded queued slider command so backend waiters resolve cleanly
+        if (prev.command_id) {
+          this.sendJson({
+            type: 'command_result',
+            command_id: prev.command_id,
+            ok: true,
+            error_code: '',
+            requires_desktop_gesture: false,
+            message: '',
+          })
+        }
+        this.commandQueue[lastIdx] = cmd
+        return
+      }
+    }
+    this.commandQueue.push(cmd)
+    if (!this.drainingCommands) {
+      void this.drainCommandQueue()
+    }
+  }
+
+  private async drainCommandQueue(): Promise<void> {
+    if (this.drainingCommands) return
+    this.drainingCommands = true
+    const gen = this.commandQueueGeneration
+    try {
+      while (this.active && gen === this.commandQueueGeneration && this.commandQueue.length > 0) {
+        const nextCmd = this.commandQueue.shift()
+        if (!nextCmd) break
+        const result = await executeRemotePlayerCommand(nextCmd, this.handlers, this.isZh())
+        if (this.active && gen === this.commandQueueGeneration) {
+          this.sendJson(result)
+        }
+      }
+    } finally {
+      this.drainingCommands = false
+      if (this.active && gen === this.commandQueueGeneration && this.commandQueue.length > 0) {
+        void this.drainCommandQueue()
+      }
     }
   }
 

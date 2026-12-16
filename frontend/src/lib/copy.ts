@@ -276,8 +276,18 @@ export const COPY = {
     pairDeviceNamePlaceholder: e('例如：我的手机', 'e.g. My Phone'),
     pairSubmit: e('配对连接', 'Pair & Connect'),
     pairCodeRequired: e('请输入一次性配对码。', 'Please enter a one-time pairing code.'),
+    pairScrubFailed: e(
+      '无法安全擦除地址栏中的一次性配对码，已中止自动配对。请刷新页面或手动输入配对码。',
+      'Unable to safely scrub the one-time pairing code from the URL; automatic pairing was aborted. Reload or enter the code manually.',
+    ),
     pairFailedDefault: e('配对失败，请确认配对码未过期后重试。', 'Pairing failed. Check that the code has not expired and try again.'),
     pairRateLimited: e('尝试次数过多，请等待 {seconds} 秒后再试。', 'Too many attempts. Try again in {seconds}s.'),
+    offlineTitle: e('暂时无法连接桌面端', 'Unable to reach desktop'),
+    offlineDesc: e(
+      '当前局域网连接中断或桌面服务暂不可达，已保留本地会话状态，请检查 Wi-Fi 后重试。',
+      'LAN connection is temporarily unreachable. Your session was not cleared — check Wi-Fi and retry.',
+    ),
+    offlineRetry: e('重试连接', 'Retry Connection'),
     sessionRevokedTitle: e('连接已失效，请重新扫码配对', 'Session expired — please pair again'),
     sessionRevokedDesc: e(
       '当前会话已被桌面端断开、过期或主动退出。为保障安全，请重新扫描桌面端生成的新二维码。',
@@ -306,6 +316,11 @@ export const COPY = {
     playlistEmpty: e('暂无歌曲，可前往「生成」创作或等待桌面端同步。', 'No songs yet. Create one in Create or wait for desktop sync.'),
     nowPlayingTag: e('正在播放', 'Playing'),
     mixerSectionTitle: e('分轨调音台', 'Stem Mixer'),
+    mixerModeBadge: e('分轨混音模式', 'Stem Mixer Mode'),
+    mixerModeHint: e(
+      '主播放区当前直接控制分轨混音播放与进度；如需切回单曲播放，请在桌面端退出分轨混音。',
+      'Primary controls currently drive stem mixer playback and seek; exit stem mixer on desktop to return to track playback.',
+    ),
     mixerMuteShort: e('静音', 'Mute'),
     mixerSoloShort: e('独奏', 'Solo'),
     commandFailed: e('播控指令未成功执行：{msg}', 'Playback command failed: {msg}'),
@@ -382,6 +397,15 @@ export const COPY = {
     libraryDownload: e('下载', 'Download'),
     libraryAuditionBarTitle: e('手机试听', 'Phone Audition'),
     libraryHandleInvalid: e('资源句柄无效，已拦截加载。', 'Blocked invalid media resource handle.'),
+    auditionExpiredNotice: e(
+      '试听链接已过期或失效，正在自动刷新成品列表。',
+      'Audition link expired or failed; refreshing library automatically.',
+    ),
+    downloadExpiredNotice: e(
+      '下载链接已过期，已自动刷新列表，请再次点击下载。',
+      'Download link expired; list refreshed — please tap Download again.',
+    ),
+    downloadFailedNotice: e('下载失败，请检查局域网连接后重试。', 'Download failed — check LAN connection and retry.'),
     kindSong: e('歌曲', 'Song'),
     kindSfx: e('音效', 'SFX'),
     kindTake: e('配音', 'Voice'),

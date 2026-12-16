@@ -21,6 +21,7 @@ import {
 } from './remote-client'
 
 export interface ActiveAuditionItem {
+  itemId?: string
   title: string
   mediaUrl: string
 }
@@ -35,7 +36,9 @@ interface RemoteLibraryTabProps {
   onFilterChange: (next: RemoteLibraryFilter) => void
   onRefresh: () => Promise<void>
   onAudition: (item: RemoteLibraryItemDto) => void
+  onAuditionError: () => void
   onCloseAudition: () => void
+  onDownload: (downloadUrl: string, title: string) => Promise<void>
   onPlayOnDesktop: (item: RemoteLibraryItemDto) => Promise<void>
   onLogout: () => Promise<void>
 }
@@ -50,7 +53,9 @@ export function RemoteLibraryTab({
   onFilterChange,
   onRefresh,
   onAudition,
+  onAuditionError,
   onCloseAudition,
+  onDownload,
   onPlayOnDesktop,
   onLogout,
 }: RemoteLibraryTabProps) {
@@ -148,6 +153,7 @@ export function RemoteLibraryTab({
             controls
             preload="metadata"
             src={auditionItem.mediaUrl}
+            onError={onAuditionError}
             aria-label={fmt(txt(COPY.a11y.remoteAuditionAudio, isZh), {
               title: auditionItem.title,
             })}
@@ -262,6 +268,10 @@ export function RemoteLibraryTab({
                     <a
                       href={safeDownloadUrl}
                       download
+                      onClick={(e) => {
+                        e.preventDefault()
+                        void onDownload(safeDownloadUrl, item.title)
+                      }}
                       aria-label={fmt(txt(COPY.a11y.remoteDownloadItem, isZh), {
                         title: item.title,
                       })}

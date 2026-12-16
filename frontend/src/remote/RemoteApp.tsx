@@ -8,9 +8,11 @@ import {
   Loader2,
   LogOut,
   Moon,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   Sun,
+  WifiOff,
   X,
 } from 'lucide-react'
 import { COPY, fmt, txt } from '../lib/copy'
@@ -43,13 +45,13 @@ import { RemotePlayerTab } from './RemotePlayerTab'
 import { RemoteTasksTab } from './RemoteTasksTab'
 
 export type RemoteTabId = 'player' | 'tasks' | 'create' | 'library'
-type AuthPhase = 'booting' | 'pairing' | 'authenticated' | 'unauthenticated' | 'revoked'
+type AuthPhase = 'booting' | 'pairing' | 'authenticated' | 'unauthenticated' | 'revoked' | 'offline'
 
 export interface RemoteAppProps {
   apiClient?: RemoteApiClient
   createWebSocket?: (url: string) => RemoteWebSocketLike
   locationOverride?: RemoteLocationLike
-  historyOverride?: RemoteHistoryLike
+  historyOverride?: RemoteHistoryLike | null
   initialLang?: 'zh' | 'en'
   initialTheme?: 'dark' | 'light'
   taskPollMs?: number
@@ -153,10 +155,28 @@ function RemoteAppInner({
   const wsRef = useRef<MobileRemoteWsClient | null>(null)
   const srStatusTimerRef = useRef<number | null>(null)
   const srAlertTimerRef = useRef<number | null>(null)
+  const authGenRef = useRef(0)
+  const libraryGenRef = useRef(0)
+  const tasksGenRef = useRef(0)
+  const hydrateAbortRef = useRef<AbortController | null>(null)
+  const libraryAbortRef = useRef<AbortController | null>(null)
+  const tasksAbortRef = useRef<AbortController | null>(null)
+  const sessionProbeInFlightRef = useRef(false)
   const isZhRef = useRef(isZh)
   isZhRef.current = isZh
   const libraryFilterRef = useRef(libraryFilter)
   libraryFilterRef.current = libraryFilter
+  const auditionItemRef = useRef<ActiveAuditionItem | null>(auditionItem)
+  auditionItemRef.current = auditionItem
+
+  const abortAllReads = useCallback(() => {
+    hydrateAbortRef.current?.abort()
+    hydrateAbortRef.current = null
+    libraryAbortRef.current?.abort()
+    libraryAbortRef.current = null
+    tasksAbortRef.current?.abort()
+    tasksAbortRef.current = null
+  }, [])
 
   const announceStatus = useCallback((msg: string) => {
     if (srStatusTimerRef.current !== null) window.clearTimeout(srStatusTimerRef.current)
@@ -178,12 +198,17 @@ function RemoteAppInner({
 
   useEffect(() => {
     return () => {
+      abortAllReads()
       if (srStatusTimerRef.current !== null) window.clearTimeout(srStatusTimerRef.current)
       if (srAlertTimerRef.current !== null) window.clearTimeout(srAlertTimerRef.current)
     }
-  }, [])
+  }, [abortAllReads])
 
   const clearSensitiveState = useCallback(() => {
+    authGenRef.current += 1
+    libraryGenRef.current += 1
+    tasksGenRef.current += 1
+    abortAllReads()
     wsRef.current?.stop()
     wsRef.current = null
     setWsStatus('disconnected')
@@ -202,7 +227,7 @@ function RemoteAppInner({
     setBusyAction(null)
     setCancellingTaskId(null)
     setCreateSubmitting(false)
-  }, [])
+  }, [abortAllReads])
 
   const handleSessionRevoked = useCallback(
     (reason?: string) => {
@@ -239,49 +264,85 @@ function RemoteAppInner({
     }
   }, [lang])
 
-  const loadLibrary = useCallback(async (kind: RemoteLibraryFilter) => {
-    const client = apiRef.current
-    if (!client) return
-    setRefreshingLibrary(true)
-    try {
-      const res = await client.getLibrary(kind, 50)
-      setLibraryItems(res.items)
-    } catch (err) {
-      if (err instanceof RemoteApiError && err.isAuthRevoked) {
-        handleSessionRevoked(err.detail)
+  const loadLibrary = useCallback(
+    async (kind: RemoteLibraryFilter): Promise<RemoteLibraryItemDto[] | null> => {
+      const client = apiRef.current
+      if (!client) return null
+      const authGen = authGenRef.current
+      const libGen = ++libraryGenRef.current
+      libraryAbortRef.current?.abort()
+      const ac = new AbortController()
+      libraryAbortRef.current = ac
+      setRefreshingLibrary(true)
+      try {
+        const res = await client.getLibrary(kind, 50, ac.signal)
+        if (authGen !== authGenRef.current || libGen !== libraryGenRef.current) return null
+        setLibraryItems(res.items)
+        return res.items
+      } catch (err) {
+        if (ac.signal.aborted || authGen !== authGenRef.current || libGen !== libraryGenRef.current) {
+          return null
+        }
+        if (err instanceof RemoteApiError && err.isAuthRevoked) {
+          handleSessionRevoked(err.detail)
+        }
+        return null
+      } finally {
+        if (libGen === libraryGenRef.current) {
+          setRefreshingLibrary(false)
+        }
       }
-    } finally {
-      setRefreshingLibrary(false)
-    }
-  }, [handleSessionRevoked])
+    },
+    [handleSessionRevoked],
+  )
 
   const loadTasks = useCallback(async () => {
     const client = apiRef.current
     if (!client) return
+    const authGen = authGenRef.current
+    const tasksGen = ++tasksGenRef.current
+    tasksAbortRef.current?.abort()
+    const ac = new AbortController()
+    tasksAbortRef.current = ac
     setRefreshingTasks(true)
     try {
-      const res = await client.getTasks()
+      const res = await client.getTasks(ac.signal)
+      if (authGen !== authGenRef.current || tasksGen !== tasksGenRef.current) return
       setTasks(res.tasks)
       setAddonTask(res.addon_task)
       setEngineBusy(res.engine_busy)
     } catch (err) {
+      if (ac.signal.aborted || authGen !== authGenRef.current || tasksGen !== tasksGenRef.current) {
+        return
+      }
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
       }
     } finally {
-      setRefreshingTasks(false)
+      if (tasksGen === tasksGenRef.current) {
+        setRefreshingTasks(false)
+      }
     }
   }, [handleSessionRevoked])
 
   const hydrateAuthenticatedData = useCallback(async () => {
     const client = apiRef.current
     if (!client) return
+    const authGen = authGenRef.current
+    const libGen = ++libraryGenRef.current
+    const tasksGen = ++tasksGenRef.current
+    hydrateAbortRef.current?.abort()
+    const ac = new AbortController()
+    hydrateAbortRef.current = ac
+
     const results = await Promise.allSettled([
-      client.getPlayerState(),
-      client.getPresets(),
-      client.getTasks(),
-      client.getLibrary('all', 50),
+      client.getPlayerState(ac.signal),
+      client.getPresets(ac.signal),
+      client.getTasks(ac.signal),
+      client.getLibrary(libraryFilterRef.current, 50, ac.signal),
     ])
+
+    if (ac.signal.aborted || authGen !== authGenRef.current) return
 
     for (const r of results) {
       if (r.status === 'rejected' && r.reason instanceof RemoteApiError && r.reason.isAuthRevoked) {
@@ -302,29 +363,69 @@ function RemoteAppInner({
     if (presetsRes.status === 'fulfilled') {
       setPresets(presetsRes.value)
     }
-    if (tasksRes.status === 'fulfilled') {
+    if (tasksRes.status === 'fulfilled' && tasksGen === tasksGenRef.current) {
       setTasks(tasksRes.value.tasks)
       setAddonTask(tasksRes.value.addon_task)
       setEngineBusy(tasksRes.value.engine_busy)
     }
-    if (libRes.status === 'fulfilled') {
+    if (libRes.status === 'fulfilled' && libGen === libraryGenRef.current) {
       setLibraryItems(libRes.value.items)
     }
   }, [handleSessionRevoked])
 
-  // Boot: IMMEDIATELY extract & scrub #pair=... BEFORE any network request
+  const verifyExistingSession = useCallback(async () => {
+    const client = apiRef.current
+    if (!client) return
+    const authGen = authGenRef.current
+    setAuthPhase('booting')
+    try {
+      const res = await client.checkSession()
+      if (authGen !== authGenRef.current) return
+      setSession(res.session)
+      setAuthPhase('authenticated')
+      void hydrateAuthenticatedData()
+    } catch (err) {
+      if (authGen !== authGenRef.current) return
+      if (err instanceof RemoteApiError && err.status === 401) {
+        client.clearAuth()
+        clearSensitiveState()
+        setAuthPhase('unauthenticated')
+      } else {
+        // Network / transient error: preserve session and offer retry instead of misreporting revoked
+        setAuthPhase('offline')
+      }
+    }
+  }, [clearSensitiveState, hydrateAuthenticatedData])
+
+  // Boot: IMMEDIATELY extract & scrub #pair=... BEFORE any network request (fail-closed on scrub failure)
   useEffect(() => {
     let cancelled = false
-    const hashCode = extractAndScrubPairingCode(locationOverride, historyOverride)
+    const extraction = extractAndScrubPairingCode(locationOverride, historyOverride)
     const client = apiRef.current
     if (!client) return
 
     const boot = async () => {
-      if (hashCode) {
+      if (extraction.status === 'scrub_failed') {
+        client.clearAuth()
+        clearSensitiveState()
+        setPairError(txt(COPY.remote.pairScrubFailed, isZhRef.current))
+        setAuthPhase('unauthenticated')
+        return
+      }
+
+      if (extraction.status === 'invalid') {
+        client.clearAuth()
+        clearSensitiveState()
+        setPairError(txt(COPY.remote.pairFailedDefault, isZhRef.current))
+        setAuthPhase('unauthenticated')
+        return
+      }
+
+      if (extraction.status === 'ok') {
         setAuthPhase('pairing')
         setPairError(null)
         try {
-          const res = await client.pair(hashCode)
+          const res = await client.pair(extraction.code)
           if (cancelled) return
           setSession(res.session)
           setAuthPhase('authenticated')
@@ -348,17 +449,22 @@ function RemoteAppInner({
       }
 
       // No hash pairing code: check existing HttpOnly session cookie
+      const authGen = authGenRef.current
       try {
         const res = await client.checkSession()
-        if (cancelled) return
+        if (cancelled || authGen !== authGenRef.current) return
         setSession(res.session)
         setAuthPhase('authenticated')
         void hydrateAuthenticatedData()
-      } catch {
-        if (cancelled) return
-        client.clearAuth()
-        clearSensitiveState()
-        setAuthPhase('unauthenticated')
+      } catch (err) {
+        if (cancelled || authGen !== authGenRef.current) return
+        if (err instanceof RemoteApiError && err.status === 401) {
+          client.clearAuth()
+          clearSensitiveState()
+          setAuthPhase('unauthenticated')
+        } else {
+          setAuthPhase('offline')
+        }
       }
     }
 
@@ -439,6 +545,26 @@ function RemoteAppInner({
       }
     }
 
+    const probeSessionAfterWsClose = () => {
+      if (sessionProbeInFlightRef.current) return
+      const client = apiRef.current
+      if (!client) return
+      const authGen = authGenRef.current
+      sessionProbeInFlightRef.current = true
+      void client
+        .checkSession()
+        .catch((err) => {
+          if (authGen !== authGenRef.current) return
+          if (err instanceof RemoteApiError && err.status === 401) {
+            handleSessionRevoked(err.detail)
+          }
+          // Network/offline error: do NOT revoke session; WS backoff reconnect remains active
+        })
+        .finally(() => {
+          sessionProbeInFlightRef.current = false
+        })
+    }
+
     const wsClient = new MobileRemoteWsClient({
       location: locationOverride,
       createWebSocket,
@@ -446,12 +572,8 @@ function RemoteAppInner({
       onRevoked: () => {
         handleSessionRevoked(txt(COPY.remote.sessionRevokedTitle, isZhRef.current))
       },
-      onServerClosing: () => {
-        void apiRef.current?.checkSession().catch((err) => {
-          if (err instanceof RemoteApiError && err.isAuthRevoked) {
-            handleSessionRevoked(err.detail)
-          }
-        })
+      onUnexpectedClose: () => {
+        probeSessionAfterWsClose()
       },
       onStatusChange: (status) => {
         setWsStatus(status)
@@ -460,13 +582,36 @@ function RemoteAppInner({
     wsRef.current = wsClient
     wsClient.start()
 
+    const handleResumeSync = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      wsClient.ensureConnected()
+      void hydrateAuthenticatedData()
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleResumeSync()
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleResumeSync)
+    }
+
     return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleResumeSync)
+      }
       wsClient.destroy()
       if (wsRef.current === wsClient) {
         wsRef.current = null
       }
     }
-  }, [announceAlert, authPhase, createWebSocket, handleSessionRevoked, loadLibrary, locationOverride])
+  }, [announceAlert, authPhase, createWebSocket, handleSessionRevoked, hydrateAuthenticatedData, loadLibrary, locationOverride])
 
   // Light polling for addon_task progress ONLY while tasks are active or engine_busy on Tasks tab
   const hasActiveTasks = useMemo(
@@ -654,7 +799,58 @@ function RemoteAppInner({
       setBannerAlert(txt(COPY.remote.libraryHandleInvalid, isZh))
       return
     }
-    setAuditionItem({ title: item.title, mediaUrl: safeUrl })
+    setAuditionItem({ itemId: item.id, title: item.title, mediaUrl: safeUrl })
+  }
+
+  const handleAuditionError = () => {
+    const current = auditionItemRef.current
+    const msg = txt(COPY.remote.auditionExpiredNotice, isZhRef.current)
+    setBannerAlert(msg)
+    announceAlert(msg)
+    void loadLibrary(libraryFilterRef.current).then((freshItems) => {
+      if (!freshItems || !current?.itemId) return
+      const refreshed = freshItems.find((it) => it.id === current.itemId)
+      const nextUrl = refreshed ? buildSafeRemoteMediaUrl(refreshed.media_handle) : null
+      if (nextUrl && nextUrl !== current.mediaUrl) {
+        setAuditionItem({ itemId: current.itemId, title: current.title, mediaUrl: nextUrl })
+      }
+    })
+  }
+
+  const handleSafeDownload = async (downloadUrl: string, title: string) => {
+    const client = apiRef.current
+    if (!client) return
+    setBannerAlert(null)
+    try {
+      const { blob, filename } = await client.fetchDownloadBlob(downloadUrl, title || 'sonora_audio')
+      const blobUrl = URL.createObjectURL(blob)
+      try {
+        const anchor = document.createElement('a')
+        anchor.href = blobUrl
+        anchor.download = filename
+        anchor.style.display = 'none'
+        document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+      }
+    } catch (err) {
+      if (err instanceof RemoteApiError && err.isAuthRevoked) {
+        handleSessionRevoked(err.detail)
+        return
+      }
+      if (err instanceof RemoteApiError && (err.status === 403 || err.status === 404)) {
+        const msg = txt(COPY.remote.downloadExpiredNotice, isZhRef.current)
+        setBannerAlert(msg)
+        announceAlert(msg)
+        void loadLibrary(libraryFilterRef.current)
+        return
+      }
+      const msg = txt(COPY.remote.downloadFailedNotice, isZhRef.current)
+      setBannerAlert(msg)
+      announceAlert(msg)
+    }
   }
 
   const handleFilterChange = (next: RemoteLibraryFilter) => {
@@ -755,6 +951,35 @@ function RemoteAppInner({
                   ? txt(COPY.remote.pairInProgress, isZh)
                   : txt(COPY.remote.mobileLoading, isZh)}
               </h1>
+            </section>
+          )}
+
+          {/* Offline Retry View (non-401 session check failure — preserves session) */}
+          {authPhase === 'offline' && (
+            <section
+              data-testid="remote-offline-screen"
+              className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-strong)] p-6 text-center space-y-4 mt-6"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)] mx-auto flex items-center justify-center">
+                <WifiOff className="w-6 h-6" aria-hidden="true" />
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="font-display text-base font-semibold text-[var(--ink-primary)]">
+                  {txt(COPY.remote.offlineTitle, isZh)}
+                </h1>
+                <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+                  {txt(COPY.remote.offlineDesc, isZh)}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="remote-offline-retry"
+                onClick={() => void verifyExistingSession()}
+                className="w-full min-h-[48px] rounded-full bg-amber-400 text-[#0b0d12] text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                <span>{txt(COPY.remote.offlineRetry, isZh)}</span>
+              </button>
             </section>
           )}
 
@@ -944,6 +1169,7 @@ function RemoteAppInner({
                     onRefresh={loadTasks}
                     onCancelTask={handleCancelTask}
                     onAuditionHandle={handleAuditionHandle}
+                    onDownload={handleSafeDownload}
                   />
                 </div>
               )}
@@ -979,9 +1205,13 @@ function RemoteAppInner({
                     desktopConnected={Boolean(playerState?.desktop_connected)}
                     auditionItem={auditionItem}
                     onFilterChange={handleFilterChange}
-                    onRefresh={() => loadLibrary(libraryFilter)}
+                    onRefresh={async () => {
+                      await loadLibrary(libraryFilter)
+                    }}
                     onAudition={handleAuditionItem}
+                    onAuditionError={handleAuditionError}
                     onCloseAudition={() => setAuditionItem(null)}
+                    onDownload={handleSafeDownload}
                     onPlayOnDesktop={(item) =>
                       handlePlayerCommand('play_item', { kind: item.kind, item_id: item.id })
                     }

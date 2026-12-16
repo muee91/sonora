@@ -484,6 +484,90 @@ describe('executeRemotePlayerCommand & mixerTransport + NotAllowedError', () => 
 
     bridge.destroy()
   })
+
+  it('serializes async player_command execution in FIFO order and coalesces queued seek/set_volume updates (P1-5)', async () => {
+    const sockets: MockWebSocket[] = []
+    let playing = false
+    const trace: string[] = []
+    const gate: { resolve: (() => void) | null } = { resolve: null }
+
+    const handlers = makeHandlers({
+      isPlaying: () => playing,
+      onTogglePlay: vi.fn(async () => {
+        const before = playing
+        trace.push(`toggle:start:${before}`)
+        if (!gate.resolve) {
+          await new Promise<void>((res) => {
+            gate.resolve = res
+          })
+        }
+        playing = !before
+        trace.push(`toggle:end:${playing}`)
+      }),
+      onSeek: vi.fn((t: number) => {
+        trace.push(`seek:${t}`)
+      }),
+      onSetVolume: vi.fn((v: number) => {
+        trace.push(`vol:${v}`)
+      }),
+      onSelectItem: vi.fn(async (id: string) => {
+        trace.push(`select:${id}:playing=${playing}`)
+        return true
+      }),
+    })
+
+    const bridge = new DesktopRemoteBridge({
+      url: 'ws://127.0.0.1:8788/api/remote/desktop-ws',
+      isZh: () => true,
+      handlers,
+      onGenerationCompleted: vi.fn(),
+      createWebSocket: (u) => {
+        const ws = new MockWebSocket(u)
+        sockets.push(ws)
+        return ws
+      },
+    })
+
+    bridge.start()
+    const ws = sockets[0]!
+    ws.open()
+
+    // Send rapid async commands while first toggle_play is still pending
+    ws.receiveJson({ type: 'player_command', command_id: 'c1', action: 'toggle_play', payload: {} })
+    ws.receiveJson({ type: 'player_command', command_id: 'c2', action: 'toggle_play', payload: {} })
+    ws.receiveJson({ type: 'player_command', command_id: 's1', action: 'seek', payload: { time: 10 } })
+    ws.receiveJson({ type: 'player_command', command_id: 's2', action: 'seek', payload: { time: 20 } })
+    ws.receiveJson({ type: 'player_command', command_id: 's3', action: 'seek', payload: { time: 35 } })
+    ws.receiveJson({ type: 'player_command', command_id: 'v1', action: 'set_volume', payload: { volume: 0.4 } })
+    ws.receiveJson({ type: 'player_command', command_id: 'v2', action: 'set_volume', payload: { volume: 1.8 } })
+    ws.receiveJson({ type: 'player_command', command_id: 'p1', action: 'play_item', payload: { kind: 'song', item_id: 'song_2' } })
+
+    // Second toggle_play must NOT have started while first is unresolved
+    await Promise.resolve()
+    expect(trace).toEqual(['toggle:start:false'])
+
+    // Resolve first toggle -> remaining commands drain strictly sequentially, with seek/volume coalesced
+    gate.resolve?.()
+    await vi.waitFor(() => {
+      expect(trace).toEqual([
+        'toggle:start:false',
+        'toggle:end:true',
+        'toggle:start:true',
+        'toggle:end:false',
+        'seek:35',
+        'vol:1.8',
+        'select:song_2:playing=false',
+      ])
+    })
+
+    // Coalesced seeks & volumes executed only once each with the latest target value
+    expect(handlers.onSeek).toHaveBeenCalledTimes(1)
+    expect(handlers.onSeek).toHaveBeenCalledWith(35)
+    expect(handlers.onSetVolume).toHaveBeenCalledTimes(1)
+    expect(handlers.onSetVolume).toHaveBeenCalledWith(1.8)
+
+    bridge.destroy()
+  })
 })
 
 describe('mergeRemoteGenerationIntoState', () => {

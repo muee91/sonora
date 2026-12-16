@@ -845,12 +845,13 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
                 ):
                     pass
             unauth_phone = self._make_remote_client("192.168.10.20", 8799)
-            with self.assertRaises(Exception):
-                with unauth_phone.websocket_connect(
-                    f"/api/remote/ws?token={cookie_val}",
-                    headers={"Host": "192.168.10.20:8799", "Origin": origin, "Sec-Fetch-Site": "same-origin"},
-                ):
-                    pass
+            with unauth_phone.websocket_connect(
+                f"/api/remote/ws?token={cookie_val}",
+                headers={"Host": "192.168.10.20:8799", "Origin": origin, "Sec-Fetch-Site": "same-origin"},
+            ) as unauth_ws:
+                with self.assertRaises(Exception) as ws_exc:
+                    unauth_ws.receive_json()
+                self.assertEqual(getattr(ws_exc.exception, "code", None), 4401)
 
             # Desktop WS rejects cross-origin
             desk_client = TestClient(desk_app)
@@ -1884,6 +1885,227 @@ class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
         finally:
             server.remote_manager._interface_detector = orig_detector
             asyncio.run(server.remote_manager.shutdown())
+
+    def test_live_uvicorn_ws_4401_on_revoked_session_and_pre_accept_403_on_bad_host_origin(self):
+        import websockets
+
+        real_ifaces = rc.detect_private_interfaces()
+        if not real_ifaces:
+            self.skipTest("No active private IPv4 interface available in this test environment.")
+        real_ip = real_ifaces[0]["ip"]
+
+        mgr = rc.RemoteControlManager(
+            rc.ServerBackendBridge(server),
+            default_port=0,
+            interface_detector=lambda: [dict(real_ifaces[0])],
+        )
+
+        async def _run():
+            try:
+                st = await mgr.enable(bind_ip=real_ip, port=8799, start_server=True)
+                port = st["port"]
+                origin = f"http://{real_ip}:{port}"
+                ws_url = f"ws://{real_ip}:{port}/api/remote/ws"
+
+                # 1) Bad Origin MUST be rejected BEFORE accept (HTTP 403 handshake rejection)
+                with self.assertRaises(Exception) as bad_origin_ctx:
+                    async with websockets.connect(ws_url, origin="http://evil.example"):
+                        pass
+                status_code = getattr(getattr(bad_origin_ctx.exception, "response", None), "status_code", None)
+                if status_code is not None:
+                    self.assertEqual(status_code, 403)
+
+                # 2) Bad Host MUST be rejected BEFORE accept (HTTP 403 handshake rejection)
+                with self.assertRaises(Exception) as bad_host_ctx:
+                    async with websockets.connect(
+                        ws_url,
+                        origin=origin,
+                        additional_headers={"Host": f"evil.example:{port}"},
+                    ):
+                        pass
+                host_status = getattr(getattr(bad_host_ctx.exception, "response", None), "status_code", None)
+                if host_status is not None:
+                    self.assertEqual(host_status, 403)
+
+                # 3) Pair -> connect -> revoke session -> reconnect with revoked cookie receives exact 4401
+                sess, raw_tok = mgr.verify_and_consume_pair(code=st["pairing_code"], client_ip=real_ip)
+                cookie_hdr = f"{rc.SESSION_COOKIE_NAME}={raw_tok}"
+
+                async with websockets.connect(
+                    ws_url,
+                    origin=origin,
+                    additional_headers={"Cookie": cookie_hdr},
+                ) as ws_ok:
+                    first = json.loads(await asyncio.wait_for(ws_ok.recv(), timeout=3.0))
+                    self.assertEqual(first["type"], "sync")
+                    await ws_ok.send(json.dumps({"type": "ping"}))
+                    pong = json.loads(await asyncio.wait_for(ws_ok.recv(), timeout=3.0))
+                    self.assertEqual(pong["type"], "pong")
+
+                await mgr.revoke_session(sess.session_id)
+
+                # Reconnect with revoked cookie on valid Host + Origin -> server accepts and immediately closes 4401
+                async with websockets.connect(
+                    ws_url,
+                    origin=origin,
+                    additional_headers={"Cookie": cookie_hdr},
+                ) as ws_revoked:
+                    with self.assertRaises(websockets.exceptions.ConnectionClosed) as close_ctx:
+                        await asyncio.wait_for(ws_revoked.recv(), timeout=3.0)
+                    close_code = close_ctx.exception.rcvd.code if close_ctx.exception.rcvd else None
+                    self.assertEqual(close_code, 4401)
+            finally:
+                await mgr.shutdown()
+
+        asyncio.run(_run())
+
+    def test_cancelled_to_thread_tts_waits_for_worker_exit_before_next_task(self):
+        import threading
+
+        async def _run():
+            active_in_thread = 0
+            max_concurrent = 0
+            task1_entered = threading.Event()
+            task1_release = threading.Event()
+            task2_entered = threading.Event()
+            order_log: List[str] = []
+
+            queue = rc.RemoteTaskQueue(thread_drain_timeout_sec=5.0, shutdown_drain_timeout_sec=0.5)
+
+            def _blocking_job(name: str, entered_ev: threading.Event, release_ev: Optional[threading.Event]) -> Dict[str, Any]:
+                nonlocal active_in_thread, max_concurrent
+                active_in_thread += 1
+                max_concurrent = max(max_concurrent, active_in_thread)
+                order_log.append(f"enter:{name}")
+                entered_ev.set()
+                try:
+                    if release_ev is not None:
+                        release_ev.wait(timeout=4.0)
+                    order_log.append(f"exit:{name}")
+                    return {"audio_url": "/workspace_audio/takes/ok.wav", "duration": 1.0}
+                finally:
+                    active_in_thread -= 1
+
+            async def _runner_1() -> Dict[str, Any]:
+                return await queue.run_in_thread(_blocking_job, "job1", task1_entered, task1_release)
+
+            async def _runner_2() -> Dict[str, Any]:
+                return await queue.run_in_thread(_blocking_job, "job2", task2_entered, None)
+
+            try:
+                t1 = queue.enqueue(kind="tts", title="Job 1", prompt_preview="1", runner=_runner_1, owner_session_id="s1")
+                # Wait until job1 is genuinely running inside the worker thread
+                for _ in range(100):
+                    if task1_entered.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(task1_entered.is_set())
+
+                # Cancel job1 and immediately enqueue job2 while job1 thread is STILL blocked
+                await queue.cancel(t1.task_id, owner_session_id="s1")
+                t2 = queue.enqueue(kind="tts", title="Job 2", prompt_preview="2", runner=_runner_2, owner_session_id="s1")
+
+                # Give event loop plenty of ticks: job2 MUST NOT start while job1 thread hasn't exited
+                await asyncio.sleep(0.12)
+                self.assertFalse(task2_entered.is_set(), "Task 2 must wait for cancelled Task 1 worker thread to exit")
+
+                # Now release job1 thread -> job1 exits -> job2 starts and completes cleanly
+                task1_release.set()
+                for _ in range(150):
+                    rec2 = queue.get(t2.task_id)
+                    if rec2 is not None and rec2.status == "completed":
+                        break
+                    await asyncio.sleep(0.01)
+
+                self.assertTrue(task2_entered.is_set())
+                self.assertEqual(queue.get(t2.task_id).status, "completed")
+                self.assertEqual(max_concurrent, 1)
+                self.assertEqual(order_log, ["enter:job1", "exit:job1", "enter:job2", "exit:job2"])
+            finally:
+                task1_release.set()
+                await queue.shutdown()
+
+        asyncio.run(_run())
+
+    def test_concurrent_ws_broadcast_evicts_hung_client_and_bounded_shutdown(self):
+        import threading
+
+        class _FakePhoneWs:
+            def __init__(self, *, hang: bool = False) -> None:
+                self.hang = hang
+                self.received: List[Dict[str, Any]] = []
+                self.closed = False
+
+            async def send_json(self, payload: Dict[str, Any]) -> None:
+                if self.hang:
+                    await asyncio.sleep(5.0)
+                self.received.append(payload)
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed = True
+
+        async def _run():
+            hub = rc.RemoteWsHub()
+            hung_ws = _FakePhoneWs(hang=True)
+            fast_ws = _FakePhoneWs(hang=False)
+            hub.register_phone(hung_ws, "sess_hung")
+            hub.register_phone(fast_ws, "sess_fast")
+
+            t0 = time.monotonic()
+            sent = await hub.broadcast_to_phones({"type": "desktop_status", "desktop_connected": True}, timeout_sec=0.15)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(sent, 1)
+            self.assertLess(elapsed, 1.0)
+            self.assertEqual(len(fast_ws.received), 1)
+            self.assertEqual(hub.phone_ws_count_for_session("sess_hung"), 0)
+            self.assertEqual(hub.phone_ws_count_for_session("sess_fast"), 1)
+
+            # Bounded shutdown does not hang even if a background worker thread is stuck
+            stuck_gate = threading.Event()
+            mgr = rc.RemoteControlManager(
+                rc.ServerBackendBridge(server),
+                interface_detector=lambda: [
+                    {
+                        "ip": "192.168.10.20",
+                        "interface": "en0",
+                        "label": "en0 (192.168.10.20)",
+                        "is_virtual": False,
+                        "is_vpn": False,
+                        "is_cgnat": False,
+                        "is_default_route": True,
+                        "recommended": True,
+                        "priority": 140,
+                    }
+                ],
+            )
+            await mgr.enable(bind_ip="192.168.10.20", port=8799, start_server=False)
+            started = threading.Event()
+
+            def _stuck_job() -> Dict[str, Any]:
+                started.set()
+                stuck_gate.wait(timeout=5.0)
+                return {"audio_url": "/workspace_audio/takes/ok.wav", "duration": 1.0}
+
+            mgr.tasks.enqueue(
+                kind="tts",
+                title="Stuck",
+                prompt_preview="stuck",
+                runner=lambda: mgr.tasks.run_in_thread(_stuck_job),
+                owner_session_id="s1",
+            )
+            for _ in range(100):
+                if started.is_set():
+                    break
+                await asyncio.sleep(0.01)
+
+            t_shut = time.monotonic()
+            await mgr.shutdown(timeout_sec=0.35)
+            shut_elapsed = time.monotonic() - t_shut
+            stuck_gate.set()
+            self.assertLess(shut_elapsed, 1.2)
+            self.assertFalse(mgr.enabled)
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

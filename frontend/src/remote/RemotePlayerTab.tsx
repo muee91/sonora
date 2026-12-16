@@ -42,20 +42,25 @@ export function RemotePlayerTab({
   const desktopConnected = Boolean(playerState?.desktop_connected)
   const player = playerState?.player ?? null
   const track = player?.track ?? null
-  const isPlaying = Boolean(player?.is_playing)
-  const duration = Math.max(0, Number(player?.duration || track?.duration || 0))
-  const remoteTime = Math.max(0, Number(player?.current_time || 0))
+  const mixer = playerState?.mixer_transport ?? null
+  const mixerActive = Boolean(mixer && mixer.active)
+  const isPlaying = mixerActive ? Boolean(mixer?.is_playing) : Boolean(player?.is_playing)
+  const duration = mixerActive
+    ? Math.max(0, Number(mixer?.duration || 0))
+    : Math.max(0, Number(player?.duration || track?.duration || 0))
+  const remoteTime = mixerActive
+    ? Math.max(0, Number(mixer?.current_time || 0))
+    : Math.max(0, Number(player?.current_time || 0))
   const playOrder: RemotePlayOrder = playerState?.play_order ?? 'list'
   const isMuted = Boolean(playerState?.is_muted)
-  const remoteVolume = Math.max(0, Math.min(2, Number(playerState?.playback_volume ?? 1)))
-  const mixer = playerState?.mixer_transport
+  const remoteVolume = Math.max(0, Math.min(3, Number(playerState?.playback_volume ?? 1)))
 
   const [draftSeek, setDraftSeek] = useState<number | null>(null)
   const [draftVolume, setDraftVolume] = useState<number | null>(null)
 
   useEffect(() => {
     setDraftSeek(null)
-  }, [track?.id])
+  }, [track?.id, mixerActive])
 
   const displayedTime = draftSeek !== null ? draftSeek : Math.min(remoteTime, duration || remoteTime)
   const displayedVolume = draftVolume !== null ? draftVolume : remoteVolume
@@ -136,12 +141,25 @@ export function RemotePlayerTab({
                 ? [track.artist, track.subtitle].filter(Boolean).join(' · ') || txt(COPY.brand.name, isZh)
                 : txt(COPY.remote.playerEmptyHint, isZh)}
             </p>
-            {track && (
-              <p className="text-xs text-[var(--status-amber-ink)] font-medium mt-1">
-                {isPlaying ? txt(COPY.remote.nowPlayingTag, isZh) : txt(COPY.a11y.pause, isZh)}
-                {' · '}
-                {orderLabel}
-              </p>
+            {(track || mixerActive) && (
+              <div className="flex items-center gap-2 flex-wrap mt-1">
+                {mixerActive && (
+                  <span
+                    data-testid="remote-mixer-mode-badge"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--status-sky-bg)] border border-[var(--status-sky-border)] text-[var(--status-sky-ink)]"
+                  >
+                    <Sliders className="w-3 h-3" aria-hidden="true" />
+                    <span>{txt(COPY.remote.mixerModeBadge, isZh)}</span>
+                  </span>
+                )}
+                <p
+                  data-testid="remote-play-status-text"
+                  className="text-xs text-[var(--status-amber-ink)] font-medium"
+                >
+                  {isPlaying ? txt(COPY.remote.nowPlayingTag, isZh) : txt(COPY.a11y.pause, isZh)}
+                  {!mixerActive && ` · ${orderLabel}`}
+                </p>
+              </div>
             )}
           </div>
         </div>
@@ -168,6 +186,8 @@ export function RemotePlayerTab({
               setDraftSeek(null)
               void onCommand('seek', { time: targetVal })
             }}
+            onTouchCancel={() => setDraftSeek(null)}
+            onPointerCancel={() => setDraftSeek(null)}
             onKeyUp={(e) => {
               if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
                 const targetVal = Number((e.target as HTMLInputElement).value)
@@ -264,7 +284,7 @@ export function RemotePlayerTab({
           <input
             type="range"
             min={0}
-            max={2}
+            max={3}
             step={0.05}
             value={isMuted ? 0 : displayedVolume}
             disabled={!desktopConnected}
@@ -281,6 +301,8 @@ export function RemotePlayerTab({
               setDraftVolume(null)
               void onCommand('set_volume', { volume: v })
             }}
+            onTouchCancel={() => setDraftVolume(null)}
+            onPointerCancel={() => setDraftVolume(null)}
             onKeyUp={(e) => {
               if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
                 const v = Number((e.target as HTMLInputElement).value)
@@ -296,67 +318,67 @@ export function RemotePlayerTab({
         </div>
       </section>
 
-      {/* Optional active Stem Mixer card */}
-      {mixer && mixer.active && mixer.stems.length > 0 && (
-        <section className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+      {/* Active Stem Mixer card: single source of truth — playback/seek live in primary controls above */}
+      {mixerActive && mixer && (
+        <section
+          data-testid="remote-mixer-section"
+          className="rounded-3xl bg-[var(--surface-card)] border border-[var(--status-sky-border)] p-4 space-y-3"
+        >
+          <div className="space-y-1">
             <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)] inline-flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-[var(--status-amber-ink)]" aria-hidden="true" />
+              <Sliders className="w-4 h-4 text-[var(--status-sky-ink)]" aria-hidden="true" />
               <span>{txt(COPY.remote.mixerSectionTitle, isZh)}</span>
             </h2>
-            <button
-              type="button"
-              disabled={!desktopConnected}
-              onClick={() => void onCommand('mixer_toggle_play')}
-              className="min-h-[44px] px-3.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] cursor-pointer disabled:opacity-45"
-            >
-              {mixer.is_playing ? txt(COPY.a11y.pause, isZh) : txt(COPY.a11y.play, isZh)}
-            </button>
+            <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+              {txt(COPY.remote.mixerModeHint, isZh)}
+            </p>
           </div>
-          <div className="space-y-2">
-            {mixer.stems.map((stem) => (
-              <div
-                key={stem.id}
-                className="flex items-center justify-between gap-2 rounded-2xl bg-[var(--surface-inner)] border border-[var(--border-subtle)] px-3 py-2"
-              >
-                <span className="text-xs font-medium text-[var(--ink-primary)] truncate">
-                  {stem.label}
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={!desktopConnected}
-                    aria-pressed={stem.muted}
-                    onClick={() =>
-                      void onCommand('mixer_stem_mute', { stem_id: stem.id, enabled: !stem.muted })
-                    }
-                    className={`min-h-[44px] min-w-[48px] px-2.5 rounded-xl text-xs font-medium border cursor-pointer ${
-                      stem.muted
-                        ? 'bg-[var(--status-rose-bg)] border-[var(--status-rose-border)] text-[var(--status-rose-ink)]'
-                        : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)]'
-                    }`}
-                  >
-                    {txt(COPY.remote.mixerMuteShort, isZh)}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!desktopConnected}
-                    aria-pressed={stem.solo}
-                    onClick={() =>
-                      void onCommand('mixer_stem_solo', { stem_id: stem.id, enabled: !stem.solo })
-                    }
-                    className={`min-h-[44px] min-w-[48px] px-2.5 rounded-xl text-xs font-medium border cursor-pointer ${
-                      stem.solo
-                        ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
-                        : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)]'
-                    }`}
-                  >
-                    {txt(COPY.remote.mixerSoloShort, isZh)}
-                  </button>
+          {mixer.stems.length > 0 && (
+            <div className="space-y-2">
+              {mixer.stems.map((stem) => (
+                <div
+                  key={stem.id}
+                  className="flex items-center justify-between gap-2 rounded-2xl bg-[var(--surface-inner)] border border-[var(--border-subtle)] px-3 py-2"
+                >
+                  <span className="text-xs font-medium text-[var(--ink-primary)] truncate">
+                    {stem.label}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={!desktopConnected}
+                      aria-pressed={stem.muted}
+                      onClick={() =>
+                        void onCommand('mixer_stem_mute', { stem_id: stem.id, enabled: !stem.muted })
+                      }
+                      className={`min-h-[44px] min-w-[48px] px-2.5 rounded-xl text-xs font-medium border cursor-pointer ${
+                        stem.muted
+                          ? 'bg-[var(--status-rose-bg)] border-[var(--status-rose-border)] text-[var(--status-rose-ink)]'
+                          : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)]'
+                      }`}
+                    >
+                      {txt(COPY.remote.mixerMuteShort, isZh)}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!desktopConnected}
+                      aria-pressed={stem.solo}
+                      onClick={() =>
+                        void onCommand('mixer_stem_solo', { stem_id: stem.id, enabled: !stem.solo })
+                      }
+                      className={`min-h-[44px] min-w-[48px] px-2.5 rounded-xl text-xs font-medium border cursor-pointer ${
+                        stem.solo
+                          ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                          : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)]'
+                      }`}
+                    >
+                      {txt(COPY.remote.mixerSoloShort, isZh)}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 

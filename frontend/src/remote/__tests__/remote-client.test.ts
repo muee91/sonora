@@ -59,33 +59,61 @@ class FakeWebSocket implements RemoteWebSocketLike {
 }
 
 describe('remote-client security validators', () => {
-  it('extracts #pair= code and IMMEDIATELY scrubs URL via history.replaceState before returning', () => {
+  it('extracts #pair= code and IMMEDIATELY scrubs URL via history.replaceState, failing closed on scrub errors (P1-1)', () => {
     const calls: Array<{ data: unknown; unused: string; url?: string | URL | null }> = []
-    const hist = {
+    const locOk = { hash: '#pair=OneTimeCode_AbCd1234', pathname: '/remote', search: '' }
+    const histOk = {
       replaceState(data: unknown, unused: string, url?: string | URL | null) {
         calls.push({ data, unused, url })
+        locOk.hash = ''
       },
     }
 
-    const code = extractAndScrubPairingCode(
-      { hash: '#pair=OneTimeCode_AbCd1234', pathname: '/remote', search: '' },
-      hist,
-    )
-    expect(code).toBe('OneTimeCode_AbCd1234')
+    const resOk = extractAndScrubPairingCode(locOk, histOk)
+    expect(resOk).toEqual({ status: 'ok', code: 'OneTimeCode_AbCd1234' })
     expect(calls).toEqual([{ data: null, unused: '', url: '/remote' }])
 
-    // Even malformed pair hash is scrubbed
-    calls.length = 0
-    const bad = extractAndScrubPairingCode(
-      { hash: '#pair=../../evil', pathname: '/remote', search: '' },
-      hist,
-    )
-    expect(bad).toBeNull()
-    expect(calls).toEqual([{ data: null, unused: '', url: '/remote' }])
+    // Malformed pair hash is still scrubbed and returns invalid
+    const locBad = { hash: '#pair=../../evil', pathname: '/remote', search: '' }
+    const histBad = {
+      replaceState() {
+        locBad.hash = ''
+      },
+    }
+    expect(extractAndScrubPairingCode(locBad, histBad)).toEqual({ status: 'invalid' })
+    expect(locBad.hash).toBe('')
+
+    // Fail-closed 1: replaceState throws -> scrub_failed
+    const locThrow = { hash: '#pair=OneTimeCode_AbCd1234', pathname: '/remote', search: '' }
+    const histThrow = {
+      replaceState() {
+        throw new Error('SecurityError: History API blocked')
+      },
+    }
+    expect(extractAndScrubPairingCode(locThrow, histThrow)).toEqual({ status: 'scrub_failed' })
+
+    // Fail-closed 2: replaceState returns but location.hash is still non-empty -> scrub_failed
+    const locSticky = { hash: '#pair=OneTimeCode_AbCd1234', pathname: '/remote', search: '' }
+    const histNoop = {
+      replaceState() {
+        // does not clear locSticky.hash
+      },
+    }
+    expect(extractAndScrubPairingCode(locSticky, histNoop)).toEqual({ status: 'scrub_failed' })
+
+    // Fail-closed 3: missing History API -> scrub_failed
+    expect(
+      extractAndScrubPairingCode(
+        { hash: '#pair=OneTimeCode_AbCd1234', pathname: '/remote', search: '' },
+        null,
+      ),
+    ).toEqual({ status: 'scrub_failed' })
 
     // Empty hash does not call replaceState
     calls.length = 0
-    expect(extractAndScrubPairingCode({ hash: '', pathname: '/remote', search: '' }, hist)).toBeNull()
+    expect(extractAndScrubPairingCode({ hash: '', pathname: '/remote', search: '' }, histOk)).toEqual({
+      status: 'none',
+    })
     expect(calls).toHaveLength(0)
   })
 
@@ -280,5 +308,64 @@ describe('MobileRemoteWsClient', () => {
     expect(wsClient.getStatus()).toBe('disconnected')
     vi.advanceTimersByTime(10000)
     expect(sockets).toHaveLength(3)
+  })
+
+  it('triggers automatic teardown & reconnect on missing pong and handshake timeout (P1-3)', () => {
+    vi.useFakeTimers()
+    const sockets: FakeWebSocket[] = []
+    const onUnexpectedClose = vi.fn()
+
+    const wsClient = new MobileRemoteWsClient({
+      location: { protocol: 'http:', host: '192.168.1.24:8799' },
+      createWebSocket: (url) => {
+        const s = new FakeWebSocket(url)
+        sockets.push(s)
+        return s
+      },
+      onMessage: vi.fn(),
+      onRevoked: vi.fn(),
+      onUnexpectedClose,
+      handshakeTimeoutMs: 4000,
+      heartbeatMs: 2000,
+      pongTimeoutMs: 1000,
+      reconnectBaseMs: 500,
+      reconnectMaxMs: 2000,
+    })
+
+    // 1) Hung handshake times out at 4000ms and reconnects after 500ms
+    wsClient.start()
+    expect(sockets).toHaveLength(1)
+    vi.advanceTimersByTime(4000)
+    expect(sockets[0].closedWith?.code).toBe(1000)
+    expect(onUnexpectedClose).toHaveBeenCalledWith(1006, 'Handshake timeout')
+    vi.advanceTimersByTime(500)
+    expect(sockets).toHaveLength(2)
+
+    // 2) Open socket receives pong on first ping -> stays connected
+    sockets[1].emitOpen()
+    expect(wsClient.getStatus()).toBe('connected')
+    vi.advanceTimersByTime(2000)
+    expect(sockets[1].sent).toContain(JSON.stringify({ type: 'ping' }))
+    sockets[1].emitMessage({ type: 'pong', ts: 123 })
+    vi.advanceTimersByTime(1200)
+    expect(wsClient.getStatus()).toBe('connected')
+    expect(sockets).toHaveLength(2)
+
+    // 3) Next ping receives NO pong -> tears down after pongTimeoutMs (1000ms) and reconnects
+    vi.advanceTimersByTime(800) // triggers second ping at +4000ms from open
+    expect(sockets[1].sent.filter((m) => m.includes('"ping"')).length).toBe(2)
+    vi.advanceTimersByTime(1000)
+    expect(sockets[1].closedWith?.code).toBe(1000)
+    expect(onUnexpectedClose).toHaveBeenCalledWith(1006, 'Pong timeout')
+    vi.advanceTimersByTime(500)
+    expect(sockets).toHaveLength(3)
+
+    // 4) ensureConnected wakes immediately if currently waiting in reconnect backoff
+    sockets[2].emitClose(1006, 'sleep')
+    expect(wsClient.getStatus()).toBe('reconnecting')
+    wsClient.ensureConnected()
+    expect(sockets).toHaveLength(4)
+
+    wsClient.destroy()
   })
 })

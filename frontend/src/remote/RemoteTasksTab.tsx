@@ -26,6 +26,7 @@ interface RemoteTasksTabProps {
   onRefresh: () => Promise<void>
   onCancelTask: (task: RemoteTaskDto) => Promise<void>
   onAuditionHandle: (title: string, mediaHandle: string) => void
+  onDownload: (downloadUrl: string, title: string) => Promise<void>
 }
 
 export function RemoteTasksTab({
@@ -38,6 +39,7 @@ export function RemoteTasksTab({
   onRefresh,
   onCancelTask,
   onAuditionHandle,
+  onDownload,
 }: RemoteTasksTabProps) {
   const hasOwnRunning = tasks.some((t) => t.status === 'running')
 
@@ -265,6 +267,10 @@ export function RemoteTasksTab({
                       <a
                         href={safeDownloadUrl}
                         download
+                        onClick={(e) => {
+                          e.preventDefault()
+                          void onDownload(safeDownloadUrl, task.title)
+                        }}
                         aria-label={fmt(txt(COPY.a11y.remoteDownloadItem, isZh), {
                           title: task.title,
                         })}

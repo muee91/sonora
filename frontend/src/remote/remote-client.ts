@@ -337,22 +337,34 @@ export function buildSafeRemoteDownloadUrl(handle: unknown): string | null {
   return `/api/remote/download/${handle}`
 }
 
+export type PairingCodeExtractionResult =
+  | { status: 'none' }
+  | { status: 'ok'; code: string }
+  | { status: 'invalid' }
+  | { status: 'scrub_failed' }
+
 /**
  * Extract `#pair=<code>` from `location.hash` and IMMEDIATELY scrub the URL to `/remote`
  * via `history.replaceState(null, '', '/remote')` before any network call can occur.
+ *
+ * Fail-closed: if `history.replaceState` is unavailable, throws, or `location.hash` remains
+ * non-empty after scrubbing, returns `{ status: 'scrub_failed' }` so the caller NEVER submits
+ * `/api/remote/pair`.
  */
 export function extractAndScrubPairingCode(
   loc?: Pick<RemoteLocationLike, 'hash' | 'pathname' | 'search'>,
-  hist?: RemoteHistoryLike,
-): string | null {
+  hist?: RemoteHistoryLike | null,
+): PairingCodeExtractionResult {
   const targetLoc = loc ?? (typeof window !== 'undefined' ? window.location : undefined)
-  const targetHist = hist ?? (typeof window !== 'undefined' ? window.history : undefined)
-  if (!targetLoc) return null
+  const targetHist = hist === undefined ? (typeof window !== 'undefined' ? window.history : undefined) : hist
+  if (!targetLoc) return { status: 'none' }
 
   const rawHash = typeof targetLoc.hash === 'string' ? targetLoc.hash : ''
-  if (!rawHash) return null
+  if (!rawHash) return { status: 'none' }
 
   const trimmed = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash
+  if (!trimmed.includes('pair=')) return { status: 'none' }
+
   let extracted: string | null = null
   for (const part of trimmed.split('&')) {
     const eqIdx = part.indexOf('=')
@@ -373,15 +385,25 @@ export function extractAndScrubPairingCode(
     break
   }
 
-  // Always scrub any `#pair=...` fragment immediately before any network request.
-  if (trimmed.includes('pair=') && targetHist) {
-    try {
-      targetHist.replaceState(null, '', '/remote')
-    } catch {
-      // Ignore History API failures in restricted contexts
-    }
+  // Fail-closed scrub: require History API, catch errors, and verify hash is genuinely cleared.
+  if (!targetHist || typeof targetHist.replaceState !== 'function') {
+    return { status: 'scrub_failed' }
   }
-  return extracted
+  try {
+    targetHist.replaceState(null, '', '/remote')
+  } catch {
+    return { status: 'scrub_failed' }
+  }
+
+  const remainingHash = typeof targetLoc.hash === 'string' ? targetLoc.hash : ''
+  if (remainingHash !== '') {
+    return { status: 'scrub_failed' }
+  }
+
+  if (!extracted) {
+    return { status: 'invalid' }
+  }
+  return { status: 'ok', code: extracted }
 }
 
 function isValidPortStr(portStr: string): boolean {
@@ -496,11 +518,12 @@ export class RemoteApiClient {
     return res
   }
 
-  async checkSession(): Promise<RemoteSessionResponse> {
+  async checkSession(signal?: AbortSignal): Promise<RemoteSessionResponse> {
     const res = await this.request<RemoteSessionResponse>('/api/remote/session', {
       method: 'GET',
       requireCsrf: false,
       triggerUnauthorizedCallback: false,
+      signal,
     })
     this.setCsrfToken(res.csrf_token)
     return res
@@ -518,10 +541,11 @@ export class RemoteApiClient {
     }
   }
 
-  async getPlayerState(): Promise<RemotePlayerStateDto & { ok: true }> {
+  async getPlayerState(signal?: AbortSignal): Promise<RemotePlayerStateDto & { ok: true }> {
     return this.request<RemotePlayerStateDto & { ok: true }>('/api/remote/player/state', {
       method: 'GET',
       requireCsrf: false,
+      signal,
     })
   }
 
@@ -536,17 +560,19 @@ export class RemoteApiClient {
     })
   }
 
-  async getPresets(): Promise<RemotePresetsDto> {
+  async getPresets(signal?: AbortSignal): Promise<RemotePresetsDto> {
     return this.request<RemotePresetsDto>('/api/remote/presets', {
       method: 'GET',
       requireCsrf: false,
+      signal,
     })
   }
 
-  async getTasks(): Promise<RemoteTasksResponse> {
+  async getTasks(signal?: AbortSignal): Promise<RemoteTasksResponse> {
     return this.request<RemoteTasksResponse>('/api/remote/tasks', {
       method: 'GET',
       requireCsrf: false,
+      signal,
     })
   }
 
@@ -582,12 +608,50 @@ export class RemoteApiClient {
     })
   }
 
-  async getLibrary(kind: RemoteLibraryFilter = 'all', limit = 50): Promise<RemoteLibraryResponse> {
+  async getLibrary(
+    kind: RemoteLibraryFilter = 'all',
+    limit = 50,
+    signal?: AbortSignal,
+  ): Promise<RemoteLibraryResponse> {
     const qs = new URLSearchParams({ kind, limit: String(limit) })
     return this.request<RemoteLibraryResponse>(`/api/remote/library?${qs.toString()}`, {
       method: 'GET',
       requireCsrf: false,
+      signal,
     })
+  }
+
+  async fetchDownloadBlob(
+    downloadUrl: string,
+    fallbackStem = 'sonora_audio',
+  ): Promise<{ blob: Blob; filename: string; contentDisposition: string }> {
+    if (!downloadUrl.startsWith('/api/remote/download/')) {
+      throw new RemoteApiError(400, 'Invalid remote download path')
+    }
+    const res = await this.fetchImpl(downloadUrl, {
+      method: 'GET',
+      credentials: 'same-origin',
+    })
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`
+      try {
+        const parsed = (await res.json()) as { detail?: unknown }
+        if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+          detail = parsed.detail.trim()
+        }
+      } catch {
+        // Ignore JSON parse errors
+      }
+      if (res.status === 401) {
+        this.clearAuth()
+        this.onUnauthorized?.(detail)
+      }
+      throw new RemoteApiError(res.status, detail)
+    }
+    const contentDisposition = res.headers.get('content-disposition') || ''
+    const filename = parseDownloadFilename(contentDisposition, `${fallbackStem}.wav`)
+    const blob = await res.blob()
+    return { blob, filename, contentDisposition }
   }
 
   private async request<T>(
@@ -597,6 +661,7 @@ export class RemoteApiClient {
       body?: unknown
       requireCsrf: boolean
       triggerUnauthorizedCallback?: boolean
+      signal?: AbortSignal
     },
   ): Promise<T> {
     if (!path.startsWith('/api/remote/')) {
@@ -622,6 +687,7 @@ export class RemoteApiClient {
       credentials: 'same-origin',
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: opts.signal,
     })
 
     const retryHeader = res.headers.get('retry-after')
@@ -682,11 +748,15 @@ export interface MobileRemoteWsClientOptions {
   onMessage: (msg: RemoteWsIncomingMessage) => void
   onRevoked: (code: number, reason: string) => void
   onServerClosing?: () => void
+  onUnexpectedClose?: (code: number, reason: string) => void
   onStatusChange?: (status: MobileWsStatus) => void
   heartbeatMs?: number
+  pongTimeoutMs?: number
+  handshakeTimeoutMs?: number
   reconnectBaseMs?: number
   reconnectMaxMs?: number
   createWebSocket?: (url: string) => RemoteWebSocketLike
+  now?: () => number
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void
 }
@@ -695,6 +765,7 @@ export interface MobileRemoteWsClientOptions {
  * Same-origin mobile WebSocket client (`ws(s)://<host>/api/remote/ws`).
  * - Strictly refuses cross-origin or malformed WS URLs.
  * - Immediately halts reconnection on revocation close codes (4001 / 4401 / 1008).
+ * - Enforces handshake timeout and ping/pong liveness deadline to recover zombie mobile sockets.
  * - Cleans up all sockets and timers on stop/destroy.
  */
 export class MobileRemoteWsClient {
@@ -702,11 +773,15 @@ export class MobileRemoteWsClient {
   private readonly onMessage: (msg: RemoteWsIncomingMessage) => void
   private readonly onRevoked: (code: number, reason: string) => void
   private readonly onServerClosing?: () => void
+  private readonly onUnexpectedClose?: (code: number, reason: string) => void
   private readonly onStatusChange?: (status: MobileWsStatus) => void
   private readonly heartbeatMs: number
+  private readonly pongTimeoutMs: number
+  private readonly handshakeTimeoutMs: number
   private readonly reconnectBaseMs: number
   private readonly reconnectMaxMs: number
   private readonly createWebSocket: (url: string) => RemoteWebSocketLike
+  private readonly now: () => number
   private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   private readonly clearTimer: (id: ReturnType<typeof setTimeout>) => void
 
@@ -714,8 +789,11 @@ export class MobileRemoteWsClient {
   private status: MobileWsStatus = 'disconnected'
   private ws: RemoteWebSocketLike | null = null
   private reconnectAttempt = 0
+  private lastPongAt = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatTimer: ReturnType<typeof setTimeout> | null = null
+  private pongTimer: ReturnType<typeof setTimeout> | null = null
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(opts: MobileRemoteWsClientOptions) {
     const candidate = opts.urlOverride ?? buildMobileWsUrl(opts.location)
@@ -723,11 +801,15 @@ export class MobileRemoteWsClient {
     this.onMessage = opts.onMessage
     this.onRevoked = opts.onRevoked
     this.onServerClosing = opts.onServerClosing
+    this.onUnexpectedClose = opts.onUnexpectedClose
     this.onStatusChange = opts.onStatusChange
-    this.heartbeatMs = opts.heartbeatMs ?? 25000
+    this.heartbeatMs = opts.heartbeatMs ?? 20000
+    this.pongTimeoutMs = opts.pongTimeoutMs ?? 10000
+    this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 8000
     this.reconnectBaseMs = opts.reconnectBaseMs ?? 1200
     this.reconnectMaxMs = opts.reconnectMaxMs ?? 15000
     this.createWebSocket = opts.createWebSocket ?? createNativeMobileWsAdapter
+    this.now = opts.now ?? (() => Date.now())
     this.setTimer = opts.setTimer ?? ((fn, ms) => globalThis.setTimeout(fn, ms))
     this.clearTimer = opts.clearTimer ?? ((id) => globalThis.clearTimeout(id))
   }
@@ -740,12 +822,24 @@ export class MobileRemoteWsClient {
     return this.status
   }
 
+  getLastPongAt(): number {
+    return this.lastPongAt
+  }
+
   start(): boolean {
     if (this.active || !this.url) return false
     this.active = true
     this.reconnectAttempt = 0
     this.connect()
     return true
+  }
+
+  /** Immediately trigger a fresh connection if active and not currently open (e.g. tab wake / online). */
+  ensureConnected(): void {
+    if (!this.active || !this.url) return
+    if (this.ws && this.ws.readyState === REMOTE_WS_OPEN) return
+    this.reconnectAttempt = 0
+    this.connect()
   }
 
   stop(): void {
@@ -761,7 +855,7 @@ export class MobileRemoteWsClient {
 
   private connect(): void {
     if (!this.active || !this.url) return
-    this.clearReconnectTimer()
+    this.clearTimers()
     this.teardownSocket()
     this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting')
 
@@ -773,10 +867,13 @@ export class MobileRemoteWsClient {
       return
     }
     this.ws = sock
+    this.scheduleHandshakeTimeout(sock)
 
     sock.onopen = () => {
       if (!this.active || this.ws !== sock) return
+      this.clearHandshakeTimer()
       this.reconnectAttempt = 0
+      this.lastPongAt = this.now()
       this.setStatus('connected')
       this.scheduleHeartbeat()
     }
@@ -787,7 +884,12 @@ export class MobileRemoteWsClient {
       try {
         const parsed: unknown = JSON.parse(ev.data)
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'type' in parsed) {
-          this.onMessage(parsed as RemoteWsIncomingMessage)
+          const msg = parsed as RemoteWsIncomingMessage
+          if (msg.type === 'pong') {
+            this.lastPongAt = this.now()
+            this.clearPongTimer()
+          }
+          this.onMessage(msg)
         }
       } catch {
         // Ignore malformed WS JSON
@@ -801,7 +903,9 @@ export class MobileRemoteWsClient {
     sock.onclose = (ev) => {
       if (this.ws !== sock) return
       this.ws = null
+      this.clearHandshakeTimer()
       this.clearHeartbeatTimer()
+      this.clearPongTimer()
       const code = typeof ev?.code === 'number' ? ev.code : 1006
       const reason = typeof ev?.reason === 'string' ? ev.reason : ''
 
@@ -816,6 +920,7 @@ export class MobileRemoteWsClient {
       if (code === REMOTE_WS_SERVER_CLOSING_CODE) {
         this.onServerClosing?.()
       }
+      this.onUnexpectedClose?.(code, reason)
 
       if (this.active) {
         this.scheduleReconnect()
@@ -825,19 +930,52 @@ export class MobileRemoteWsClient {
     }
   }
 
+  private scheduleHandshakeTimeout(sock: RemoteWebSocketLike): void {
+    this.clearHandshakeTimer()
+    if (!this.active || this.handshakeTimeoutMs <= 0) return
+    this.handshakeTimer = this.setTimer(() => {
+      this.handshakeTimer = null
+      if (!this.active || this.ws !== sock || sock.readyState === REMOTE_WS_OPEN) return
+      this.teardownSocket()
+      this.onUnexpectedClose?.(1006, 'Handshake timeout')
+      if (this.active) {
+        this.scheduleReconnect()
+      }
+    }, this.handshakeTimeoutMs)
+  }
+
   private scheduleHeartbeat(): void {
     this.clearHeartbeatTimer()
     if (!this.active || !this.ws) return
     this.heartbeatTimer = this.setTimer(() => {
       this.heartbeatTimer = null
-      if (!this.active || !this.ws || this.ws.readyState !== REMOTE_WS_OPEN) return
+      const sock = this.ws
+      if (!this.active || !sock || sock.readyState !== REMOTE_WS_OPEN) return
       try {
-        this.ws.send(JSON.stringify({ type: 'ping' }))
+        sock.send(JSON.stringify({ type: 'ping' }))
       } catch {
-        // Ignore send errors; close handler will reconnect
+        this.teardownSocket()
+        if (this.active) this.scheduleReconnect()
+        return
       }
+      this.schedulePongTimeout(sock)
       this.scheduleHeartbeat()
     }, this.heartbeatMs)
+  }
+
+  private schedulePongTimeout(sock: RemoteWebSocketLike): void {
+    this.clearPongTimer()
+    if (!this.active || this.pongTimeoutMs <= 0) return
+    this.pongTimer = this.setTimer(() => {
+      this.pongTimer = null
+      if (!this.active || this.ws !== sock) return
+      this.clearHeartbeatTimer()
+      this.teardownSocket()
+      this.onUnexpectedClose?.(1006, 'Pong timeout')
+      if (this.active) {
+        this.scheduleReconnect()
+      }
+    }, this.pongTimeoutMs)
   }
 
   private scheduleReconnect(): void {
@@ -890,10 +1028,44 @@ export class MobileRemoteWsClient {
     }
   }
 
+  private clearPongTimer(): void {
+    if (this.pongTimer !== null) {
+      this.clearTimer(this.pongTimer)
+      this.pongTimer = null
+    }
+  }
+
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer !== null) {
+      this.clearTimer(this.handshakeTimer)
+      this.handshakeTimer = null
+    }
+  }
+
   private clearTimers(): void {
     this.clearReconnectTimer()
     this.clearHeartbeatTimer()
+    this.clearPongTimer()
+    this.clearHandshakeTimer()
   }
+}
+
+export function parseDownloadFilename(contentDisposition: string, fallback: string): string {
+  const starMatch = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(contentDisposition)
+  if (starMatch && starMatch[1]) {
+    try {
+      const decoded = decodeURIComponent(starMatch[1].trim()).replace(/[/\\]/g, '_')
+      if (decoded) return decoded
+    } catch {
+      // fall through
+    }
+  }
+  const plainMatch = /filename\s*=\s*"?([^";]+)"?/i.exec(contentDisposition)
+  if (plainMatch && plainMatch[1]) {
+    const cleaned = plainMatch[1].trim().replace(/[/\\]/g, '_')
+    if (cleaned) return cleaned
+  }
+  return fallback
 }
 
 export function formatDurationMmSs(seconds: number): string {

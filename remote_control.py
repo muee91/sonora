@@ -66,6 +66,10 @@ MAX_HANDLES_PER_SESSION = 500
 MAX_LAN_JSON_BODY_BYTES = 256 * 1024
 MAX_TASK_HISTORY = 50
 MAX_QUEUED_TASKS = 20
+WS_SEND_TIMEOUT_SEC = 1.5
+SHUTDOWN_TOTAL_TIMEOUT_SEC = 2.0
+TASK_THREAD_DRAIN_TIMEOUT_SEC = 30.0
+SHUTDOWN_THREAD_DRAIN_TIMEOUT_SEC = 1.0
 
 PAIR_FAIL_THRESHOLD = 5
 PAIR_BASE_LOCKOUT_SEC = 60.0
@@ -900,6 +904,8 @@ class RemoteTaskQueue:
         on_task_update: Optional[Callable[[RemoteTaskRecord], Coroutine[Any, Any, None]]] = None,
         on_generation_completed: Optional[Callable[[RemoteTaskRecord], Coroutine[Any, Any, None]]] = None,
         on_cancel_running: Optional[Callable[[RemoteTaskRecord], None]] = None,
+        thread_drain_timeout_sec: float = TASK_THREAD_DRAIN_TIMEOUT_SEC,
+        shutdown_drain_timeout_sec: float = SHUTDOWN_THREAD_DRAIN_TIMEOUT_SEC,
     ) -> None:
         self._lock = threading.Lock()
         self._tasks: Dict[str, RemoteTaskRecord] = {}
@@ -908,9 +914,64 @@ class RemoteTaskQueue:
         self._worker_task: Optional[asyncio.Task[Any]] = None
         self._active_run_task: Optional[asyncio.Task[Any]] = None
         self._active_task_id: Optional[str] = None
+        self._inflight_threads: List[Tuple[threading.Event, asyncio.Future[Any]]] = []
+        self._thread_drain_timeout_sec = max(0.1, float(thread_drain_timeout_sec))
+        self._shutdown_drain_timeout_sec = max(0.1, float(shutdown_drain_timeout_sec))
         self._on_task_update = on_task_update
         self._on_generation_completed = on_generation_completed
         self._on_cancel_running = on_cancel_running
+
+    async def run_in_thread(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Run blocking TTS/SFX engine work in a worker thread while tracking actual thread exit.
+
+        If the surrounding asyncio task is cancelled, this coroutine raises `CancelledError`
+        promptly, while keeping `(done_ev, exec_fut)` registered so the queue worker waits for
+        the in-flight thread to exit before starting the next task (preventing engine lock races).
+        """
+        done_ev = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def _wrapped() -> Any:
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                done_ev.set()
+
+        exec_fut: asyncio.Future[Any] = loop.run_in_executor(None, _wrapped)
+        entry = (done_ev, exec_fut)
+        with self._lock:
+            self._inflight_threads.append(entry)
+        try:
+            return await asyncio.shield(exec_fut)
+        finally:
+            if done_ev.is_set() or exec_fut.done():
+                done_ev.set()
+                with self._lock:
+                    if entry in self._inflight_threads:
+                        self._inflight_threads.remove(entry)
+
+    async def wait_inflight_threads(self, timeout_sec: Optional[float] = None) -> bool:
+        """Wait up to `timeout_sec` for any cancelled/in-flight worker threads to exit cleanly."""
+        limit = self._thread_drain_timeout_sec if timeout_sec is None else max(0.0, float(timeout_sec))
+        deadline = time.monotonic() + limit
+        while True:
+            with self._lock:
+                remaining: List[Tuple[threading.Event, asyncio.Future[Any]]] = []
+                for ev, fut in self._inflight_threads:
+                    if not ev.is_set() and not fut.done():
+                        remaining.append((ev, fut))
+                self._inflight_threads = remaining
+            if not remaining:
+                return True
+            left = deadline - time.monotonic()
+            if left <= 0.0:
+                logger.warning(
+                    "Timed out after %.2fs waiting for %d in-flight remote worker thread(s) to exit.",
+                    limit,
+                    len(remaining),
+                )
+                return False
+            await asyncio.sleep(min(0.015, left))
 
     def _ensure_worker_started(self) -> None:
         loop = asyncio.get_running_loop()
@@ -1119,9 +1180,10 @@ class RemoteTaskQueue:
         if worker is not None and not worker.done():
             worker.cancel()
             try:
-                await asyncio.wait_for(asyncio.gather(worker, return_exceptions=True), timeout=1.0)
+                await asyncio.wait_for(asyncio.gather(worker, return_exceptions=True), timeout=0.6)
             except Exception:
                 pass
+        await self.wait_inflight_threads(timeout_sec=self._shutdown_drain_timeout_sec)
         return count
 
     async def shutdown(self) -> None:
@@ -1129,6 +1191,8 @@ class RemoteTaskQueue:
 
     async def _worker_loop(self) -> None:
         while True:
+            # Ensure any previously cancelled in-flight worker thread has exited before starting next task.
+            await self.wait_inflight_threads(timeout_sec=self._thread_drain_timeout_sec)
             item: Optional[Tuple[str, Callable[[], Coroutine[Any, Any, Dict[str, Any]]], RemoteTaskRecord]] = None
             with self._lock:
                 while self._pending:
@@ -1209,6 +1273,9 @@ class RemoteTaskQueue:
                 await self._on_task_update(rec)
             if still_present and rec.status == "completed" and rec.desktop_item and self._on_generation_completed is not None:
                 await self._on_generation_completed(rec)
+            # If the task was cancelled while running in a worker thread, drain the thread before next loop.
+            if rec.cancel_requested or rec.status == "cancelled":
+                await self.wait_inflight_threads(timeout_sec=self._thread_drain_timeout_sec)
 
 
 # ---------------------------------------------------------------------------
@@ -1522,20 +1589,33 @@ class RemoteWsHub:
         payload: Dict[str, Any],
         *,
         session_id: Optional[str] = None,
+        timeout_sec: float = WS_SEND_TIMEOUT_SEC,
     ) -> int:
-        sent = 0
-        dead: List[str] = []
-        for cid, client in list(self._phone_clients.items()):
-            if session_id is not None and client.session_id != session_id:
-                continue
+        targets = [
+            (cid, client)
+            for cid, client in list(self._phone_clients.items())
+            if session_id is None or client.session_id == session_id
+        ]
+        if not targets:
+            return 0
+
+        async def _send_one(cid: str, client: _PhoneWsClient) -> bool:
             try:
-                await _ws_send_json(client.ws, client.loop, payload)
-                sent += 1
+                await asyncio.wait_for(_ws_send_json(client.ws, client.loop, payload), timeout=timeout_sec)
+                return True
             except Exception:
-                dead.append(cid)
-        for cid in dead:
-            self._phone_clients.pop(cid, None)
-        return sent
+                self._phone_clients.pop(cid, None)
+                try:
+                    await asyncio.wait_for(
+                        _ws_close(client.ws, client.loop, code=1001, reason="Send timeout"),
+                        timeout=0.3,
+                    )
+                except Exception:
+                    pass
+                return False
+
+        results = await asyncio.gather(*(_send_one(cid, c) for cid, c in targets), return_exceptions=True)
+        return sum(1 for r in results if r is True)
 
     async def dispatch_player_command(
         self,
@@ -1794,13 +1874,25 @@ class ServerBackendBridge:
             "was_busy": bool(res.get("was_busy", False)),
         }
 
-    async def execute_tts(self, req_kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    async def execute_tts(
+        self,
+        req_kwargs: Dict[str, Any],
+        *,
+        thread_runner: Optional[Callable[..., Coroutine[Any, Any, Any]]] = None,
+    ) -> Dict[str, Any]:
         synth_req = self._srv.SynthesizeReq(**req_kwargs)
-        return await asyncio.to_thread(self._srv.api_synthesize, synth_req)
+        runner = thread_runner or asyncio.to_thread
+        return await runner(self._srv.api_synthesize, synth_req)
 
-    async def execute_sfx(self, req_kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    async def execute_sfx(
+        self,
+        req_kwargs: Dict[str, Any],
+        *,
+        thread_runner: Optional[Callable[..., Coroutine[Any, Any, Any]]] = None,
+    ) -> Dict[str, Any]:
         sfx_req = self._srv.SfxGenerateReq(**req_kwargs)
-        return await asyncio.to_thread(self._srv.api_sfx_generate, sfx_req)
+        runner = thread_runner or asyncio.to_thread
+        return await runner(self._srv.api_sfx_generate, sfx_req)
 
     async def execute_song(self, req_kwargs: Dict[str, Any]) -> Dict[str, Any]:
         song_req = self._srv.MusicSongReq(**req_kwargs)
@@ -2167,6 +2259,14 @@ class RemoteControlManager:
         self._pairing = rec
         return rec
 
+    async def detect_interfaces_async(self) -> List[Dict[str, Any]]:
+        """Run private IPv4 interface discovery off the asyncio event loop."""
+        return await asyncio.to_thread(self._interface_detector)
+
+    async def get_status_async(self) -> Dict[str, Any]:
+        interfaces = await self.detect_interfaces_async()
+        return self.get_status(interfaces=interfaces)
+
     async def enable(
         self,
         *,
@@ -2176,7 +2276,7 @@ class RemoteControlManager:
     ) -> Dict[str, Any]:
         """Enable LAN remote control on a single validated private IPv4 interface."""
         async with self._lifecycle_lock:
-            interfaces = self._interface_detector()
+            interfaces = await self.detect_interfaces_async()
             if bind_ip and bind_ip.strip():
                 chosen_ip = validate_bind_ip(bind_ip.strip(), interfaces)
             else:
@@ -2317,21 +2417,39 @@ class RemoteControlManager:
             await self._disable_locked()
         logger.info("Remote control disabled and all sessions revoked.")
         await self._notify_desktop_status()
-        return self.get_status()
+        return await self.get_status_async()
 
-    async def shutdown(self) -> None:
-        """Graceful shutdown hook invoked from main `_app_lifespan` exit."""
-        async with self._lifecycle_lock:
-            await self._disable_locked()
-        await self.tasks.shutdown()
+    async def shutdown(self, *, timeout_sec: float = SHUTDOWN_TOTAL_TIMEOUT_SEC) -> None:
+        """Bounded graceful shutdown hook invoked from main `_app_lifespan` exit."""
+        async def _do_shutdown() -> None:
+            async with self._lifecycle_lock:
+                await self._disable_locked()
+            await self.tasks.shutdown()
 
-    def refresh_pairing_code(self) -> Dict[str, Any]:
+        try:
+            await asyncio.wait_for(_do_shutdown(), timeout=max(0.2, float(timeout_sec)))
+        except asyncio.TimeoutError:
+            logger.warning(
+                "RemoteControlManager.shutdown timed out after %.2fs; forcing state revocation.",
+                timeout_sec,
+            )
+            with self._lock:
+                self._enabled = False
+                self._bind_ip = None
+                self._bind_port = None
+                self._epoch += 1
+                self._pairing = None
+                self._sessions_by_hash.clear()
+                self._sessions_by_id.clear()
+            self.handles.revoke_all()
+
+    def refresh_pairing_code(self, *, interfaces: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         with self._lock:
             if not self._enabled or not self._bind_ip or not self._bind_port:
                 raise HTTPException(status_code=409, detail="局域网手机控制尚未开启，无法刷新配对码。")
             self._create_pairing_code_locked(self._bind_ip, self._bind_port, self._epoch)
         logger.info("Remote pairing code rotated (epoch=%d)", self.epoch)
-        return self.get_status()
+        return self.get_status(interfaces=interfaces)
 
     # -- Session & Pairing Operations ----------------------------------------
 
@@ -2539,10 +2657,12 @@ class RemoteControlManager:
             "last_error": last_error,
         }
 
-    async def broadcast_player_state_to_phones(self) -> int:
-        sent = 0
-        dead: List[str] = []
-        for cid, client in list(self.hub._phone_clients.items()):
+    async def broadcast_player_state_to_phones(self, *, timeout_sec: float = WS_SEND_TIMEOUT_SEC) -> int:
+        targets = list(self.hub._phone_clients.items())
+        if not targets:
+            return 0
+
+        async def _send_one(cid: str, client: _PhoneWsClient) -> bool:
             sid = client.session_id
 
             def _minter(purpose: str, raw_url: str, title: str, _sid: str = sid) -> Optional[str]:
@@ -2556,13 +2676,24 @@ class RemoteControlManager:
 
             pub_state = self.hub.build_public_player_state(handle_minter=_minter)
             try:
-                await _ws_send_json(client.ws, client.loop, {"type": "player_state", **pub_state})
-                sent += 1
+                await asyncio.wait_for(
+                    _ws_send_json(client.ws, client.loop, {"type": "player_state", **pub_state}),
+                    timeout=timeout_sec,
+                )
+                return True
             except Exception:
-                dead.append(cid)
-        for cid in dead:
-            self.hub.unregister_phone(cid)
-        return sent
+                self.hub.unregister_phone(cid)
+                try:
+                    await asyncio.wait_for(
+                        _ws_close(client.ws, client.loop, code=1001, reason="Send timeout"),
+                        timeout=0.3,
+                    )
+                except Exception:
+                    pass
+                return False
+
+        results = await asyncio.gather(*(_send_one(cid, c) for cid, c in targets), return_exceptions=True)
+        return sum(1 for r in results if r is True)
 
     async def _notify_desktop_status(self) -> None:
         with self._lock:
@@ -3178,12 +3309,15 @@ class RemoteControlManager:
 
         @sub.websocket("/api/remote/ws")
         async def remote_mobile_ws(websocket: WebSocket):
-            # Defense-in-depth: validate cookie (NEVER query params) before accept()
+            # Host / Origin / Sec-Fetch-Site are strictly rejected BEFORE accept() in _RemoteSecurityMiddleware.
+            # Here, only same-origin LAN clients with missing/expired/revoked session cookies reach auth check;
+            # accept + immediate close(4401) delivers an explicit 4401 close code to browsers (instead of opaque 1006).
             cookies = _parse_cookie_header(websocket.headers.get("cookie", ""))
             try:
                 session = mgr.authenticate_cookie(cookies.get(SESSION_COOKIE_NAME))
             except HTTPException:
-                await websocket.close(code=4401)
+                await websocket.accept()
+                await websocket.close(code=4401, reason="Session revoked or expired")
                 return
 
             await websocket.accept()
@@ -3334,7 +3468,7 @@ class RemoteControlManager:
             }
 
             async def _runner() -> Dict[str, Any]:
-                res = await mgr.bridge.execute_tts(synth_kwargs)
+                res = await mgr.bridge.execute_tts(synth_kwargs, thread_runner=mgr.tasks.run_in_thread)
                 item_id = f"take_{uuid.uuid4().hex[:8]}"
                 desktop_item = {
                     "id": item_id,
@@ -3384,7 +3518,7 @@ class RemoteControlManager:
             }
 
             async def _runner() -> Dict[str, Any]:
-                res = await mgr.bridge.execute_sfx(sfx_kwargs)
+                res = await mgr.bridge.execute_sfx(sfx_kwargs, thread_runner=mgr.tasks.run_in_thread)
                 item_id = str(res.get("id") or f"sfx_{uuid.uuid4().hex[:8]}")
                 desktop_item = {
                     "id": item_id,
@@ -3555,8 +3689,8 @@ def register_desktop_remote_routes(app: FastAPI, manager: RemoteControlManager) 
     """Mount desktop-only (:8788 loopback) remote-control management routes and desktop WS bridge."""
 
     @app.get("/api/remote/status")
-    def api_remote_status():
-        return manager.get_status()
+    async def api_remote_status():
+        return await manager.get_status_async()
 
     @app.post("/api/remote/enable")
     async def api_remote_enable(req: Optional[RemoteEnableReq] = None):
@@ -3572,8 +3706,9 @@ def register_desktop_remote_routes(app: FastAPI, manager: RemoteControlManager) 
         return await manager.disable()
 
     @app.post("/api/remote/pairing/refresh")
-    def api_remote_pairing_refresh():
-        return manager.refresh_pairing_code()
+    async def api_remote_pairing_refresh():
+        interfaces = await manager.detect_interfaces_async()
+        return manager.refresh_pairing_code(interfaces=interfaces)
 
     @app.delete("/api/remote/sessions")
     async def api_remote_revoke_all_sessions():
@@ -3585,7 +3720,7 @@ def register_desktop_remote_routes(app: FastAPI, manager: RemoteControlManager) 
         found = await manager.revoke_session(session_id)
         if not found:
             raise HTTPException(status_code=404, detail="未找到对应的已配对会话。")
-        status = manager.get_status()
+        status = await manager.get_status_async()
         return {
             "ok": True,
             "revoked_session_id": session_id,
