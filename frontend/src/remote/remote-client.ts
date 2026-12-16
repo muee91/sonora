@@ -13,7 +13,7 @@
  * - Mobile WebSocket connects strictly to same-origin `ws(s)://<window.location.host>/api/remote/ws`.
  */
 
-import { COPY, fmt, txt } from '../lib/copy'
+import { COPY, fmt, txt, type CopyEntry } from '../lib/copy'
 
 export type RemotePlayOrder = 'list' | 'single' | 'shuffle'
 export type RemoteTaskKind = 'tts' | 'sfx' | 'song'
@@ -110,6 +110,9 @@ export interface RemoteTaskDto {
 }
 
 export interface RemoteAddonTaskDto {
+  /** Optional owner task id (when backend includes it); used to scope terminal task_update clearing. */
+  id?: string
+  task_id?: string
   active: boolean
   task_type: string
   model_id: string
@@ -229,6 +232,29 @@ export interface RemoteWebSocketLike {
 }
 
 export const OPAQUE_HANDLE_RE = /^[A-Za-z0-9_-]{8,160}$/
+/** Persisted mobile UI language preference ONLY (never stores pairing code / CSRF / session id). */
+export const REMOTE_LANG_STORAGE_KEY = 'sonora_remote_lang'
+/** Persisted mobile theme preference (shared key with desktop theme storage). */
+export const REMOTE_THEME_STORAGE_KEY = 'sonora_theme'
+
+/** Read persisted mobile language preference (returns null when unset/invalid). */
+export function readStoredRemoteLang(): 'zh' | 'en' | null {
+  try {
+    const v = window.localStorage.getItem(REMOTE_LANG_STORAGE_KEY)
+    return v === 'en' || v === 'zh' ? v : null
+  } catch {
+    return null
+  }
+}
+
+/** Persist ONLY the mobile language preference. */
+export function writeStoredRemoteLang(lang: 'zh' | 'en'): void {
+  try {
+    window.localStorage.setItem(REMOTE_LANG_STORAGE_KEY, lang)
+  } catch {
+    // Ignore storage unavailability
+  }
+}
 const PAIR_CODE_RE = /^[A-Za-z0-9_-]{6,128}$/
 const CTRL_OR_SPACE_RE = /[\x00-\x20\x7f]/
 const STRICT_PORT_RE = /^[1-9]\d{0,4}$/
@@ -408,60 +434,100 @@ const NETWORK_ERROR_RE =
   /failed to fetch|networkerror|load failed|fetch failed|network unreachable|econnrefused|econnreset|etimedout|err_network|err_connection_refused|err_internet_disconnected|socket hang up/i
 
 /**
- * Translate any network / HTTP / API error into clear, jargon-free bilingual user copy using
- * strict status-code and known-error-code mapping (never passing through arbitrary unknown
- * exception strings or backend internals).
+ * Language-independent error descriptor. Storing a copy key + vars (instead of a frozen string)
+ * lets the mobile UI re-translate already-displayed errors immediately when the user toggles language.
  */
+export type RemoteErrorDesc =
+  | { kind: 'copy'; entry: CopyEntry; vars?: Record<string, string | number> }
+  | { kind: 'raw'; text: string }
+
+export function copyErrorDesc(
+  entry: CopyEntry,
+  vars?: Record<string, string | number>,
+): RemoteErrorDesc {
+  return { kind: 'copy', entry, vars }
+}
+
+export function rawErrorDesc(text: string): RemoteErrorDesc {
+  return { kind: 'raw', text }
+}
+
+export function resolveRemoteError(
+  desc: RemoteErrorDesc | null | undefined,
+  isZh: boolean,
+): string | null {
+  if (!desc) return null
+  if (desc.kind === 'raw') return desc.text
+  const template = txt(desc.entry, isZh)
+  return desc.vars ? fmt(template, desc.vars) : template
+}
+
+/**
+ * Translate any network / HTTP / API error into a structured, language-independent descriptor
+ * using strict status-code and known-error-code mapping (never passing through arbitrary unknown
+ * exception strings or backend internals). Resolve with `resolveRemoteError(desc, isZh)`.
+ */
+export function describeRemoteError(
+  err: unknown,
+  context: 'pair' | 'request' | 'download' = 'request',
+): RemoteErrorDesc {
+  if (err instanceof RemoteApiError) {
+    if (err.detail === 'INVALID_PAIRING_CODE') {
+      return copyErrorDesc(COPY.remote.pairCodeInvalid)
+    }
+    if (err.status === 429) {
+      if (err.retryAfterSec && err.retryAfterSec > 0) {
+        return copyErrorDesc(COPY.remote.pairRateLimited, { seconds: err.retryAfterSec })
+      }
+      return copyErrorDesc(COPY.remote.errRateLimited)
+    }
+    if (err.status === 401) {
+      return copyErrorDesc(
+        context === 'pair' ? COPY.remote.pairFailedDefault : COPY.remote.errSessionExpired,
+      )
+    }
+    if (err.status === 403) {
+      if (context === 'download') return copyErrorDesc(COPY.remote.downloadExpiredNotice)
+      return copyErrorDesc(COPY.remote.errForbidden)
+    }
+    if (err.status === 404) {
+      if (context === 'download') return copyErrorDesc(COPY.remote.downloadExpiredNotice)
+      return copyErrorDesc(COPY.remote.errNotFound)
+    }
+    if (err.status === 409) {
+      return copyErrorDesc(COPY.remote.errConflictBusy)
+    }
+    if (err.status >= 500) {
+      return copyErrorDesc(COPY.remote.errServer)
+    }
+    return copyErrorDesc(
+      context === 'pair'
+        ? COPY.remote.pairFailedDefault
+        : context === 'download'
+          ? COPY.remote.downloadFailedNotice
+          : COPY.remote.errGeneric,
+    )
+  }
+
+  const raw = err instanceof Error ? err.message : String(err || '')
+  if (err instanceof TypeError || NETWORK_ERROR_RE.test(raw)) {
+    return copyErrorDesc(COPY.remote.errNetwork)
+  }
+  return copyErrorDesc(
+    context === 'pair'
+      ? COPY.remote.pairFailedDefault
+      : context === 'download'
+        ? COPY.remote.downloadFailedNotice
+        : COPY.remote.errGeneric,
+  )
+}
+
 export function formatRemoteError(
   err: unknown,
   isZh: boolean,
   context: 'pair' | 'request' | 'download' = 'request',
 ): string {
-  if (err instanceof RemoteApiError) {
-    if (err.detail === 'INVALID_PAIRING_CODE') {
-      return txt(COPY.remote.pairCodeInvalid, isZh)
-    }
-    if (err.status === 429) {
-      if (err.retryAfterSec && err.retryAfterSec > 0) {
-        return fmt(txt(COPY.remote.pairRateLimited, isZh), { seconds: err.retryAfterSec })
-      }
-      return txt(COPY.remote.errRateLimited, isZh)
-    }
-    if (err.status === 401) {
-      return context === 'pair'
-        ? txt(COPY.remote.pairFailedDefault, isZh)
-        : txt(COPY.remote.errSessionExpired, isZh)
-    }
-    if (err.status === 403) {
-      if (context === 'download') return txt(COPY.remote.downloadExpiredNotice, isZh)
-      return txt(COPY.remote.errForbidden, isZh)
-    }
-    if (err.status === 404) {
-      if (context === 'download') return txt(COPY.remote.downloadExpiredNotice, isZh)
-      return txt(COPY.remote.errNotFound, isZh)
-    }
-    if (err.status === 409) {
-      return txt(COPY.remote.errConflictBusy, isZh)
-    }
-    if (err.status >= 500) {
-      return txt(COPY.remote.errServer, isZh)
-    }
-    return context === 'pair'
-      ? txt(COPY.remote.pairFailedDefault, isZh)
-      : context === 'download'
-        ? txt(COPY.remote.downloadFailedNotice, isZh)
-        : txt(COPY.remote.errGeneric, isZh)
-  }
-
-  const raw = err instanceof Error ? err.message : String(err || '')
-  if (err instanceof TypeError || NETWORK_ERROR_RE.test(raw)) {
-    return txt(COPY.remote.errNetwork, isZh)
-  }
-  return context === 'pair'
-    ? txt(COPY.remote.pairFailedDefault, isZh)
-    : context === 'download'
-      ? txt(COPY.remote.downloadFailedNotice, isZh)
-      : txt(COPY.remote.errGeneric, isZh)
+  return resolveRemoteError(describeRemoteError(err, context), isZh) ?? ''
 }
 
 export type PairingCodeExtractionResult =

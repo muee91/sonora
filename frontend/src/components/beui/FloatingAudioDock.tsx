@@ -77,14 +77,12 @@ function volToTrackPct(vol: number): number {
   return VOL_UNITY_PCT + ((v - 1) / 2) * (100 - VOL_UNITY_PCT)
 }
 function trackPctToVol(pct: number): number {
-  const p = Math.max(0, Math.min(100, pct))
-  let raw =
-    p <= VOL_UNITY_PCT
-      ? p / VOL_UNITY_PCT
-      : 1 + ((p - VOL_UNITY_PCT) / (100 - VOL_UNITY_PCT)) * 2
+  // Clamp pointer dragging to the 0–100% unity region; boost above 100% is no longer reachable by drag
+  const p = Math.max(0, Math.min(VOL_UNITY_PCT, pct))
+  let raw = p / VOL_UNITY_PCT
   // Gentle magnetic snap to exact 100% unity gain
   if (Math.abs(raw - 1) < 0.05) raw = 1
-  return Math.round(raw * 20) / 20
+  return Math.min(1, Math.max(0, Math.round(raw * 20) / 20))
 }
 
 export function FloatingAudioDock({
@@ -117,7 +115,6 @@ export function FloatingAudioDock({
   const [scrubRatio, setScrubRatio] = useState<number | null>(null)
   const [hoverRatio, setHoverRatio] = useState<number | null>(null)
   const [volDragging, setVolDragging] = useState(false)
-  const [volHover, setVolHover] = useState(false)
   const [exportingDock, setExportingDock] = useState(false)
   const scrubRef = useRef<HTMLDivElement>(null)
   const volTrackRef = useRef<HTMLDivElement>(null)
@@ -170,9 +167,12 @@ export function FloatingAudioDock({
   const liveRatio =
     effectiveDuration > 0 ? Math.min(1, Math.max(0, effectiveCurrentTime / effectiveDuration)) : 0
   const activeRatio = scrubRatio !== null ? scrubRatio : liveRatio
-  const effectiveVolume = muted ? 0 : volume
+  // Normalize any legacy persisted volume (>1 from the old 0–3 boost range) into 0–1 so
+  // aria-valuenow never exceeds aria-valuemax=100 and keyboard steps stay within unity.
+  const normalizedVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1
+  const effectiveVolume = muted ? 0 : normalizedVolume
   const volumePct = Math.round(effectiveVolume * 100)
-  const isBoosted = !muted && volume > 1.001
+  const isBoosted = false
   const volTrackPct = volToTrackPct(effectiveVolume)
   const hasSections = minimalMode && sections.length > 0 && effectiveDuration > 0
   const hoverTimeSec = hoverRatio !== null ? hoverRatio * effectiveDuration : null
@@ -549,29 +549,17 @@ export function FloatingAudioDock({
               {/* Compact Mute button with hover-reveal vertical frosted volume capsule (saves ~135px dock width!) */}
               <div
                 className="relative flex items-center justify-center shrink-0 no-drag"
-                onMouseEnter={() => setVolHover(true)}
-                onMouseLeave={() => {
-                  if (!volDraggingRef.current) setVolHover(false)
-                }}
-                onFocus={() => setVolHover(true)}
-                onBlur={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !volDraggingRef.current) {
-                    setVolHover(false)
-                  }
-                }}
                 onWheel={(e) => {
                   e.preventDefault()
                   const delta = e.deltaY < 0 ? 0.05 : -0.05
-                  const next = Math.max(0, Math.min(3, Math.round((effectiveVolume + delta) * 20) / 20))
+                  // Wheel scrolling is clamped to 100% unity so users never accidentally push into 300% boost
+                  const next = Math.max(0, Math.min(1, Math.round((effectiveVolume + delta) * 20) / 20))
                   onVolumeChange(next)
                 }}
               >
                 <div
-                  className={`absolute left-1/2 -translate-x-1/2 bottom-full pb-3 z-50 transition-[opacity,transform] duration-200 ease-out ${
-                    volHover || volDragging
-                      ? 'opacity-100 translate-y-0 pointer-events-auto'
-                      : 'opacity-0 translate-y-1.5 pointer-events-none'
-                  }`}
+                  data-testid="dock-volume-capsule"
+                  className="absolute left-1/2 -translate-x-1/2 bottom-full pb-3 z-50 transition-[opacity,transform] duration-200 ease-out opacity-100 translate-y-0 pointer-events-auto"
                 >
                   <div
                     className="w-11 py-3 px-2 rounded-full bg-popover/96 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-10px_rgba(0,0,0,0.55)] flex flex-col items-center gap-2.5"
@@ -595,7 +583,7 @@ export function FloatingAudioDock({
                       tabIndex={0}
                       aria-label={txt(COPY.a11y.volume, isZh)}
                       aria-valuemin={0}
-                      aria-valuemax={300}
+                      aria-valuemax={100}
                       aria-valuenow={volumePct}
                       aria-valuetext={`${volumePct}%`}
                       onPointerDown={(e) => {
@@ -635,12 +623,13 @@ export function FloatingAudioDock({
                         onVolumeChange(1.0)
                       }}
                       onKeyDown={(e) => {
+                        const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
                         if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
                           e.preventDefault()
-                          onVolumeChange(Math.min(3, Math.round((effectiveVolume + 0.05) * 20) / 20))
+                          onVolumeChange(clamp01(Math.round((effectiveVolume + 0.05) * 20) / 20))
                         } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
                           e.preventDefault()
-                          onVolumeChange(Math.max(0, Math.round((effectiveVolume - 0.05) * 20) / 20))
+                          onVolumeChange(clamp01(Math.round((effectiveVolume - 0.05) * 20) / 20))
                         } else if (e.key === 'Home') {
                           e.preventDefault()
                           onVolumeChange(0)

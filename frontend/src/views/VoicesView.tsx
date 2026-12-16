@@ -928,6 +928,9 @@ export function VoicesView({
               playUiSound('pop', soundEnabled)
               setImportTab('code')
               setImportOpen(true)
+              if (state.voicesTab !== 'mine') {
+                setState((prev) => ({ ...prev, voicesTab: 'mine' }))
+              }
             }}
           >
             <Upload className="w-3.5 h-3.5 text-amber-400" />

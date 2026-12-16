@@ -13,10 +13,15 @@ import type {
 import { SystemSetupPanel } from '../../components/settings/SystemSetupPanel'
 import { QuickStudioView } from '../QuickStudioView'
 import { SettingsView } from '../SettingsView'
+import { AppUpdateCard } from '../../components/settings/AppUpdateCard'
+import { LicenseBadge } from '../../components/settings/LicenseBadge'
 import { SfxView } from '../SfxView'
 import { SongStudioView } from '../SongStudioView'
 import { VocalCoverView } from '../VocalCoverView'
 import { VoicesView } from '../VoicesView'
+import { AdrView } from '../AdrView'
+import { VoiceConvertView } from '../VoiceConvertView'
+import { SlidingTabs } from '../../components/beui/SlidingTabs'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -599,6 +604,72 @@ describe('Desktop blind review P1 view behaviors', () => {
     expect(container.textContent).toContain('口播 1/3')
   })
 
+  it('P2 #26/#27: LicenseBadge is keyboard-focusable with inline non-commercial label, empty LLM model has no dangling dot, About page primary CTA is Check Updates', async () => {
+    globalThis.fetch = installDefaultFetchMock() as unknown as typeof fetch
+    const base = makeSharedProps({
+      state: {
+        ...getDefaultState(),
+        lang: 'zh',
+        model: 'gemini-3.8-flash-tts',
+        llm: { ...getDefaultState().llm, provider: 'openai_compat', model: '' },
+      },
+      backend: makeBackend({ has_gemini_key: true, has_llm_api_key: true }),
+    })
+    await act(async () => {
+      root.render(
+        <SettingsView
+          {...base}
+          focusKeyNonce={0}
+          onResetDemoData={vi.fn()}
+          activeSubTab="engines"
+          onChangeSubTab={vi.fn()}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    // Empty model must not render a dangling separator
+    expect(container.textContent).toMatch(/OpenAI \/ Ollama · 未填写模型/)
+    expect(container.textContent).not.toContain('OpenAI / Ollama ·  ')
+
+    // LicenseBadge compact: focusable + explicit inline non-commercial short label
+    await act(async () => {
+      root.render(<LicenseBadge compact locale="zh" tier="non_commercial" note="研究用途" />)
+    })
+    const badge = container.querySelector('[data-testid="license-badge-short-label"]')?.parentElement as HTMLElement | null
+    expect(badge?.getAttribute('tabindex')).toBe('0')
+    expect(container.textContent).toContain('仅非商')
+
+    // About page: Check Updates is the amber primary action, Welcome Guide is secondary
+    const onCheckUpdate = vi.fn()
+    await act(async () => {
+      root.render(
+        <AppUpdateCard
+          locale="zh"
+          currentVersion="2.0.1"
+          ffmpegReady
+          updateInfo={null}
+          checkingUpdate={false}
+          updatingApp={false}
+          releaseUrl="https://example.com"
+          authorProfileUrl="https://example.com/a"
+          authorHandle="@a"
+          onCheckUpdate={onCheckUpdate}
+          onOneClickUpdate={vi.fn()}
+          onResetDemo={vi.fn()}
+          onOpenOnboarding={vi.fn()}
+        />,
+      )
+    })
+    const checkBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('检查更新'),
+    ) as HTMLButtonElement | undefined
+    const guideBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('欢迎引导'),
+    ) as HTMLButtonElement | undefined
+    expect(checkBtn?.className).toContain('bg-amber-500')
+    expect(guideBtn?.className).not.toContain('bg-amber-500')
+  })
+
   it('VoicesView & VocalCoverView (#25): accurate navigation path and unambiguous cover label', async () => {
     globalThis.fetch = installDefaultFetchMock() as unknown as typeof fetch
     const base = makeSharedProps({
@@ -623,5 +694,111 @@ describe('Desktop blind review P1 view behaviors', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('保留原词翻唱')
     expect(container.textContent).not.toContain('原词换声')
+  })
+
+  it('P2 #31: SongStudio simple-mode empty state avoids [verse] tags; ADR shows model banner; VoiceConvert shows disabled reason; SlidingTabs arrow-key switching', async () => {
+    globalThis.fetch = installDefaultFetchMock() as unknown as typeof fetch
+    const onOpenSettings = vi.fn()
+    const base = makeSharedProps({
+      state: { ...getDefaultState(), lang: 'zh' },
+      backend: makeBackend({ breeze_ready: false, has_gemini_key: false }),
+      onOpenSettings,
+    })
+
+    // SongStudioView simple mode empty state must NOT teach [verse] labels
+    await act(async () => {
+      root.render(<SongStudioView {...base} isActiveView />)
+    })
+    await flushMicrotasks()
+    expect(container.textContent).not.toContain('[verse]')
+    expect(container.textContent).toContain('专业模式')
+
+    // AdrView model banner + settings jump
+    await act(async () => {
+      root.render(<AdrView {...base} adrSession={null} setAdrSession={vi.fn()} />)
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="adr-model-banner"]')).not.toBeNull()
+    const openSettingsBtn = Array.from(
+      container.querySelector('[data-testid="adr-model-banner"]')?.querySelectorAll('button') || [],
+    )[0] as HTMLButtonElement | undefined
+    await act(async () => {
+      openSettingsBtn?.click()
+    })
+    expect(onOpenSettings).toHaveBeenCalledWith('breeze')
+
+    // VoiceConvertView disabled reason shown next to disabled primary button
+    await act(async () => {
+      root.render(<VoiceConvertView {...base} />)
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="vc-disabled-reason"]')?.textContent).toContain('原音频')
+
+    // SlidingTabs ArrowRight / ArrowLeft switches tabs
+    const onChange = vi.fn()
+    await act(async () => {
+      root.render(
+        <SlidingTabs
+          layoutId="t"
+          ariaLabel="测试页签"
+          soundEnabled={false}
+          value="a"
+          onChange={onChange}
+          options={[
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+            { value: 'c', label: 'C' },
+          ]}
+        />,
+      )
+    })
+    const firstTab = container.querySelector('[role="tab"]') as HTMLButtonElement
+    await act(async () => {
+      firstTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    })
+    expect(onChange).toHaveBeenCalledWith('b')
+    await act(async () => {
+      firstTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    })
+    expect(onChange).toHaveBeenCalledWith('c')
+  })
+
+  it('P2 follow-up: QuickStudio clone dropzone rejects empty-MIME non-audio file before upload/consent', async () => {
+    const fetchMock = installDefaultFetchMock()
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    const onNotify = vi.fn()
+    const base = makeSharedProps({
+      state: { ...getDefaultState(), lang: 'zh' },
+      backend: makeBackend({ breeze_ready: true }),
+      onNotify,
+    })
+    await act(async () => {
+      root.render(
+        <QuickStudioView
+          {...base}
+          selectedVoiceId="breeze_preset_01"
+          setSelectedVoiceId={vi.fn()}
+          quickMode="clone"
+          setQuickMode={vi.fn()}
+          scriptText=""
+          setScriptText={vi.fn()}
+          stylePrompt=""
+          setStylePrompt={vi.fn()}
+          onApplyRecipe={vi.fn()}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    const dropzone = container.querySelector('[data-testid="clone-dropzone"]') as HTMLElement | null
+    expect(dropzone).not.toBeNull()
+    const fakeFile = new File(['not audio'], 'notes.txt', { type: '' })
+    await act(async () => {
+      const ev = new Event('drop', { bubbles: true, cancelable: true }) as Event & { dataTransfer?: unknown }
+      ev.dataTransfer = { files: [fakeFile] }
+      dropzone?.dispatchEvent(ev)
+    })
+    expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('仅支持音频文件'), 'warning')
+    const uploadCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/local/breeze/upload-ref'))
+    expect(uploadCalls.length).toBe(0)
   })
 })

@@ -26,6 +26,7 @@ import {
   Wand2,
 } from 'lucide-react'
 import { COPY, txt } from '../../lib/copy'
+import { useFocusTrap } from '../../lib/hooks/use-focus-trap'
 import type {
   CastingPreset,
   CloudVoice,
@@ -89,7 +90,9 @@ export function CommandPalette({
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const isZh = locale === 'zh'
+  useFocusTrap(open, panelRef, { onEscape: onClose })
 
   const items = useMemo<PaletteItem[]>(() => {
     const navGroup = isZh ? '工作区切换' : 'Navigation'
@@ -411,8 +414,8 @@ export function CommandPalette({
         e.preventDefault()
         onClose()
       } else if (e.key === 'Escape') {
-        e.preventDefault()
-        onClose()
+        // Handled by useFocusTrap's layer-aware Escape handler; prevent default only
+        return
       } else if (e.key === 'ArrowDown') {
         e.preventDefault()
         keyboardNavRef.current = true
@@ -457,6 +460,8 @@ export function CommandPalette({
           className="fixed inset-0 z-[75] bg-black/65 backdrop-blur-md flex items-start justify-center pt-[12vh] px-4"
         >
           <motion.div
+            ref={panelRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label={isZh ? '快速跳转命令面板' : 'Command Palette'}

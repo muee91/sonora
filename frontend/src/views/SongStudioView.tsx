@@ -5397,9 +5397,13 @@ export function SongStudioView({
                       {isZh ? '还没有生成的歌曲' : 'No songs generated yet'}
                     </div>
                     <p className="text-[12px] text-[#767f92] mt-1.5 leading-relaxed">
-                      {isZh
-                        ? `挑选曲风预设、写下 [verse] 与 [chorus] 歌词，按 ${modEnterShortcutLabel()} 即可本地生成完整带人声立体声歌曲。`
-                        : `Pick a style chip, write [verse] and [chorus] lyrics, and press ${modEnterShortcutLabel()} to compose a full vocal track.`}
+                      {composerMode === 'simple'
+                        ? isZh
+                          ? `在左侧写下一句话灵感或曲风描述，按 ${modEnterShortcutLabel()} 即可生成完整歌曲；想自己写歌词可切到「专业模式」。`
+                          : `Describe a one-line idea or style on the left and press ${modEnterShortcutLabel()} to compose; switch to Custom mode to write lyrics yourself.`
+                        : isZh
+                          ? `挑选曲风预设、写下 [verse] 与 [chorus] 歌词，按 ${modEnterShortcutLabel()} 即可本地生成完整带人声立体声歌曲。`
+                          : `Pick a style chip, write [verse] and [chorus] lyrics, and press ${modEnterShortcutLabel()} to compose a full vocal track.`}
                     </p>
                   </div>
                 ) : (

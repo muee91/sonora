@@ -1,27 +1,62 @@
 import React from 'react'
-import { AlertTriangle, RotateCcw, Copy } from 'lucide-react'
+import { AlertTriangle, Check, RotateCcw, Copy } from 'lucide-react'
 import { markErrorBoundaryReset, writeLocalSavedAt } from '../lib/state-sync'
 
 interface ErrorBoundaryState {
   hasError: boolean
   error: Error | null
+  copied: boolean
+}
+
+/**
+ * Resolve the in-app UI language for the crash fallback.
+ * Priority: persisted studio state (`sonora_studio_state_v1.lang`) → `<html lang>` → navigator language.
+ * Defaults to Chinese, matching Sonora's default UI language.
+ */
+export function resolveCrashLocale(): 'zh' | 'en' {
+  try {
+    const raw = localStorage.getItem('sonora_studio_state_v1')
+    if (raw) {
+      const parsed = JSON.parse(raw) as { lang?: unknown } | null
+      if (parsed && typeof parsed.lang === 'string') {
+        return parsed.lang === 'en' ? 'en' : 'zh'
+      }
+    }
+  } catch {
+    // ignore malformed persisted state
+  }
+  if (typeof document !== 'undefined') {
+    const docLang = (document.documentElement.lang || '').toLowerCase()
+    if (docLang.startsWith('en')) return 'en'
+    if (docLang.startsWith('zh')) return 'zh'
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
+    return navigator.language.toLowerCase().startsWith('en') ? 'en' : 'zh'
+  }
+  return 'zh'
 }
 
 export class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
 > {
+  private copiedTimer: ReturnType<typeof setTimeout> | null = null
+
   constructor(props: { children: React.ReactNode }) {
     super(props)
-    this.state = { hasError: false, error: null }
+    this.state = { hasError: false, error: null, copied: false }
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { hasError: true, error }
+    return { hasError: true, error, copied: false }
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error('[Sonora ErrorBoundary]', error, info.componentStack)
+  }
+
+  componentWillUnmount() {
+    if (this.copiedTimer) clearTimeout(this.copiedTimer)
   }
 
   handleResetToStudio = () => {
@@ -45,14 +80,35 @@ export class ErrorBoundary extends React.Component<
 
   handleCopyError = () => {
     const msg = `${this.state.error?.name || 'Error'}: ${this.state.error?.message || ''}\n${this.state.error?.stack || ''}`
-    navigator.clipboard?.writeText(msg).catch(() => {})
+    const markCopied = () => {
+      this.setState({ copied: true })
+      if (this.copiedTimer) clearTimeout(this.copiedTimer)
+      this.copiedTimer = setTimeout(() => {
+        this.copiedTimer = null
+        if (this.state.hasError) this.setState({ copied: false })
+      }, 2000)
+    }
+    try {
+      const p = navigator.clipboard?.writeText(msg)
+      if (p && typeof p.then === 'function') {
+        p.then(markCopied).catch(() => {})
+      } else {
+        markCopied()
+      }
+    } catch {
+      // ignore clipboard failures
+    }
   }
 
   render() {
     if (!this.state.hasError) return this.props.children
-    const isZh = typeof navigator !== 'undefined' && navigator.language.startsWith('zh')
+    const isZh = resolveCrashLocale() === 'zh'
+    const copied = this.state.copied
     return (
-      <div className="h-screen w-screen bg-[var(--surface-canvas)] text-[var(--ink-primary)] flex items-center justify-center p-6">
+      <div
+        lang={isZh ? 'zh-CN' : 'en'}
+        className="h-screen w-screen bg-[var(--surface-canvas)] text-[var(--ink-primary)] flex items-center justify-center p-6"
+      >
         <div className="max-w-lg w-full rounded-3xl bg-[var(--surface-card)] border border-[var(--border-strong)] p-6 shadow-2xl space-y-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] flex items-center justify-center text-[var(--status-rose-ink)] shrink-0">
@@ -71,17 +127,30 @@ export class ErrorBoundary extends React.Component<
           </div>
 
           <pre className="p-3 rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[11px] font-mono-tabular text-[var(--status-rose-ink)] overflow-auto max-h-36 whitespace-pre-wrap break-all">
-            {this.state.error?.message || 'Unknown render error'}
+            {this.state.error?.message || (isZh ? '未知渲染错误' : 'Unknown render error')}
           </pre>
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={this.handleCopyError}
+              aria-live="polite"
               className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
-              <Copy className="w-3.5 h-3.5" />
-              <span>{isZh ? '复制错误' : 'Copy Error'}</span>
+              {copied ? (
+                <Check className="w-3.5 h-3.5 text-[var(--status-emerald-ink)]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {copied
+                  ? isZh
+                    ? '已复制'
+                    : 'Copied'
+                  : isZh
+                    ? '复制错误'
+                    : 'Copy Error'}
+              </span>
             </button>
             <button
               type="button"

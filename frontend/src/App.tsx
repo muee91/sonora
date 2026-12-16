@@ -59,7 +59,7 @@ import {
   safeFileStem,
 } from './lib/api'
 import { formatDesktopError } from './lib/errors'
-import { revealInFolderLabel } from './lib/platform'
+import { isMacPlatform, revealInFolderLabel } from './lib/platform'
 import {
   fadeOutGainNode,
   fadeOutMediaElement,
@@ -232,6 +232,7 @@ export function App() {
   const [settingsFocusRequest, setSettingsFocusRequest] = useState<SettingsFocusRequest | null>(null)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('engines')
   const [remoteEnabled, setRemoteEnabled] = useState(false)
+  const modKeyLabel = isMacPlatform() ? '⌘' : 'Ctrl+'
   const remoteBridgeRef = useRef<DesktopRemoteBridge | null>(null)
 
   // Longform batch render progress
@@ -361,8 +362,14 @@ export function App() {
   }>({ sections: [] })
   const [mixerTransport, setMixerTransport] = useState<ExternalTransportState | null>(null)
   const [separatingPlayerSongIds, setSeparatingPlayerSongIds] = useState<Record<string, boolean>>({})
-  const lastNonZeroVolumeRef = useRef<number>(state.playbackVolume > 0 ? state.playbackVolume : 1.0)
-  const effectiveGainRef = useRef<number>(state.playbackVolume)
+  const clampPlaybackVolume = (v: number): number => {
+    if (!Number.isFinite(v)) return 1
+    return Math.max(0, Math.min(1, Math.round(v * 100) / 100))
+  }
+  const lastNonZeroVolumeRef = useRef<number>(
+    state.playbackVolume > 0 ? clampPlaybackVolume(state.playbackVolume) : 1.0,
+  )
+  const effectiveGainRef = useRef<number>(clampPlaybackVolume(state.playbackVolume))
   const lastAudioActiveAtRef = useRef<number>(0)
 
   const ensureAudioGraph = useCallback((audio: HTMLAudioElement) => {
@@ -848,12 +855,13 @@ export function App() {
     }
   }, [state.theme, commitThemeToDom, resolveTheme])
 
-  // Sync real GainNode (0%–300%) or HTML5 volume fallback smoothly
+  // Sync real GainNode (0%–100% unity) or HTML5 volume fallback smoothly
   useEffect(() => {
-    const eff = isMuted ? 0 : Math.max(0, Math.min(3, state.playbackVolume))
+    const clampedVol = clampPlaybackVolume(state.playbackVolume)
+    const eff = isMuted ? 0 : clampedVol
     effectiveGainRef.current = eff
-    if (!isMuted && state.playbackVolume > 0.001) {
-      lastNonZeroVolumeRef.current = state.playbackVolume
+    if (!isMuted && clampedVol > 0.001) {
+      lastNonZeroVolumeRef.current = clampedVol
     }
     const bufGraph = bufferAudioRef.current
     if (bufGraph) {
@@ -877,25 +885,23 @@ export function App() {
 
   const handleVolumeChange = useCallback(
     (nextVolume: number) => {
-      const clamped = Math.max(0, Math.min(3, Number(nextVolume.toFixed(2))))
+      const clamped = clampPlaybackVolume(nextVolume)
       if (clamped > 0.001) {
         lastNonZeroVolumeRef.current = clamped
         setIsMuted(false)
       } else {
         setIsMuted(true)
       }
-      if (clamped > 1.001 && audioElRef.current && !audioGraphRef.current) {
-        ensureAudioGraph(audioElRef.current)
-      }
       setState((prev) => ({ ...prev, playbackVolume: clamped }))
     },
-    [ensureAudioGraph],
+    [],
   )
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prevMuted) => {
       if (prevMuted || state.playbackVolume <= 0.001) {
-        const restore = lastNonZeroVolumeRef.current > 0.001 ? lastNonZeroVolumeRef.current : 1.0
+        const restoreRaw = lastNonZeroVolumeRef.current > 0.001 ? lastNonZeroVolumeRef.current : 1.0
+        const restore = Math.max(0, Math.min(1, restoreRaw))
         setState((s) => ({ ...s, playbackVolume: restore }))
         return false
       }
@@ -1114,6 +1120,8 @@ export function App() {
 
   const confirmDialog = useCallback((options: ConfirmOptions): Promise<boolean> => {
     return new Promise<boolean>((resolve) => {
+      // Resolve any superseded pending confirm with false so no caller promise hangs forever
+      confirmResolverRef.current?.(false)
       confirmResolverRef.current = resolve
       setConfirmState({ open: true, options })
     })
@@ -3177,6 +3185,14 @@ export function App() {
                     state.activeTab === 'settings' ? 'text-amber-400' : ''
                   }`}
                 />
+                {remoteEnabled && (
+                  <span
+                    data-testid="sidebar-remote-indicator"
+                    title={txt(COPY.remote.statusIndicatorOn, isZh)}
+                    aria-label={txt(COPY.remote.statusIndicatorOn, isZh)}
+                    className="absolute -bottom-0.5 -left-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#0e1017]"
+                  />
+                )}
                 {updateInfo?.has_update ? (
                   <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-[#0e1017]" />
                 ) : (
@@ -3510,12 +3526,12 @@ export function App() {
                 playUiSound('pop', soundEnabled)
                 setPaletteOpen(true)
               }}
-              title={isZh ? '命令面板 (⌘K)' : 'Command Palette (⌘K)'}
+              title={isZh ? `命令面板 (${modKeyLabel}K)` : `Command Palette (${modKeyLabel}K)`}
               className="no-drag hidden sm:inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#0b0d12]/90 border border-white/[0.08] text-[11.5px] text-[#9ea5b6] hover:text-[#f4f5f8] hover:border-white/[0.16] transition-colors cursor-pointer shrink-0"
             >
               <span className="sr-only">{txt(COPY.a11y.commandPalette, isZh)}</span>
               <Search className="w-3.5 h-3.5" aria-hidden="true" />
-              <kbd className="font-mono-tabular text-[10.5px] text-[#7c8497]">⌘K</kbd>
+              <kbd className="font-mono-tabular text-[10.5px] text-[#7c8497]">{modKeyLabel}K</kbd>
             </button>
 
             {/* Single-Source-of-Truth Top-Right Theme Capsule (Dark | Light | System) */}
@@ -3988,11 +4004,9 @@ export function App() {
       >
         {toast?.message ?? ''}
       </div>
-      {toast?.tone === 'error' ? (
-        <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="sr-live-alert" className="sr-only">
-          {toast.message}
-        </div>
-      ) : null}
+      <div role="alert" aria-live="assertive" aria-atomic="true" data-testid="sr-live-alert" className="sr-only">
+        {toast?.tone === 'error' ? toast.message : ''}
+      </div>
 
       {/* FLOATING GLASS TOAST STACK */}
       <div

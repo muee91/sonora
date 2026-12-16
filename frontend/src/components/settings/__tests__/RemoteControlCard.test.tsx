@@ -408,7 +408,8 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
       '[data-testid="remote-interface-trigger"]',
     ) as HTMLButtonElement | null
     expect(selectTrigger).not.toBeNull()
-    expect(selectTrigger?.getAttribute('aria-describedby')).toBe('remote-interface-label')
+    expect(selectTrigger?.getAttribute('title')).toBe(txt(COPY.a11y.remoteInterfaceSelect, true))
+    expect(selectTrigger?.getAttribute('aria-label')).toContain(txt(COPY.a11y.remoteInterfaceSelect, true))
     await act(async () => {
       selectTrigger?.click()
     })

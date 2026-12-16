@@ -2303,7 +2303,7 @@ export function SettingsView({
                       className="w-[220px] shrink-0"
                     >
                       <SelectTrigger
-                        aria-label={isZh ? '选择默认配音引擎' : 'Default speech engine'}
+                        title={isZh ? '选择默认配音引擎' : 'Default speech engine'}
                         className="h-8.5 px-3 rounded-xl bg-surface-inner border-border-default text-[12.5px] font-medium text-ink-primary"
                       >
                         <SelectValue />
@@ -2436,8 +2436,12 @@ export function SettingsView({
                                     : 'Not Installed'
                               }`
                             : state.llm.provider === 'gemini'
-                              ? `Gemini · ${state.llm.model}`
-                              : `OpenAI / Ollama · ${state.llm.model}`}
+                              ? `Gemini · ${state.llm.model.trim() || (isZh ? '未填写模型' : 'No model')}`
+                              : state.llm.model.trim()
+                                ? `OpenAI / Ollama · ${state.llm.model.trim()}`
+                                : isZh
+                                  ? 'OpenAI / Ollama · 未填写模型'
+                                  : 'OpenAI / Ollama · No model'}
                         </span>
                         <ChevronDown
                           className={`w-4 h-4 text-ink-muted transition-transform duration-200 ${
@@ -2510,7 +2514,7 @@ export function SettingsView({
                                           ? '搜索模型（如 deepseek / qwen / claude）…'
                                           : 'Search models (e.g. deepseek / qwen / claude)…'
                                       }
-                                      className="w-full h-8 pl-8 pr-3 rounded-full bg-white/[0.03] border border-white/[0.07] text-[11.5px] text-[#f4f5f8] placeholder:text-[#555e72] focus:outline-none focus:border-amber-400/45"
+                                      className="w-full h-8 pl-8 pr-3 rounded-full bg-white/[0.03] border border-white/[0.07] text-[11.5px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
                                     />
                                   </div>
                                   <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#8d95a7] shrink-0">
@@ -2886,7 +2890,7 @@ export function SettingsView({
                                         }))
                                       }}
                                       placeholder="https://api.deepseek.com/v1"
-                                      className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#4e5668] focus:outline-none focus:border-amber-400/45"
+                                      className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
                                     />
                                   </div>
 
@@ -2925,7 +2929,7 @@ export function SettingsView({
                                                 ? 'sk-...（本机 Ollama 可留空）'
                                                 : 'sk-... (optional for local Ollama)'
                                           }
-                                          className="w-full h-9 pl-3 pr-9 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#4e5668] focus:outline-none focus:border-amber-400/45"
+                                          className="w-full h-9 pl-3 pr-9 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
                                         />
                                         <button
                                           type="button"
@@ -3008,7 +3012,7 @@ export function SettingsView({
                                         }))
                                       }}
                                       placeholder="deepseek-chat"
-                                      className="flex-1 min-w-[200px] h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#4e5668] focus:outline-none focus:border-amber-400/45"
+                                      className="flex-1 min-w-[200px] h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
                                     />
                                     <PillButton
                                       variant="secondary"
@@ -3796,7 +3800,16 @@ export function SettingsView({
                               }}
                               className="w-[104px]"
                             >
-                              <SelectTrigger className="h-7 px-3 text-[11.5px] font-medium bg-surface-inner border-border-default">
+                              <SelectTrigger
+                                aria-label={`${isZh ? '空闲自动卸载时间' : 'Idle auto-unload time'}: ${
+                                  Number(backend.idle_unload_minutes ?? 10) === 0
+                                    ? isZh ? '关闭' : 'Off'
+                                    : isZh
+                                      ? `${backend.idle_unload_minutes ?? 10} 分钟`
+                                      : `${backend.idle_unload_minutes ?? 10}m`
+                                }`}
+                                className="h-7 px-3 text-[11.5px] font-medium bg-surface-inner border-border-default"
+                              >
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
@@ -4916,7 +4929,17 @@ export function SettingsView({
                       }}
                       className="w-[270px] shrink-0"
                     >
-                      <SelectTrigger className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default">
+                      <SelectTrigger
+                        aria-label={`${isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}: ${
+                          state.asrEngine === 'qwen3_asr'
+                            ? isZh ? '本地 Qwen3-ASR + 对齐' : 'Local Qwen3-ASR + Aligner'
+                            : state.asrEngine === 'gemini_transcribe'
+                              ? isZh ? '云端 Gemini Transcribe' : 'Cloud Gemini Transcribe'
+                              : isZh ? '自动（仅本地 Qwen3-ASR；云端需手动开启）' : 'Auto (Local Qwen3-ASR; cloud opt-in only)'
+                        }`}
+                        title={isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}
+                        className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default"
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>

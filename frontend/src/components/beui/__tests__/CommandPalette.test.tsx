@@ -110,4 +110,39 @@ describe('CommandPalette (#10)', () => {
     })
     expect(onOpenSettings).toHaveBeenCalledWith('updates')
   })
+
+  it('P2 #32: keeps focus trapped inside the dialog and supports Escape through focus trap', async () => {
+    const onClose = vi.fn()
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open
+          onClose={onClose}
+          locale="zh"
+          soundEnabled={false}
+          presets={[]}
+          localVoices={[]}
+          cloudVoices={[]}
+          recipes={[]}
+          onNavigate={vi.fn()}
+          onSelectVoice={vi.fn()}
+          onApplyRecipe={vi.fn()}
+          onToggleLocale={vi.fn()}
+          onToggleSound={vi.fn()}
+        />,
+      )
+    })
+    const dialog = container.querySelector('[role="dialog"]') as HTMLElement | null
+    expect(dialog).not.toBeNull()
+    expect(dialog?.getAttribute('tabindex')).toBe('-1')
+    // Focus an element outside the trap -> trap pulls focus back into the dialog
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+    outside.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(dialog?.contains(document.activeElement)).toBe(true)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(onClose).toHaveBeenCalled()
+    outside.remove()
+  })
 })

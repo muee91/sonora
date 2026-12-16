@@ -1168,21 +1168,41 @@ export function VoiceConvertView({
                   </PillButton>
                 </div>
               ) : (
-                <PillButton
-                  variant="primary"
-                  size="md"
-                  sound="spark"
-                  soundEnabled={soundEnabled}
-                  disabled={!sourceBlob || !activeTarget || recording}
-                  onClick={() => handleConvert()}
-                  className="ml-auto h-9 px-4 text-[12.5px]"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                  <span>{isZh ? '开始换声' : 'Swap Voice'}</span>
-                  <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                    {modEnterShortcutLabel()}
-                  </kbd>
-                </PillButton>
+                <div className="ml-auto flex flex-col items-end gap-1">
+                  <PillButton
+                    variant="primary"
+                    size="md"
+                    sound="spark"
+                    soundEnabled={soundEnabled}
+                    disabled={!sourceBlob || !activeTarget || recording}
+                    onClick={() => handleConvert()}
+                    className="h-9 px-4 text-[12.5px]"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    <span>{isZh ? '开始换声' : 'Swap Voice'}</span>
+                    <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                      {modEnterShortcutLabel()}
+                    </kbd>
+                  </PillButton>
+                  {(!sourceBlob || !activeTarget || recording) && (
+                    <span
+                      data-testid="vc-disabled-reason"
+                      className="text-[11px] text-ink-muted leading-tight"
+                    >
+                      {recording
+                        ? isZh
+                          ? '正在录音，请先停止录音再开始换声'
+                          : 'Stop recording before swapping'
+                        : !sourceBlob
+                          ? isZh
+                            ? '请先上传或录制一段原音频'
+                            : 'Upload or record source audio first'
+                          : isZh
+                            ? '请先选择一个目标音色'
+                            : 'Select a target voice first'}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           </ConcentricCard>

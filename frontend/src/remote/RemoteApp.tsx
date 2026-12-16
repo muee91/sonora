@@ -14,6 +14,7 @@ import {
   Play,
   RefreshCw,
   ShieldAlert,
+  SkipForward,
   Sparkles,
   Sun,
   WifiOff,
@@ -25,10 +26,14 @@ import {
   MobileRemoteWsClient,
   RemoteApiClient,
   RemoteApiError,
+  describeRemoteError,
   extractAndScrubPairingCode,
-  formatRemoteError,
   isAbortError,
   parseManualPairingCode,
+  readStoredRemoteLang,
+  resolveRemoteError,
+  writeStoredRemoteLang,
+  type RemoteErrorDesc,
   type MobileWsStatus,
   type RemoteAddonTaskDto,
   type RemoteGenerateSfxInput,
@@ -96,10 +101,16 @@ function applyThemeToDom(theme: 'dark' | 'light'): void {
 
 function readInitialLang(override?: 'zh' | 'en'): 'zh' | 'en' {
   if (override) return override
+  const stored = readStoredRemoteLang()
+  if (stored) return stored
   if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
     return navigator.language.toLowerCase().startsWith('en') ? 'en' : 'zh'
   }
   return 'zh'
+}
+
+function copyDesc(entry: { zh: string; en: string }, vars?: Record<string, string | number>): RemoteErrorDesc {
+  return { kind: 'copy', entry, vars }
 }
 
 function upsertTask(list: RemoteTaskDto[], incoming: RemoteTaskDto): RemoteTaskDto[] {
@@ -143,26 +154,26 @@ function RemoteAppInner({
   // Sensitive authenticated state (cleared immediately on 401 / WS 4001 / logout)
   const [presets, setPresets] = useState<RemotePresetsDto | null>(null)
   const [presetsStatus, setPresetsStatus] = useState<RemotePresetsStatus>('loading')
-  const [presetsError, setPresetsError] = useState<string | null>(null)
+  const [presetsError, setPresetsError] = useState<RemoteErrorDesc | null>(null)
   const [tasks, setTasks] = useState<RemoteTaskDto[]>([])
   const [tasksInitialLoading, setTasksInitialLoading] = useState(true)
-  const [tasksError, setTasksError] = useState<string | null>(null)
+  const [tasksError, setTasksError] = useState<RemoteErrorDesc | null>(null)
   const [addonTask, setAddonTask] = useState<RemoteAddonTaskDto | null>(null)
   const [engineBusy, setEngineBusy] = useState(false)
   const [allLibraryItems, setAllLibraryItems] = useState<RemoteLibraryItemDto[]>([])
   const [libraryInitialLoading, setLibraryInitialLoading] = useState(true)
-  const [libraryError, setLibraryError] = useState<string | null>(null)
+  const [libraryError, setLibraryError] = useState<RemoteErrorDesc | null>(null)
   const [libraryFilter, setLibraryFilter] = useState<RemoteLibraryFilter>('all')
   const [createDraft, setCreateDraft] = useState<RemoteCreateDraft>(INITIAL_REMOTE_CREATE_DRAFT)
 
   // Manual pairing form state
   const [pairCodeInput, setPairCodeInput] = useState('')
   const [deviceNameInput, setDeviceNameInput] = useState('')
-  const [pairError, setPairError] = useState<string | null>(null)
+  const [pairError, setPairError] = useState<RemoteErrorDesc | null>(null)
   const [pairSubmitting, setPairSubmitting] = useState(false)
 
   // UI feedback state
-  const [bannerAlert, setBannerAlert] = useState<string | null>(null)
+  const [bannerAlert, setBannerAlert] = useState<RemoteErrorDesc | null>(null)
   const [srStatus, setSrStatus] = useState('')
   const [srAlert, setSrAlert] = useState('')
   const [refreshingTasks, setRefreshingTasks] = useState(false)
@@ -188,6 +199,7 @@ function RemoteAppInner({
   const libraryAbortRef = useRef<AbortController | null>(null)
   const tasksAbortRef = useRef<AbortController | null>(null)
   const sessionProbeInFlightRef = useRef(false)
+  const addonOwnerTaskIdRef = useRef<string | null>(null)
   const playerResetRef = useRef<() => void>(() => {})
   const presetsRef = useRef<RemotePresetsDto | null>(presets)
   presetsRef.current = presets
@@ -283,6 +295,7 @@ function RemoteAppInner({
     setTasksInitialLoading(true)
     setTasksError(null)
     setAddonTask(null)
+    addonOwnerTaskIdRef.current = null
     setEngineBusy(false)
     setAllLibraryItems([])
     setLibraryInitialLoading(true)
@@ -327,8 +340,10 @@ function RemoteAppInner({
   }, [theme])
 
   useEffect(() => {
+    writeStoredRemoteLang(lang)
     if (typeof document !== 'undefined') {
       document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'
+      document.title = txt(COPY.remote.docTitle, lang === 'zh')
     }
   }, [lang])
 
@@ -359,9 +374,9 @@ function RemoteAppInner({
         handleSessionRevoked(err.detail)
         return null
       }
-      const msg = formatRemoteError(err, isZhRef.current, 'request')
+      const desc = describeRemoteError(err, 'request')
       setPresetsStatus(presetsRef.current ? 'ready' : 'error')
-      setPresetsError(msg)
+      setPresetsError(desc)
       return null
     }
   }, [handleSessionRevoked])
@@ -391,11 +406,12 @@ function RemoteAppInner({
           handleSessionRevoked(err.detail)
           return null
         }
-        const msg = formatRemoteError(err, isZhRef.current, 'request')
+        const desc = describeRemoteError(err, 'request')
+        const msg = resolveRemoteError(desc, isZhRef.current) || ''
         setLibraryInitialLoading(false)
-        setLibraryError(msg)
+        setLibraryError(desc)
         if (opts?.userTriggered) {
-          setBannerAlert(msg)
+          setBannerAlert(desc)
           announceAlert(msg)
         }
         return null
@@ -435,11 +451,12 @@ function RemoteAppInner({
           handleSessionRevoked(err.detail)
           return null
         }
-        const msg = formatRemoteError(err, isZhRef.current, 'request')
+        const desc = describeRemoteError(err, 'request')
+        const msg = resolveRemoteError(desc, isZhRef.current) || ''
         setTasksInitialLoading(false)
-        setTasksError(msg)
+        setTasksError(desc)
         if (opts?.userTriggered) {
-          setBannerAlert(msg)
+          setBannerAlert(desc)
           announceAlert(msg)
         }
         return null
@@ -513,7 +530,7 @@ function RemoteAppInner({
           setPresetsError(null)
         } else {
           setPresetsStatus(presetsRef.current ? 'ready' : 'error')
-          setPresetsError(formatRemoteError(presetsRes.reason, isZhRef.current, 'request'))
+          setPresetsError(describeRemoteError(presetsRes.reason, 'request'))
         }
       }
       if (tasksGen === tasksGenRef.current) {
@@ -524,7 +541,7 @@ function RemoteAppInner({
           setEngineBusy(tasksRes.value.engine_busy)
           setTasksError(null)
         } else {
-          setTasksError(formatRemoteError(tasksRes.reason, isZhRef.current, 'request'))
+          setTasksError(describeRemoteError(tasksRes.reason, 'request'))
         }
       }
       if (libGen === libraryGenRef.current) {
@@ -533,7 +550,7 @@ function RemoteAppInner({
           setAllLibraryItems(libRes.value.items)
           setLibraryError(null)
         } else {
-          setLibraryError(formatRemoteError(libRes.reason, isZhRef.current, 'request'))
+          setLibraryError(describeRemoteError(libRes.reason, 'request'))
         }
       }
     } finally {
@@ -584,7 +601,7 @@ function RemoteAppInner({
       if (extraction.status === 'scrub_failed') {
         client.invalidateAuth()
         clearSensitiveState()
-        setPairError(txt(COPY.remote.pairScrubFailed, isZhRef.current))
+        setPairError(copyDesc(COPY.remote.pairScrubFailed))
         setAuthPhase('unauthenticated')
         return
       }
@@ -592,7 +609,7 @@ function RemoteAppInner({
       if (extraction.status === 'invalid') {
         client.invalidateAuth()
         clearSensitiveState()
-        setPairError(txt(COPY.remote.pairFailedDefault, isZhRef.current))
+        setPairError(copyDesc(COPY.remote.pairFailedDefault))
         setAuthPhase('unauthenticated')
         return
       }
@@ -611,7 +628,7 @@ function RemoteAppInner({
           if (cancelled || authGen !== authGenRef.current || isAbortError(err)) return
           client.invalidateAuth()
           clearSensitiveState()
-          setPairError(formatRemoteError(err, isZhRef.current, 'pair'))
+          setPairError(describeRemoteError(err, 'pair'))
           setAuthPhase('unauthenticated')
         }
         return
@@ -683,6 +700,12 @@ function RemoteAppInner({
         }
         setTasks(msg.tasks)
         setAddonTask(msg.addon_task)
+        if (msg.addon_task?.active) {
+          const runningSong = msg.tasks.find((t) => t.kind === 'song' && t.status === 'running')
+          addonOwnerTaskIdRef.current = msg.addon_task.id || msg.addon_task.task_id || runningSong?.task_id || null
+        } else {
+          addonOwnerTaskIdRef.current = null
+        }
         setEngineBusy(msg.engine_busy)
         setTasksInitialLoading(false)
         setTasksError(null)
@@ -716,12 +739,34 @@ function RemoteAppInner({
         }
         case 'task_update': {
           setTasks((prev) => upsertTask(prev, msg.task))
+          if (msg.task.kind === 'song' && msg.task.status === 'running') {
+            addonOwnerTaskIdRef.current = msg.task.task_id
+          }
           if (
             msg.task.status === 'completed' ||
             msg.task.status === 'cancelled' ||
             msg.task.status === 'failed'
           ) {
-            setAddonTask(null)
+            setAddonTask((prev) => {
+              if (!prev) return prev
+              const addonId = prev.id || prev.task_id || null
+              const ownerId = addonOwnerTaskIdRef.current
+              // Only clear the progress card when the finished/cancelled task is the one that owns it
+              if (addonId) {
+                return addonId === msg.task.task_id ? null : prev
+              }
+              if (ownerId) {
+                if (ownerId !== msg.task.task_id) return prev
+                addonOwnerTaskIdRef.current = null
+                return null
+              }
+              // Backend omitted owner id: only a song task can own an addon progress card
+              if (msg.task.kind === 'song' && prev.task_type === 'song') {
+                addonOwnerTaskIdRef.current = null
+                return null
+              }
+              return prev
+            })
           }
           break
         }
@@ -857,9 +902,9 @@ function RemoteAppInner({
         setAuthPhase('unauthenticated')
       }
       setPairError(
-        parsed.reason === 'empty'
-          ? txt(COPY.remote.pairCodeRequired, isZh)
-          : txt(COPY.remote.pairCodeInvalid, isZh),
+        copyDesc(
+          parsed.reason === 'empty' ? COPY.remote.pairCodeRequired : COPY.remote.pairCodeInvalid,
+        ),
       )
       return
     }
@@ -879,7 +924,7 @@ function RemoteAppInner({
       if (authPhase === 'revoked') {
         setAuthPhase('unauthenticated')
       }
-      setPairError(formatRemoteError(err, isZh, 'pair'))
+      setPairError(describeRemoteError(err, 'pair'))
     } finally {
       if (authGenRef.current === gen) {
         setPairSubmitting(false)
@@ -921,7 +966,7 @@ function RemoteAppInner({
         handleSessionRevoked(err.detail)
         return
       }
-      setBannerAlert(formatRemoteError(err, isZhRef.current, 'request'))
+      setBannerAlert(describeRemoteError(err, 'request'))
     } finally {
       if (authGenRef.current === gen) {
         setCancellingTaskId(null)
@@ -1010,14 +1055,14 @@ function RemoteAppInner({
   const handlePlayLibraryItem = (item: RemoteLibraryItemDto) => {
     const ok = player.playItem(item)
     if (!ok) {
-      setBannerAlert(txt(COPY.remote.libraryHandleInvalid, isZh))
+      setBannerAlert(copyDesc(COPY.remote.libraryHandleInvalid))
     }
   }
 
   const handlePlayTaskItem = (task: RemoteTaskDto) => {
     const ok = player.playTask(task)
     if (!ok) {
-      setBannerAlert(txt(COPY.remote.libraryHandleInvalid, isZh))
+      setBannerAlert(copyDesc(COPY.remote.libraryHandleInvalid))
     }
   }
 
@@ -1057,15 +1102,17 @@ function RemoteAppInner({
         return
       }
       if (err instanceof RemoteApiError && (err.status === 403 || err.status === 404)) {
-        const msg = txt(COPY.remote.downloadExpiredNotice, isZhRef.current)
-        setBannerAlert(msg)
+        const desc = copyDesc(COPY.remote.downloadExpiredNotice)
+        const msg = resolveRemoteError(desc, isZhRef.current) || ''
+        setBannerAlert(desc)
         announceAlert(msg)
         void loadLibrary()
         void loadTasks()
         return
       }
-      const msg = formatRemoteError(err, isZhRef.current, 'download')
-      setBannerAlert(msg)
+      const desc = describeRemoteError(err, 'download')
+      const msg = resolveRemoteError(desc, isZhRef.current) || ''
+      setBannerAlert(desc)
       announceAlert(msg)
     } finally {
       if (authGenRef.current === gen) {
@@ -1098,6 +1145,11 @@ function RemoteAppInner({
   const showWsDisconnectedBanner = authPhase === 'authenticated' && wsStatus === 'reconnecting'
   const showDesktopClosedBanner =
     authPhase === 'authenticated' && wsStatus === 'connected' && !desktopConnected
+  const bannerAlertText = resolveRemoteError(bannerAlert, isZh)
+  const pairErrorText = resolveRemoteError(pairError, isZh)
+  const presetsErrorText = resolveRemoteError(presetsError, isZh)
+  const tasksErrorText = resolveRemoteError(tasksError, isZh)
+  const libraryErrorText = resolveRemoteError(libraryError, isZh)
   const hasTopNotices =
     authPhase === 'authenticated' &&
     (showWsDisconnectedBanner ||
@@ -1105,7 +1157,7 @@ function RemoteAppInner({
       player.isRecoveringAudio ||
       Boolean(player.autoplayNotice) ||
       Boolean(player.playbackError) ||
-      Boolean(bannerAlert))
+      Boolean(bannerAlertText))
 
   return (
     <div
@@ -1290,13 +1342,13 @@ function RemoteAppInner({
             )}
 
             {/* Transient Action Alert (downloads, task cancel, manual refresh errors) */}
-            {bannerAlert && (
+            {bannerAlertText && (
               <div
                 role="alert"
                 data-testid="remote-action-alert"
                 className="rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
               >
-                <span className="flex-1 min-w-0 leading-snug">{bannerAlert}</span>
+                <span className="flex-1 min-w-0 leading-snug">{bannerAlertText}</span>
                 <button
                   type="button"
                   aria-label={txt(COPY.a11y.remoteDismissAlert, isZh)}
@@ -1426,13 +1478,13 @@ function RemoteAppInner({
                   </p>
                 </div>
 
-                {pairError && (
+                {pairErrorText && (
                   <div
                     role="alert"
                     data-testid="remote-pair-error"
                     className="rounded-2xl px-3.5 py-2.5 text-xs bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)]"
                   >
-                    {pairError}
+                    {pairErrorText}
                   </div>
                 )}
 
@@ -1558,7 +1610,7 @@ function RemoteAppInner({
                     addonTask={addonTask}
                     engineBusy={engineBusy}
                     initialLoading={tasksInitialLoading}
-                    loadError={tasksError}
+                    loadError={tasksErrorText}
                     refreshing={refreshingTasks}
                     cancellingId={cancellingTaskId}
                     downloadingUrls={downloadingUrls}
@@ -1584,7 +1636,7 @@ function RemoteAppInner({
                     isZh={isZh}
                     presets={presets}
                     presetsStatus={presetsStatus}
-                    presetsError={presetsError}
+                    presetsError={presetsErrorText}
                     draft={createDraft}
                     onDraftChange={setCreateDraft}
                     onRetryPresets={async () => {
@@ -1609,7 +1661,7 @@ function RemoteAppInner({
                     items={filteredLibraryItems}
                     filter={libraryFilter}
                     initialLoading={libraryInitialLoading}
-                    loadError={libraryError}
+                    loadError={libraryErrorText}
                     refreshing={refreshingLibrary}
                     downloadingUrls={downloadingUrls}
                     currentTrackId={player.currentTrack?.id ?? null}
@@ -1633,9 +1685,26 @@ function RemoteAppInner({
       {showMiniPlayer && player.currentTrack && (
         <div
           data-testid="remote-mini-player"
-          className="shrink-0 bg-[var(--surface-card)] border-t border-[var(--border-strong)] px-3 py-1.5"
+          className="relative shrink-0 bg-[var(--surface-card)] border-t border-[var(--border-strong)] px-3 py-1.5"
         >
-          <div className="max-w-md mx-auto flex items-center gap-2">
+          {/* Top hairline playback progress indicator */}
+          <div
+            aria-hidden="true"
+            data-testid="remote-mini-player-progress"
+            className="pointer-events-none absolute left-0 right-0 top-0 h-[3px] bg-[var(--surface-recessed)] overflow-hidden"
+          >
+            <div
+              className="h-full bg-amber-400 transition-[width] duration-150"
+              style={{
+                width: `${
+                  player.duration > 0 && Number.isFinite(player.duration)
+                    ? Math.min(100, Math.max(0, (player.currentTime / player.duration) * 100))
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+          <div className="max-w-md mx-auto flex items-center gap-1.5">
             <button
               type="button"
               data-testid="remote-mini-player-open"
@@ -1670,6 +1739,16 @@ function RemoteAppInner({
                     : txt(COPY.remote.miniPlayerPaused, isZh)}
                 </p>
               </div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="remote-mini-player-next"
+              aria-label={txt(COPY.a11y.remoteNextTrack, isZh)}
+              onClick={() => void player.nextTrack(false)}
+              className="min-w-[44px] min-h-[44px] rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-primary)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <SkipForward className="w-4 h-4" aria-hidden="true" />
             </button>
 
             <button

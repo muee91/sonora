@@ -55,6 +55,7 @@ export function AdrView({
   locale,
   state,
   setState,
+  backend,
   cloudVoices,
   player,
   onPlayTrack,
@@ -62,6 +63,7 @@ export function AdrView({
   onSeek,
   onNotify,
   confirmDialog,
+  onOpenSettings,
   adrSession,
   setAdrSession,
 }: AdrViewProps) {
@@ -69,6 +71,7 @@ export function AdrView({
   const soundEnabled = state.uiSound
   const adrLang = state.adrLanguage
   const isGemini = state.model === 'gemini-3.8-flash-tts'
+  const patchModelReady = isGemini ? Boolean(backend.has_gemini_key) : Boolean(backend.breeze_ready)
 
   const [monitorMode, setMonitorMode] = useState<AdrMonitorMode>('patched')
   const [isImporting, setIsImporting] = useState(false)
@@ -935,6 +938,31 @@ export function AdrView({
         </div>
       )}
 
+      {backend.checked && !patchModelReady && (
+        <div
+          data-testid="adr-model-banner"
+          className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200"
+        >
+          <span>
+            {isGemini
+              ? isZh
+                ? '当前为 Gemini 云端引擎，但尚未配置 API Key，无法进行云端补录。'
+                : 'Gemini Cloud engine selected, but no API Key configured for cloud patching.'
+              : isZh
+                ? '尚未下载 Breeze-TTS-2 本地补录模型（约 5.1 GB），无法执行局部补录。'
+                : 'Breeze-TTS-2 local patch model (~5.1 GB) is not installed yet.'}
+          </span>
+          <PillButton
+            size="xs"
+            variant="primary"
+            soundEnabled={soundEnabled}
+            onClick={() => onOpenSettings(isGemini ? 'api' : 'breeze')}
+          >
+            {isZh ? '前往引擎与设置' : 'Open Settings'}
+          </PillButton>
+        </div>
+      )}
+
       <ConcentricCard
         level="outer"
         accent={dragOver ? 'amber' : 'none'}
@@ -1361,7 +1389,7 @@ export function AdrView({
                     ? '留空自动贴合原录音语气；每次重录自动换新随机效果'
                     : 'Leave blank to match original tone; varies slightly on each retry'
                 }
-                className="flex-1 h-8 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-[#565f73] focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
               />
             </div>
             <span className="text-[11px] text-ink-muted shrink-0">

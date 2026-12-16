@@ -1309,8 +1309,24 @@ export function QuickStudioView({
                       e.preventDefault()
                       setCloneDragging(false)
                       const file = e.dataTransfer.files?.[0]
-                      if (file) uploadCloneReference(file, file.name)
+                      if (!file) return
+                      // Reject when MIME is not audio/* AND extension is not in the audio whitelist
+                      // (empty MIME must NOT bypass validation — only a valid audio extension may pass).
+                      const hasAudioMime = file.type.startsWith('audio/')
+                      const hasAudioExt = /\.(wav|mp3|m4a|ogg|flac|webm)$/i.test(file.name)
+                      if (!hasAudioMime && !hasAudioExt) {
+                        onNotify(
+                          isZh
+                            ? '仅支持音频文件（WAV / MP3 / M4A 等），请重新选择。'
+                            : 'Only audio files (WAV / MP3 / M4A, etc.) are supported.',
+                          'warning',
+                        )
+                        return
+                      }
+                      if (!ensureCloneConsent()) return
+                      uploadCloneReference(file, file.name)
                     }}
+                    data-testid="clone-dropzone"
                     className={`p-3.5 rounded-2xl border border-dashed transition-colors flex flex-wrap items-center justify-between gap-3 ${
                       cloneDragging
                         ? 'bg-amber-500/10 border-amber-400/55'
@@ -1408,7 +1424,7 @@ export function QuickStudioView({
                         hidden
                         onChange={(e) => {
                           const file = e.target.files?.[0]
-                          if (file) uploadCloneReference(file, file.name)
+                          if (file && ensureCloneConsent()) uploadCloneReference(file, file.name)
                           e.target.value = ''
                         }}
                       />
