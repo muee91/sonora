@@ -1862,6 +1862,68 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
             200,
         )
 
+    def test_ws_initial_sync_precedes_registration_and_broadcasts_include_session_id(self):
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        origin = "http://192.168.10.20:8799"
+        client_a = self._make_remote_client("192.168.10.20", 8799)
+        res_a, _csrf_a = self._pair_client(client_a, st["pairing_code"], device_name="Phone WS")
+        self.assertEqual(res_a.status_code, 200)
+        sid_a = res_a.json()["session"]["session_id"]
+        cookie_val = client_a.cookies.get(rc.SESSION_COOKIE_NAME)
+        self.assertTrue(cookie_val)
+
+        order: List[str] = []
+        orig_register_phone = self.mgr.hub.register_phone
+
+        def _spy_register_phone(ws_obj: Any, sess_id: str) -> str:
+            # At registration time, initial `sync` MUST already have been sent on `ws_obj`,
+            # and before this call completes, phone_ws_count_for_session(sess_id) is 0.
+            self.assertEqual(self.mgr.hub.phone_ws_count_for_session(sess_id), 0)
+            order.append(f"register:{sess_id}")
+            return orig_register_phone(ws_obj, sess_id)
+
+        rec = rc.RemoteTaskRecord(
+            task_id="rtask_ws_sid_1",
+            kind="tts",
+            title="WS session_id check",
+            prompt_preview="WS session_id check",
+            status="completed",
+            progress=1.0,
+            stage="done",
+            owner_session_id=sid_a,
+            result_item_id="take_ws_1",
+        )
+
+        with patch.object(self.mgr.hub, "register_phone", side_effect=_spy_register_phone):
+            with client_a.websocket_connect(
+                "/api/remote/ws",
+                headers={
+                    "Host": "192.168.10.20:8799",
+                    "Origin": origin,
+                    "Sec-Fetch-Site": "same-origin",
+                    "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_val}",
+                },
+            ) as ws:
+                # 1) First frame is guaranteed to be `sync` carrying non-empty `session_id`
+                first = ws.receive_json()
+                self.assertEqual(first["type"], "sync")
+                self.assertIsInstance(first.get("session_id"), str)
+                self.assertEqual(first.get("session_id"), sid_a)
+                self.assertIn(f"register:{sid_a}", order)
+
+                # 2) Broadcast task_update & library_updated after registration both include `session_id`
+                asyncio.run(self.mgr._on_task_update(rec))
+                tu_msg = ws.receive_json()
+                self.assertEqual(tu_msg["type"], "task_update")
+                self.assertEqual(tu_msg.get("session_id"), sid_a)
+                self.assertEqual(tu_msg["task"]["task_id"], "rtask_ws_sid_1")
+
+                asyncio.run(self.mgr._on_generation_completed(rec))
+                lib_msg = ws.receive_json()
+                self.assertEqual(lib_msg["type"], "library_updated")
+                self.assertEqual(lib_msg.get("session_id"), sid_a)
+                self.assertEqual(lib_msg["item_id"], "take_ws_1")
+
 
 class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
     """Tests real single-NIC uvicorn socket binding/teardown and :8788 security zero-regression."""

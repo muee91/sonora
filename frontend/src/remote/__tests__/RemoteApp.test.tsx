@@ -1336,9 +1336,17 @@ describe('RemoteApp mobile local player & security invariants', () => {
     })
     expect(container.querySelector('[data-testid="remote-mute-btn"]')?.getAttribute('aria-pressed')).toBe('true')
 
-    // #18: WS desktop_status=false shows desktop offline banner; WS close shows reconnect banner
+    // #18: WS desktop_status=false shows desktop offline banner (after initial sync confirms session); WS close shows reconnect banner
     await act(async () => {
       sockets[0].emitOpen()
+      sockets[0].emitJson({
+        type: 'sync',
+        session_id: 'rem_ux',
+        desktop_connected: true,
+        addon_task: null,
+        engine_busy: false,
+        tasks: [COMPLETED_TASK],
+      })
       sockets[0].emitJson({ type: 'desktop_status', desktop_connected: false })
     })
     expect(container.querySelector('[data-testid="remote-desktop-offline-banner"]')).not.toBeNull()
@@ -2389,5 +2397,185 @@ describe('RemoteApp mobile local player & security invariants', () => {
     expect(apiClient2.getBoundSessionId()).toBeNull()
     expect(container.querySelector('[data-testid="remote-revoked-banner"]')).not.toBeNull()
     expect(container.textContent).not.toContain('外会话泄露任务')
+  })
+
+  it('Round6 WS gate: drops pre-sync task_update, fails closed on missing/empty sync session_id, and revokes on mismatched post-sync task_update', async () => {
+    const mountSessionB = async () => {
+      const sockets: FakeMobileSocket[] = []
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === '/api/remote/session') {
+          return jsonResp({
+            ok: true,
+            authenticated: true,
+            desktop_connected: true,
+            session: { session_id: 'rem_session_B', device_name: 'Tab B', created_at: 1700000000 },
+            csrf_token: 'csrf_session_B',
+          })
+        }
+        if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+        if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
+        if (url.startsWith('/api/remote/library')) {
+          return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
+        }
+        return jsonResp({ ok: true })
+      })
+      const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+      await act(async () => {
+        root.render(
+          <RemoteApp
+            apiClient={apiClient}
+            locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+            createWebSocket={(url) => {
+              const s = new FakeMobileSocket(url)
+              sockets.push(s)
+              return s
+            }}
+            initialLang="zh"
+            initialTheme="dark"
+            taskPollMs={0}
+          />,
+        )
+      })
+      await flushMicrotasks()
+      await act(async () => {
+        ;(container.querySelector('[data-testid="remote-nav-tasks"]') as HTMLButtonElement)?.click()
+      })
+      await flushMicrotasks()
+      return { apiClient, sockets }
+    }
+
+    const remountFresh = async () => {
+      await act(async () => {
+        root.unmount()
+      })
+      root = createRoot(container)
+      return mountSessionB()
+    }
+
+    // Case 1: Session A task_update arrives BEFORE mismatched sync (Session A)
+    // -> pre-sync task_update MUST be dropped (not rendered), pong allowed, then mismatched sync revokes!
+    {
+      const { apiClient, sockets } = await mountSessionB()
+      await act(async () => {
+        sockets[0]?.emitOpen()
+        sockets[0]?.emitJson({ type: 'pong', ts: 123 })
+        sockets[0]?.emitJson({
+          type: 'task_update',
+          session_id: 'rem_session_A',
+          task: { ...SAMPLE_TASK, task_id: 'rtask_pre_sync_A', title: '抢跑会话A任务' },
+        })
+      })
+      await flushMicrotasks()
+      // Pre-sync task_update dropped: UI stays authenticated without showing Session A task
+      expect(container.querySelector('[data-testid="remote-task-card-rtask_pre_sync_A"]')).toBeNull()
+      expect(container.textContent).not.toContain('抢跑会话A任务')
+      expect(container.querySelector('[data-testid="remote-revoked-banner"]')).toBeNull()
+
+      // Now mismatched sync (Session A) arrives -> immediately revokes & closes WS, never applying sync data
+      await act(async () => {
+        sockets[0]?.emitJson({
+          type: 'sync',
+          session_id: 'rem_session_A',
+          desktop_connected: false,
+          addon_task: null,
+          engine_busy: false,
+          tasks: [{ ...SAMPLE_TASK, task_id: 'rtask_sync_A', title: '同步会话A任务' }],
+        })
+      })
+      await flushMicrotasks()
+      expect(apiClient.getCsrfToken()).toBeNull()
+      expect(apiClient.getBoundSessionId()).toBeNull()
+      expect(sockets[0]?.closed).toBe(true)
+      expect(container.querySelector('[data-testid="remote-revoked-banner"]')).not.toBeNull()
+      expect(container.textContent).not.toContain('同步会话A任务')
+    }
+
+    // Case 2a: sync missing session_id -> fail-closed revoked, sync data NOT applied
+    {
+      const { apiClient, sockets } = await remountFresh()
+      await act(async () => {
+        sockets[0]?.emitOpen()
+        sockets[0]?.emitJson({
+          type: 'sync',
+          desktop_connected: true,
+          addon_task: null,
+          engine_busy: false,
+          tasks: [{ ...SAMPLE_TASK, task_id: 'rtask_missing_sid', title: '缺会话ID任务' }],
+        })
+      })
+      await flushMicrotasks()
+      expect(apiClient.getCsrfToken()).toBeNull()
+      expect(apiClient.getBoundSessionId()).toBeNull()
+      expect(sockets[0]?.closed).toBe(true)
+      expect(container.querySelector('[data-testid="remote-revoked-banner"]')).not.toBeNull()
+      expect(container.textContent).not.toContain('缺会话ID任务')
+    }
+
+    // Case 2b: sync with empty string session_id -> fail-closed revoked, sync data NOT applied
+    {
+      const { apiClient, sockets } = await remountFresh()
+      await act(async () => {
+        sockets[0]?.emitOpen()
+        sockets[0]?.emitJson({
+          type: 'sync',
+          session_id: '',
+          desktop_connected: true,
+          addon_task: null,
+          engine_busy: false,
+          tasks: [{ ...SAMPLE_TASK, task_id: 'rtask_empty_sid', title: '空会话ID任务' }],
+        })
+      })
+      await flushMicrotasks()
+      expect(apiClient.getCsrfToken()).toBeNull()
+      expect(apiClient.getBoundSessionId()).toBeNull()
+      expect(sockets[0]?.closed).toBe(true)
+      expect(container.querySelector('[data-testid="remote-revoked-banner"]')).not.toBeNull()
+      expect(container.textContent).not.toContain('空会话ID任务')
+    }
+
+    // Case 3: After confirmed sync (Session B), a task_update with mismatched session_id is dropped & triggers revoked
+    {
+      const { apiClient, sockets } = await remountFresh()
+      await act(async () => {
+        sockets[0]?.emitOpen()
+        sockets[0]?.emitJson({
+          type: 'sync',
+          session_id: 'rem_session_B',
+          desktop_connected: true,
+          addon_task: null,
+          engine_busy: false,
+          tasks: [],
+        })
+      })
+      await flushMicrotasks()
+      expect(container.querySelector('[data-testid="remote-revoked-banner"]')).toBeNull()
+
+      // Matching session_id task_update IS accepted
+      await act(async () => {
+        sockets[0]?.emitJson({
+          type: 'task_update',
+          session_id: 'rem_session_B',
+          task: { ...SAMPLE_TASK, task_id: 'rtask_legit_B', title: '合法会话B任务' },
+        })
+      })
+      await flushMicrotasks()
+      expect(container.querySelector('[data-testid="remote-task-card-rtask_legit_B"]')).not.toBeNull()
+
+      // Mismatched session_id task_update -> dropped & revokes immediately!
+      await act(async () => {
+        sockets[0]?.emitJson({
+          type: 'task_update',
+          session_id: 'rem_session_A',
+          task: { ...SAMPLE_TASK, task_id: 'rtask_mismatched_after_sync', title: '确认后串会话任务' },
+        })
+      })
+      await flushMicrotasks()
+      expect(apiClient.getCsrfToken()).toBeNull()
+      expect(apiClient.getBoundSessionId()).toBeNull()
+      expect(sockets[0]?.closed).toBe(true)
+      expect(container.querySelector('[data-testid="remote-revoked-banner"]')).not.toBeNull()
+      expect(container.textContent).not.toContain('确认后串会话任务')
+    }
   })
 })

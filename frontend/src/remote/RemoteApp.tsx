@@ -655,24 +655,61 @@ function RemoteAppInner({
       return
     }
 
+    let wsSessionConfirmed = false
+
     const handleWsMessage = (msg: RemoteWsIncomingMessage) => {
-      switch (msg.type) {
-        case 'sync': {
-          const boundSid = apiRef.current?.getBoundSessionId()
-          if (boundSid && msg.session_id && msg.session_id !== boundSid) {
-            handleSessionRevoked('session_mismatch')
-            return
-          }
-          if (typeof msg.desktop_connected === 'boolean') {
-            setDesktopConnected(msg.desktop_connected)
-          }
-          setTasks(msg.tasks)
-          setAddonTask(msg.addon_task)
-          setEngineBusy(msg.engine_busy)
-          setTasksInitialLoading(false)
-          setTasksError(null)
-          break
+      // Only pure heartbeat `pong` is allowed before the socket's initial `sync` confirms session_id
+      if (msg.type === 'pong') {
+        return
+      }
+
+      const expectedSessionId = apiRef.current?.getBoundSessionId() || ''
+
+      if (msg.type === 'sync') {
+        if (
+          typeof msg.session_id !== 'string' ||
+          msg.session_id.length === 0 ||
+          !expectedSessionId ||
+          msg.session_id !== expectedSessionId
+        ) {
+          wsSessionConfirmed = false
+          wsClient.stop()
+          handleSessionRevoked('session_mismatch')
+          return
         }
+        wsSessionConfirmed = true
+        if (typeof msg.desktop_connected === 'boolean') {
+          setDesktopConnected(msg.desktop_connected)
+        }
+        setTasks(msg.tasks)
+        setAddonTask(msg.addon_task)
+        setEngineBusy(msg.engine_busy)
+        setTasksInitialLoading(false)
+        setTasksError(null)
+        return
+      }
+
+      // Drop all session-level messages until initial `sync` strictly confirms this socket
+      if (!wsSessionConfirmed) {
+        return
+      }
+
+      // Defense-in-depth: any session-level message carrying `session_id` must strictly match expectedSessionId
+      if ('session_id' in msg && msg.session_id !== undefined) {
+        if (
+          typeof msg.session_id !== 'string' ||
+          msg.session_id.length === 0 ||
+          !expectedSessionId ||
+          msg.session_id !== expectedSessionId
+        ) {
+          wsSessionConfirmed = false
+          wsClient.stop()
+          handleSessionRevoked('session_mismatch')
+          return
+        }
+      }
+
+      switch (msg.type) {
         case 'desktop_status': {
           setDesktopConnected(Boolean(msg.desktop_connected))
           break
@@ -720,14 +757,22 @@ function RemoteAppInner({
     const wsClient = new MobileRemoteWsClient({
       location: locationOverride,
       createWebSocket,
+      onOpen: () => {
+        wsSessionConfirmed = false
+      },
       onMessage: handleWsMessage,
       onRevoked: () => {
+        wsSessionConfirmed = false
         handleSessionRevoked(txt(COPY.remote.sessionRevokedTitle, isZhRef.current))
       },
       onUnexpectedClose: () => {
+        wsSessionConfirmed = false
         probeSessionAfterWsClose()
       },
       onStatusChange: (status) => {
+        if (status !== 'connected') {
+          wsSessionConfirmed = false
+        }
         setWsStatus(status)
       },
     })

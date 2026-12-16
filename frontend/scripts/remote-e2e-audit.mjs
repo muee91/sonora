@@ -299,6 +299,11 @@ async def run_harness() -> None:
         def e2e_refresh_pair():
             return mgr.refresh_pairing_code()
 
+        @desk_app.post("/__e2e/drop_phone_ws/{session_id}")
+        async def e2e_drop_phone_ws(session_id: str):
+            await mgr.hub.close_session_phones(session_id, code=1012, reason="E2E forced WS reconnect")
+            return {"ok": True}
+
         @desk_app.get("/__e2e/events")
         def e2e_events():
             return {"ok": True, **events}
@@ -1168,7 +1173,8 @@ async function main() {
       const tab1 = await dualCtx.newPage()
       const tab2 = await dualCtx.newPage()
       const tab3 = await dualCtx.newPage()
-      for (const p of [tab1, tab2, tab3]) {
+      const tab4 = await dualCtx.newPage()
+      for (const p of [tab1, tab2, tab3, tab4]) {
         p.on('pageerror', (err) => report.pageErrors.push(`dualTab: ${String(err)}`))
       }
 
@@ -1238,6 +1244,32 @@ async function main() {
       await tab3.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
       await tab3.locator('[data-testid="remote-nav-tasks"]').click()
       await tab3.locator('#remote-panel-tasks').getByRole('button', { name: '刷新' }).waitFor({ state: 'visible', timeout: 6000 })
+
+      // Prepare Code D and complete pairing on Tab 4 (Session D) to verify forced WS reconnect under overwritten Cookie A
+      const codeDResp = await (await fetch(`${info.desk_origin}/__e2e/refresh_pair`, { method: 'POST' })).json()
+      assert(Boolean(codeDResp.pairing_code), 'Dual-tab E2E: failed to mint Code D')
+      const tab4PairRespPromise = tab4.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/remote/pair' && res.request().method() === 'POST',
+        { timeout: 8000 },
+      )
+      await tab4.goto(`${info.remote_origin}/remote#pair=${codeDResp.pairing_code}`, { waitUntil: 'networkidle' })
+      const tab4PairJson = await (await tab4PairRespPromise).json()
+      const sidD = tab4PairJson?.session?.session_id || ''
+      assert(Boolean(sidD) && sidD !== pairASessionId && sidD !== sidB && sidD !== sidC, 'Dual-tab E2E: Tab 4 Session D mismatch')
+      await tab4.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
+      await tab4.locator('[data-testid="remote-nav-tasks"]').click()
+      await tab4.evaluate(() => {
+        window.__sawSessionATaskInTab4 = false
+        const check = () => {
+          const txt = document.body.innerText || ''
+          if (txt.includes('会话A独有敏感任务_ONLY_A') || txt.includes('会话A_WS重连推送任务')) {
+            window.__sawSessionATaskInTab4 = true
+          }
+        }
+        const obs = new MutationObserver(check)
+        obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+        check()
+      })
 
       const cookieBeforeOverwrite = (await dualCtx.cookies(info.remote_origin)).find(
         (c) => c.name === 'sonora_remote_session',
@@ -1341,6 +1373,37 @@ async function main() {
         'Dual-tab E2E: Tab 3 leaked Session A task text',
       )
 
+      // Real Tab 4 forced WS disconnect + reconnect under overwritten Cookie A (Round 6):
+      // Hold Tab 4's HTTP /session probe briefly so the WS reconnect path itself MUST catch the foreign sync/session_id!
+      let releaseTab4SessionProbe = null
+      const tab4SessionProbeGate = new Promise((resolve) => {
+        releaseTab4SessionProbe = resolve
+      })
+      const tab4SessionRoute = async (route) => {
+        await tab4SessionProbeGate
+        await route.continue().catch(() => {})
+      }
+      await tab4.route('**/api/remote/session', tab4SessionRoute)
+
+      const tab4WsReconnectPromise = tab4.waitForEvent('websocket', { timeout: 8000 })
+      const dropWsRes = await fetch(`${info.desk_origin}/__e2e/drop_phone_ws/${encodeURIComponent(sidD)}`, {
+        method: 'POST',
+      })
+      assert(dropWsRes.ok, `Dual-tab E2E: drop_phone_ws failed (${dropWsRes.status})`)
+
+      // During Tab 4's WS reconnect window, also trigger a fresh Session A task update from Tab 1
+      await tab1.locator('[data-testid="remote-nav-create"]').click()
+      await tab1.locator('#remote-tts-text').fill('会话A_WS重连推送任务')
+      await tab1.locator('[data-testid="remote-tts-submit"]').click()
+
+      await tab4WsReconnectPromise
+      await tab4.waitForSelector('[data-testid="remote-revoked-banner"]', { timeout: 8000 })
+      await tab4.waitForSelector('[data-testid="remote-pairing-screen"]', { timeout: 8000 })
+      const tab4SawSessionA = await tab4.evaluate(() => Boolean(window.__sawSessionATaskInTab4))
+      assert(!tab4SawSessionA, 'Dual-tab E2E: Tab 4 rendered Session A task during WS reconnect window!')
+      releaseTab4SessionProbe?.()
+      await tab4.unroute('**/api/remote/session', tab4SessionRoute)
+
       // Verify Tab 1 (Session A) stayed alive and was NOT logged out by Tab 2's mismatch or logout attempt
       const tab1Alive = await tab1.evaluate(async (expectedSidA) => {
         const res = await fetch('/api/remote/session', {
@@ -1356,9 +1419,11 @@ async function main() {
         sessionAId: pairASessionId,
         sessionBId: sidB,
         sessionCId: sidC,
+        sessionDId: sidD,
         mismatchProbes: mismatchProbes.map((p) => `${p.path}:${p.status}/${p.error}`),
         tab2UiWriteStatus: tab2WriteResp.status(),
         tab3UiRefreshStatus: tab3TasksResp.status(),
+        tab4WsReconnectRevokedWithoutLeak: !tab4SawSessionA,
         tab1StillAliveStatus: tab1Alive.status,
       }
     } finally {
@@ -1404,7 +1469,7 @@ async function main() {
   console.log(`- Library <audio> Range 206 (${report.checks.libraryStreamAndDownload.rangeResult.contentRange}) + attachment download (${report.checks.libraryStreamAndDownload.suggestedFilename}): PASS`)
   console.log(`- Page reload recovery (HttpOnly cookie -> GET /api/remote/session -> fresh CSRF write): PASS`)
   console.log(`- Server revocation (WS 4001) + delayed logout 200 race (new session 200 + CSRF write 202 + old cookie 401) + logout (0 desktop commands total): PASS`)
-  console.log(`- Dual-tab shared-cookie out-of-order Set-Cookie race (Tab 2/3 fail closed 401 session_mismatch, Tab 1 intact): PASS`)
+  console.log(`- Dual-tab shared-cookie out-of-order Set-Cookie race (Tab 2/3 HTTP 401 session_mismatch + Tab 4 WS reconnect gate fail-closed, Tab 1 intact): PASS`)
   for (const theme of ['dark', 'light']) {
     const summary = Object.entries(report.a11y[theme])
       .map(([v, d]) => `${v}:${d.violationCount}/${d.interactiveCount}`)

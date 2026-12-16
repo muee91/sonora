@@ -2554,6 +2554,7 @@ class RemoteControlManager:
         await self.hub.broadcast_to_phones(
             {
                 "type": "task_update",
+                "session_id": rec.owner_session_id,
                 "task": self._serialize_task_dto(rec, session_id=rec.owner_session_id),
             },
             session_id=rec.owner_session_id,
@@ -2577,6 +2578,7 @@ class RemoteControlManager:
         await self.hub.broadcast_to_phones(
             {
                 "type": "library_updated",
+                "session_id": rec.owner_session_id,
                 "kind": rec.kind,
                 "item_id": rec.result_item_id or rec.task_id,
             },
@@ -3121,10 +3123,11 @@ class RemoteControlManager:
                 return
 
             await websocket.accept()
-            client_id = mgr.hub.register_phone(websocket, session.session_id)
-            await mgr._notify_desktop_status()
-
+            client_id: Optional[str] = None
             try:
+                # Send initial `sync` (with non-empty `session_id`) BEFORE registering the phone
+                # socket in the broadcast hub so no broadcast `task_update` / `library_updated` /
+                # `desktop_status` can ever race ahead of the initial session-binding `sync` frame.
                 addon_task, engine_busy = mgr._get_session_addon_view(session.session_id)
                 await websocket.send_json(
                     {
@@ -3139,6 +3142,15 @@ class RemoteControlManager:
                         ],
                     }
                 )
+                try:
+                    mgr.authenticate_cookie(cookies.get(SESSION_COOKIE_NAME))
+                except HTTPException:
+                    await websocket.close(code=4401, reason="Session revoked or expired")
+                    return
+
+                client_id = mgr.hub.register_phone(websocket, session.session_id)
+                await mgr._notify_desktop_status()
+
                 while True:
                     raw = await websocket.receive_json()
                     if not isinstance(raw, dict):
@@ -3159,8 +3171,9 @@ class RemoteControlManager:
             except Exception as exc:
                 logger.debug("Mobile WS closed: %s", exc.__class__.__name__)
             finally:
-                mgr.hub.unregister_phone(client_id)
-                await mgr._notify_desktop_status()
+                if client_id is not None:
+                    mgr.hub.unregister_phone(client_id)
+                    await mgr._notify_desktop_status()
 
         # ---- Presets, Tasks & Narrowed Quick Generation ----
 

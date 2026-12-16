@@ -201,9 +201,9 @@ export type RemoteWsIncomingMessage =
       engine_busy: boolean
       tasks: RemoteTaskDto[]
     }
-  | { type: 'desktop_status'; desktop_connected: boolean }
-  | { type: 'task_update'; task: RemoteTaskDto }
-  | { type: 'library_updated'; kind: RemoteTaskKind; item_id: string }
+  | { type: 'desktop_status'; session_id?: string; desktop_connected: boolean }
+  | { type: 'task_update'; session_id?: string; task: RemoteTaskDto }
+  | { type: 'library_updated'; session_id?: string; kind: RemoteTaskKind; item_id: string }
   | { type: 'pong'; ts: number }
 
 export interface RemoteLocationLike {
@@ -1046,6 +1046,7 @@ export type MobileWsStatus = 'disconnected' | 'connecting' | 'connected' | 'reco
 export interface MobileRemoteWsClientOptions {
   location?: Pick<RemoteLocationLike, 'protocol' | 'host'>
   urlOverride?: string
+  onOpen?: () => void
   onMessage: (msg: RemoteWsIncomingMessage) => void
   onRevoked: (code: number, reason: string) => void
   onServerClosing?: () => void
@@ -1072,6 +1073,7 @@ export interface MobileRemoteWsClientOptions {
  */
 export class MobileRemoteWsClient {
   private readonly url: string | null
+  private readonly onOpen?: () => void
   private readonly onMessage: (msg: RemoteWsIncomingMessage) => void
   private readonly onRevoked: (code: number, reason: string) => void
   private readonly onServerClosing?: () => void
@@ -1101,6 +1103,7 @@ export class MobileRemoteWsClient {
   constructor(opts: MobileRemoteWsClientOptions) {
     const candidate = opts.urlOverride ?? buildMobileWsUrl(opts.location)
     this.url = isSameOriginMobileWsUrl(candidate, opts.location) ? candidate : null
+    this.onOpen = opts.onOpen
     this.onMessage = opts.onMessage
     this.onRevoked = opts.onRevoked
     this.onServerClosing = opts.onServerClosing
@@ -1196,6 +1199,7 @@ export class MobileRemoteWsClient {
       this.clearHandshakeTimer()
       this.reconnectAttempt = 0
       this.lastPongAt = this.now()
+      this.onOpen?.()
       this.setStatus('connected')
       this.scheduleHeartbeat()
     }
