@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ERROR_BOUNDARY_RESET_KEY,
   MAX_STATE_SAVE_RETRIES,
   STATE_SAVED_AT_KEY,
+  clearErrorBoundaryReset,
   computeBackoffDelayMs,
   computeStateRichness,
   decideStateHydration,
+  hasErrorBoundaryReset,
+  markErrorBoundaryReset,
   readLocalSavedAt,
+  resolveBootHydrationWithReset,
   writeLocalSavedAt,
 } from '../state-sync'
 import type { AppState } from '../../types'
@@ -173,5 +178,52 @@ describe('retry backoff', () => {
     expect(computeBackoffDelayMs(Number.NaN)).toBe(700)
     expect(computeBackoffDelayMs(2, 500)).toBe(2000)
     expect(MAX_STATE_SAVE_RETRIES).toBeGreaterThanOrEqual(1)
+  })
+})
+
+describe('ErrorBoundary reset flag offline preservation & online confirmation (Round2 #5)', () => {
+  function fakeSessionStorage(initial: Record<string, string> = {}) {
+    const map = new Map(Object.entries(initial))
+    return {
+      map,
+      getItem: (k: string) => (map.has(k) ? (map.get(k) as string) : null),
+      setItem: (k: string, v: string) => {
+        map.set(k, v)
+      },
+      removeItem: (k: string) => {
+        map.delete(k)
+      },
+    }
+  }
+
+  it('peeks flag without consuming during offline boot, forces studio/quick when online, and clears only after server sync confirmation', () => {
+    const ss = fakeSessionStorage()
+    markErrorBoundaryReset(ss)
+    expect(ss.map.get(ERROR_BOUNDARY_RESET_KEY)).toBe('1')
+
+    // Simulated offline boot: peeking does NOT clear the flag
+    expect(hasErrorBoundaryReset(ss)).toBe(true)
+    expect(hasErrorBoundaryReset(ss)).toBe(true)
+
+    // Next online boot: server still holds crashing tab ('song'/'longform')
+    const crashingServer = { activeTab: 'song', studioMode: 'longform' } as unknown as AppState
+    const outcome = resolveBootHydrationWithReset(crashingServer, crashingServer, hasErrorBoundaryReset(ss))
+    expect(outcome.nextState.activeTab).toBe('studio')
+    expect(outcome.nextState.studioMode).toBe('quick')
+    expect(outcome.shouldPushToServer).toBe(true)
+    expect(outcome.shouldClearResetFlagNow).toBe(false)
+    // Flag remains set until PUT /api/state succeeds
+    expect(hasErrorBoundaryReset(ss)).toBe(true)
+
+    // Once PUT /api/state confirms success, clearErrorBoundaryReset removes the flag
+    clearErrorBoundaryReset(ss)
+    expect(hasErrorBoundaryReset(ss)).toBe(false)
+
+    // If server already holds safe studio/quick state (no conflict), flag can clear immediately
+    markErrorBoundaryReset(ss)
+    const safeServer = { activeTab: 'studio', studioMode: 'quick' } as unknown as AppState
+    const safeOutcome = resolveBootHydrationWithReset(safeServer, safeServer, hasErrorBoundaryReset(ss))
+    expect(safeOutcome.shouldPushToServer).toBe(false)
+    expect(safeOutcome.shouldClearResetFlagNow).toBe(true)
   })
 })

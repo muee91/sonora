@@ -198,6 +198,12 @@
     overflow: hidden;
   }
 
+  /* Mobile /remote viewport height: uses dynamic viewport height on iOS/Android Safari without affecting desktop Tauri window */
+  .remote-viewport {
+    height: 100%;
+    height: 100dvh;
+  }
+
   h1,
   h2,
   h3,

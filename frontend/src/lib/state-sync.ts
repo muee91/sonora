@@ -3,6 +3,9 @@ import type { AppState } from '../types'
 /** localStorage key holding the epoch-ms timestamp of the last local state edit. */
 export const STATE_SAVED_AT_KEY = 'sonora_state_saved_at'
 
+/** One-time sessionStorage flag set by ErrorBoundary when resetting back to Quick Studio. */
+export const ERROR_BOUNDARY_RESET_KEY = 'sonora_error_boundary_reset_studio'
+
 /** Debounce before pushing state to the backend. */
 export const STATE_SAVE_DEBOUNCE_MS = 450
 /** Tolerance when comparing local vs server timestamps (clock skew / in-flight writes). */
@@ -11,12 +14,92 @@ export const SAVE_TS_TOLERANCE_MS = 1000
 export const MAX_STATE_SAVE_RETRIES = 4
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
+type SessionStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 function defaultStorage(): StorageLike | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null
   } catch {
     return null
+  }
+}
+
+function defaultSessionStorage(): SessionStorageLike | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage : null
+  } catch {
+    return null
+  }
+}
+
+export function markErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): void {
+  try {
+    storage?.setItem(ERROR_BOUNDARY_RESET_KEY, '1')
+  } catch {
+    // ignore storage failures
+  }
+}
+
+/** Non-destructively check whether an ErrorBoundary reset-to-studio flag is still pending. */
+export function hasErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): boolean {
+  try {
+    return Boolean(storage && storage.getItem(ERROR_BOUNDARY_RESET_KEY) === '1')
+  } catch {
+    return false
+  }
+}
+
+/** Clear the pending ErrorBoundary reset flag once server state is confirmed synced or conflict-free. */
+export function clearErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): void {
+  try {
+    storage?.removeItem(ERROR_BOUNDARY_RESET_KEY)
+  } catch {
+    // ignore storage failures
+  }
+}
+
+export function consumeErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): boolean {
+  const active = hasErrorBoundaryReset(storage)
+  if (active) clearErrorBoundaryReset(storage)
+  return active
+}
+
+export interface ErrorBoundaryBootSyncOutcome {
+  nextState: AppState
+  shouldPushToServer: boolean
+  shouldClearResetFlagNow: boolean
+}
+
+/**
+ * Pure boot-hydration resolver when an ErrorBoundary reset-to-studio flag is pending.
+ * - If server returned state (online), always forces `studio/quick` onto the chosen state.
+ * - Clears the flag immediately ONLY if the server copy already has `studio/quick` AND no server overwrite is needed;
+ *   otherwise keeps the flag set until `PUT /api/state` confirms the overwrite succeeded.
+ */
+export function resolveBootHydrationWithReset(
+  chosenState: AppState,
+  serverState: AppState | null,
+  forceStudioReset: boolean,
+): ErrorBoundaryBootSyncOutcome {
+  if (!forceStudioReset) {
+    return {
+      nextState: chosenState,
+      shouldPushToServer: false,
+      shouldClearResetFlagNow: false,
+    }
+  }
+  const resetState: AppState = {
+    ...chosenState,
+    activeTab: 'studio',
+    studioMode: 'quick',
+  }
+  const serverAlreadySafe =
+    serverState === null ||
+    (serverState.activeTab === 'studio' && serverState.studioMode === 'quick')
+  return {
+    nextState: resetState,
+    shouldPushToServer: !serverAlreadySafe,
+    shouldClearResetFlagNow: serverAlreadySafe,
   }
 }
 

@@ -4801,6 +4801,7 @@ export function SettingsView({
                 locale={locale}
                 soundEnabled={soundEnabled}
                 onNotify={onNotify}
+                confirmDialog={confirmDialog}
                 onRemoteEnabledChange={onRemoteEnabledChange}
               />
 

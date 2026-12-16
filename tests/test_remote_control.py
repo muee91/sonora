@@ -1751,6 +1751,179 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
         self.assertIn("10.9.9.9", lim._ip_states)
         self.assertLessEqual(len(lim._ip_states), 3)
 
+    def test_session_id_header_binding_enforcement_and_backward_compat(self):
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        origin = "http://192.168.10.20:8799"
+        base_read_hdrs = {"Sec-Fetch-Site": "same-origin"}
+        base_write_hdrs = {"Origin": origin, "Sec-Fetch-Site": "same-origin"}
+
+        # Pair Session A
+        client_a = self._make_remote_client("192.168.10.20", 8799)
+        res_a, csrf_a = self._pair_client(client_a, st["pairing_code"], device_name="Tab A")
+        self.assertEqual(res_a.status_code, 200)
+        sid_a = res_a.json()["session"]["session_id"]
+
+        # Refresh pairing code and pair Session B
+        st_b = self.mgr.refresh_pairing_code()
+        client_b = self._make_remote_client("192.168.10.20", 8799)
+        res_b, csrf_b = self._pair_client(client_b, st_b["pairing_code"], device_name="Tab B")
+        self.assertEqual(res_b.status_code, 200)
+        sid_b = res_b.json()["session"]["session_id"]
+        self.assertNotEqual(sid_a, sid_b)
+
+        # 1) Backward compatibility: omitting X-Sonora-Session-Id keeps existing behavior on all read routes
+        r_sess_no_hdr = client_a.get("/api/remote/session", headers=base_read_hdrs)
+        self.assertEqual(r_sess_no_hdr.status_code, 200)
+        self.assertEqual(r_sess_no_hdr.json()["session"]["session_id"], sid_a)
+
+        r_lib_no_hdr = client_a.get("/api/remote/library", headers=base_read_hdrs)
+        self.assertEqual(r_lib_no_hdr.status_code, 200)
+        items_a = r_lib_no_hdr.json()["items"]
+        self.assertGreaterEqual(len(items_a), 1)
+        media_url_a = items_a[0]["media_url"]
+        download_url_a = items_a[0]["download_url"]
+        self.assertEqual(client_a.get(media_url_a, headers=base_read_hdrs).status_code, 200)
+        self.assertEqual(client_a.get(download_url_a, headers=base_read_hdrs).status_code, 200)
+
+        # Cross-session media/download handle check (Session B cookie requesting Session A's handle without header -> 403)
+        self.assertEqual(client_b.get(media_url_a, headers=base_read_hdrs).status_code, 403)
+        self.assertEqual(client_b.get(download_url_a, headers=base_read_hdrs).status_code, 403)
+
+        # 2) Matching X-Sonora-Session-Id succeeds for reads & writes
+        match_read = {**base_read_hdrs, "X-Sonora-Session-Id": sid_a}
+        match_write = {**base_write_hdrs, "X-Sonora-Session-Id": sid_a, "X-Sonora-CSRF": csrf_a}
+        self.assertEqual(client_a.get("/api/remote/session", headers=match_read).status_code, 200)
+        self.assertEqual(client_a.get("/api/remote/tasks", headers=match_read).status_code, 200)
+        self.assertEqual(client_a.get("/api/remote/library", headers=match_read).status_code, 200)
+        r_presets = client_a.get("/api/remote/presets", headers=match_read)
+        self.assertEqual(r_presets.status_code, 200)
+        voice_id = r_presets.json()["voices"][0]["id"]
+        self.assertEqual(client_a.get(media_url_a, headers=match_read).status_code, 200)
+        self.assertEqual(client_a.get(download_url_a, headers=match_read).status_code, 200)
+
+        r_tts_ok = client_a.post(
+            "/api/remote/generate/tts",
+            json={"voice_id": voice_id, "text": "session binding ok"},
+            headers=match_write,
+        )
+        self.assertEqual(r_tts_ok.status_code, 202)
+        task_id_a = r_tts_ok.json()["task_id"]
+
+        # 3) Mismatched X-Sonora-Session-Id (and empty header) fails closed with 401 {"error": "session_mismatch"}
+        for bad_sid in (sid_b, "", "   "):
+            bad_read = {**base_read_hdrs, "X-Sonora-Session-Id": bad_sid}
+            for path in (
+                "/api/remote/session",
+                "/api/remote/tasks",
+                "/api/remote/library",
+                "/api/remote/presets",
+                media_url_a,
+                download_url_a,
+            ):
+                resp = client_a.get(path, headers=bad_read)
+                self.assertEqual(resp.status_code, 401, f"Expected 401 on {path} with sid={bad_sid!r}")
+                body = resp.json()
+                self.assertEqual(body.get("error"), "session_mismatch")
+                self.assertNotIn("csrf_token", body)
+                self.assertNotIn("session", body)
+                self.assertNotIn("tasks", body)
+                self.assertNotIn("items", body)
+
+            # Write routes (even if attacker/tab somehow passed Session A's CSRF) MUST still fail closed 401 session_mismatch
+            bad_write_a_csrf = {**base_write_hdrs, "X-Sonora-Session-Id": bad_sid, "X-Sonora-CSRF": csrf_a}
+            for path, payload in (
+                ("/api/remote/generate/tts", {"voice_id": voice_id, "text": "must reject"}),
+                (f"/api/remote/tasks/{task_id_a}/cancel", None),
+            ):
+                resp = client_a.post(path, json=payload, headers=bad_write_a_csrf)
+                self.assertEqual(resp.status_code, 401, f"Expected 401 on POST {path} with sid={bad_sid!r}")
+                self.assertEqual(resp.json().get("error"), "session_mismatch")
+
+            # POST /logout with mismatched X-Sonora-Session-Id MUST return 401 session_mismatch and NOT revoke Session A
+            for csrf_try in (csrf_a, csrf_b):
+                r_logout_bad = client_a.post(
+                    "/api/remote/logout",
+                    headers={**base_write_hdrs, "X-Sonora-Session-Id": bad_sid, "X-Sonora-CSRF": csrf_try},
+                )
+                self.assertEqual(r_logout_bad.status_code, 401)
+                self.assertEqual(r_logout_bad.json().get("error"), "session_mismatch")
+
+        # Verify Session A is still alive (was NOT revoked by mismatched logout) and can cancel + logout cleanly with matching header
+        self.assertEqual(client_a.get("/api/remote/session", headers=match_read).status_code, 200)
+        r_cancel_ok = client_a.post(f"/api/remote/tasks/{task_id_a}/cancel", headers=match_write)
+        self.assertEqual(r_cancel_ok.status_code, 200)
+
+        r_logout_ok = client_a.post("/api/remote/logout", headers=match_write)
+        self.assertEqual(r_logout_ok.status_code, 200)
+        # Session A is now revoked, while Session B remains active
+        self.assertEqual(client_a.get("/api/remote/session", headers=base_read_hdrs).status_code, 401)
+        self.assertEqual(
+            client_b.get("/api/remote/session", headers={**base_read_hdrs, "X-Sonora-Session-Id": sid_b}).status_code,
+            200,
+        )
+
+    def test_ws_initial_sync_precedes_registration_and_broadcasts_include_session_id(self):
+        st = self._enable_in_memory("192.168.10.20", 8799)
+        origin = "http://192.168.10.20:8799"
+        client_a = self._make_remote_client("192.168.10.20", 8799)
+        res_a, _csrf_a = self._pair_client(client_a, st["pairing_code"], device_name="Phone WS")
+        self.assertEqual(res_a.status_code, 200)
+        sid_a = res_a.json()["session"]["session_id"]
+        cookie_val = client_a.cookies.get(rc.SESSION_COOKIE_NAME)
+        self.assertTrue(cookie_val)
+
+        order: List[str] = []
+        orig_register_phone = self.mgr.hub.register_phone
+
+        def _spy_register_phone(ws_obj: Any, sess_id: str) -> str:
+            # At registration time, initial `sync` MUST already have been sent on `ws_obj`,
+            # and before this call completes, phone_ws_count_for_session(sess_id) is 0.
+            self.assertEqual(self.mgr.hub.phone_ws_count_for_session(sess_id), 0)
+            order.append(f"register:{sess_id}")
+            return orig_register_phone(ws_obj, sess_id)
+
+        rec = rc.RemoteTaskRecord(
+            task_id="rtask_ws_sid_1",
+            kind="tts",
+            title="WS session_id check",
+            prompt_preview="WS session_id check",
+            status="completed",
+            progress=1.0,
+            stage="done",
+            owner_session_id=sid_a,
+            result_item_id="take_ws_1",
+        )
+
+        with patch.object(self.mgr.hub, "register_phone", side_effect=_spy_register_phone):
+            with client_a.websocket_connect(
+                "/api/remote/ws",
+                headers={
+                    "Host": "192.168.10.20:8799",
+                    "Origin": origin,
+                    "Sec-Fetch-Site": "same-origin",
+                    "Cookie": f"{rc.SESSION_COOKIE_NAME}={cookie_val}",
+                },
+            ) as ws:
+                # 1) First frame is guaranteed to be `sync` carrying non-empty `session_id`
+                first = ws.receive_json()
+                self.assertEqual(first["type"], "sync")
+                self.assertIsInstance(first.get("session_id"), str)
+                self.assertEqual(first.get("session_id"), sid_a)
+                self.assertIn(f"register:{sid_a}", order)
+
+                # 2) Broadcast task_update & library_updated after registration both include `session_id`
+                asyncio.run(self.mgr._on_task_update(rec))
+                tu_msg = ws.receive_json()
+                self.assertEqual(tu_msg["type"], "task_update")
+                self.assertEqual(tu_msg.get("session_id"), sid_a)
+                self.assertEqual(tu_msg["task"]["task_id"], "rtask_ws_sid_1")
+
+                asyncio.run(self.mgr._on_generation_completed(rec))
+                lib_msg = ws.receive_json()
+                self.assertEqual(lib_msg["type"], "library_updated")
+                self.assertEqual(lib_msg.get("session_id"), sid_a)
+                self.assertEqual(lib_msg["item_id"], "take_ws_1")
+
 
 class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
     """Tests real single-NIC uvicorn socket binding/teardown and :8788 security zero-regression."""

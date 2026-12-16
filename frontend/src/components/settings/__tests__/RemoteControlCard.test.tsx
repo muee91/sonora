@@ -506,4 +506,403 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
       )
     }
   })
+
+  it('displays explicit pairing_code with copy button and 3-item connection tips when QR is active (#1, #19)', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    globalThis.fetch = vi.fn(async () =>
+      jsonResp(
+        makeStatus({
+          enabled: true,
+          bind_ip: PHYSICAL_NIC.ip,
+          port: 8799,
+          url: 'http://192.168.1.24:8799/remote',
+          pairing_url: 'http://192.168.1.24:8799/remote#pair=ExplicitCode_998877',
+          pairing_code: 'ExplicitCode_998877',
+          pairing_expires_in: 240,
+        }),
+      ),
+    ) as unknown as typeof fetch
+
+    const onNotify = vi.fn()
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={onNotify}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe(
+      'ExplicitCode_998877',
+    )
+    const copyCodeBtn = container.querySelector('[data-testid="remote-copy-code-btn"]') as HTMLButtonElement | null
+    expect(copyCodeBtn).not.toBeNull()
+    await act(async () => {
+      copyCodeBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(writeText).toHaveBeenCalledWith('ExplicitCode_998877')
+    expect(onNotify).toHaveBeenCalledWith(txt(COPY.remote.copiedPairCode, true), 'success')
+
+    const tips = container.querySelector('[data-testid="remote-qr-tips"]')?.textContent || ''
+    expect(tips).toContain('微信扫一扫')
+    expect(tips).toContain('访客网络')
+    expect(tips).toContain('VPN')
+  })
+
+  it('shows inline loadError + retry (NOT fake no-interfaces) on fetch failure, surfaces last_error, and warns on VPN NIC with 1-click switch (#7, #19)', async () => {
+    let mode: 'fail' | 'vpn' | 'physical' = 'fail'
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/remote/status') {
+        if (mode === 'fail') throw new TypeError('Failed to fetch')
+        if (mode === 'vpn') {
+          return jsonResp(
+            makeStatus({
+              enabled: true,
+              bind_ip: VPN_NIC.ip,
+              port: 8799,
+              url: `http://${VPN_NIC.ip}:8799/remote`,
+              pairing_url: `http://${VPN_NIC.ip}:8799/remote#pair=VpnCode_123456`,
+              pairing_code: 'VpnCode_123456',
+              pairing_expires_in: 300,
+              last_error: '绑定 192.168.1.24:8799 失败',
+            }),
+          )
+        }
+        return jsonResp(
+          makeStatus({
+            enabled: true,
+            bind_ip: PHYSICAL_NIC.ip,
+            port: 8799,
+            url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+            pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=PhysCode_123456`,
+            pairing_code: 'PhysCode_123456',
+            pairing_expires_in: 300,
+          }),
+        )
+      }
+      if (url === '/api/remote/enable' && (init?.method || '').toUpperCase() === 'POST') {
+        mode = 'physical'
+        return jsonResp(
+          makeStatus({
+            enabled: true,
+            bind_ip: PHYSICAL_NIC.ip,
+            port: 8799,
+            url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+            pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=PhysCode_123456`,
+            pairing_code: 'PhysCode_123456',
+            pairing_expires_in: 300,
+          }),
+        )
+      }
+      return jsonResp({ ok: true })
+    }) as unknown as typeof fetch
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // Initial load failure -> error box + retry, NOT fake "no interfaces"
+    expect(container.querySelector('[data-testid="remote-load-error"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="remote-no-interfaces"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-load-error"]')?.textContent).not.toContain('Failed to fetch')
+
+    // Retry -> loads VPN status with last_error & VPN warning
+    mode = 'vpn'
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-retry-status-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+
+    expect(container.querySelector('[data-testid="remote-load-error"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-last-error"]')?.textContent).toContain('绑定 192.168.1.24:8799 失败')
+    expect(container.querySelector('[data-testid="remote-vpn-nic-warning"]')).not.toBeNull()
+
+    // 1-click switch back to recommended physical NIC
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-switch-recommended-nic-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-bound-address"]')?.textContent).toBe('192.168.1.24:8799')
+    expect(container.querySelector('[data-testid="remote-vpn-nic-warning"]')).toBeNull()
+  })
+
+  it('requires confirmDialog before disabling, switching NIC, or kicking all when active sessions exist (#20)', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status') {
+        return jsonResp(
+          makeStatus({
+            enabled: true,
+            bind_ip: PHYSICAL_NIC.ip,
+            port: 8799,
+            url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+            pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=ActiveCode_1234`,
+            pairing_code: 'ActiveCode_1234',
+            pairing_expires_in: 300,
+            active_sessions: 1,
+            sessions: [
+              {
+                session_id: 'rem_live',
+                device_name: 'iPhone',
+                client_ip: '192.168.1.50',
+                created_at: 1700000000,
+                last_seen_at: 1700000100,
+                ws_connected: true,
+              },
+            ],
+          }),
+        )
+      }
+      if (url === '/api/remote/disable' && method === 'POST') return jsonResp(makeStatus())
+      if (url === '/api/remote/sessions' && method === 'DELETE') {
+        return jsonResp({ ok: true, revoked_count: 1, active_sessions: 0 })
+      }
+      return jsonResp({ ok: true })
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    let confirmAnswer = false
+    const confirmDialog = vi.fn(async () => confirmAnswer)
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          confirmDialog={confirmDialog}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    const toggle = container.querySelector('[role="switch"]') as HTMLButtonElement
+    // Cancel disable -> POST /disable NOT called
+    await act(async () => {
+      toggle.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/remote/disable', expect.anything())
+
+    // Cancel kick all -> DELETE /sessions NOT called
+    const kickAllBtn = container.querySelector(
+      `button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`,
+    ) as HTMLButtonElement
+    await act(async () => {
+      kickAllBtn.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(2)
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/remote/sessions', expect.anything())
+
+    // Confirm disable -> POST /disable IS called
+    confirmAnswer = true
+    await act(async () => {
+      toggle.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(3)
+    expect(fetchMock).toHaveBeenCalledWith('/api/remote/disable', expect.anything())
+  })
+
+  it('ignores out-of-order stale status GET A that resolves after newer write POST B (Round2 #6)', async () => {
+    vi.useFakeTimers()
+    let resolveDelayedPoll: ((res: Response) => void) | null = null
+    let statusGetCount = 0
+
+    const initialEnabled = makeStatus({
+      enabled: true,
+      bind_ip: PHYSICAL_NIC.ip,
+      port: 8799,
+      url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=OldCode_111111`,
+      pairing_code: 'OldCode_111111',
+      pairing_expires_in: 200,
+    })
+
+    const refreshedStatus = makeStatus({
+      enabled: true,
+      bind_ip: PHYSICAL_NIC.ip,
+      port: 8799,
+      url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=FreshCode_222222`,
+      pairing_code: 'FreshCode_222222',
+      pairing_expires_in: 300,
+    })
+
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status' && method === 'GET') {
+        statusGetCount += 1
+        if (statusGetCount === 1) {
+          return Promise.resolve(jsonResp(initialEnabled))
+        }
+        // Poll GET A: deliberately delayed so it resolves AFTER POST B
+        return new Promise<Response>((resolve) => {
+          resolveDelayedPoll = resolve
+        })
+      }
+      if (url === '/api/remote/pairing/refresh' && method === 'POST') {
+        return Promise.resolve(jsonResp(refreshedStatus))
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    }) as unknown as typeof fetch
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          pollIntervalMs={1000}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('OldCode_111111')
+
+    // Trigger poll GET A (stays in flight)
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(resolveDelayedPoll).not.toBeNull()
+
+    // While GET A is in flight, user triggers POST B (Refresh QR) -> resolves immediately with FreshCode_222222
+    const refreshBtn = container.querySelector(
+      `button[aria-label="${txt(COPY.a11y.remoteRefreshQr, true)}"]`,
+    ) as HTMLButtonElement
+    await act(async () => {
+      refreshBtn.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('FreshCode_222222')
+
+    // Now stale GET A finally returns with OldCode_111111 -> MUST be ignored!
+    await act(async () => {
+      resolveDelayedPoll?.(jsonResp(initialEnabled))
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('FreshCode_222222')
+    vi.useRealTimers()
+  })
+
+  it('triggers status recovery GET on refresh pairing !res.ok and network catch while still protecting newer generations (Round3 #2)', async () => {
+    let refreshMode: 'not_ok' | 'throw' | 'ok' = 'not_ok'
+    let statusGetCalls = 0
+    let resolveDelayedRecoveryGet: ((res: Response) => void) | null = null
+
+    const baseStatus = makeStatus({
+      enabled: true,
+      bind_ip: PHYSICAL_NIC.ip,
+      port: 8799,
+      url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=BaseCode_111111`,
+      pairing_code: 'BaseCode_111111',
+      pairing_expires_in: 200,
+    })
+    const recoveredStatus1 = makeStatus({
+      ...baseStatus,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=Recovered_222222`,
+      pairing_code: 'Recovered_222222',
+    })
+    const newerSuccessStatus = makeStatus({
+      ...baseStatus,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=NewerWin_333333`,
+      pairing_code: 'NewerWin_333333',
+    })
+
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status' && method === 'GET') {
+        statusGetCalls += 1
+        if (statusGetCalls === 1) return Promise.resolve(jsonResp(baseStatus))
+        if (statusGetCalls === 2) return Promise.resolve(jsonResp(recoveredStatus1))
+        // Third GET (triggered by catch branch): hold open so we verify a newer POST wins over it
+        return new Promise<Response>((resolve) => {
+          resolveDelayedRecoveryGet = resolve
+        })
+      }
+      if (url === '/api/remote/pairing/refresh' && method === 'POST') {
+        if (refreshMode === 'not_ok') return Promise.resolve(jsonResp({ ok: false, detail: '刷新受限' }))
+        if (refreshMode === 'throw') return Promise.reject(new TypeError('Failed to fetch'))
+        return Promise.resolve(jsonResp(newerSuccessStatus))
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    }) as unknown as typeof fetch
+
+    const onNotify = vi.fn()
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={onNotify}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(statusGetCalls).toBe(1)
+
+    const refreshBtn = container.querySelector(
+      `button[aria-label="${txt(COPY.a11y.remoteRefreshQr, true)}"]`,
+    ) as HTMLButtonElement
+
+    // Branch 1: !res.ok -> shows error AND fetches status to recover server state
+    refreshMode = 'not_ok'
+    await act(async () => {
+      refreshBtn.click()
+    })
+    await flushMicrotasks()
+    expect(onNotify).toHaveBeenCalledWith('刷新受限', 'error')
+    expect(statusGetCalls).toBe(2)
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('Recovered_222222')
+
+    // Branch 2: catch network throw -> shows error AND triggers status recovery GET (#3)
+    refreshMode = 'throw'
+    await act(async () => {
+      refreshBtn.click()
+    })
+    await flushMicrotasks()
+    expect(statusGetCalls).toBe(3)
+    expect(resolveDelayedRecoveryGet).not.toBeNull()
+
+    // Newer refresh POST succeeds before delayed recovery GET #3 returns -> newer state MUST NOT be overwritten
+    refreshMode = 'ok'
+    await act(async () => {
+      refreshBtn.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('NewerWin_333333')
+
+    await act(async () => {
+      resolveDelayedRecoveryGet?.(jsonResp(baseStatus))
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('NewerWin_333333')
+  })
 })

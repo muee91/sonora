@@ -70,10 +70,13 @@ import { COPY, fmt, txt } from './lib/copy'
 import {
   MAX_STATE_SAVE_RETRIES,
   STATE_SAVE_DEBOUNCE_MS,
+  clearErrorBoundaryReset,
   computeBackoffDelayMs,
   computeStateRichness,
   decideStateHydration,
+  hasErrorBoundaryReset,
   readLocalSavedAt,
+  resolveBootHydrationWithReset,
   writeLocalSavedAt,
 } from './lib/state-sync'
 import { deriveSongTitle, normalizeAudioUrl } from './lib/audio'
@@ -517,6 +520,7 @@ export function App() {
   const saveRetryCountRef = useRef(0)
   const saveRetryTimerRef = useRef<number | null>(null)
   const saveWarnedRef = useRef(false)
+  const pendingErrorBoundaryResetRef = useRef<boolean>(hasErrorBoundaryReset())
 
   const pushStateToServer = useCallback((snapshot: AppState, attempt = 0): void => {
     const savedAt = Date.now()
@@ -524,6 +528,14 @@ export function App() {
       .then(() => {
         writeLocalSavedAt(savedAt)
         saveRetryCountRef.current = 0
+        if (
+          pendingErrorBoundaryResetRef.current &&
+          snapshot.activeTab === 'studio' &&
+          snapshot.studioMode === 'quick'
+        ) {
+          clearErrorBoundaryReset()
+          pendingErrorBoundaryResetRef.current = false
+        }
         if (dirtyStateRef.current === snapshot) dirtyStateRef.current = null
       })
       .catch(() => {
@@ -881,6 +893,9 @@ export function App() {
   // Hydrate durable studio state & automatic legacy WKWebView recovery on boot
   useEffect(() => {
     let cancelled = false
+    // Peek (do NOT prematurely consume) the ErrorBoundary reset flag so an offline boot
+    // keeps the flag intact until a future online sync confirms the server copy is overwritten.
+    const forceStudioReset = pendingErrorBoundaryResetRef.current || hasErrorBoundaryReset()
     apiGet<{
       ok: boolean
       state: unknown | null
@@ -903,8 +918,17 @@ export function App() {
               serverSavedAt,
               recoveredFromLegacy: Boolean(res.recovered_from_legacy),
             }) === 'local'
+          const chosenState = preferLocal ? localCurr : serverState
+          const resetOutcome = resolveBootHydrationWithReset(chosenState, serverState, forceStudioReset)
+
+          if (resetOutcome.shouldClearResetFlagNow) {
+            clearErrorBoundaryReset()
+            pendingErrorBoundaryResetRef.current = false
+          }
+
           if (preferLocal) {
-            dirtyStateRef.current = localCurr
+            if (forceStudioReset) setState(resetOutcome.nextState)
+            dirtyStateRef.current = resetOutcome.nextState
             writeLocalSavedAt(Date.now())
             stateHydratedRef.current = true
             // Previously local-won state was never pushed back; sync it now so server catches up.
@@ -912,10 +936,15 @@ export function App() {
               if (dirtyStateRef.current) pushStateToServer(dirtyStateRef.current)
             }, 50)
           } else {
-            writeLocalSavedAt(serverSavedAt || Date.now())
+            writeLocalSavedAt(forceStudioReset ? Date.now() : serverSavedAt || Date.now())
             stateHydratedRef.current = true
-            if (serverSavedAt <= 0) dirtyStateRef.current = serverState
-            setState(serverState)
+            if (serverSavedAt <= 0 || resetOutcome.shouldPushToServer) {
+              dirtyStateRef.current = resetOutcome.nextState
+              stateSaveTimerRef.current = window.setTimeout(() => {
+                if (dirtyStateRef.current) pushStateToServer(dirtyStateRef.current)
+              }, 50)
+            }
+            setState(resetOutcome.nextState)
           }
           if (res.recovered_from_legacy) {
             const vCount = serverState.localBreezeVoices.length
@@ -929,12 +958,35 @@ export function App() {
               4200,
             )
           }
+        } else if (res?.ok && forceStudioReset) {
+          // Server has no stored state yet -> no conflicting server copy exists; persist reset state and clear flag
+          const resetLocal: AppState = {
+            ...latestStateRef.current,
+            activeTab: 'studio',
+            studioMode: 'quick',
+          }
+          saveState(resetLocal)
+          writeLocalSavedAt(Date.now())
+          setState(resetLocal)
+          clearErrorBoundaryReset()
+          pendingErrorBoundaryResetRef.current = false
         }
         stateHydratedRef.current = true
         setStateHydrated(true)
       })
       .catch(() => {
         if (!cancelled) {
+          // Offline boot: intentionally preserve ErrorBoundary reset flag for next online launch
+          if (forceStudioReset) {
+            const resetLocal: AppState = {
+              ...latestStateRef.current,
+              activeTab: 'studio',
+              studioMode: 'quick',
+            }
+            saveState(resetLocal)
+            writeLocalSavedAt(Date.now())
+            setState(resetLocal)
+          }
           stateHydratedRef.current = true
           setStateHydrated(true)
         }
@@ -942,7 +994,7 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [pushStateToServer])
 
   // Desktop OS class detection + native macOS Main.swift / Tauri 2 window drag & zoom
   useEffect(() => {
@@ -3448,11 +3500,11 @@ export function App() {
             <div className="flex items-center gap-2.5 text-[12.5px] text-rose-200">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
               <span>
-                <strong>{isZh ? '本地后端服务未连接' : 'Local backend unreachable'}</strong>
+                <strong>{isZh ? '本地语音引擎服务未连接' : 'Local audio service unreachable'}</strong>
                 {' — '}
                 {isZh
-                  ? '请重启 Sonora 或运行 server.py，否则无法合成语音与识别音频。'
-                  : 'Restart Sonora or start server.py to synthesize and transcribe.'}
+                  ? '请尝试重启 Sonora，否则暂时无法合成语音与识别音频。'
+                  : 'Try restarting Sonora to restore voice synthesis and transcription.'}
               </span>
             </div>
             <PillButton

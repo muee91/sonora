@@ -74,6 +74,37 @@ export function clampAudioVolume(raw: number): number {
   return Math.round(raw * 100) / 100
 }
 
+/**
+ * Detect whether HTMLAudioElement.volume is writable on the current device/browser.
+ * On iOS / iPadOS WebKit, `audio.volume` is always read-only (always 1.0) and hardware side buttons control volume,
+ * while `audio.muted` remains functional.
+ */
+export function detectVolumeWritable(
+  audio?: HTMLAudioElement | null,
+  nav?: { userAgent?: string; platform?: string; maxTouchPoints?: number },
+): boolean {
+  const n = nav ?? (typeof navigator !== 'undefined' ? navigator : undefined)
+  if (n) {
+    const ua = String(n.userAgent || '')
+    const platform = String(n.platform || '')
+    const touchPoints = Number(n.maxTouchPoints || 0)
+    if (/iP(hone|od|ad)/i.test(ua)) return false
+    if (platform === 'MacIntel' && touchPoints > 1) return false
+  }
+  const el = audio ?? (typeof document !== 'undefined' ? document.createElement('audio') : null)
+  if (!el) return true
+  try {
+    const prev = el.volume
+    const probe = Math.abs(prev - 0.5) < 0.05 ? 0.4 : 0.5
+    el.volume = probe
+    const changed = Math.abs(el.volume - probe) < 0.05
+    el.volume = prev
+    return changed
+  } catch {
+    return false
+  }
+}
+
 export function isAutoplayNotAllowedError(err: unknown): boolean {
   if (!err) return false
   if (typeof err === 'object' && 'name' in err) {
@@ -149,8 +180,10 @@ export function useMobileAudioPlayer({
   const [duration, setDuration] = useState(0)
   const [volume, setVolumeState] = useState(1)
   const [isMuted, setIsMutedState] = useState(false)
+  const [isVolumeWritable, setIsVolumeWritable] = useState<boolean>(() => detectVolumeWritable(null))
   const [playOrder, setPlayOrder] = useState<RemotePlayOrder>('list')
   const [autoplayNotice, setAutoplayNotice] = useState<string | null>(null)
+  const [isRecoveringAudio, setIsRecoveringAudio] = useState(false)
   const [playbackError, setPlaybackError] = useState<string | null>(null)
 
   const isZhRef = useRef(isZh)
@@ -159,16 +192,25 @@ export function useMobileAudioPlayer({
   currentTrackRef.current = currentTrack
   const isPlayingRef = useRef(isPlaying)
   isPlayingRef.current = isPlaying
+  const playbackErrorRef = useRef<string | null>(playbackError)
+  playbackErrorRef.current = playbackError
   const playOrderRef = useRef(playOrder)
   playOrderRef.current = playOrder
   const volumeRef = useRef(volume)
   volumeRef.current = volume
+  const lastNonZeroVolumeRef = useRef(1)
   const mutedRef = useRef(isMuted)
   mutedRef.current = isMuted
   const retriedCountRef = useRef<Map<string, number>>(new Map())
   const retryInFlightRef = useRef(false)
   const wantsPlayRef = useRef(false)
   const playSeqRef = useRef(0)
+
+  // Re-probe volume writability once the actual <audio> element is mounted
+  useEffect(() => {
+    if (!enabled) return
+    setIsVolumeWritable(detectVolumeWritable(audioRef.current))
+  }, [enabled])
 
   const allPlayableTracks = useMemo<MobileAudioTrack[]>(() => {
     const out: MobileAudioTrack[] = []
@@ -268,15 +310,14 @@ export function useMobileAudioPlayer({
 
   const playTrack = useCallback(
     async (track: MobileAudioTrack): Promise<void> => {
-      const prevId = currentTrackRef.current?.id
-      if (prevId !== track.id) {
-        retriedCountRef.current.delete(track.id)
-      }
+      // Explicit play always clears prior retry exhaustion for this track
+      retriedCountRef.current.delete(track.id)
       setCurrentTrack(track)
       currentTrackRef.current = track
       setDuration(track.duration)
       setCurrentTime(0)
       setAutoplayNotice(null)
+      setIsRecoveringAudio(false)
       setPlaybackError(null)
 
       const audio = audioRef.current
@@ -330,28 +371,102 @@ export function useMobileAudioPlayer({
     await startAudioPlay(audio, seq)
   }, [pause, playTrack, startAudioPlay])
 
+  const retryCurrentTrack = useCallback(async (): Promise<void> => {
+    const active = currentTrackRef.current
+    if (!active) return
+    retriedCountRef.current.delete(active.id)
+    retryInFlightRef.current = true
+    setPlaybackError(null)
+    setAutoplayNotice(null)
+    setIsRecoveringAudio(true)
+    try {
+      const { items, tasks } = await onRefreshMedia()
+      if (currentTrackRef.current?.id !== active.id) return
+      let freshTrack: MobileAudioTrack | null = null
+      if (items) {
+        const matchedItem = items.find((it) => it.id === active.id)
+        if (matchedItem) freshTrack = libraryItemToTrack(matchedItem)
+      }
+      if (!freshTrack && tasks) {
+        const matchedTask = tasks.find(
+          (t) => t.status === 'completed' && (t.result?.item_id === active.id || t.task_id === active.id),
+        )
+        if (matchedTask) freshTrack = taskToTrack(matchedTask, items ?? [])
+      }
+      const targetTrack = freshTrack ?? active
+      const targetEl = audioRef.current
+      setCurrentTrack(targetTrack)
+      currentTrackRef.current = targetTrack
+      setIsRecoveringAudio(false)
+      if (!targetEl) return
+      targetEl.src = targetTrack.mediaUrl
+      targetEl.volume = clampAudioVolume(volumeRef.current)
+      targetEl.muted = mutedRef.current
+      try {
+        targetEl.load()
+      } catch {
+        // Ignore
+      }
+      const seq = ++playSeqRef.current
+      await startAudioPlay(targetEl, seq)
+    } catch {
+      if (currentTrackRef.current?.id !== active.id) return
+      wantsPlayRef.current = false
+      setIsPlaying(false)
+      setIsRecoveringAudio(false)
+      const failMsg = txt(COPY.remote.audioPlaybackFailed, isZhRef.current)
+      setPlaybackError(failMsg)
+      onAlert?.(failMsg)
+    } finally {
+      retryInFlightRef.current = false
+    }
+  }, [onAlert, onRefreshMedia, startAudioPlay])
+
+  /**
+   * Unified track interaction across Player queue, Tasks, and Library:
+   * - Clicking the currently playing track pauses it.
+   * - Clicking the currently paused track resumes from current position (never restarts from 0:00).
+   * - Clicking the currently errored track refreshes URLs and retries playback.
+   * - Clicking any other track loads and plays it from 0:00.
+   */
+  const selectTrack = useCallback(
+    async (track: MobileAudioTrack): Promise<void> => {
+      if (currentTrackRef.current?.id === track.id) {
+        if (playbackErrorRef.current) {
+          await retryCurrentTrack()
+          return
+        }
+        const audio = audioRef.current
+        if (isPlayingRef.current || (audio && !audio.paused && audio.getAttribute('src'))) {
+          pause()
+          return
+        }
+        await togglePlay()
+        return
+      }
+      await playTrack(track)
+    },
+    [pause, playTrack, retryCurrentTrack, togglePlay],
+  )
+
   const playItem = useCallback(
     (item: RemoteLibraryItemDto): boolean => {
       const track = libraryItemToTrack(item)
       if (!track) return false
-      if (currentTrackRef.current?.id === track.id && isPlayingRef.current) {
-        pause()
-        return true
-      }
-      void playTrack(track)
+      void selectTrack(track)
       return true
     },
-    [pause, playTrack],
+    [selectTrack],
   )
 
   const playTask = useCallback(
     (task: RemoteTaskDto): boolean => {
       const track = taskToTrack(task, libraryItems)
       if (!track) return false
-      void playTrack(track)
+      void selectTrack(track)
       return true
     },
-    [libraryItems, playTrack],
+    [libraryItems, selectTrack],
   )
 
   const seek = useCallback((seconds: number) => {
@@ -375,7 +490,10 @@ export function useMobileAudioPlayer({
   const setVolume = useCallback(
     (next: number) => {
       const clamped = clampAudioVolume(next)
-      const nextMuted = clamped > 0 ? false : mutedRef.current
+      if (clamped > 0) {
+        lastNonZeroVolumeRef.current = clamped
+      }
+      const nextMuted = clamped === 0
       volumeRef.current = clamped
       mutedRef.current = nextMuted
       setVolumeState(clamped)
@@ -387,6 +505,11 @@ export function useMobileAudioPlayer({
 
   const toggleMute = useCallback(() => {
     const nextMuted = !mutedRef.current
+    if (!nextMuted && volumeRef.current === 0) {
+      const restored = lastNonZeroVolumeRef.current > 0 ? lastNonZeroVolumeRef.current : 1
+      volumeRef.current = restored
+      setVolumeState(restored)
+    }
     mutedRef.current = nextMuted
     setIsMutedState(nextMuted)
     applyVolumeToAudio(volumeRef.current, nextMuted)
@@ -472,6 +595,7 @@ export function useMobileAudioPlayer({
     setCurrentTime(0)
     setDuration(0)
     setAutoplayNotice(null)
+    setIsRecoveringAudio(false)
     setPlaybackError(null)
     setPlaylistScopeState('song')
     setUserChoseScope(false)
@@ -489,6 +613,7 @@ export function useMobileAudioPlayer({
     if (attempts >= 1 || retryInFlightRef.current) {
       wantsPlayRef.current = false
       setIsPlaying(false)
+      setIsRecoveringAudio(false)
       const failMsg = txt(COPY.remote.audioPlaybackFailed, isZhRef.current)
       setPlaybackError(failMsg)
       onAlert?.(failMsg)
@@ -498,8 +623,8 @@ export function useMobileAudioPlayer({
     retriedCountRef.current.set(active.id, attempts + 1)
     retryInFlightRef.current = true
     const shouldResume = wantsPlayRef.current || isPlayingRef.current
-    const retryMsg = txt(COPY.remote.audioExpiredRetrying, isZhRef.current)
-    setPlaybackError(retryMsg)
+    setPlaybackError(null)
+    setIsRecoveringAudio(true)
 
     void onRefreshMedia()
       .then(({ items, tasks }) => {
@@ -524,6 +649,7 @@ export function useMobileAudioPlayer({
         if (!freshTrack || !targetEl) {
           wantsPlayRef.current = false
           setIsPlaying(false)
+          setIsRecoveringAudio(false)
           const failMsg = txt(COPY.remote.audioPlaybackFailed, isZhRef.current)
           setPlaybackError(failMsg)
           onAlert?.(failMsg)
@@ -532,6 +658,7 @@ export function useMobileAudioPlayer({
 
         setCurrentTrack(freshTrack)
         currentTrackRef.current = freshTrack
+        setIsRecoveringAudio(false)
         setPlaybackError(null)
         targetEl.src = freshTrack.mediaUrl
         targetEl.volume = clampAudioVolume(volumeRef.current)
@@ -550,6 +677,7 @@ export function useMobileAudioPlayer({
         if (currentTrackRef.current?.id !== active.id) return
         wantsPlayRef.current = false
         setIsPlaying(false)
+        setIsRecoveringAudio(false)
         const failMsg = txt(COPY.remote.audioPlaybackFailed, isZhRef.current)
         setPlaybackError(failMsg)
         onAlert?.(failMsg)
@@ -639,6 +767,7 @@ export function useMobileAudioPlayer({
           retriedCountRef.current.delete(active.id)
         }
         setIsPlaying(true)
+        setIsRecoveringAudio(false)
         setPlaybackError(null)
         setAutoplayNotice(null)
       },
@@ -646,6 +775,7 @@ export function useMobileAudioPlayer({
         setIsPlaying(false)
       },
       onCanPlay: () => {
+        setIsRecoveringAudio(false)
         setPlaybackError(null)
       },
       onLoadedMetadata: () => {
@@ -688,12 +818,16 @@ export function useMobileAudioPlayer({
     duration,
     volume,
     isMuted,
+    isVolumeWritable,
     playOrder,
     autoplayNotice,
     dismissAutoplayNotice: () => setAutoplayNotice(null),
+    isRecoveringAudio,
     playbackError,
     dismissPlaybackError: () => setPlaybackError(null),
     playTrack,
+    selectTrack,
+    retryCurrentTrack,
     playItem,
     playTask,
     togglePlay,

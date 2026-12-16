@@ -22,8 +22,11 @@ interface RemoteTasksTabProps {
   tasks: RemoteTaskDto[]
   addonTask: RemoteAddonTaskDto | null
   engineBusy: boolean
+  initialLoading?: boolean
+  loadError?: string | null
   refreshing: boolean
   cancellingId: string | null
+  downloadingUrls?: ReadonlySet<string>
   currentTrackId: string | null
   isPlaying: boolean
   onRefresh: () => Promise<void>
@@ -37,8 +40,11 @@ export function RemoteTasksTab({
   tasks,
   addonTask,
   engineBusy,
+  initialLoading = false,
+  loadError = null,
   refreshing,
   cancellingId,
+  downloadingUrls,
   currentTrackId,
   isPlaying,
   onRefresh,
@@ -159,8 +165,37 @@ export function RemoteTasksTab({
         </section>
       )}
 
+      {/* Load error notice with inline Retry */}
+      {loadError && (
+        <div
+          role="alert"
+          data-testid="remote-tasks-error"
+          className="rounded-2xl px-3.5 py-3 bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <span className="flex-1 min-w-0 leading-relaxed">{loadError}</span>
+          <button
+            type="button"
+            disabled={refreshing}
+            data-testid="remote-tasks-retry"
+            onClick={() => void onRefresh()}
+            className="min-h-[44px] px-3.5 rounded-full bg-[var(--surface-card)] border border-[var(--status-rose-border)] text-xs font-semibold text-[var(--status-rose-ink)] inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{txt(COPY.actions.retry, isZh)}</span>
+          </button>
+        </div>
+      )}
+
       {/* Task cards */}
-      {tasks.length === 0 ? (
+      {initialLoading && tasks.length === 0 && !loadError ? (
+        <div
+          data-testid="remote-tasks-loading"
+          className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-6 flex items-center justify-center gap-2 text-sm text-[var(--ink-secondary)]"
+        >
+          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          <span>{txt(COPY.remote.tasksLoading, isZh)}</span>
+        </div>
+      ) : tasks.length === 0 ? (
         <div
           data-testid="remote-tasks-empty"
           className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-6 text-center text-sm text-[var(--ink-secondary)]"
@@ -180,7 +215,9 @@ export function RemoteTasksTab({
                 : null
             const safeDownloadUrl = buildSafeRemoteDownloadUrl(task.result?.download_handle)
             const resultItemId = task.result?.item_id || task.task_id
-            const isTaskPlaying = currentTrackId === resultItemId && isPlaying
+            const isTaskCurrent = currentTrackId === resultItemId
+            const isTaskPlaying = isTaskCurrent && isPlaying
+            const isDownloading = Boolean(safeDownloadUrl && downloadingUrls?.has(safeDownloadUrl))
 
             return (
               <li
@@ -266,14 +303,18 @@ export function RemoteTasksTab({
                         data-testid={`remote-task-play-${task.task_id}`}
                         aria-label={fmt(
                           txt(
-                            isTaskPlaying ? COPY.a11y.remotePlayingItem : COPY.a11y.remotePlayItem,
+                            isTaskPlaying
+                              ? COPY.a11y.remotePauseItem
+                              : isTaskCurrent
+                                ? COPY.a11y.remoteResumeItem
+                                : COPY.a11y.remotePlayItem,
                             isZh,
                           ),
                           { title: task.title },
                         )}
                         onClick={() => onPlayTask(task)}
                         className={`min-h-[44px] px-4 rounded-full text-xs font-medium border inline-flex items-center gap-1.5 cursor-pointer ${
-                          isTaskPlaying
+                          isTaskCurrent
                             ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
                             : 'bg-[var(--surface-inner)] border-[var(--border-subtle)] text-[var(--ink-primary)]'
                         }`}
@@ -285,8 +326,10 @@ export function RemoteTasksTab({
                         )}
                         <span>
                           {isTaskPlaying
-                            ? txt(COPY.remote.libraryPlaying, isZh)
-                            : txt(COPY.remote.libraryPlay, isZh)}
+                            ? txt(COPY.remote.libraryPause, isZh)
+                            : isTaskCurrent
+                              ? txt(COPY.remote.libraryResume, isZh)
+                              : txt(COPY.remote.libraryPlay, isZh)}
                         </span>
                       </button>
                     )}
@@ -294,18 +337,31 @@ export function RemoteTasksTab({
                       <a
                         href={safeDownloadUrl}
                         download
+                        aria-busy={isDownloading || undefined}
+                        aria-disabled={isDownloading || undefined}
                         onClick={(e) => {
                           e.preventDefault()
+                          if (isDownloading) return
                           void onDownload(safeDownloadUrl, task.title)
                         }}
                         aria-label={fmt(txt(COPY.a11y.remoteDownloadItem, isZh), {
                           title: task.title,
                         })}
                         data-testid={`remote-task-download-${task.task_id}`}
-                        className="min-h-[44px] px-3.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5"
+                        className={`min-h-[44px] px-3.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 ${
+                          isDownloading ? 'opacity-60 pointer-events-none' : ''
+                        }`}
                       >
-                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{txt(COPY.remote.libraryDownload, isZh)}</span>
+                        {isDownloading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isDownloading
+                            ? txt(COPY.remote.downloading, isZh)
+                            : txt(COPY.remote.libraryDownload, isZh)}
+                        </span>
                       </a>
                     )}
                   </div>

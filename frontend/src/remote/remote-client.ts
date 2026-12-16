@@ -13,6 +13,8 @@
  * - Mobile WebSocket connects strictly to same-origin `ws(s)://<window.location.host>/api/remote/ws`.
  */
 
+import { COPY, fmt, txt } from '../lib/copy'
+
 export type RemotePlayOrder = 'list' | 'single' | 'shuffle'
 export type RemoteTaskKind = 'tts' | 'sfx' | 'song'
 export type RemoteTaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
@@ -193,14 +195,15 @@ export interface RemoteGenerateSongInput {
 export type RemoteWsIncomingMessage =
   | {
       type: 'sync'
+      session_id?: string
       desktop_connected?: boolean
       addon_task: RemoteAddonTaskDto | null
       engine_busy: boolean
       tasks: RemoteTaskDto[]
     }
-  | { type: 'desktop_status'; desktop_connected: boolean }
-  | { type: 'task_update'; task: RemoteTaskDto }
-  | { type: 'library_updated'; kind: RemoteTaskKind; item_id: string }
+  | { type: 'desktop_status'; session_id?: string; desktop_connected: boolean }
+  | { type: 'task_update'; session_id?: string; task: RemoteTaskDto }
+  | { type: 'library_updated'; session_id?: string; kind: RemoteTaskKind; item_id: string }
   | { type: 'pong'; ts: number }
 
 export interface RemoteLocationLike {
@@ -256,6 +259,209 @@ export function buildSafeRemoteMediaUrl(handle: unknown): string | null {
 export function buildSafeRemoteDownloadUrl(handle: unknown): string | null {
   if (!isValidOpaqueHandle(handle)) return null
   return `/api/remote/download/${handle}`
+}
+
+export type ManualPairingCodeResult =
+  | { ok: true; code: string }
+  | { ok: false; reason: 'empty' | 'invalid' }
+
+function isAllowedPrivateLanIpv4(rawIp: string): boolean {
+  const parts = rawIp.split('.')
+  if (parts.length !== 4) return false
+  const octets: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false
+    if (part.length > 1 && part.startsWith('0')) return false
+    const n = Number(part)
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false
+    octets.push(n)
+  }
+  const [a, b] = octets
+  if (a === 0 || a === 127 || a >= 224) return false
+  if (a === 169 && b === 254) return false
+  if (a === 198 && (b === 18 || b === 19)) return false
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
+
+function extractPairCodeFromFragment(fragment: string): string | null {
+  const cleaned = fragment.startsWith('#') ? fragment.slice(1) : fragment
+  if (!cleaned || cleaned.includes('&')) return null
+  if (!cleaned.startsWith('pair=')) return null
+  const rawVal = cleaned.slice('pair='.length)
+  if (!rawVal || rawVal.includes('=')) return null
+  let decoded = rawVal
+  try {
+    decoded = decodeURIComponent(rawVal)
+  } catch {
+    return null
+  }
+  if (CTRL_OR_SPACE_RE.test(decoded) || !PAIR_CODE_RE.test(decoded)) {
+    return null
+  }
+  return decoded
+}
+
+function buildNormalizedOrigin(
+  loc?: Pick<RemoteLocationLike, 'protocol' | 'host'>,
+): string | null {
+  if (!loc) return null
+  const proto = typeof loc.protocol === 'string' ? loc.protocol.trim().toLowerCase() : ''
+  const host = typeof loc.host === 'string' ? loc.host.trim() : ''
+  if ((proto !== 'http:' && proto !== 'https:') || !host) return null
+  if (CTRL_OR_SPACE_RE.test(host) || host.includes('@') || host.includes('/') || host.includes('\\')) {
+    return null
+  }
+  const authMatch = EXPLICIT_AUTHORITY_RE.exec(host)
+  if (!authMatch) return null
+  const explicitPort = authMatch[2]
+  if (explicitPort !== undefined && !isValidPortStr(explicitPort)) return null
+  try {
+    const parsed = new URL(`${proto}//${host}`)
+    if (parsed.username !== '' || parsed.password !== '') return null
+    if (parsed.protocol !== proto) return null
+    return parsed.origin.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Strictly parse manual pairing input. Accepts ONLY:
+ * (a) a bare one-time pairing code (`^[A-Za-z0-9_-]{6,128}$`),
+ * (b) an exact single `#pair=<code>` fragment (no extra fragment parameters), or
+ * (c) a full URL with path `/remote` (optional trailing `/`), zero query/userinfo, exact single `#pair=<code>`
+ *     fragment, and either:
+ *     - exact same-origin (`protocol` + `host` + canonical port) as the current page, OR
+ *     - `http:` protocol with a valid private LAN IPv4 host (RFC1918 / CGNAT) and valid port.
+ * Never persists or logs the extracted code.
+ */
+export function parseManualPairingCode(
+  rawInput: string,
+  loc?: Pick<RemoteLocationLike, 'protocol' | 'host'>,
+): ManualPairingCodeResult {
+  const trimmed = typeof rawInput === 'string' ? rawInput.trim() : ''
+  if (!trimmed) return { ok: false, reason: 'empty' }
+  if (CTRL_OR_SPACE_RE.test(trimmed)) return { ok: false, reason: 'invalid' }
+
+  // (a) Bare pairing code
+  if (PAIR_CODE_RE.test(trimmed)) {
+    return { ok: true, code: trimmed }
+  }
+
+  // (b) Exact single #pair=<code> fragment
+  if (trimmed.startsWith('#')) {
+    const code = extractPairCodeFromFragment(trimmed)
+    return code ? { ok: true, code } : { ok: false, reason: 'invalid' }
+  }
+
+  // (c) Full http(s):// URL pointing to /remote (or /remote/) with no query/userinfo/backslash
+  if (!/^https?:\/\//i.test(trimmed) || trimmed.includes('\\') || trimmed.includes('@') || trimmed.includes('?')) {
+    return { ok: false, reason: 'invalid' }
+  }
+
+  // Validate raw authority & explicit port before URL normalization (rejects leading-zero ports like :08799)
+  const schemeEnd = trimmed.indexOf('://')
+  const afterScheme = trimmed.slice(schemeEnd + 3)
+  const authorityEnd = afterScheme.search(/[/?#]/)
+  const rawAuthority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd)
+  const rawAuthMatch = EXPLICIT_AUTHORITY_RE.exec(rawAuthority)
+  if (!rawAuthMatch) return { ok: false, reason: 'invalid' }
+  if (rawAuthMatch[2] !== undefined && !isValidPortStr(rawAuthMatch[2])) {
+    return { ok: false, reason: 'invalid' }
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return { ok: false, reason: 'invalid' }
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'invalid' }
+  }
+  if (parsed.username !== '' || parsed.password !== '') return { ok: false, reason: 'invalid' }
+  if (parsed.search !== '') return { ok: false, reason: 'invalid' }
+  if (parsed.pathname !== '/remote' && parsed.pathname !== '/remote/') {
+    return { ok: false, reason: 'invalid' }
+  }
+  if (parsed.port !== '' && !isValidPortStr(parsed.port)) {
+    return { ok: false, reason: 'invalid' }
+  }
+
+  const targetLoc = loc ?? (typeof window !== 'undefined' ? window.location : undefined)
+  const currentOrigin = buildNormalizedOrigin(targetLoc)
+  const isSameOrigin = Boolean(currentOrigin) && parsed.origin.toLowerCase() === currentOrigin
+  const isPrivateLanHttp = parsed.protocol === 'http:' && isAllowedPrivateLanIpv4(parsed.hostname)
+  if (!isSameOrigin && !isPrivateLanHttp) {
+    return { ok: false, reason: 'invalid' }
+  }
+
+  const code = extractPairCodeFromFragment(parsed.hash)
+  return code ? { ok: true, code } : { ok: false, reason: 'invalid' }
+}
+
+const NETWORK_ERROR_RE =
+  /failed to fetch|networkerror|load failed|fetch failed|network unreachable|econnrefused|econnreset|etimedout|err_network|err_connection_refused|err_internet_disconnected|socket hang up/i
+
+/**
+ * Translate any network / HTTP / API error into clear, jargon-free bilingual user copy using
+ * strict status-code and known-error-code mapping (never passing through arbitrary unknown
+ * exception strings or backend internals).
+ */
+export function formatRemoteError(
+  err: unknown,
+  isZh: boolean,
+  context: 'pair' | 'request' | 'download' = 'request',
+): string {
+  if (err instanceof RemoteApiError) {
+    if (err.detail === 'INVALID_PAIRING_CODE') {
+      return txt(COPY.remote.pairCodeInvalid, isZh)
+    }
+    if (err.status === 429) {
+      if (err.retryAfterSec && err.retryAfterSec > 0) {
+        return fmt(txt(COPY.remote.pairRateLimited, isZh), { seconds: err.retryAfterSec })
+      }
+      return txt(COPY.remote.errRateLimited, isZh)
+    }
+    if (err.status === 401) {
+      return context === 'pair'
+        ? txt(COPY.remote.pairFailedDefault, isZh)
+        : txt(COPY.remote.errSessionExpired, isZh)
+    }
+    if (err.status === 403) {
+      if (context === 'download') return txt(COPY.remote.downloadExpiredNotice, isZh)
+      return txt(COPY.remote.errForbidden, isZh)
+    }
+    if (err.status === 404) {
+      if (context === 'download') return txt(COPY.remote.downloadExpiredNotice, isZh)
+      return txt(COPY.remote.errNotFound, isZh)
+    }
+    if (err.status === 409) {
+      return txt(COPY.remote.errConflictBusy, isZh)
+    }
+    if (err.status >= 500) {
+      return txt(COPY.remote.errServer, isZh)
+    }
+    return context === 'pair'
+      ? txt(COPY.remote.pairFailedDefault, isZh)
+      : context === 'download'
+        ? txt(COPY.remote.downloadFailedNotice, isZh)
+        : txt(COPY.remote.errGeneric, isZh)
+  }
+
+  const raw = err instanceof Error ? err.message : String(err || '')
+  if (err instanceof TypeError || NETWORK_ERROR_RE.test(raw)) {
+    return txt(COPY.remote.errNetwork, isZh)
+  }
+  return context === 'pair'
+    ? txt(COPY.remote.pairFailedDefault, isZh)
+    : context === 'download'
+      ? txt(COPY.remote.downloadFailedNotice, isZh)
+      : txt(COPY.remote.errGeneric, isZh)
 }
 
 export type PairingCodeExtractionResult =
@@ -396,13 +602,52 @@ export interface RemoteApiClientOptions {
   onUnauthorized?: (detail: string) => void
 }
 
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  return (err as { name?: unknown }).name === 'AbortError'
+}
+
+function createStaleAuthError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('Stale authentication response ignored', 'AbortError')
+  }
+  const err = new Error('Stale authentication response ignored')
+  err.name = 'AbortError'
+  return err
+}
+
+function createLinkedAbortController(externalSignal?: AbortSignal): {
+  controller: AbortController
+  cleanup: () => void
+} {
+  const controller = new AbortController()
+  if (!externalSignal) {
+    return { controller, cleanup: () => {} }
+  }
+  if (externalSignal.aborted) {
+    controller.abort(externalSignal.reason)
+    return { controller, cleanup: () => {} }
+  }
+  const onAbort = () => {
+    controller.abort(externalSignal.reason)
+  }
+  externalSignal.addEventListener('abort', onAbort, { once: true })
+  return {
+    controller,
+    cleanup: () => externalSignal.removeEventListener('abort', onAbort),
+  }
+}
+
 /**
  * In-memory authenticated HTTP client for `/api/remote/*`.
  * Never reads or writes any browser storage (`localStorage`, `sessionStorage`, `document.cookie`).
  */
 export class RemoteApiClient {
   private csrfToken: string | null = null
+  private boundSessionId: string | null = null
   private authEpoch = 0
+  private pairAbort: AbortController | null = null
+  private sessionAbort: AbortController | null = null
   private readonly fetchImpl: typeof fetch
   private readonly onUnauthorized?: (detail: string) => void
 
@@ -415,78 +660,174 @@ export class RemoteApiClient {
     return this.csrfToken
   }
 
+  getBoundSessionId(): string | null {
+    return this.boundSessionId
+  }
+
   setCsrfToken(token: string | null): void {
     const cleaned = typeof token === 'string' ? token.trim() : ''
     this.csrfToken = cleaned || null
     this.authEpoch += 1
   }
 
-  clearAuth(): void {
-    this.csrfToken = null
-    this.authEpoch += 1
+  private abortPendingAuthRequests(): void {
+    if (this.pairAbort) {
+      const ac = this.pairAbort
+      this.pairAbort = null
+      ac.abort()
+    }
+    if (this.sessionAbort) {
+      const ac = this.sessionAbort
+      this.sessionAbort = null
+      ac.abort()
+    }
   }
 
-  async pair(code: string, deviceName?: string): Promise<RemotePairResponse> {
-    const payload: { code: string; device_name?: string } = { code: code.trim() }
+  /**
+   * Invalidate the current authentication generation: clear in-memory CSRF and bound session ID,
+   * bump `authEpoch`, and abort all in-flight `pair()` / `checkSession()` calls
+   * so no late response from a superseded session can write back a stale CSRF token.
+   */
+  invalidateAuth(): void {
+    this.csrfToken = null
+    this.boundSessionId = null
+    this.authEpoch += 1
+    this.abortPendingAuthRequests()
+  }
+
+  clearAuth(): void {
+    this.invalidateAuth()
+  }
+
+  async pair(code: string, deviceName?: string, signal?: AbortSignal): Promise<RemotePairResponse> {
+    const parsed = parseManualPairingCode(code)
+    if (!parsed.ok) {
+      throw new RemoteApiError(400, 'INVALID_PAIRING_CODE')
+    }
+    const payload: { code: string; device_name?: string } = { code: parsed.code }
     const cleanedName = (deviceName || '').trim()
     if (cleanedName) {
       payload.device_name = cleanedName.slice(0, 64)
     }
-    const res = await this.request<RemotePairResponse>('/api/remote/pair', {
-      method: 'POST',
-      body: payload,
-      requireCsrf: false,
-      triggerUnauthorizedCallback: false,
-    })
-    this.setCsrfToken(res.csrf_token)
-    return res
+
+    // Abort any prior in-flight pair() / checkSession() and advance authEpoch before sending
+    this.abortPendingAuthRequests()
+    this.authEpoch += 1
+    const reqEpoch = this.authEpoch
+    const { controller, cleanup } = createLinkedAbortController(signal)
+    this.pairAbort = controller
+
+    try {
+      const res = await this.request<RemotePairResponse>('/api/remote/pair', {
+        method: 'POST',
+        body: payload,
+        requireCsrf: false,
+        includeSessionId: false,
+        triggerUnauthorizedCallback: false,
+        signal: controller.signal,
+      })
+      if (this.authEpoch !== reqEpoch || controller.signal.aborted) {
+        throw createStaleAuthError()
+      }
+      const cleanedCsrf = typeof res.csrf_token === 'string' ? res.csrf_token.trim() : ''
+      const cleanedSid = typeof res.session?.session_id === 'string' ? res.session.session_id.trim() : ''
+      this.csrfToken = cleanedCsrf || null
+      this.boundSessionId = cleanedSid || null
+      return res
+    } finally {
+      cleanup()
+      if (this.pairAbort === controller) {
+        this.pairAbort = null
+      }
+    }
   }
 
   async checkSession(signal?: AbortSignal): Promise<RemoteSessionResponse> {
-    const res = await this.request<RemoteSessionResponse>('/api/remote/session', {
-      method: 'GET',
-      requireCsrf: false,
-      triggerUnauthorizedCallback: false,
-      signal,
-    })
-    this.setCsrfToken(res.csrf_token)
-    return res
+    if (this.sessionAbort) {
+      const prev = this.sessionAbort
+      this.sessionAbort = null
+      prev.abort()
+    }
+    const reqEpoch = this.authEpoch
+    const expectedSessionId = this.boundSessionId
+    const { controller, cleanup } = createLinkedAbortController(signal)
+    this.sessionAbort = controller
+
+    try {
+      const res = await this.request<RemoteSessionResponse>('/api/remote/session', {
+        method: 'GET',
+        requireCsrf: false,
+        includeSessionId: true,
+        triggerUnauthorizedCallback: false,
+        signal: controller.signal,
+      })
+      if (this.authEpoch !== reqEpoch || controller.signal.aborted) {
+        throw createStaleAuthError()
+      }
+      const returnedSid = typeof res.session?.session_id === 'string' ? res.session.session_id.trim() : ''
+      if (expectedSessionId && returnedSid !== expectedSessionId) {
+        this.invalidateAuth()
+        throw new RemoteApiError(401, 'session_mismatch')
+      }
+      const cleanedCsrf = typeof res.csrf_token === 'string' ? res.csrf_token.trim() : ''
+      this.csrfToken = cleanedCsrf || null
+      if (!expectedSessionId && returnedSid) {
+        this.boundSessionId = returnedSid
+      }
+      return res
+    } finally {
+      cleanup()
+      if (this.sessionAbort === controller) {
+        this.sessionAbort = null
+      }
+    }
   }
 
   /**
-   * Synchronously capture current in-memory CSRF token, build `X-Sonora-CSRF` header, and dispatch
-   * `POST /api/remote/logout` with ZERO preceding `await`. Safe against subsequent `clearAuth()`
-   * or re-pairing while the logout request is still in flight (never clobbers a newer session).
+   * Synchronously capture current in-memory CSRF token and bound session ID, build
+   * `X-Sonora-CSRF` + `X-Sonora-Session-Id` headers, and dispatch `POST /api/remote/logout`
+   * with ZERO preceding `await`. Immediately invalidates local auth generation & aborts
+   * in-flight `pair()` / `checkSession()` right after dispatch so no late response can restore
+   * stale CSRF, a subsequent re-pair is never clobbered, and a cross-tab cookie overwrite can
+   * never mistakenly log out another tab's session.
    */
   logout(): Promise<void> {
     const capturedCsrf = this.csrfToken
-    const capturedEpoch = this.authEpoch
+    const capturedSessionId = this.boundSessionId
     if (!capturedCsrf) {
+      this.invalidateAuth()
       return Promise.resolve()
+    }
+    const headers: Record<string, string> = { 'X-Sonora-CSRF': capturedCsrf }
+    if (capturedSessionId) {
+      headers['X-Sonora-Session-Id'] = capturedSessionId
     }
     let fetchPromise: Promise<Response>
     try {
       fetchPromise = this.fetchImpl('/api/remote/logout', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'X-Sonora-CSRF': capturedCsrf },
+        headers,
       })
     } catch (err) {
-      if (this.authEpoch === capturedEpoch) {
-        this.clearAuth()
-      }
+      this.invalidateAuth()
       return Promise.reject(err)
     }
+    this.invalidateAuth()
+    const invalidatedEpoch = this.authEpoch
     return fetchPromise.then(
       async (res) => {
-        if (this.authEpoch === capturedEpoch) {
-          this.clearAuth()
+        if (this.authEpoch === invalidatedEpoch) {
+          this.csrfToken = null
+          this.boundSessionId = null
         }
         if (!res.ok) {
           let detail = `HTTP ${res.status}`
           try {
-            const parsed = (await res.json()) as { detail?: unknown }
-            if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+            const parsed = (await res.json()) as { error?: unknown; detail?: unknown }
+            if (typeof parsed.error === 'string' && parsed.error.trim() === 'session_mismatch') {
+              detail = 'session_mismatch'
+            } else if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
               detail = parsed.detail.trim()
             }
           } catch {
@@ -496,8 +837,9 @@ export class RemoteApiClient {
         }
       },
       (err) => {
-        if (this.authEpoch === capturedEpoch) {
-          this.clearAuth()
+        if (this.authEpoch === invalidatedEpoch) {
+          this.csrfToken = null
+          this.boundSessionId = null
         }
         throw err
       },
@@ -573,22 +915,29 @@ export class RemoteApiClient {
       throw new RemoteApiError(400, 'Invalid remote download path')
     }
     const reqEpoch = this.authEpoch
+    const headers: Record<string, string> = {}
+    if (this.boundSessionId) {
+      headers['X-Sonora-Session-Id'] = this.boundSessionId
+    }
     const res = await this.fetchImpl(downloadUrl, {
       method: 'GET',
       credentials: 'same-origin',
+      headers,
     })
     if (!res.ok) {
       let detail = `HTTP ${res.status}`
       try {
-        const parsed = (await res.json()) as { detail?: unknown }
-        if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+        const parsed = (await res.json()) as { error?: unknown; detail?: unknown }
+        if (typeof parsed.error === 'string' && parsed.error.trim() === 'session_mismatch') {
+          detail = 'session_mismatch'
+        } else if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
           detail = parsed.detail.trim()
         }
       } catch {
         // Ignore JSON parse errors
       }
       if (res.status === 401 && this.authEpoch === reqEpoch) {
-        this.clearAuth()
+        this.invalidateAuth()
         this.onUnauthorized?.(detail)
       }
       throw new RemoteApiError(res.status, detail)
@@ -605,6 +954,7 @@ export class RemoteApiClient {
       method: 'GET' | 'POST'
       body?: unknown
       requireCsrf: boolean
+      includeSessionId?: boolean
       triggerUnauthorizedCallback?: boolean
       signal?: AbortSignal
     },
@@ -615,6 +965,9 @@ export class RemoteApiClient {
     const headers: Record<string, string> = {}
     if (opts.body !== undefined) {
       headers['Content-Type'] = 'application/json'
+    }
+    if (opts.includeSessionId !== false && this.boundSessionId) {
+      headers['X-Sonora-Session-Id'] = this.boundSessionId
     }
     if (opts.requireCsrf) {
       if (!this.csrfToken) {
@@ -642,15 +995,17 @@ export class RemoteApiClient {
     if (!res.ok) {
       let detail = `HTTP ${res.status}`
       try {
-        const parsed = (await res.json()) as { detail?: unknown }
-        if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+        const parsed = (await res.json()) as { error?: unknown; detail?: unknown }
+        if (typeof parsed.error === 'string' && parsed.error.trim() === 'session_mismatch') {
+          detail = 'session_mismatch'
+        } else if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
           detail = parsed.detail.trim()
         }
       } catch {
         // Keep HTTP fallback message
       }
-      if (res.status === 401 && this.authEpoch === reqEpoch) {
-        this.clearAuth()
+      if (res.status === 401 && this.authEpoch === reqEpoch && !opts.signal?.aborted) {
+        this.invalidateAuth()
         if (opts.triggerUnauthorizedCallback !== false) {
           this.onUnauthorized?.(detail)
         }
@@ -691,6 +1046,7 @@ export type MobileWsStatus = 'disconnected' | 'connecting' | 'connected' | 'reco
 export interface MobileRemoteWsClientOptions {
   location?: Pick<RemoteLocationLike, 'protocol' | 'host'>
   urlOverride?: string
+  onOpen?: () => void
   onMessage: (msg: RemoteWsIncomingMessage) => void
   onRevoked: (code: number, reason: string) => void
   onServerClosing?: () => void
@@ -717,6 +1073,7 @@ export interface MobileRemoteWsClientOptions {
  */
 export class MobileRemoteWsClient {
   private readonly url: string | null
+  private readonly onOpen?: () => void
   private readonly onMessage: (msg: RemoteWsIncomingMessage) => void
   private readonly onRevoked: (code: number, reason: string) => void
   private readonly onServerClosing?: () => void
@@ -746,6 +1103,7 @@ export class MobileRemoteWsClient {
   constructor(opts: MobileRemoteWsClientOptions) {
     const candidate = opts.urlOverride ?? buildMobileWsUrl(opts.location)
     this.url = isSameOriginMobileWsUrl(candidate, opts.location) ? candidate : null
+    this.onOpen = opts.onOpen
     this.onMessage = opts.onMessage
     this.onRevoked = opts.onRevoked
     this.onServerClosing = opts.onServerClosing
@@ -841,6 +1199,7 @@ export class MobileRemoteWsClient {
       this.clearHandshakeTimer()
       this.reconnectAttempt = 0
       this.lastPongAt = this.now()
+      this.onOpen?.()
       this.setStatus('connected')
       this.scheduleHeartbeat()
     }

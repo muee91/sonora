@@ -1,5 +1,6 @@
 import React from 'react'
 import { AlertTriangle, RotateCcw, Copy } from 'lucide-react'
+import { markErrorBoundaryReset, writeLocalSavedAt } from '../lib/state-sync'
 
 interface ErrorBoundaryState {
   hasError: boolean
@@ -37,6 +38,8 @@ export class ErrorBoundary extends React.Component<
     } catch {
       // ignore
     }
+    writeLocalSavedAt(Date.now())
+    markErrorBoundaryReset()
     window.location.reload()
   }
 

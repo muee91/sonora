@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   Disc3,
   FolderOpen,
+  KeyRound,
   Languages,
   ListTodo,
   Loader2,
   LogOut,
+  MonitorOff,
   Moon,
   Pause,
   Play,
@@ -18,11 +20,15 @@ import {
   X,
 } from 'lucide-react'
 import { COPY, fmt, txt } from '../lib/copy'
+import { useFocusTrap } from '../lib/hooks/use-focus-trap'
 import {
   MobileRemoteWsClient,
   RemoteApiClient,
   RemoteApiError,
   extractAndScrubPairingCode,
+  formatRemoteError,
+  isAbortError,
+  parseManualPairingCode,
   type MobileWsStatus,
   type RemoteAddonTaskDto,
   type RemoteGenerateSfxInput,
@@ -38,7 +44,12 @@ import {
   type RemoteWebSocketLike,
   type RemoteWsIncomingMessage,
 } from './remote-client'
-import { RemoteCreateTab } from './RemoteCreateTab'
+import {
+  INITIAL_REMOTE_CREATE_DRAFT,
+  RemoteCreateTab,
+  type RemoteCreateDraft,
+  type RemotePresetsStatus,
+} from './RemoteCreateTab'
 import { RemoteErrorBoundary } from './RemoteErrorBoundary'
 import { RemoteLibraryTab } from './RemoteLibraryTab'
 import { RemotePlayerTab } from './RemotePlayerTab'
@@ -127,14 +138,22 @@ function RemoteAppInner({
   const [session, setSession] = useState<RemoteSessionInfo | null>(null)
   const [activeTab, setActiveTab] = useState<RemoteTabId>('player')
   const [wsStatus, setWsStatus] = useState<MobileWsStatus>('disconnected')
+  const [desktopConnected, setDesktopConnected] = useState<boolean>(true)
 
   // Sensitive authenticated state (cleared immediately on 401 / WS 4001 / logout)
   const [presets, setPresets] = useState<RemotePresetsDto | null>(null)
+  const [presetsStatus, setPresetsStatus] = useState<RemotePresetsStatus>('loading')
+  const [presetsError, setPresetsError] = useState<string | null>(null)
   const [tasks, setTasks] = useState<RemoteTaskDto[]>([])
+  const [tasksInitialLoading, setTasksInitialLoading] = useState(true)
+  const [tasksError, setTasksError] = useState<string | null>(null)
   const [addonTask, setAddonTask] = useState<RemoteAddonTaskDto | null>(null)
   const [engineBusy, setEngineBusy] = useState(false)
   const [allLibraryItems, setAllLibraryItems] = useState<RemoteLibraryItemDto[]>([])
+  const [libraryInitialLoading, setLibraryInitialLoading] = useState(true)
+  const [libraryError, setLibraryError] = useState<string | null>(null)
   const [libraryFilter, setLibraryFilter] = useState<RemoteLibraryFilter>('all')
+  const [createDraft, setCreateDraft] = useState<RemoteCreateDraft>(INITIAL_REMOTE_CREATE_DRAFT)
 
   // Manual pairing form state
   const [pairCodeInput, setPairCodeInput] = useState('')
@@ -150,24 +169,36 @@ function RemoteAppInner({
   const [refreshingLibrary, setRefreshingLibrary] = useState(false)
   const [cancellingTaskId, setCancellingTaskId] = useState<string | null>(null)
   const [createSubmitting, setCreateSubmitting] = useState(false)
+  const [downloadingUrls, setDownloadingUrls] = useState<Set<string>>(() => new Set())
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
 
   const wsRef = useRef<MobileRemoteWsClient | null>(null)
+  const mainRef = useRef<HTMLElement | null>(null)
+  const logoutDialogPanelRef = useRef<HTMLDivElement | null>(null)
   const srStatusTimerRef = useRef<number | null>(null)
   const srAlertTimerRef = useRef<number | null>(null)
+  const blobRevokeTimersRef = useRef<Map<number, string>>(new Map())
+  const downloadingUrlsRef = useRef<Set<string>>(new Set())
   const authGenRef = useRef(0)
+  const presetsGenRef = useRef(0)
   const libraryGenRef = useRef(0)
   const tasksGenRef = useRef(0)
   const hydrateAbortRef = useRef<AbortController | null>(null)
+  const presetsAbortRef = useRef<AbortController | null>(null)
   const libraryAbortRef = useRef<AbortController | null>(null)
   const tasksAbortRef = useRef<AbortController | null>(null)
   const sessionProbeInFlightRef = useRef(false)
   const playerResetRef = useRef<() => void>(() => {})
+  const presetsRef = useRef<RemotePresetsDto | null>(presets)
+  presetsRef.current = presets
   const isZhRef = useRef(isZh)
   isZhRef.current = isZh
 
   const abortAllReads = useCallback(() => {
     hydrateAbortRef.current?.abort()
     hydrateAbortRef.current = null
+    presetsAbortRef.current?.abort()
+    presetsAbortRef.current = null
     libraryAbortRef.current?.abort()
     libraryAbortRef.current = null
     tasksAbortRef.current?.abort()
@@ -192,52 +223,94 @@ function RemoteAppInner({
     }, 10)
   }, [])
 
+  const revokeAllPendingBlobs = useCallback(() => {
+    for (const [timerId, blobUrl] of blobRevokeTimersRef.current.entries()) {
+      window.clearTimeout(timerId)
+      try {
+        URL.revokeObjectURL(blobUrl)
+      } catch {
+        // Ignore revoke errors
+      }
+    }
+    blobRevokeTimersRef.current.clear()
+  }, [])
+
   useEffect(() => {
     return () => {
       abortAllReads()
       if (srStatusTimerRef.current !== null) window.clearTimeout(srStatusTimerRef.current)
       if (srAlertTimerRef.current !== null) window.clearTimeout(srAlertTimerRef.current)
+      revokeAllPendingBlobs()
     }
-  }, [abortAllReads])
+  }, [abortAllReads, revokeAllPendingBlobs])
+
+  // Reset main scroll position whenever switching tabs or auth screens
+  useEffect(() => {
+    if (mainRef.current && typeof mainRef.current.scrollTo === 'function') {
+      mainRef.current.scrollTo({ top: 0, behavior: 'auto' })
+    } else if (mainRef.current) {
+      mainRef.current.scrollTop = 0
+    }
+  }, [activeTab, authPhase])
+
+  // Focus trap, initial safe focus (Cancel button), Escape handling & focus restoration for Logout confirm dialog
+  useFocusTrap(logoutConfirmOpen && authPhase === 'authenticated', logoutDialogPanelRef, {
+    onEscape: () => setLogoutConfirmOpen(false),
+  })
+
+  const apiRef = useRef<RemoteApiClient | null>(null)
 
   const clearSensitiveState = useCallback(() => {
     authGenRef.current += 1
+    presetsGenRef.current += 1
     libraryGenRef.current += 1
     tasksGenRef.current += 1
+    apiRef.current?.invalidateAuth()
     abortAllReads()
+    revokeAllPendingBlobs()
     wsRef.current?.stop()
     wsRef.current = null
     playerResetRef.current()
     setWsStatus('disconnected')
+    setDesktopConnected(true)
     setSession(null)
     setActiveTab('player')
     setLibraryFilter('all')
     setPresets(null)
+    setPresetsStatus('loading')
+    setPresetsError(null)
     setTasks([])
+    setTasksInitialLoading(true)
+    setTasksError(null)
     setAddonTask(null)
     setEngineBusy(false)
     setAllLibraryItems([])
+    setLibraryInitialLoading(true)
+    setLibraryError(null)
+    setCreateDraft(INITIAL_REMOTE_CREATE_DRAFT)
     setBannerAlert(null)
     setRefreshingTasks(false)
     setRefreshingLibrary(false)
     setCancellingTaskId(null)
     setCreateSubmitting(false)
-  }, [abortAllReads])
+    setPairSubmitting(false)
+    downloadingUrlsRef.current.clear()
+    setDownloadingUrls(new Set())
+    setLogoutConfirmOpen(false)
+  }, [abortAllReads, revokeAllPendingBlobs])
 
   const handleSessionRevoked = useCallback(
-    (reason?: string) => {
-      apiRef.current?.clearAuth()
+    (_reason?: string) => {
+      apiRef.current?.invalidateAuth()
       clearSensitiveState()
       setAuthPhase('revoked')
-      if (reason) {
-        setPairError(reason)
-      }
+      // Keep only the single dedicated revoked banner visible (avoid duplicate red alert boxes)
+      setPairError(null)
       announceAlert(txt(COPY.remote.sessionRevokedTitle, isZhRef.current))
     },
     [announceAlert, clearSensitiveState],
   )
 
-  const apiRef = useRef<RemoteApiClient | null>(null)
   if (apiRef.current === null) {
     apiRef.current =
       apiClient ??
@@ -259,65 +332,125 @@ function RemoteAppInner({
     }
   }, [lang])
 
-  const loadLibrary = useCallback(async (): Promise<RemoteLibraryItemDto[] | null> => {
+  const loadPresets = useCallback(async (): Promise<RemotePresetsDto | null> => {
     const client = apiRef.current
     if (!client) return null
     const authGen = authGenRef.current
-    const libGen = ++libraryGenRef.current
-    libraryAbortRef.current?.abort()
+    const pGen = ++presetsGenRef.current
+    presetsAbortRef.current?.abort()
     const ac = new AbortController()
-    libraryAbortRef.current = ac
-    setRefreshingLibrary(true)
+    presetsAbortRef.current = ac
+    if (!presetsRef.current) {
+      setPresetsStatus('loading')
+    }
+    setPresetsError(null)
     try {
-      const res = await client.getLibrary('all', LIBRARY_FETCH_LIMIT, ac.signal)
-      if (authGen !== authGenRef.current || libGen !== libraryGenRef.current) return null
-      setAllLibraryItems(res.items)
-      return res.items
+      const res = await client.getPresets(ac.signal)
+      if (authGen !== authGenRef.current || pGen !== presetsGenRef.current) return null
+      setPresets(res)
+      setPresetsStatus('ready')
+      setPresetsError(null)
+      return res
     } catch (err) {
-      if (ac.signal.aborted || authGen !== authGenRef.current || libGen !== libraryGenRef.current) {
+      if (ac.signal.aborted || authGen !== authGenRef.current || pGen !== presetsGenRef.current) {
         return null
       }
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
+        return null
       }
+      const msg = formatRemoteError(err, isZhRef.current, 'request')
+      setPresetsStatus(presetsRef.current ? 'ready' : 'error')
+      setPresetsError(msg)
       return null
-    } finally {
-      if (libGen === libraryGenRef.current) {
-        setRefreshingLibrary(false)
-      }
     }
   }, [handleSessionRevoked])
 
-  const loadTasks = useCallback(async (): Promise<RemoteTaskDto[] | null> => {
-    const client = apiRef.current
-    if (!client) return null
-    const authGen = authGenRef.current
-    const tasksGen = ++tasksGenRef.current
-    tasksAbortRef.current?.abort()
-    const ac = new AbortController()
-    tasksAbortRef.current = ac
-    setRefreshingTasks(true)
-    try {
-      const res = await client.getTasks(ac.signal)
-      if (authGen !== authGenRef.current || tasksGen !== tasksGenRef.current) return null
-      setTasks(res.tasks)
-      setAddonTask(res.addon_task)
-      setEngineBusy(res.engine_busy)
-      return res.tasks
-    } catch (err) {
-      if (ac.signal.aborted || authGen !== authGenRef.current || tasksGen !== tasksGenRef.current) {
+  const loadLibrary = useCallback(
+    async (opts?: { userTriggered?: boolean }): Promise<RemoteLibraryItemDto[] | null> => {
+      const client = apiRef.current
+      if (!client) return null
+      const authGen = authGenRef.current
+      const libGen = ++libraryGenRef.current
+      libraryAbortRef.current?.abort()
+      const ac = new AbortController()
+      libraryAbortRef.current = ac
+      setRefreshingLibrary(true)
+      try {
+        const res = await client.getLibrary('all', LIBRARY_FETCH_LIMIT, ac.signal)
+        if (authGen !== authGenRef.current || libGen !== libraryGenRef.current) return null
+        setAllLibraryItems(res.items)
+        setLibraryInitialLoading(false)
+        setLibraryError(null)
+        return res.items
+      } catch (err) {
+        if (ac.signal.aborted || authGen !== authGenRef.current || libGen !== libraryGenRef.current) {
+          return null
+        }
+        if (err instanceof RemoteApiError && err.isAuthRevoked) {
+          handleSessionRevoked(err.detail)
+          return null
+        }
+        const msg = formatRemoteError(err, isZhRef.current, 'request')
+        setLibraryInitialLoading(false)
+        setLibraryError(msg)
+        if (opts?.userTriggered) {
+          setBannerAlert(msg)
+          announceAlert(msg)
+        }
         return null
+      } finally {
+        if (libGen === libraryGenRef.current) {
+          setRefreshingLibrary(false)
+        }
       }
-      if (err instanceof RemoteApiError && err.isAuthRevoked) {
-        handleSessionRevoked(err.detail)
+    },
+    [announceAlert, handleSessionRevoked],
+  )
+
+  const loadTasks = useCallback(
+    async (opts?: { userTriggered?: boolean }): Promise<RemoteTaskDto[] | null> => {
+      const client = apiRef.current
+      if (!client) return null
+      const authGen = authGenRef.current
+      const tasksGen = ++tasksGenRef.current
+      tasksAbortRef.current?.abort()
+      const ac = new AbortController()
+      tasksAbortRef.current = ac
+      setRefreshingTasks(true)
+      try {
+        const res = await client.getTasks(ac.signal)
+        if (authGen !== authGenRef.current || tasksGen !== tasksGenRef.current) return null
+        setTasks(res.tasks)
+        setAddonTask(res.addon_task)
+        setEngineBusy(res.engine_busy)
+        setTasksInitialLoading(false)
+        setTasksError(null)
+        return res.tasks
+      } catch (err) {
+        if (ac.signal.aborted || authGen !== authGenRef.current || tasksGen !== tasksGenRef.current) {
+          return null
+        }
+        if (err instanceof RemoteApiError && err.isAuthRevoked) {
+          handleSessionRevoked(err.detail)
+          return null
+        }
+        const msg = formatRemoteError(err, isZhRef.current, 'request')
+        setTasksInitialLoading(false)
+        setTasksError(msg)
+        if (opts?.userTriggered) {
+          setBannerAlert(msg)
+          announceAlert(msg)
+        }
+        return null
+      } finally {
+        if (tasksGen === tasksGenRef.current) {
+          setRefreshingTasks(false)
+        }
       }
-      return null
-    } finally {
-      if (tasksGen === tasksGenRef.current) {
-        setRefreshingTasks(false)
-      }
-    }
-  }, [handleSessionRevoked])
+    },
+    [announceAlert, handleSessionRevoked],
+  )
 
   const refreshMediaForRecovery = useCallback(async () => {
     const [items, freshTasks] = await Promise.all([loadLibrary(), loadTasks()])
@@ -338,9 +471,12 @@ function RemoteAppInner({
     const client = apiRef.current
     if (!client) return
     const authGen = authGenRef.current
+    const pGen = ++presetsGenRef.current
     const libGen = ++libraryGenRef.current
     const tasksGen = ++tasksGenRef.current
     // Abort any overlapping standalone refreshes so superseded finally blocks never leave spinners stuck
+    presetsAbortRef.current?.abort()
+    presetsAbortRef.current = null
     libraryAbortRef.current?.abort()
     libraryAbortRef.current = null
     tasksAbortRef.current?.abort()
@@ -348,6 +484,10 @@ function RemoteAppInner({
     hydrateAbortRef.current?.abort()
     const ac = new AbortController()
     hydrateAbortRef.current = ac
+
+    if (!presetsRef.current) {
+      setPresetsStatus('loading')
+    }
 
     try {
       const results = await Promise.allSettled([
@@ -366,16 +506,35 @@ function RemoteAppInner({
       }
 
       const [presetsRes, tasksRes, libRes] = results
-      if (presetsRes.status === 'fulfilled') {
-        setPresets(presetsRes.value)
+      if (pGen === presetsGenRef.current) {
+        if (presetsRes.status === 'fulfilled') {
+          setPresets(presetsRes.value)
+          setPresetsStatus('ready')
+          setPresetsError(null)
+        } else {
+          setPresetsStatus(presetsRef.current ? 'ready' : 'error')
+          setPresetsError(formatRemoteError(presetsRes.reason, isZhRef.current, 'request'))
+        }
       }
-      if (tasksRes.status === 'fulfilled' && tasksGen === tasksGenRef.current) {
-        setTasks(tasksRes.value.tasks)
-        setAddonTask(tasksRes.value.addon_task)
-        setEngineBusy(tasksRes.value.engine_busy)
+      if (tasksGen === tasksGenRef.current) {
+        setTasksInitialLoading(false)
+        if (tasksRes.status === 'fulfilled') {
+          setTasks(tasksRes.value.tasks)
+          setAddonTask(tasksRes.value.addon_task)
+          setEngineBusy(tasksRes.value.engine_busy)
+          setTasksError(null)
+        } else {
+          setTasksError(formatRemoteError(tasksRes.reason, isZhRef.current, 'request'))
+        }
       }
-      if (libRes.status === 'fulfilled' && libGen === libraryGenRef.current) {
-        setAllLibraryItems(libRes.value.items)
+      if (libGen === libraryGenRef.current) {
+        setLibraryInitialLoading(false)
+        if (libRes.status === 'fulfilled') {
+          setAllLibraryItems(libRes.value.items)
+          setLibraryError(null)
+        } else {
+          setLibraryError(formatRemoteError(libRes.reason, isZhRef.current, 'request'))
+        }
       }
     } finally {
       if (libGen === libraryGenRef.current) {
@@ -390,18 +549,21 @@ function RemoteAppInner({
   const verifyExistingSession = useCallback(async () => {
     const client = apiRef.current
     if (!client) return
-    const authGen = authGenRef.current
+    const authGen = ++authGenRef.current
     setAuthPhase('booting')
     try {
       const res = await client.checkSession()
       if (authGen !== authGenRef.current) return
       setSession(res.session)
+      if (typeof res.desktop_connected === 'boolean') {
+        setDesktopConnected(res.desktop_connected)
+      }
       setAuthPhase('authenticated')
       void hydrateAuthenticatedData()
     } catch (err) {
-      if (authGen !== authGenRef.current) return
+      if (authGen !== authGenRef.current || isAbortError(err)) return
       if (err instanceof RemoteApiError && err.status === 401) {
-        client.clearAuth()
+        client.invalidateAuth()
         clearSensitiveState()
         setAuthPhase('unauthenticated')
       } else {
@@ -420,7 +582,7 @@ function RemoteAppInner({
 
     const boot = async () => {
       if (extraction.status === 'scrub_failed') {
-        client.clearAuth()
+        client.invalidateAuth()
         clearSensitiveState()
         setPairError(txt(COPY.remote.pairScrubFailed, isZhRef.current))
         setAuthPhase('unauthenticated')
@@ -428,7 +590,7 @@ function RemoteAppInner({
       }
 
       if (extraction.status === 'invalid') {
-        client.clearAuth()
+        client.invalidateAuth()
         clearSensitiveState()
         setPairError(txt(COPY.remote.pairFailedDefault, isZhRef.current))
         setAuthPhase('unauthenticated')
@@ -436,27 +598,20 @@ function RemoteAppInner({
       }
 
       if (extraction.status === 'ok') {
+        const authGen = ++authGenRef.current
         setAuthPhase('pairing')
         setPairError(null)
         try {
           const res = await client.pair(extraction.code)
-          if (cancelled) return
+          if (cancelled || authGen !== authGenRef.current) return
           setSession(res.session)
           setAuthPhase('authenticated')
           void hydrateAuthenticatedData()
         } catch (err) {
-          if (cancelled) return
-          client.clearAuth()
+          if (cancelled || authGen !== authGenRef.current || isAbortError(err)) return
+          client.invalidateAuth()
           clearSensitiveState()
-          if (err instanceof RemoteApiError && err.status === 429 && err.retryAfterSec) {
-            setPairError(
-              fmt(txt(COPY.remote.pairRateLimited, isZhRef.current), { seconds: err.retryAfterSec }),
-            )
-          } else {
-            setPairError(
-              err instanceof Error ? err.message : txt(COPY.remote.pairFailedDefault, isZhRef.current),
-            )
-          }
+          setPairError(formatRemoteError(err, isZhRef.current, 'pair'))
           setAuthPhase('unauthenticated')
         }
         return
@@ -468,12 +623,15 @@ function RemoteAppInner({
         const res = await client.checkSession()
         if (cancelled || authGen !== authGenRef.current) return
         setSession(res.session)
+        if (typeof res.desktop_connected === 'boolean') {
+          setDesktopConnected(res.desktop_connected)
+        }
         setAuthPhase('authenticated')
         void hydrateAuthenticatedData()
       } catch (err) {
-        if (cancelled || authGen !== authGenRef.current) return
+        if (cancelled || authGen !== authGenRef.current || isAbortError(err)) return
         if (err instanceof RemoteApiError && err.status === 401) {
-          client.clearAuth()
+          client.invalidateAuth()
           clearSensitiveState()
           setAuthPhase('unauthenticated')
         } else {
@@ -497,12 +655,63 @@ function RemoteAppInner({
       return
     }
 
+    let wsSessionConfirmed = false
+
     const handleWsMessage = (msg: RemoteWsIncomingMessage) => {
+      // Only pure heartbeat `pong` is allowed before the socket's initial `sync` confirms session_id
+      if (msg.type === 'pong') {
+        return
+      }
+
+      const expectedSessionId = apiRef.current?.getBoundSessionId() || ''
+
+      if (msg.type === 'sync') {
+        if (
+          typeof msg.session_id !== 'string' ||
+          msg.session_id.length === 0 ||
+          !expectedSessionId ||
+          msg.session_id !== expectedSessionId
+        ) {
+          wsSessionConfirmed = false
+          wsClient.stop()
+          handleSessionRevoked('session_mismatch')
+          return
+        }
+        wsSessionConfirmed = true
+        if (typeof msg.desktop_connected === 'boolean') {
+          setDesktopConnected(msg.desktop_connected)
+        }
+        setTasks(msg.tasks)
+        setAddonTask(msg.addon_task)
+        setEngineBusy(msg.engine_busy)
+        setTasksInitialLoading(false)
+        setTasksError(null)
+        return
+      }
+
+      // Drop all session-level messages until initial `sync` strictly confirms this socket
+      if (!wsSessionConfirmed) {
+        return
+      }
+
+      // Defense-in-depth: any session-level message carrying `session_id` must strictly match expectedSessionId
+      if ('session_id' in msg && msg.session_id !== undefined) {
+        if (
+          typeof msg.session_id !== 'string' ||
+          msg.session_id.length === 0 ||
+          !expectedSessionId ||
+          msg.session_id !== expectedSessionId
+        ) {
+          wsSessionConfirmed = false
+          wsClient.stop()
+          handleSessionRevoked('session_mismatch')
+          return
+        }
+      }
+
       switch (msg.type) {
-        case 'sync': {
-          setTasks(msg.tasks)
-          setAddonTask(msg.addon_task)
-          setEngineBusy(msg.engine_busy)
+        case 'desktop_status': {
+          setDesktopConnected(Boolean(msg.desktop_connected))
           break
         }
         case 'task_update': {
@@ -534,7 +743,7 @@ function RemoteAppInner({
       void client
         .checkSession()
         .catch((err) => {
-          if (authGen !== authGenRef.current) return
+          if (authGen !== authGenRef.current || isAbortError(err)) return
           if (err instanceof RemoteApiError && err.status === 401) {
             handleSessionRevoked(err.detail)
           }
@@ -548,14 +757,22 @@ function RemoteAppInner({
     const wsClient = new MobileRemoteWsClient({
       location: locationOverride,
       createWebSocket,
+      onOpen: () => {
+        wsSessionConfirmed = false
+      },
       onMessage: handleWsMessage,
       onRevoked: () => {
+        wsSessionConfirmed = false
         handleSessionRevoked(txt(COPY.remote.sessionRevokedTitle, isZhRef.current))
       },
       onUnexpectedClose: () => {
+        wsSessionConfirmed = false
         probeSessionAfterWsClose()
       },
       onStatusChange: (status) => {
+        if (status !== 'connected') {
+          wsSessionConfirmed = false
+        }
         setWsStatus(status)
       },
     })
@@ -607,32 +824,66 @@ function RemoteAppInner({
     return () => window.clearInterval(timer)
   }, [activeTab, authPhase, engineBusy, hasActiveTasks, loadTasks, taskPollMs])
 
+  const handleManualReconnect = useCallback(async () => {
+    const authGen = authGenRef.current
+    const client = apiRef.current
+    if (client) {
+      try {
+        const res = await client.checkSession()
+        if (authGen !== authGenRef.current) return
+        if (typeof res.desktop_connected === 'boolean') {
+          setDesktopConnected(res.desktop_connected)
+        }
+      } catch (err) {
+        if (authGen !== authGenRef.current || isAbortError(err)) return
+        if (err instanceof RemoteApiError && err.status === 401) {
+          handleSessionRevoked(err.detail)
+          return
+        }
+      }
+    }
+    if (authGen !== authGenRef.current) return
+    wsRef.current?.ensureConnected()
+    void hydrateAuthenticatedData()
+  }, [handleSessionRevoked, hydrateAuthenticatedData])
+
   const handleManualPairSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const client = apiRef.current
     if (!client) return
-    const code = pairCodeInput.trim()
-    if (!code) {
-      setPairError(txt(COPY.remote.pairCodeRequired, isZh))
+    const parsed = parseManualPairingCode(pairCodeInput, locationOverride)
+    if (!parsed.ok) {
+      if (authPhase === 'revoked') {
+        setAuthPhase('unauthenticated')
+      }
+      setPairError(
+        parsed.reason === 'empty'
+          ? txt(COPY.remote.pairCodeRequired, isZh)
+          : txt(COPY.remote.pairCodeInvalid, isZh),
+      )
       return
     }
+    const gen = ++authGenRef.current
     setPairSubmitting(true)
     setPairError(null)
     try {
-      const res = await client.pair(code, deviceNameInput.trim() || undefined)
+      const res = await client.pair(parsed.code, deviceNameInput.trim() || undefined)
+      if (authGenRef.current !== gen) return
       setPairCodeInput('')
       setSession(res.session)
       setAuthPhase('authenticated')
       announceStatus(txt(COPY.remote.desktopOnline, isZh))
       void hydrateAuthenticatedData()
     } catch (err) {
-      if (err instanceof RemoteApiError && err.status === 429 && err.retryAfterSec) {
-        setPairError(fmt(txt(COPY.remote.pairRateLimited, isZh), { seconds: err.retryAfterSec }))
-      } else {
-        setPairError(err instanceof Error ? err.message : txt(COPY.remote.pairFailedDefault, isZh))
+      if (authGenRef.current !== gen || isAbortError(err)) return
+      if (authPhase === 'revoked') {
+        setAuthPhase('unauthenticated')
       }
+      setPairError(formatRemoteError(err, isZh, 'pair'))
     } finally {
-      setPairSubmitting(false)
+      if (authGenRef.current === gen) {
+        setPairSubmitting(false)
+      }
     }
   }
 
@@ -640,10 +891,10 @@ function RemoteAppInner({
     const client = apiRef.current
     // Synchronously dispatch POST /api/remote/logout with the current CSRF token before clearing auth
     const logoutPromise = client ? client.logout() : null
-    // Immediately stop WS, wipe in-memory CSRF, pause/unload <audio> & MediaSession, clear sensitive state, and show pairing UI
+    // Immediately stop WS, invalidate auth epoch & abort in-flight auth calls, wipe CSRF, pause/unload <audio> & MediaSession, clear sensitive state, and show pairing UI
     wsRef.current?.stop()
     wsRef.current = null
-    client?.clearAuth()
+    client?.invalidateAuth()
     clearSensitiveState()
     setAuthPhase('unauthenticated')
     setPairError(null)
@@ -657,79 +908,102 @@ function RemoteAppInner({
   const handleCancelTask = async (task: RemoteTaskDto) => {
     const client = apiRef.current
     if (!client) return
+    const gen = authGenRef.current
     setCancellingTaskId(task.task_id)
     try {
       const res = await client.cancelTask(task.task_id)
+      if (authGenRef.current !== gen) return
       setTasks((prev) => upsertTask(prev, res.task))
-      announceStatus(fmt(txt(COPY.remote.tasksCancelledNotice, isZh), { title: task.title }))
+      announceStatus(fmt(txt(COPY.remote.tasksCancelledNotice, isZhRef.current), { title: task.title }))
     } catch (err) {
+      if (authGenRef.current !== gen) return
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
         return
       }
-      setBannerAlert(err instanceof Error ? err.message : String(err))
+      setBannerAlert(formatRemoteError(err, isZhRef.current, 'request'))
     } finally {
-      setCancellingTaskId(null)
+      if (authGenRef.current === gen) {
+        setCancellingTaskId(null)
+      }
     }
   }
 
-  const handleSubmitTts = async (input: RemoteGenerateTtsInput) => {
+  const handleSubmitTts = async (input: RemoteGenerateTtsInput): Promise<boolean> => {
     const client = apiRef.current
-    if (!client) return
+    if (!client) return false
+    const gen = authGenRef.current
     setCreateSubmitting(true)
     try {
       const res = await client.generateTts(input)
+      if (authGenRef.current !== gen) return false
       setTasks((prev) => upsertTask(prev, res.task))
       setActiveTab('tasks')
-      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZh), { title: res.task.title }))
+      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZhRef.current), { title: res.task.title }))
+      return true
     } catch (err) {
+      if (authGenRef.current !== gen) return false
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
-        return
+        return false
       }
       throw err
     } finally {
-      setCreateSubmitting(false)
+      if (authGenRef.current === gen) {
+        setCreateSubmitting(false)
+      }
     }
   }
 
-  const handleSubmitSfx = async (input: RemoteGenerateSfxInput) => {
+  const handleSubmitSfx = async (input: RemoteGenerateSfxInput): Promise<boolean> => {
     const client = apiRef.current
-    if (!client) return
+    if (!client) return false
+    const gen = authGenRef.current
     setCreateSubmitting(true)
     try {
       const res = await client.generateSfx(input)
+      if (authGenRef.current !== gen) return false
       setTasks((prev) => upsertTask(prev, res.task))
       setActiveTab('tasks')
-      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZh), { title: res.task.title }))
+      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZhRef.current), { title: res.task.title }))
+      return true
     } catch (err) {
+      if (authGenRef.current !== gen) return false
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
-        return
+        return false
       }
       throw err
     } finally {
-      setCreateSubmitting(false)
+      if (authGenRef.current === gen) {
+        setCreateSubmitting(false)
+      }
     }
   }
 
-  const handleSubmitSong = async (input: RemoteGenerateSongInput) => {
+  const handleSubmitSong = async (input: RemoteGenerateSongInput): Promise<boolean> => {
     const client = apiRef.current
-    if (!client) return
+    if (!client) return false
+    const gen = authGenRef.current
     setCreateSubmitting(true)
     try {
       const res = await client.generateSong(input)
+      if (authGenRef.current !== gen) return false
       setTasks((prev) => upsertTask(prev, res.task))
       setActiveTab('tasks')
-      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZh), { title: res.task.title }))
+      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZhRef.current), { title: res.task.title }))
+      return true
     } catch (err) {
+      if (authGenRef.current !== gen) return false
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
-        return
+        return false
       }
       throw err
     } finally {
-      setCreateSubmitting(false)
+      if (authGenRef.current === gen) {
+        setCreateSubmitting(false)
+      }
     }
   }
 
@@ -750,9 +1024,14 @@ function RemoteAppInner({
   const handleSafeDownload = async (downloadUrl: string, title: string) => {
     const client = apiRef.current
     if (!client) return
+    if (downloadingUrlsRef.current.has(downloadUrl)) return
+    const gen = authGenRef.current
+    downloadingUrlsRef.current.add(downloadUrl)
+    setDownloadingUrls(new Set(downloadingUrlsRef.current))
     setBannerAlert(null)
     try {
       const { blob, filename } = await client.fetchDownloadBlob(downloadUrl, title || 'sonora_audio')
+      if (authGenRef.current !== gen) return
       const blobUrl = URL.createObjectURL(blob)
       try {
         const anchor = document.createElement('a')
@@ -763,9 +1042,16 @@ function RemoteAppInner({
         anchor.click()
         anchor.remove()
       } finally {
-        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+        // Keep blob URL alive for 60s so iOS Safari download confirmation sheets do not fail mid-save,
+        // while tracking timerId -> blobUrl so unmount/logout immediately revokes pending object URLs.
+        const timerId = window.setTimeout(() => {
+          blobRevokeTimersRef.current.delete(timerId)
+          URL.revokeObjectURL(blobUrl)
+        }, 60_000)
+        blobRevokeTimersRef.current.set(timerId, blobUrl)
       }
     } catch (err) {
+      if (authGenRef.current !== gen) return
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
         return
@@ -778,9 +1064,14 @@ function RemoteAppInner({
         void loadTasks()
         return
       }
-      const msg = txt(COPY.remote.downloadFailedNotice, isZhRef.current)
+      const msg = formatRemoteError(err, isZhRef.current, 'download')
       setBannerAlert(msg)
       announceAlert(msg)
+    } finally {
+      if (authGenRef.current === gen) {
+        downloadingUrlsRef.current.delete(downloadUrl)
+        setDownloadingUrls(new Set(downloadingUrlsRef.current))
+      }
     }
   }
 
@@ -804,10 +1095,22 @@ function RemoteAppInner({
   const showMiniPlayer =
     authPhase === 'authenticated' && activeTab !== 'player' && player.currentTrack !== null
 
+  const showWsDisconnectedBanner = authPhase === 'authenticated' && wsStatus === 'reconnecting'
+  const showDesktopClosedBanner =
+    authPhase === 'authenticated' && wsStatus === 'connected' && !desktopConnected
+  const hasTopNotices =
+    authPhase === 'authenticated' &&
+    (showWsDisconnectedBanner ||
+      showDesktopClosedBanner ||
+      player.isRecoveringAudio ||
+      Boolean(player.autoplayNotice) ||
+      Boolean(player.playbackError) ||
+      Boolean(bannerAlert))
+
   return (
     <div
       data-testid="remote-app-root"
-      className="h-full w-full flex flex-col overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
+      className="remote-viewport w-full flex flex-col overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
     >
       {/* Single Global Mobile <audio> Engine — stays mounted across all 4 tabs while authenticated */}
       {authPhase === 'authenticated' && (
@@ -821,8 +1124,8 @@ function RemoteAppInner({
         />
       )}
 
-      {/* Top Bar */}
-      <header className="shrink-0 px-4 py-2.5 bg-[var(--surface-card)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+      {/* Top Bar (with safe-area-inset-top; logout moved safely to Library bottom with confirmation) */}
+      <header className="shrink-0 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 bg-[var(--surface-card)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <RemoteBrandGlyph />
           <div className="min-w-0">
@@ -831,13 +1134,17 @@ function RemoteAppInner({
             </span>
             <span className="text-[11px] text-[var(--ink-secondary)] block truncate">
               {authPhase === 'authenticated'
-                ? `${session?.device_name || txt(COPY.remote.mobileTitle, isZh)} · ${wsBadgeText}`
+                ? `${session?.device_name || txt(COPY.remote.mobileTitle, isZh)} · ${
+                    !desktopConnected && wsStatus === 'connected'
+                      ? txt(COPY.remote.desktopOffline, isZh)
+                      : wsBadgeText
+                  }`
                 : txt(COPY.remote.mobileTitle, isZh)}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             aria-label={txt(COPY.a11y.remoteSwitchTheme, isZh)}
@@ -862,23 +1169,153 @@ function RemoteAppInner({
             <Languages className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{isZh ? 'EN' : '中'}</span>
           </button>
-
-          {authPhase === 'authenticated' && (
-            <button
-              type="button"
-              aria-label={txt(COPY.a11y.remoteLogout, isZh)}
-              data-testid="remote-header-logout"
-              onClick={() => void handleLogout()}
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] inline-flex items-center justify-center cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" aria-hidden="true" />
-            </button>
-          )}
         </div>
       </header>
 
+      {/* Fixed Always-Visible Status & Error Banner Slot (visible across all 4 tabs regardless of scroll position) */}
+      {hasTopNotices && (
+        <div
+          data-testid="remote-global-notices"
+          className="shrink-0 bg-[var(--surface-canvas)] border-b border-[var(--border-subtle)] px-4 py-2"
+        >
+          <div className="max-w-md mx-auto space-y-2">
+            {/* WS Reconnecting / Disconnected Banner */}
+            {showWsDisconnectedBanner && (
+              <div
+                role="status"
+                data-testid="remote-ws-disconnected-banner"
+                className="rounded-2xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)] px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="leading-snug">{txt(COPY.remote.wsDisconnectedBanner, isZh)}</span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="remote-reconnect-btn"
+                  onClick={() => void handleManualReconnect()}
+                  className="min-h-[44px] px-3 rounded-xl bg-[var(--surface-card)] border border-[var(--status-amber-border)] text-xs font-semibold text-[var(--status-amber-ink)] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{txt(COPY.remote.reconnectNow, isZh)}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Desktop App Closed Banner */}
+            {showDesktopClosedBanner && (
+              <div
+                role="status"
+                data-testid="remote-desktop-offline-banner"
+                className="rounded-2xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)] px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <MonitorOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="leading-snug">{txt(COPY.remote.desktopClosedBanner, isZh)}</span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="remote-refresh-desktop-btn"
+                  onClick={() => void handleManualReconnect()}
+                  className="min-h-[44px] px-3 rounded-xl bg-[var(--surface-card)] border border-[var(--status-amber-border)] text-xs font-semibold text-[var(--status-amber-ink)] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{txt(COPY.remote.refreshStatus, isZh)}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Audio Link Expired Recovering Notice (amber status, never red error) */}
+            {player.isRecoveringAudio && (
+              <div
+                role="status"
+                data-testid="remote-audio-recovering"
+                className="rounded-2xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)] px-3.5 py-2.5 flex items-center gap-2 text-xs"
+              >
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                <span>{txt(COPY.remote.audioExpiredRetrying, isZh)}</span>
+              </div>
+            )}
+
+            {/* Phone Browser Autoplay Policy Prompt (NotAllowedError) */}
+            {player.autoplayNotice && (
+              <div
+                role="alert"
+                data-testid="remote-autoplay-banner"
+                className="rounded-2xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)] px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0 leading-relaxed">
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{player.autoplayNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  aria-label={txt(COPY.a11y.remoteDismissAlert, isZh)}
+                  onClick={player.dismissAutoplayNotice}
+                  className="min-w-[44px] min-h-[44px] -my-1 -mr-1.5 rounded-xl inline-flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+            {/* Playback Error Alert with One-Click Refresh & Retry */}
+            {player.playbackError && (
+              <div
+                role="alert"
+                data-testid="remote-player-error"
+                className="rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+              >
+                <span className="flex-1 min-w-0 leading-snug">{player.playbackError}</span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="remote-player-retry-btn"
+                    onClick={() => void player.retryCurrentTrack()}
+                    className="min-h-[44px] px-3 rounded-xl bg-[var(--surface-card)] border border-[var(--status-rose-border)] text-xs font-semibold text-[var(--status-rose-ink)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{txt(COPY.remote.audioRetryBtn, isZh)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={txt(COPY.a11y.remoteDismissAlert, isZh)}
+                    onClick={player.dismissPlaybackError}
+                    className="min-w-[44px] min-h-[44px] -my-1 -mr-1.5 rounded-xl inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Transient Action Alert (downloads, task cancel, manual refresh errors) */}
+            {bannerAlert && (
+              <div
+                role="alert"
+                data-testid="remote-action-alert"
+                className="rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+              >
+                <span className="flex-1 min-w-0 leading-snug">{bannerAlert}</span>
+                <button
+                  type="button"
+                  aria-label={txt(COPY.a11y.remoteDismissAlert, isZh)}
+                  onClick={() => setBannerAlert(null)}
+                  className="min-w-[44px] min-h-[44px] -my-1 -mr-1.5 rounded-xl inline-flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Scrollable Viewport */}
-      <main className="flex-1 min-h-0 overflow-y-auto overscroll-contain subtle-scroll px-4 pt-4 pb-6">
+      <main
+        ref={mainRef}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain subtle-scroll px-4 pt-4 pb-6"
+      >
         <div className="max-w-md mx-auto space-y-4">
           {/* Booting / Pairing progress */}
           {(authPhase === 'booting' || authPhase === 'pairing') && (
@@ -899,28 +1336,61 @@ function RemoteAppInner({
           {authPhase === 'offline' && (
             <section
               data-testid="remote-offline-screen"
-              className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-strong)] p-6 text-center space-y-4 mt-6"
+              className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-strong)] p-6 space-y-4 mt-6"
             >
-              <div className="w-12 h-12 rounded-2xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)] mx-auto flex items-center justify-center">
-                <WifiOff className="w-6 h-6" aria-hidden="true" />
+              <div className="text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)] mx-auto flex items-center justify-center">
+                  <WifiOff className="w-6 h-6" aria-hidden="true" />
+                </div>
+                <div className="space-y-1.5">
+                  <h1 className="font-display text-base font-semibold text-[var(--ink-primary)]">
+                    {txt(COPY.remote.offlineTitle, isZh)}
+                  </h1>
+                  <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+                    {txt(COPY.remote.offlineDesc, isZh)}
+                  </p>
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <h1 className="font-display text-base font-semibold text-[var(--ink-primary)]">
-                  {txt(COPY.remote.offlineTitle, isZh)}
-                </h1>
-                <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                  {txt(COPY.remote.offlineDesc, isZh)}
-                </p>
-              </div>
-              <button
-                type="button"
-                data-testid="remote-offline-retry"
-                onClick={() => void verifyExistingSession()}
-                className="w-full min-h-[48px] rounded-full bg-amber-400 text-[#0b0d12] text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+
+              <div
+                data-testid="remote-offline-checklist"
+                className="rounded-2xl bg-[var(--surface-inner)] border border-[var(--border-subtle)] p-3.5 space-y-1.5 text-left text-xs text-[var(--ink-secondary)] leading-relaxed"
               >
-                <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                <span>{txt(COPY.remote.offlineRetry, isZh)}</span>
-              </button>
+                <p className="font-semibold text-[var(--ink-primary)]">
+                  {txt(COPY.remote.offlineChecklistTitle, isZh)}
+                </p>
+                <ul className="list-disc pl-4 space-y-1">
+                  <li>{txt(COPY.remote.offlineCheck1, isZh)}</li>
+                  <li>{txt(COPY.remote.offlineCheck2, isZh)}</li>
+                  <li>{txt(COPY.remote.offlineCheck3, isZh)}</li>
+                </ul>
+              </div>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="remote-offline-retry"
+                  onClick={() => void verifyExistingSession()}
+                  className="w-full min-h-[48px] rounded-full bg-amber-400 text-[#0b0d12] text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                  <span>{txt(COPY.remote.offlineRetry, isZh)}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="remote-offline-use-pair-code"
+                  onClick={() => {
+                    apiRef.current?.invalidateAuth()
+                    clearSensitiveState()
+                    setPairError(null)
+                    setAuthPhase('unauthenticated')
+                  }}
+                  className="w-full min-h-[48px] rounded-full bg-[var(--surface-inner)] border border-[var(--border-strong)] text-sm font-medium text-[var(--ink-primary)] inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4" aria-hidden="true" />
+                  <span>{txt(COPY.remote.offlineUsePairCode, isZh)}</span>
+                </button>
+              </div>
             </section>
           )}
 
@@ -980,11 +1450,19 @@ function RemoteAppInner({
                       autoComplete="off"
                       autoCapitalize="none"
                       spellCheck={false}
+                      aria-describedby="remote-pair-code-hint"
                       value={pairCodeInput}
                       onChange={(e) => setPairCodeInput(e.target.value)}
                       placeholder={txt(COPY.remote.pairCodePlaceholder, isZh)}
-                      className="w-full min-h-[44px] rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-strong)] px-3.5 text-sm font-mono-tabular text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
+                      className="w-full min-h-[44px] rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-strong)] px-3.5 text-base font-mono-tabular text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
                     />
+                    <p
+                      id="remote-pair-code-hint"
+                      data-testid="remote-pair-code-hint"
+                      className="text-xs text-[var(--ink-secondary)] leading-relaxed"
+                    >
+                      {txt(COPY.remote.pairCodeHint, isZh)}
+                    </p>
                   </div>
 
                   <div className="space-y-1.5">
@@ -1001,7 +1479,7 @@ function RemoteAppInner({
                       value={deviceNameInput}
                       onChange={(e) => setDeviceNameInput(e.target.value)}
                       placeholder={txt(COPY.remote.pairDeviceNamePlaceholder, isZh)}
-                      className="w-full min-h-[44px] rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-strong)] px-3.5 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
+                      className="w-full min-h-[44px] rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-strong)] px-3.5 text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
                     />
                   </div>
 
@@ -1037,25 +1515,6 @@ function RemoteAppInner({
           {/* Authenticated Views */}
           {authPhase === 'authenticated' && (
             <>
-              {/* Transient action alert */}
-              {bannerAlert && (
-                <div
-                  role="alert"
-                  data-testid="remote-action-alert"
-                  className="rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] px-3.5 py-3 flex items-start justify-between gap-2 text-xs"
-                >
-                  <span>{bannerAlert}</span>
-                  <button
-                    type="button"
-                    aria-label={txt(COPY.a11y.remoteDismissAlert, isZh)}
-                    onClick={() => setBannerAlert(null)}
-                    className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-xl inline-flex items-center justify-center shrink-0 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
-              )}
-
               {activeTab === 'player' && (
                 <div
                   id="remote-panel-player"
@@ -1072,13 +1531,10 @@ function RemoteAppInner({
                     duration={player.duration}
                     volume={player.volume}
                     isMuted={player.isMuted}
+                    isVolumeWritable={player.isVolumeWritable}
                     playOrder={player.playOrder}
-                    autoplayNotice={player.autoplayNotice}
-                    playbackError={player.playbackError}
-                    onDismissAutoplayNotice={player.dismissAutoplayNotice}
-                    onDismissPlaybackError={player.dismissPlaybackError}
                     onScopeChange={player.setPlaylistScope}
-                    onPlayTrack={player.playTrack}
+                    onSelectTrack={player.selectTrack}
                     onTogglePlay={player.togglePlay}
                     onPrevTrack={player.prevTrack}
                     onNextTrack={() => player.nextTrack(false)}
@@ -1101,12 +1557,15 @@ function RemoteAppInner({
                     tasks={tasks}
                     addonTask={addonTask}
                     engineBusy={engineBusy}
+                    initialLoading={tasksInitialLoading}
+                    loadError={tasksError}
                     refreshing={refreshingTasks}
                     cancellingId={cancellingTaskId}
+                    downloadingUrls={downloadingUrls}
                     currentTrackId={player.currentTrack?.id ?? null}
                     isPlaying={player.isPlaying}
                     onRefresh={async () => {
-                      await loadTasks()
+                      await loadTasks({ userTriggered: true })
                     }}
                     onCancelTask={handleCancelTask}
                     onPlayTask={handlePlayTaskItem}
@@ -1124,6 +1583,13 @@ function RemoteAppInner({
                   <RemoteCreateTab
                     isZh={isZh}
                     presets={presets}
+                    presetsStatus={presetsStatus}
+                    presetsError={presetsError}
+                    draft={createDraft}
+                    onDraftChange={setCreateDraft}
+                    onRetryPresets={async () => {
+                      await loadPresets()
+                    }}
                     submitting={createSubmitting}
                     onSubmitTts={handleSubmitTts}
                     onSubmitSfx={handleSubmitSfx}
@@ -1142,16 +1608,19 @@ function RemoteAppInner({
                     isZh={isZh}
                     items={filteredLibraryItems}
                     filter={libraryFilter}
+                    initialLoading={libraryInitialLoading}
+                    loadError={libraryError}
                     refreshing={refreshingLibrary}
+                    downloadingUrls={downloadingUrls}
                     currentTrackId={player.currentTrack?.id ?? null}
                     isPlaying={player.isPlaying}
                     onFilterChange={setLibraryFilter}
                     onRefresh={async () => {
-                      await loadLibrary()
+                      await loadLibrary({ userTriggered: true })
                     }}
                     onPlayItem={handlePlayLibraryItem}
                     onDownload={handleSafeDownload}
-                    onLogout={handleLogout}
+                    onRequestLogout={() => setLogoutConfirmOpen(true)}
                   />
                 </div>
               )}
@@ -1275,6 +1744,65 @@ function RemoteAppInner({
             })}
           </div>
         </nav>
+      )}
+
+      {/* Logout Confirmation Modal (prevents accidental single-handed logout) */}
+      {logoutConfirmOpen && authPhase === 'authenticated' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="remote-logout-confirm-title"
+          aria-describedby="remote-logout-confirm-desc"
+          data-testid="remote-logout-confirm-dialog"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-5"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLogoutConfirmOpen(false)
+          }}
+        >
+          <div
+            ref={logoutDialogPanelRef}
+            tabIndex={-1}
+            className="w-full max-w-sm rounded-3xl bg-[var(--surface-card)] border border-[var(--border-strong)] p-5 shadow-2xl space-y-4 focus:outline-none"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] flex items-center justify-center shrink-0">
+                <LogOut className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <h2
+                  id="remote-logout-confirm-title"
+                  className="font-display text-base font-semibold text-[var(--ink-primary)]"
+                >
+                  {txt(COPY.remote.logoutConfirmTitle, isZh)}
+                </h2>
+                <p
+                  id="remote-logout-confirm-desc"
+                  className="text-xs text-[var(--ink-secondary)] leading-relaxed"
+                >
+                  {txt(COPY.remote.logoutConfirmDesc, isZh)}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                data-testid="remote-logout-cancel-btn"
+                onClick={() => setLogoutConfirmOpen(false)}
+                className="min-h-[44px] rounded-full bg-[var(--surface-inner)] border border-[var(--border-strong)] text-sm font-medium text-[var(--ink-primary)] cursor-pointer"
+              >
+                {txt(COPY.actions.cancel, isZh)}
+              </button>
+              <button
+                type="button"
+                data-testid="remote-logout-confirm-btn"
+                onClick={() => handleLogout()}
+                className="min-h-[44px] rounded-full bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-sm font-semibold text-[var(--status-rose-ink)] cursor-pointer"
+              >
+                {txt(COPY.remote.logoutConfirmOk, isZh)}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Persistent Screen-Reader Live Regions */}

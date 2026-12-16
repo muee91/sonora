@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  AlertTriangle,
   Disc3,
   Headphones,
   Mic,
@@ -15,7 +14,6 @@ import {
   Sparkles,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react'
 import { COPY, fmt, txt } from '../lib/copy'
 import { formatDurationMmSs, type RemoteLibraryKind, type RemotePlayOrder } from './remote-client'
@@ -35,13 +33,10 @@ interface RemotePlayerTabProps {
   duration: number
   volume: number
   isMuted: boolean
+  isVolumeWritable: boolean
   playOrder: RemotePlayOrder
-  autoplayNotice: string | null
-  playbackError: string | null
-  onDismissAutoplayNotice: () => void
-  onDismissPlaybackError: () => void
   onScopeChange: (scope: MobilePlaylistScope) => void
-  onPlayTrack: (track: MobileAudioTrack) => Promise<void>
+  onSelectTrack: (track: MobileAudioTrack) => Promise<void>
   onTogglePlay: () => Promise<void>
   onPrevTrack: () => Promise<void>
   onNextTrack: () => Promise<void>
@@ -61,13 +56,10 @@ export function RemotePlayerTab({
   duration,
   volume,
   isMuted,
+  isVolumeWritable,
   playOrder,
-  autoplayNotice,
-  playbackError,
-  onDismissAutoplayNotice,
-  onDismissPlaybackError,
   onScopeChange,
-  onPlayTrack,
+  onSelectTrack,
   onTogglePlay,
   onPrevTrack,
   onNextTrack,
@@ -93,6 +85,7 @@ export function RemotePlayerTab({
       ? draftSeek
       : Math.min(Math.max(0, currentTime), effectiveDuration || Math.max(0, currentTime))
   const displayedVolume = draftVolume !== null ? clampAudioVolume(draftVolume) : safeVolume
+  const effectiveMuted = isMuted || (isVolumeWritable && displayedVolume === 0)
 
   const orderLabel =
     playOrder === 'single'
@@ -145,47 +138,6 @@ export function RemotePlayerTab({
           <span>{txt(COPY.remote.phonePlaybackBadge, isZh)}</span>
         </span>
       </div>
-
-      {/* Phone browser autoplay policy prompt (NotAllowedError) */}
-      {autoplayNotice && (
-        <div
-          role="alert"
-          data-testid="remote-autoplay-banner"
-          className="rounded-2xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)] px-3.5 py-3 flex items-start justify-between gap-2"
-        >
-          <div className="flex items-start gap-2 text-xs leading-relaxed">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>{autoplayNotice}</span>
-          </div>
-          <button
-            type="button"
-            aria-label={txt(COPY.a11y.remoteDismissAlert, isZh)}
-            onClick={onDismissAutoplayNotice}
-            className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-xl inline-flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {/* Playback error alert (e.g. handle expired & retry exhausted) */}
-      {playbackError && (
-        <div
-          role="alert"
-          data-testid="remote-player-error"
-          className="rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] px-3.5 py-3 flex items-start justify-between gap-2 text-xs"
-        >
-          <span>{playbackError}</span>
-          <button
-            type="button"
-            aria-label={txt(COPY.a11y.remoteDismissAlert, isZh)}
-            onClick={onDismissPlaybackError}
-            className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-xl inline-flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
-      )}
 
       {/* Now Playing Card (Drives global mobile <audio>) */}
       <section
@@ -338,16 +290,16 @@ export function RemotePlayerTab({
           <button
             type="button"
             aria-label={txt(COPY.a11y.remoteToggleMute, isZh)}
-            aria-pressed={isMuted}
+            aria-pressed={effectiveMuted}
             data-testid="remote-mute-btn"
             onClick={onToggleMute}
             className={`min-w-[44px] min-h-[44px] px-2.5 rounded-2xl border inline-flex items-center justify-center cursor-pointer ${
-              isMuted
+              effectiveMuted
                 ? 'bg-[var(--status-rose-bg)] border-[var(--status-rose-border)] text-[var(--status-rose-ink)]'
                 : 'bg-[var(--surface-inner)] border-[var(--border-subtle)] text-[var(--ink-primary)]'
             }`}
           >
-            {isMuted ? (
+            {effectiveMuted ? (
               <VolumeX className="w-5 h-5" aria-hidden="true" />
             ) : (
               <Volume2 className="w-5 h-5" aria-hidden="true" />
@@ -355,39 +307,53 @@ export function RemotePlayerTab({
           </button>
         </div>
 
-        {/* Standard 0%–100% phone volume row (strictly clamped 0.0..1.0) */}
-        <div className="flex items-center gap-3 pt-1">
-          <span className="text-xs text-[var(--ink-secondary)] shrink-0">
-            {isMuted ? txt(COPY.remote.mutedLabel, isZh) : txt(COPY.remote.volumeLabel, isZh)}
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={isMuted ? 0 : displayedVolume}
-            aria-label={txt(COPY.a11y.remoteVolumeSlider, isZh)}
-            data-testid="remote-volume-slider"
-            onChange={(e) => {
-              const clamped = clampAudioVolume(Number(e.target.value))
-              setDraftVolume(clamped)
-              onSetVolume(clamped)
-            }}
-            onMouseUp={() => setDraftVolume(null)}
-            onTouchEnd={() => setDraftVolume(null)}
-            onPointerUp={() => setDraftVolume(null)}
-            onTouchCancel={() => setDraftVolume(null)}
-            onPointerCancel={() => setDraftVolume(null)}
-            onKeyUp={() => setDraftVolume(null)}
-            className="beui-slider flex-1 min-h-[44px]"
-          />
-          <span
-            data-testid="remote-volume-percent"
-            className="text-xs font-mono-tabular text-[var(--ink-secondary)] w-11 text-right shrink-0"
+        {/* Standard 0%–100% phone volume row on writable browsers, or honest hardware-button cue on iOS Safari */}
+        {isVolumeWritable ? (
+          <div className="flex items-center gap-3 pt-1">
+            <span className="text-xs text-[var(--ink-secondary)] shrink-0">
+              {effectiveMuted ? txt(COPY.remote.mutedLabel, isZh) : txt(COPY.remote.volumeLabel, isZh)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={effectiveMuted ? 0 : displayedVolume}
+              aria-label={txt(COPY.a11y.remoteVolumeSlider, isZh)}
+              data-testid="remote-volume-slider"
+              onChange={(e) => {
+                const clamped = clampAudioVolume(Number(e.target.value))
+                setDraftVolume(clamped)
+                onSetVolume(clamped)
+              }}
+              onMouseUp={() => setDraftVolume(null)}
+              onTouchEnd={() => setDraftVolume(null)}
+              onPointerUp={() => setDraftVolume(null)}
+              onTouchCancel={() => setDraftVolume(null)}
+              onPointerCancel={() => setDraftVolume(null)}
+              onKeyUp={() => setDraftVolume(null)}
+              className="beui-slider flex-1 min-h-[44px]"
+            />
+            <span
+              data-testid="remote-volume-percent"
+              className="text-xs font-mono-tabular text-[var(--ink-secondary)] w-11 text-right shrink-0"
+            >
+              {effectiveMuted ? '0%' : `${Math.round(displayedVolume * 100)}%`}
+            </span>
+          </div>
+        ) : (
+          <div
+            data-testid="remote-volume-hardware-hint"
+            className="flex items-center justify-between gap-2 pt-1 px-3 py-2 rounded-2xl bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs text-[var(--ink-secondary)]"
           >
-            {isMuted ? '0%' : `${Math.round(displayedVolume * 100)}%`}
-          </span>
-        </div>
+            <span>{txt(COPY.remote.volumeHardwareHint, isZh)}</span>
+            {effectiveMuted && (
+              <span className="font-medium text-[var(--status-rose-ink)] shrink-0">
+                {txt(COPY.remote.mutedLabel, isZh)}
+              </span>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Queue & Scope Selector */}
@@ -438,7 +404,7 @@ export function RemotePlayerTab({
                   <button
                     type="button"
                     data-testid={`remote-playlist-item-${item.id}`}
-                    onClick={() => void onPlayTrack(item)}
+                    onClick={() => void onSelectTrack(item)}
                     className={`w-full min-h-[52px] flex items-center gap-3 rounded-2xl px-3 py-2 text-left border cursor-pointer ${
                       isCurrent
                         ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)]'

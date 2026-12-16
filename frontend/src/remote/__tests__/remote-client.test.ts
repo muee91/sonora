@@ -8,8 +8,10 @@ import {
   buildSafeRemoteDownloadUrl,
   buildSafeRemoteMediaUrl,
   extractAndScrubPairingCode,
+  formatRemoteError,
   isSameOriginMobileWsUrl,
   isValidOpaqueHandle,
+  parseManualPairingCode,
   type RemoteWebSocketLike,
 } from '../remote-client'
 
@@ -183,6 +185,113 @@ describe('remote-client security validators', () => {
     expect(buildMobileWsUrl({ protocol: 'http:', host: '192.168.1.24:99999' })).toBeNull()
     expect(buildMobileWsUrl({ protocol: 'http:', host: '192.168.1.24:8799/evil' })).toBeNull()
   })
+
+  it('strictly parses bare pairing codes, exact single #pair= fragments, and full same-origin or private-LAN http /remote URLs (Round3 #1)', () => {
+    const lanLoc = { protocol: 'http:', host: '192.168.1.24:8799' }
+    const httpsLoc = { protocol: 'https:', host: 'sonora.example:8799' }
+
+    // Valid (a) bare pairing code
+    expect(parseManualPairingCode('  AbCdEf123456  ', lanLoc)).toEqual({ ok: true, code: 'AbCdEf123456' })
+    // Valid (b) exact single #pair=... fragment
+    expect(parseManualPairingCode('  #pair=AbCdEf123456  ', lanLoc)).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
+    })
+    // Valid (c) full http:// private LAN /remote (or /remote/) URL or exact same-origin URL
+    expect(parseManualPairingCode('http://192.168.1.24:8799/remote#pair=AbCdEf123456', lanLoc)).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
+    })
+    expect(parseManualPairingCode('http://10.0.0.5:8799/remote/#pair=AbCdEf123456', lanLoc)).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
+    })
+    expect(
+      parseManualPairingCode('http://127.0.0.1:8799/remote#pair=AbCdEf123456', {
+        protocol: 'http:',
+        host: '127.0.0.1:8799',
+      }),
+    ).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
+    })
+    expect(
+      parseManualPairingCode('https://sonora.example:8799/remote#pair=AbCdEf123456', httpsLoc),
+    ).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
+    })
+
+    // Protocol mismatch on same host MUST be rejected when current origin is https://sonora.example:8799
+    expect(
+      parseManualPairingCode('http://sonora.example:8799/remote#pair=AbCdEf123456', httpsLoc),
+    ).toEqual({ ok: false, reason: 'invalid' })
+
+    // Rejected: empty, extra fragment params, duplicate pair=, external domain, protocol mismatch,
+    // userinfo, invalid/leading-zero/out-of-range port, wrong path, public IP, query params, bare key=value
+    expect(parseManualPairingCode('   ', lanLoc)).toEqual({ ok: false, reason: 'empty' })
+    const rejected = [
+      '#pair=AbCdEf123456&foo=bar',
+      '#pair=AbCdEf123456&pair=OtherCode123',
+      '#foo=bar&pair=AbCdEf123456',
+      'http://192.168.1.24:8799/remote#pair=AbCdEf123456&extra=1',
+      'https://evil.example/#pair=AbCdEf123456',
+      'https://192.168.1.24:8799/remote#pair=AbCdEf123456',
+      'http://evil.example/remote#pair=AbCdEf123456',
+      'http://user:pass@192.168.1.24:8799/remote#pair=AbCdEf123456',
+      'http://192.168.1.24:0/remote#pair=AbCdEf123456',
+      'http://192.168.1.24:08799/remote#pair=AbCdEf123456',
+      'http://192.168.1.24:65536/remote#pair=AbCdEf123456',
+      'http://8.8.8.8:8799/remote#pair=AbCdEf123456',
+      'http://192.168.1.24:8799/admin#pair=AbCdEf123456',
+      'http://192.168.1.24:8799/remote',
+      'http://192.168.1.24:8799/remote?x=1#pair=AbCdEf123456',
+      'http://192.168.1.24:8799/remote#pair=bad',
+      'javascript:alert(1)#pair=AbCdEf123456',
+      'pair=AbCdEf123456',
+      '../etc/passwd',
+    ]
+    for (const bad of rejected) {
+      expect(parseManualPairingCode(bad, lanLoc), bad).toEqual({ ok: false, reason: 'invalid' })
+    }
+  })
+
+  it('formats network, HTTP, and unknown runtime errors strictly via allowlisted localized copy without leaking internals (#8, Round2 #7)', () => {
+    const netZh = formatRemoteError(new TypeError('Failed to fetch'), true)
+    expect(netZh).toContain('Wi-Fi')
+    expect(netZh).not.toContain('Failed to fetch')
+
+    const netEn = formatRemoteError(new TypeError('Failed to fetch'), false)
+    expect(netEn).toContain('Wi-Fi')
+    expect(netEn).not.toContain('Failed to fetch')
+
+    // Network socket errors like ECONNRESET map cleanly to network error in both ZH and EN
+    const resetEn = formatRemoteError(new Error('read ECONNRESET'), false)
+    expect(resetEn).toContain('Wi-Fi')
+    expect(resetEn).not.toContain('ECONNRESET')
+    const resetZh = formatRemoteError(new Error('read ECONNRESET'), true)
+    expect(resetZh).toContain('Wi-Fi')
+    expect(resetZh).not.toContain('ECONNRESET')
+
+    // Unknown English developer exceptions (e.g., RuntimeError: boom) NEVER pass through in EN or ZH
+    const boomEn = formatRemoteError(new Error('RuntimeError: boom'), false)
+    expect(boomEn).toBe('Request failed. Please try again.')
+    expect(boomEn).not.toContain('RuntimeError')
+    expect(boomEn).not.toContain('boom')
+    const boomZh = formatRemoteError(new Error('RuntimeError: boom'), true)
+    expect(boomZh).toBe('操作未能完成，请稍后重试。')
+    const api400En = formatRemoteError(new RemoteApiError(400, 'RuntimeError: boom'), false)
+    expect(api400En).toBe('Request failed. Please try again.')
+    expect(api400En).not.toContain('RuntimeError')
+
+    expect(formatRemoteError(new RemoteApiError(401, 'Missing CSRF token'), true)).not.toContain('CSRF')
+    expect(formatRemoteError(new RemoteApiError(403, 'Forbidden'), true)).toContain('访问被拒绝')
+    expect(formatRemoteError(new RemoteApiError(404, 'Not Found'), true, 'download')).toContain('下载链接已过期')
+    expect(formatRemoteError(new RemoteApiError(409, 'Busy'), true)).toContain('其他任务')
+    expect(formatRemoteError(new RemoteApiError(429, 'Too many', 12), true)).toContain('12')
+    expect(formatRemoteError(new RemoteApiError(500, 'Internal Server Error'), true)).not.toContain('Internal Server Error')
+    expect(formatRemoteError(new RemoteApiError(400, 'INVALID_PAIRING_CODE'), false)).toContain('Invalid pairing code')
+  })
 })
 
 describe('RemoteApiClient', () => {
@@ -229,6 +338,308 @@ describe('RemoteApiClient', () => {
     await expect(client.getTasks()).rejects.toBeInstanceOf(RemoteApiError)
     expect(client.getCsrfToken()).toBeNull()
     expect(revokedDetail).toContain('未登录')
+  })
+
+  it('Scenario A: delayed checkSession() from Session A across logout + pair B never overwrites CSRF B (Round4)', async () => {
+    const delayed: {
+      resolve: ((res: Response) => void) | null
+      signal: AbortSignal | null | undefined
+    } = { resolve: null, signal: null }
+    const logoutCsrfHeaders: string[] = []
+    const cancelCsrfHeaders: string[] = []
+    let pairSeq = 0
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      const headers = (init?.headers || {}) as Record<string, string>
+      if (url === '/api/remote/pair') {
+        pairSeq += 1
+        const label = pairSeq === 1 ? 'A' : 'B'
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            session: { session_id: `rem_${label}`, device_name: `Phone ${label}`, created_at: 1700000000 },
+            csrf_token: `csrf_${label}`,
+          }),
+        )
+      }
+      if (url === '/api/remote/session') {
+        delayed.signal = init?.signal
+        return new Promise<Response>((resolve) => {
+          delayed.resolve = resolve
+        })
+      }
+      if (url === '/api/remote/logout') {
+        logoutCsrfHeaders.push(headers['X-Sonora-CSRF'] || '')
+        return Promise.resolve(jsonResp({ ok: true }))
+      }
+      if (url.endsWith('/cancel')) {
+        cancelCsrfHeaders.push(headers['X-Sonora-CSRF'] || '')
+        return Promise.resolve(jsonResp({ ok: true, task: { task_id: 'rtask_b', status: 'cancelled' } }))
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    })
+
+    const client = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+
+    // 1. Pair as Session A -> CSRF A
+    await client.pair('PairCode_SessionA_111')
+    expect(client.getCsrfToken()).toBe('csrf_A')
+
+    // 2. Start delayed GET /session while in Session A
+    const staleSessionPromise = client.checkSession()
+    expect(delayed.signal?.aborted).toBe(false)
+
+    // 3. Logout synchronously captures CSRF A, dispatches POST /logout, and invalidates auth + aborts checkSession
+    const logoutPromise = client.logout()
+    expect(logoutCsrfHeaders).toEqual(['csrf_A'])
+    expect(client.getCsrfToken()).toBeNull()
+    expect(delayed.signal?.aborted).toBe(true)
+    await logoutPromise
+
+    // 4. Pair as Session B -> CSRF B
+    await client.pair('PairCode_SessionB_222')
+    expect(client.getCsrfToken()).toBe('csrf_B')
+
+    // 5. Release delayed Session A GET /session (worst-case transport ignoring abort signal)
+    delayed.resolve?.(
+      jsonResp({
+        ok: true,
+        authenticated: true,
+        desktop_connected: true,
+        session: { session_id: 'rem_A', device_name: 'Phone A', created_at: 1700000000 },
+        csrf_token: 'csrf_A',
+      }),
+    )
+    await expect(staleSessionPromise).rejects.toMatchObject({ name: 'AbortError' })
+
+    // 6. Memory CSRF and next write header MUST remain CSRF B
+    expect(client.getCsrfToken()).toBe('csrf_B')
+    await client.cancelTask('rtask_b')
+    expect(cancelCsrfHeaders).toEqual(['csrf_B'])
+  })
+
+  it('Scenario B: delayed pair() A across invalidateAuth() + pair() B aborts A and never overwrites CSRF B (Round4)', async () => {
+    const pairA: {
+      resolve: ((res: Response) => void) | null
+      signal: AbortSignal | null | undefined
+    } = { resolve: null, signal: null }
+    const writeCsrfHeaders: string[] = []
+    let pairCallCount = 0
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      const headers = (init?.headers || {}) as Record<string, string>
+      if (url === '/api/remote/pair') {
+        pairCallCount += 1
+        if (pairCallCount === 1) {
+          pairA.signal = init?.signal
+          return new Promise<Response>((resolve) => {
+            pairA.resolve = resolve
+          })
+        }
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            session: { session_id: 'rem_B', device_name: 'Phone B', created_at: 1700000100 },
+            csrf_token: 'csrf_B',
+          }),
+        )
+      }
+      if (url === '/api/remote/generate/tts') {
+        writeCsrfHeaders.push(headers['X-Sonora-CSRF'] || '')
+        return Promise.resolve(jsonResp({ ok: true, task_id: 'rtask_b', task: { task_id: 'rtask_b' } }))
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    })
+
+    const client = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+
+    // 1. Start pending pair() A
+    const pairAPromise = client.pair('PairCode_A_111')
+    expect(pairA.signal?.aborted).toBe(false)
+
+    // 2. Trigger invalidateAuth() (logout / clearSensitiveState path) -> aborts pair() A immediately
+    client.invalidateAuth()
+    expect(pairA.signal?.aborted).toBe(true)
+    expect(client.getCsrfToken()).toBeNull()
+
+    // 3. Complete pair() B -> CSRF B
+    await client.pair('PairCode_B_222')
+    expect(client.getCsrfToken()).toBe('csrf_B')
+
+    // 4. Resolve stale pair() A with CSRF A (simulating underlying fetch ignoring abort signal)
+    pairA.resolve?.(
+      jsonResp({
+        ok: true,
+        session: { session_id: 'rem_A', device_name: 'Phone A', created_at: 1700000000 },
+        csrf_token: 'csrf_A',
+      }),
+    )
+    await expect(pairAPromise).rejects.toMatchObject({ name: 'AbortError' })
+
+    // 5. Client CSRF and subsequent write X-Sonora-CSRF MUST remain CSRF B
+    expect(client.getCsrfToken()).toBe('csrf_B')
+    await client.generateTts({ text: 'hello', voice_id: 'voice_1' })
+    expect(writeCsrfHeaders).toEqual(['csrf_B'])
+  })
+
+  it('Scenario C: consecutive pair() A -> pair() B without logout aborts A and late A resolve never overwrites CSRF B (Round4)', async () => {
+    const state: {
+      resolveA: ((res: Response) => void) | null
+      signalA: AbortSignal | null | undefined
+      signalB: AbortSignal | null | undefined
+    } = { resolveA: null, signalA: null, signalB: null }
+    const cancelCsrfHeaders: string[] = []
+    let pairCallCount = 0
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      const headers = (init?.headers || {}) as Record<string, string>
+      if (url === '/api/remote/pair') {
+        pairCallCount += 1
+        if (pairCallCount === 1) {
+          state.signalA = init?.signal
+          return new Promise<Response>((resolve) => {
+            state.resolveA = resolve
+          })
+        }
+        state.signalB = init?.signal
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            session: { session_id: 'rem_B', device_name: 'Phone B', created_at: 1700000200 },
+            csrf_token: 'csrf_B',
+          }),
+        )
+      }
+      if (url.endsWith('/cancel')) {
+        cancelCsrfHeaders.push(headers['X-Sonora-CSRF'] || '')
+        return Promise.resolve(jsonResp({ ok: true, task: { task_id: 'rtask_c', status: 'cancelled' } }))
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    })
+
+    const client = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+
+    // 1. Start pending pair() A
+    const pairAPromise = client.pair('PairCode_A_111')
+    expect(state.signalA?.aborted).toBe(false)
+
+    // 2. Immediately invoke pair() B without logout -> pair() A signal is aborted right away
+    const pairBRes = await client.pair('PairCode_B_222')
+    expect(state.signalA?.aborted).toBe(true)
+    expect(state.signalB?.aborted).toBe(false)
+    expect(pairBRes.csrf_token).toBe('csrf_B')
+    expect(client.getCsrfToken()).toBe('csrf_B')
+
+    // 3. Late resolve of pair() A (ignoring abort) MUST reject and never overwrite CSRF B
+    state.resolveA?.(
+      jsonResp({
+        ok: true,
+        session: { session_id: 'rem_A', device_name: 'Phone A', created_at: 1700000000 },
+        csrf_token: 'csrf_A',
+      }),
+    )
+    await expect(pairAPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(client.getCsrfToken()).toBe('csrf_B')
+
+    await client.cancelTask('rtask_c')
+    expect(cancelCsrfHeaders).toEqual(['csrf_B'])
+  })
+
+  it('binds session_id in memory, attaches X-Sonora-Session-Id on reads/writes/logout, and fails closed on session_mismatch (Round5)', async () => {
+    const seenHeaders: Array<{ url: string; method: string; headers: Record<string, string> }> = []
+    let nextSessionResp: { session_id: string; csrf_token: string } = {
+      session_id: 'rem_boot_1',
+      csrf_token: 'csrf_boot_1',
+    }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      const headers = { ...((init?.headers || {}) as Record<string, string>) }
+      seenHeaders.push({ url, method, headers })
+
+      if (url === '/api/remote/session') {
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: nextSessionResp.session_id, device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: nextSessionResp.csrf_token,
+        })
+      }
+      if (url === '/api/remote/pair') {
+        return jsonResp({
+          ok: true,
+          session: { session_id: 'rem_pair_B', device_name: 'Phone B', created_at: 1700000100 },
+          csrf_token: 'csrf_pair_B',
+        })
+      }
+      if (url === '/api/remote/logout') {
+        return jsonResp({ ok: true })
+      }
+      if (url.startsWith('/api/remote/download/')) {
+        return new Response(new Blob(['RIFF'], { type: 'audio/wav' }), {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="a.wav"' },
+        })
+      }
+      return jsonResp({ ok: true, tasks: [], items: [], total: 0 })
+    })
+
+    const client = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+
+    // 1. Initial boot checkSession() omits X-Sonora-Session-Id (backward compatible) and binds rem_boot_1
+    await client.checkSession()
+    expect(seenHeaders[0]?.headers['X-Sonora-Session-Id']).toBeUndefined()
+    expect(client.getBoundSessionId()).toBe('rem_boot_1')
+    expect(client.getCsrfToken()).toBe('csrf_boot_1')
+
+    // 2. Subsequent authenticated reads, writes & downloads all carry X-Sonora-Session-Id
+    await client.getTasks()
+    await client.getLibrary('all', 20)
+    await client.getPresets()
+    await client.cancelTask('rtask_1')
+    await client.fetchDownloadBlob('/api/remote/download/dl_handle_123456')
+    for (const req of seenHeaders.slice(1)) {
+      expect(req.headers['X-Sonora-Session-Id'], req.url).toBe('rem_boot_1')
+    }
+
+    // 3. logout() synchronously sends BOTH X-Sonora-CSRF and X-Sonora-Session-Id before clearing both
+    const logoutPromise = client.logout()
+    expect(client.getCsrfToken()).toBeNull()
+    expect(client.getBoundSessionId()).toBeNull()
+    await logoutPromise
+    const logoutReq = seenHeaders.find((r) => r.url === '/api/remote/logout')
+    expect(logoutReq?.headers['X-Sonora-CSRF']).toBe('csrf_boot_1')
+    expect(logoutReq?.headers['X-Sonora-Session-Id']).toBe('rem_boot_1')
+
+    // 4. pair() does NOT send old X-Sonora-Session-Id and binds rem_pair_B
+    await client.pair('PairCode_B_222')
+    const pairReq = seenHeaders.find((r) => r.url === '/api/remote/pair')
+    expect(pairReq?.headers['X-Sonora-Session-Id']).toBeUndefined()
+    expect(client.getBoundSessionId()).toBe('rem_pair_B')
+    expect(client.getCsrfToken()).toBe('csrf_pair_B')
+
+    // 5. Client-side defense-in-depth: if checkSession() returns another session_id (e.g. rem_other_A),
+    // client MUST reject with 401 session_mismatch, invalidate auth, and NEVER commit CSRF A
+    nextSessionResp = { session_id: 'rem_other_A', csrf_token: 'csrf_other_A' }
+    await expect(client.checkSession()).rejects.toMatchObject({
+      status: 401,
+      detail: 'session_mismatch',
+    })
+    expect(client.getCsrfToken()).toBeNull()
+    expect(client.getBoundSessionId()).toBeNull()
+
+    // 6. formatRemoteError maps 401 session_mismatch to clean localized copy without raw code leak
+    const zhErr = formatRemoteError(new RemoteApiError(401, 'session_mismatch'), true)
+    const enErr = formatRemoteError(new RemoteApiError(401, 'session_mismatch'), false)
+    expect(zhErr).not.toContain('session_mismatch')
+    expect(enErr).not.toContain('session_mismatch')
+    expect(zhErr.length).toBeGreaterThan(4)
+    expect(enErr.length).toBeGreaterThan(4)
   })
 })
 
