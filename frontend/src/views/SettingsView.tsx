@@ -3086,6 +3086,12 @@ export function SettingsView({
                 sfxStatus={sfxStatus}
                 addonsStatus={addonsStatus}
                 localLlmStatus={localLlmStatus}
+                statusAvailable={Boolean(
+                  backend.checked &&
+                    backend.ok &&
+                    (breezeStatus || sfxStatus || addonsStatus || localLlmStatus),
+                )}
+                onRetryConnect={() => void refreshHealth()}
                 onRefreshStorage={refreshSystemAndStorage}
                 onCleanupStorage={handleCleanupStorage}
                 onInstallBundle={handleInstallBundle}

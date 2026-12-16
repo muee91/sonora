@@ -10,6 +10,7 @@ import type {
   SharedViewProps,
   SongHistoryItem,
 } from '../../types'
+import { SystemSetupPanel } from '../../components/settings/SystemSetupPanel'
 import { QuickStudioView } from '../QuickStudioView'
 import { SettingsView } from '../SettingsView'
 import { SfxView } from '../SfxView'
@@ -506,6 +507,96 @@ describe('Desktop blind review P1 view behaviors', () => {
     })
     await flushMicrotasks()
     expect(container.querySelector('[data-testid="settings-models-offline"]')).not.toBeNull()
+    expect(container.textContent).toContain('口播 --')
+    expect(container.textContent).not.toContain('0/3')
+    expect(container.textContent).not.toContain('0/6')
+    expect(container.textContent).not.toContain('0/5')
+    const bundleToggle = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('场景化推荐套装'),
+    )
+    await act(async () => {
+      bundleToggle?.click()
+    })
+    expect(container.querySelector('[data-testid="setup-panel-offline"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('已就绪 0/')
+    expect(container.textContent).not.toContain('一键安装缺失项')
+  })
+
+  it('SystemSetupPanel (Round 2 P1): hides 0/n and one-click install while offline, and restores counts after reconnecting with real statuses', async () => {
+    const onRetryConnect = vi.fn()
+    const onInstallBundle = vi.fn()
+    const offlineProps = {
+      locale: 'zh' as const,
+      systemProfile: null,
+      storageStats: null,
+      storageBusy: false,
+      bundleInstalling: false,
+      breezeStatus: null,
+      sfxStatus: null,
+      addonsStatus: null,
+      localLlmStatus: null,
+      statusAvailable: false,
+      onRetryConnect,
+      onRefreshStorage: vi.fn(),
+      onCleanupStorage: vi.fn(),
+      onInstallBundle,
+    }
+
+    // 1. Offline collapsed summary shows "--" instead of "0/3 0/6 0/5"
+    await act(async () => {
+      root.render(<SystemSetupPanel {...offlineProps} />)
+    })
+    expect(container.textContent).toContain('口播 --')
+    expect(container.textContent).toContain('剧本 --')
+    expect(container.textContent).toContain('音乐 --')
+    expect(container.textContent).not.toContain('0/3')
+    expect(container.textContent).not.toContain('0/6')
+    expect(container.textContent).not.toContain('0/5')
+
+    // 2. Offline expanded panel shows reconnect notice, never "已就绪 0/n" or clickable install button
+    const toggleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('场景化推荐套装'),
+    )
+    await act(async () => {
+      toggleBtn?.click()
+    })
+    expect(container.querySelector('[data-testid="setup-panel-offline"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('已就绪 0/')
+    expect(container.textContent).not.toContain('一键安装缺失项')
+    const reconnectBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('重新连接'),
+    )
+    await act(async () => {
+      reconnectBtn?.click()
+    })
+    expect(onRetryConnect).toHaveBeenCalledTimes(1)
+
+    // 3. Reconnect with real statuses restores expanded counts & clickable install button
+    await act(async () => {
+      root.render(
+        <SystemSetupPanel
+          {...offlineProps}
+          statusAvailable
+          breezeStatus={{ ready: true, model_ready: true, running: true }}
+          sfxStatus={{ ok: true, ready: false, installed: false, models: [] } as never}
+          addonsStatus={{ binary_ready: true, running: false, addons: [] }}
+          localLlmStatus={{ binary_ready: true, installed: false, ready: false, running: false }}
+        />,
+      )
+    })
+    expect(container.querySelector('[data-testid="setup-panel-offline"]')).toBeNull()
+    expect(container.textContent).toContain('已就绪 1/3')
+    const installBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('一键安装缺失项'),
+    )
+    expect(installBtn).toBeDefined()
+    expect(installBtn?.disabled).toBe(false)
+
+    // 4. Collapse again -> summary reflects true count 1/3
+    await act(async () => {
+      toggleBtn?.click()
+    })
+    expect(container.textContent).toContain('口播 1/3')
   })
 
   it('VoicesView & VocalCoverView (#25): accurate navigation path and unambiguous cover label', async () => {

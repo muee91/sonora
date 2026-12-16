@@ -78,6 +78,7 @@ import {
 } from '../components/beui'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, txt } from '../lib/copy'
+import { formatDesktopError } from '../lib/errors'
 import { isStoredLlmKeyHostUnbound } from '../lib/llm'
 import {
   deriveSongTitle,
@@ -5544,10 +5545,7 @@ export function SongStudioView({
                                                     label: revealInFolderLabel(isZh),
                                                     onClick: () => {
                                                       revealExportedPath(res.savedPath).catch((err) =>
-                                                        onNotify(
-                                                          err instanceof Error ? err.message : String(err),
-                                                          'error',
-                                                        ),
+                                                        onNotify(formatDesktopError(err, isZh), 'error'),
                                                       )
                                                     },
                                                   }
@@ -5555,7 +5553,7 @@ export function SongStudioView({
                                             ),
                                           )
                                           .catch((err) =>
-                                            onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                            onNotify(formatDesktopError(err, isZh), 'error'),
                                           )
                                           .finally(() =>
                                             setExportingKeys((p) => {
@@ -5983,10 +5981,7 @@ export function SongStudioView({
                                                     label: revealInFolderLabel(isZh),
                                                     onClick: () => {
                                                       revealExportedPath(res.savedPath).catch((err) =>
-                                                        onNotify(
-                                                          err instanceof Error ? err.message : String(err),
-                                                          'error',
-                                                        ),
+                                                        onNotify(formatDesktopError(err, isZh), 'error'),
                                                       )
                                                     },
                                                   }
@@ -5994,7 +5989,7 @@ export function SongStudioView({
                                             ),
                                           )
                                           .catch((err) =>
-                                            onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                            onNotify(formatDesktopError(err, isZh), 'error'),
                                           )
                                           .finally(() =>
                                             setExportingKeys((p) => {

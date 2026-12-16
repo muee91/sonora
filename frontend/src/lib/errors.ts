@@ -21,6 +21,16 @@ export function formatDesktopError(err: unknown, isZh: boolean): string {
       : 'Request timed out — the model may still be warming up. Retry shortly or split long scripts.'
   }
 
+  if (
+    /^HTTP\s*(400|422)\b|\b(400|422)\b|validation error|invalid (input|param|request|format)/i.test(
+      msg,
+    )
+  ) {
+    return isZh
+      ? '输入参数或音频格式有误，请检查内容后重试。'
+      : 'Invalid input or audio format. Check your parameters and retry.'
+  }
+
   if (/^HTTP\s*401\b|\b401\b/i.test(msg)) {
     return isZh
       ? '认证失败或 API Key 无效，请在「引擎与设置 → 引擎与模型」检查配置。'
@@ -75,5 +85,11 @@ export function formatDesktopError(err: unknown, isZh: boolean): string {
       : 'Audio conversion failed. Ensure the file is valid or try WAV / MP3 / M4A.'
   }
 
-  return msg
+  if (/[\u4e00-\u9fff]/.test(msg)) {
+    return msg
+  }
+
+  return isZh
+    ? '操作未能完成，请重试或重启 Sonora 后再试。'
+    : 'Action could not be completed. Please retry or restart Sonora.'
 }

@@ -11,7 +11,9 @@ describe('formatDesktopError (#8)', () => {
     expect(en).toContain('Unable to reach the local engine service')
   })
 
-  it('maps HTTP status codes and timeout errors cleanly', () => {
+  it('maps HTTP status codes (including 400/422) and timeout errors cleanly', () => {
+    expect(formatDesktopError(new Error('HTTP 400 Bad Request'), true)).toContain('输入参数或音频格式有误')
+    expect(formatDesktopError(new Error('HTTP 422 Unprocessable Entity'), false)).toContain('Invalid input or audio format')
     expect(formatDesktopError(new Error('HTTP 401'), true)).toContain('API Key')
     expect(formatDesktopError(new Error('HTTP 504'), false)).toContain('timed out')
     expect(formatDesktopError(new Error('HTTP 500'), true)).toContain('本地引擎处理异常')
@@ -20,6 +22,16 @@ describe('formatDesktopError (#8)', () => {
   it('preserves meaningful localized backend detail messages', () => {
     const msg = '本机尚未安装 Breeze-TTS-2 语音模型'
     expect(formatDesktopError(new Error(msg), true)).toBe(msg)
+  })
+
+  it('redacts unrecognized raw English exceptions or stack traces to a safe bilingual fallback', () => {
+    const rawStack = 'TypeError: Cannot read properties of undefined\n    at Object.exportSong (/app/bundle.js:12:4)'
+    const zh = formatDesktopError(new Error(rawStack), true)
+    const en = formatDesktopError(new Error('Unexpected backend worker crash in module foo'), false)
+    expect(zh).toBe('操作未能完成，请重试或重启 Sonora 后再试。')
+    expect(zh).not.toContain('Cannot read properties')
+    expect(en).toBe('Action could not be completed. Please retry or restart Sonora.')
+    expect(en).not.toContain('module foo')
   })
 })
 

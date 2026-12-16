@@ -45,6 +45,9 @@ export interface SystemSetupPanelProps {
   sfxStatus: SfxStatus | null
   addonsStatus: AddonsStatus | null
   localLlmStatus: LocalLlmStatus | null
+  /** False when backend health is offline or model statuses have not been fetched yet. */
+  statusAvailable?: boolean
+  onRetryConnect?: () => void
   onRefreshStorage: () => void
   onCleanupStorage: () => void
   onInstallBundle: (targets: BundleTarget[], bundleTitle: string) => void
@@ -84,11 +87,15 @@ export function SystemSetupPanel({
   sfxStatus,
   addonsStatus,
   localLlmStatus,
+  statusAvailable,
+  onRetryConnect,
   onRefreshStorage,
   onCleanupStorage,
   onInstallBundle,
 }: SystemSetupPanelProps) {
   const isZh = locale === 'zh'
+  const isStatusAvailable =
+    statusAvailable ?? Boolean(breezeStatus || sfxStatus || addonsStatus || localLlmStatus)
 
   const isTargetInstalled = (t: BundleTarget): boolean => {
     if (t.kind === 'breeze') return Boolean(breezeStatus?.ready || breezeStatus?.model_ready)
@@ -197,7 +204,11 @@ export function SystemSetupPanel({
           <span className="inline-flex items-center gap-1.5 font-medium text-ink-primary">
             <Cpu className="w-3.5 h-3.5 text-ink-muted shrink-0" />
             <span className="truncate max-w-[240px]">
-              {systemProfile?.chip_label || (isZh ? '正在检测硬件…' : 'Detecting hardware…')}
+              {!isStatusAvailable && !systemProfile?.chip_label
+                ? isZh
+                  ? '本地引擎未连接'
+                  : 'Engine offline'
+                : systemProfile?.chip_label || (isZh ? '正在检测硬件…' : 'Detecting hardware…')}
             </span>
           </span>
 
@@ -306,9 +317,20 @@ export function SystemSetupPanel({
         >
           <span>{isZh ? '场景化推荐套装' : 'Starter Bundles'}</span>
           {!bundlesExpanded && (
-            <span className="hidden sm:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-ink-muted">
+            <span
+              title={
+                isStatusAvailable
+                  ? undefined
+                  : isZh
+                    ? '引擎服务未连接或正在检查状态，暂无法统计模型数量'
+                    : 'Engine service offline or checking — counts unavailable'
+              }
+              className="hidden sm:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-ink-muted"
+            >
               {bundles.map((b) => {
-                const ready = b.targets.filter((t) => isTargetInstalled(t)).length
+                const ready = isStatusAvailable
+                  ? b.targets.filter((t) => isTargetInstalled(t)).length
+                  : null
                 const short =
                   b.id === 'podcast'
                     ? isZh
@@ -323,7 +345,7 @@ export function SystemSetupPanel({
                         : 'Music'
                 return (
                   <span key={b.id} className="whitespace-nowrap">
-                    {short} {ready}/{b.targets.length}
+                    {ready == null ? `${short} --` : `${short} ${ready}/${b.targets.length}`}
                   </span>
                 )
               })}
@@ -340,7 +362,34 @@ export function SystemSetupPanel({
       {/* Expandable Starter Bundles Grid */}
       {bundlesExpanded && (
         <div className="px-5 py-4 border-t border-border-subtle bg-surface-recessed/55 grid grid-cols-1 md:grid-cols-3 gap-3">
-          {bundles.map((b) => {
+          {!isStatusAvailable ? (
+            <div
+              data-testid="setup-panel-offline"
+              className="md:col-span-3 rounded-xl bg-surface-card border border-border-subtle px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-display text-[13px] font-semibold text-ink-primary">
+                  {isZh
+                    ? '本地引擎服务未连接，无法获取套装与模型状态'
+                    : 'Local engine service offline — bundle status unavailable'}
+                </div>
+                <div className="text-[12px] text-ink-muted">
+                  {isZh
+                    ? '请先启动或重新连接本地服务，拿到真实状态后将显示各套装就绪进度与下载入口。'
+                    : 'Reconnect the local engine service to inspect bundle readiness and install models.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onRetryConnect || onRefreshStorage}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{isZh ? '重新连接' : 'Reconnect'}</span>
+              </button>
+            </div>
+          ) : (
+            bundles.map((b) => {
             const Icon = b.icon
             const missing = b.targets.filter((t) => !isTargetInstalled(t))
             const installedCount = b.targets.length - missing.length
@@ -427,7 +476,8 @@ export function SystemSetupPanel({
                 </div>
               </div>
             )
-          })}
+          })
+          )}
         </div>
       )}
     </ConcentricCard>
