@@ -653,6 +653,8 @@ export function App() {
         ok: boolean
         mode: 'asr' | 'estimated'
         timings: LyricTimingLine[]
+        warning?: string
+        fallback_reason?: string
       }>('/api/music/song/align-lyrics', {
         audio_url: opts.url,
         lyrics: cleanLyrics,
@@ -663,6 +665,8 @@ export function App() {
           // Only permanently cache verified ASR-aligned timings; never lock in estimated fallback
           if (res.ok && res.mode === 'asr' && Array.isArray(res.timings) && res.timings.length > 0) {
             handleSaveTrackTimings(opts.id, res.timings, 'asr')
+          } else if (force && res.warning) {
+            onNotifyRef.current(res.warning, 'warning')
           }
         })
         .catch(() => {

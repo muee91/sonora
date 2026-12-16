@@ -380,8 +380,8 @@ const ADDON_UI_META: Record<
   ace_step_q8: {
     titleZh: 'ACE-Step 1.5 Turbo · Q8',
     titleEn: 'ACE-Step 1.5 Turbo · Q8',
-    subZh: '轻量高保真全能写歌',
-    subEn: 'Compact high-fidelity vocal song',
+    subZh: '轻量高保真 · 续写/重绘首选',
+    subEn: 'Compact edit & extend pick',
     variantZh: 'Q8_0',
     variantEn: 'Q8_0',
     sizeNotInstalledZh: '5.76 GB',
@@ -407,8 +407,8 @@ const ADDON_UI_META: Record<
   ace_music: {
     titleZh: 'ACE Music V1 Flash · Q8',
     titleEn: 'ACE Music V1 Flash · Q8',
-    subZh: 'ABC 乐谱规划 · 最长 600s',
-    subEn: 'ABC score · up to 600s',
+    subZh: '新手写歌首选 · ABC 乐谱 · 最长 600s',
+    subEn: 'Beginner pick · ABC score · up to 600s',
     variantZh: 'Q8_0',
     variantEn: 'Q8_0',
     sizeNotInstalledZh: '6.31 GB',
@@ -2164,17 +2164,18 @@ export function SettingsView({
                     </div>
                     <div className="text-[12px] text-ink-muted leading-relaxed mt-0.5">
                       {txt(COPY.settings.quickBreezeBody, isZh)}
+                      {isZh ? '（如仅用 AI 写歌或音效可跳过此项）' : ' (optional if you only need songs or SFX)'}
                     </div>
                   </div>
                   <PillButton
                     size="sm"
                     variant="primary"
-                    disabled={breezeLive?.install?.state === 'running'}
+                    disabled={breezeInstalling}
                     soundEnabled={soundEnabled}
                     onClick={() => void handleQuickBreezeInstall()}
                   >
                     <span>
-                      {breezeLive?.install?.state === 'running'
+                      {breezeInstalling
                         ? fmt(txt(COPY.settings.quickBreezeDownloading, isZh), {
                             percent: breezeLive?.install?.percent ?? 0,
                           })
@@ -2865,7 +2866,7 @@ export function SettingsView({
                                         </span>
                                       ) : (
                                         <span className="text-[10.5px] text-[#6d7588]">
-                                          {isZh ? '加密存 .env · 本机可留空' : 'Stored in .env · optional local'}
+                                          {isZh ? '仅存本机 .env（权限 0600，不上传）' : 'Stored locally in .env (0600)'}
                                         </span>
                                       )}
                                     </div>
@@ -3264,7 +3265,7 @@ export function SettingsView({
                                 ) : (
                                   <Power className="w-3 h-3" />
                                 )}
-                                <span>{isZh ? '卸载' : 'Unload'}</span>
+                                <span>{isZh ? '释放内存' : 'Free RAM'}</span>
                               </button>
                             ) : null}
 
@@ -3524,7 +3525,7 @@ export function SettingsView({
                                                   ) : (
                                                     <Power className="w-3 h-3" />
                                                   )}
-                                                  <span>{isZh ? '卸载' : 'Unload'}</span>
+                                                  <span>{isZh ? '释放内存' : 'Free RAM'}</span>
                                                 </button>
                                               ) : (
                                                 <span className="inline-flex items-center gap-1 px-2 text-[11.5px] font-medium text-amber-400/90 whitespace-nowrap">
@@ -3645,7 +3646,7 @@ export function SettingsView({
                           </label>
 
                           <div className="inline-flex items-center gap-2">
-                            <span className="text-ink-muted">{isZh ? '空闲卸载' : 'Idle'}</span>
+                            <span className="text-ink-muted">{isZh ? '空闲释放' : 'Idle'}</span>
                             <Select
                               disabled={memPolicyBusy}
                               value={String(backend.idle_unload_minutes ?? 10)}
@@ -3768,7 +3769,7 @@ export function SettingsView({
                                     className={MODEL_BTN_NEUTRAL}
                                   >
                                     <Power className="w-3 h-3" />
-                                    <span>{isZh ? '卸载' : 'Unload'}</span>
+                                    <span>{isZh ? '释放内存' : 'Free RAM'}</span>
                                   </button>
                                 ) : (
                                   <button
@@ -3782,7 +3783,7 @@ export function SettingsView({
                                     ) : (
                                       <Flame className="w-3 h-3 text-ink-muted" />
                                     )}
-                                    <span>{isZh ? '预热' : 'Warm Up'}</span>
+                                    <span>{isZh ? '提前加载' : 'Preload'}</span>
                                   </button>
                                 )}
                                 <span className="w-7 shrink-0" aria-hidden="true" />
@@ -3896,7 +3897,7 @@ export function SettingsView({
                                       className={MODEL_BTN_NEUTRAL}
                                     >
                                       <Power className="w-3 h-3" />
-                                      <span>{isZh ? '卸载' : 'Unload'}</span>
+                                      <span>{isZh ? '释放内存' : 'Free RAM'}</span>
                                     </button>
                                   ) : (
                                     <button
@@ -3910,7 +3911,7 @@ export function SettingsView({
                                       ) : (
                                         <Flame className="w-3 h-3 text-ink-muted" />
                                       )}
-                                      <span>{isZh ? '预热' : 'Warm Up'}</span>
+                                      <span>{isZh ? '提前加载' : 'Preload'}</span>
                                     </button>
                                   )}
                                   <button
@@ -4288,7 +4289,7 @@ export function SettingsView({
                                             ) : (
                                               <Power className="w-3 h-3" />
                                             )}
-                                            <span>{isZh ? '卸载' : 'Unload'}</span>
+                                            <span>{isZh ? '释放内存' : 'Free RAM'}</span>
                                           </button>
                                         )}
                                         <button
@@ -4539,7 +4540,7 @@ export function SettingsView({
                                             className={MODEL_BTN_NEUTRAL}
                                           >
                                             <Power className="w-3 h-3" />
-                                            <span>{isZh ? '卸载' : 'Unload'}</span>
+                                            <span>{isZh ? '释放内存' : 'Free RAM'}</span>
                                           </button>
                                         ) : (
                                           <button
@@ -4553,7 +4554,7 @@ export function SettingsView({
                                             ) : (
                                               <Flame className="w-3 h-3 text-ink-muted" />
                                             )}
-                                            <span>{isZh ? '预热' : 'Warm Up'}</span>
+                                            <span>{isZh ? '提前加载' : 'Preload'}</span>
                                           </button>
                                         )}
                                         <button
@@ -4777,8 +4778,8 @@ export function SettingsView({
                       <SelectContent>
                         <SelectItem value="auto">
                           {isZh
-                            ? '自动（本地 Qwen3-ASR → 云端 Gemini）'
-                            : 'Auto (Local Qwen3-ASR → Cloud Gemini)'}
+                            ? '自动（仅本地 Qwen3-ASR；云端需手动开启）'
+                            : 'Auto (Local Qwen3-ASR; cloud opt-in only)'}
                         </SelectItem>
                         <SelectItem value="qwen3_asr">
                           {isZh

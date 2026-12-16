@@ -14,7 +14,7 @@
 * **GitHub 仓库**：[https://github.com/muee91/sonora](https://github.com/muee91/sonora)
 * **品牌视觉规范**：[docs/BRAND_GUIDELINES.md](docs/BRAND_GUIDELINES.md) · 全套矢量 SVG 与多平台图标位于 [`assets/brand/`](assets/brand/)（由 [`scripts/build_brand_icons.py`](scripts/build_brand_icons.py) 统一生成）。
 * **开箱即用原生安装包（Tauri 2 + 内置 Python Sidecar + FFmpeg）**：前往 [GitHub Releases](https://github.com/muee91/sonora/releases) 下载 Windows（`.exe` / `.msi`）或 macOS（`.dmg`）安装包，无需手动安装 Python、FFmpeg 或配置命令行。
-* **内置版本检查**：在「引擎与设置 → 关于」卡片可查看当前版本并自动检测 GitHub 新版本；从 Git 源码运行时还支持一键更新代码与本地环境（会依次执行 `git fetch/pull --ff-only`，按需 `pip install -r requirements.txt`、`npm ci`、`npm run build`，必要时重建 `/Applications/Sonora.app`；要求 origin 指向官方仓库、工作区干净且没有引擎任务在跑；后续步骤失败会自动 `git reset --hard` 回滚到更新前提交）。不希望启动时联网检查更新可在 `.env` 设置 `SONORA_DISABLE_UPDATE_CHECK=1`。
+* **内置版本检查**：在「引擎与设置 → 关于」卡片可查看当前版本并自动检测 GitHub 新版本；从 Git 源码运行时还支持一键更新代码与本地环境（校验 `origin` 严格指向官方仓库、当前非 detached HEAD、工作区干净且无引擎任务在跑，随后执行 `git fetch/pull --ff-only origin <branch>`，按需更新 Python/前端依赖并原子重建 `/Applications/Sonora.app`；若后续步骤失败会回滚代码提交，并如实提示已变更的依赖或构建产物）。不希望启动时联网检查更新可在 `.env` 设置 `SONORA_DISABLE_UPDATE_CHECK=1`。
 
 ### 🚀 只想做文字转语音（最快 3 步）
 
@@ -23,6 +23,12 @@
 1. 下载安装包，或按本文「源码运行」启动后打开 `http://127.0.0.1:8788/`。
 2. 首次进入若提示还没有语音模型：点「去下载配音模型」→ 在「引擎与设置 → 引擎与模型」点击 **下载 Breeze-TTS-2（约 5.1 GB）**（也可只用 Gemini 云端：在同一页填写 Gemini API Key）。其它模型可全部跳过。
 3. 回到「配音台 → 文字转语音」，粘贴台词 → 点「生成语音」→ 试听后点「下载 MP3 / 下载 WAV」，成品保存在导出目录（默认 `~/Music/Sonora/Exports`，界面会提示完整路径）。
+
+### 🎵 只想 AI 写歌（最快 3 步）
+
+1. 打开「引擎与设置 → 引擎与模型」，按内存推荐下载 **ACE Music V1 Flash · Q8（6.31 GB，新手首选，社区商用）**；若想体验一句话自动写词，顺便下载内置离线 **Qwen3.5-4B（2.6 GB）**（或配置云端 API Key）；如需精准歌词滚动可加装 **Qwen3-ASR 0.6B + ForcedAligner**。
+2. 切到「歌曲工坊 → 灵感写歌」，输入一句主题（如“雨夜霓虹下的粤语抒情歌”）并选语种，点「一键生成」（首次生成约 1–3 分钟，可切去其他页面后台继续跑）。
+3. 试听后可在卡片点封面编辑歌名/专辑/封面，在「导出」菜单导出 **MP3 320k / FLAC（含封面）** 或 **WAV**。
 
 > **Disclaimer / 免责声明**：本项目为独立开源社区作品，非 Google、BreezeBlue、Stability AI、Alibaba Qwen 或 ACE-Step 官方产品。
 
@@ -41,7 +47,7 @@ https://github.com/user-attachments/assets/c361605e-a29a-4ca0-aca9-65fd08358d0b
 | 工作区 | 核心能力 | 引擎支持 |
 | :--- | :--- | :--- |
 | **1. 配音台（快速配音 / 原声换声 / 长篇剧本）** | 选声优快速配音、5–30 秒干声零样本克隆、文字造音（Voice Design）与 4 候选盲测；**原声换声**保留原语气/节奏一键换音色；**长篇剧本**批量分段、多角色对戏、标脏重录、AI 导演编排（支持一键撤销与自动调音）、母带润色与 WAV/MP3/ZIP/SRT 导出 | **Breeze-TTS-2** (本地 Metal/GGUF) · **CosyVoice3** (S2S 原声换声) · **Gemini 3.8 Flash TTS** (云端) |
-| **2. 歌曲工坊（AI 写歌 / AI 翻唱）** | **AI 写歌**支持灵感模式与专业模式完整歌曲创作，涵盖歌曲续写、风格重塑（换风）与波形区间重绘（Repaint）；**AI 翻唱**支持原词翻唱、改词填词、自动音域适配、变调微调，以及人声/伴奏自动分离与实时重混试听 | **ACE-Step 1.5 Turbo** / **HeartMuLa 3B** · **SoulX-Singer** (原词翻唱) / **YingMusic-Singer+** (改词填词) · **BS-RoFormer** (伴奏分离) |
+| **2. 歌曲工坊（AI 写歌 / AI 翻唱 / 改词纠音）** | **AI 写歌**支持灵感模式与专业模式完整歌曲创作，涵盖歌曲续写、风格重塑（换风）与波形区间重绘（Repaint），以及封面/标签编辑与沉浸全屏滚动歌词；**AI 翻唱**支持原词翻唱、改词填词、自动音域适配、变调微调与人声/伴奏分离；**改词纠音**支持逐句 ASR 对齐（含 ForcedAligner 精修）与局部重唱 | **ACE Music V1 Flash**（Q8/Q4 主推）· **ACE-Step 1.5**（Turbo / Base / XL SFT）· **HeartMuLa 3B**（兼容）· **SoulX-Singer** / **YingMusic-Singer+** · **BS-RoFormer** |
 | **3. 音效工坊（音效 / 配乐 / 乐器 Loop）** | 中/英文场景描述直出 44.1kHz 立体声拟音、长时长氛围配乐（Medium 最高支持 380s）与节拍精准乐器素材，支持 **BPM 自动算时**、无缝循环 Loop 导出、快捷预设与 Seed 复用 | **Stable Audio 3**（Medium 380s / Small-SFX / Small-Music；macOS MLX + Windows/Linux `audio.cpp v0.9.8` GGUF） |
 | **4. 录音改词（ADR）** | 导入或现录人声 → **字级高亮与点字精准跳转** → 像改文档一样改错字局部补录并交叉淡化无缝拼回；支持 48kHz 棚录级人声降噪去混响，并支持字级/句级 **SRT & ASS** 字幕导出 | **Qwen3-ASR 0.6B / 1.7B + ForcedAligner** (本地多语方言识别与字级对齐) · **Voice Isolator** (48kHz 人声隔离) |
 | **5. 内置离线 LLM & 第三方接入** | 离线即可驱动歌曲灵感写词/编曲、长篇剧本 AI 导演、提示词润色与多语翻译；支持一键自动扫描本机 **Ollama / LM Studio**，以及 DeepSeek / 通义千问 / 智谱 GLM / Kimi / 硅基流动等国内 OpenAI 兼容 API 预设、在线拉取模型列表与连通性测试 | **llama.cpp + Qwen3.5-4B** (内置离线免 Key) · **Ollama / LM Studio** · **Gemini / 国内 API 预设** |
@@ -73,7 +79,7 @@ Sonora 桌面版采用 **Tauri 2（Windows WebView2 / macOS WKWebView）+ 打包
 ### 首次启动引导（Day-0）
 
 首次打开应用时，无需手动改终端配置，任选或自由组合以下路线即可开用：
-1. **免费全本地离线路线**：在「引擎与设置 → 引擎与模型」按需一键下载 **Breeze-TTS-2**（配音与克隆）、**Stable Audio 3**（音效/配乐/Loop）、**Qwen3-ASR + ForcedAligner**（录音改词与字级对齐）、**Voice Isolator**（48kHz 人声降噪）、**CosyVoice3**（原声换声）、**ACE-Step 1.5 / HeartMuLa**（写歌）、**SoulX-Singer / YingMusic-Singer+**（AI 翻唱）以及 **Qwen3.5-4B**（内置离线写词/导演 LLM，免 API Key）。所有本地模型均为按需懒加载，并支持随时卸载释放内存。
+1. **免费全本地离线路线**：在「引擎与设置 → 引擎与模型」按需一键下载 **ACE Music V1 Flash · Q8**（写歌新手首选）、**Breeze-TTS-2**（配音与克隆，仅非商研究）、**Stable Audio 3**（音效/配乐/Loop）、**Qwen3-ASR + ForcedAligner**（录音改词与歌词同步对齐）、**Voice Isolator**（48kHz 人声降噪）、**CosyVoice3**（原声换声）、**ACE-Step 1.5**（续写/重绘/重编）、**SoulX-Singer / YingMusic-Singer+**（AI 翻唱）以及 **Qwen3.5-4B**（内置离线写词/导演 LLM，免 API Key）。所有本地模型均为按需懒加载，并支持随时释放内存。
 2. **云端 / 第三方 LLM 路线**：在「引擎与设置」配置 `GEMINI_API_KEY` 使用 **Gemini 3.8 Flash TTS** 云端语音；在「引擎与设置 → 偏好 → AI 写词、导演与润色 LLM」可一键扫描本机 **Ollama / LM Studio**，或选择 DeepSeek / 通义千问 / 智谱 GLM / Kimi / 硅基流动预设并在线拉取模型与测试连接（API Key 安全存储于本地 `.env`）。
 
 高级环境变量说明见 [.env.example](.env.example)。
@@ -140,7 +146,7 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 
 ### 自动发版（GitHub Actions）
 
-推送语义化版本标签（如 `git tag -a v1.3.1 -m "Sonora v1.3.1" && git push origin v1.3.1`）或在 Actions 页面手动触发 **Release Desktop Installers**，CI 将自动在 `windows-latest` 与 `macos-latest` 并行构建 `frontend/dist`、打包 Sidecar 与内置静态 FFmpeg，并生成 Tauri 2 安装包（`.exe` / `.msi` / `.dmg`）发布到 GitHub Release。
+推送语义化版本标签（如 `git tag -a v2.0.1 -m "Sonora v2.0.1" && git push origin v2.0.1`）或在 Actions 页面手动触发 **Release Desktop Installers**，CI 将自动在 `windows-latest` 与 `macos-latest` 并行构建 `frontend/dist`、打包 Sidecar 与内置静态 FFmpeg，并生成 Tauri 2 安装包（`.exe` / `.msi` / `.dmg`）发布到 GitHub Release。
 
 ---
 
@@ -151,8 +157,9 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 * `127.0.0.1:<port>`（默认 `8788`）— 主 FastAPI 服务 & 严格白名单静态前端（[server.py](server.py)，仅暴露 `frontend/dist/` 静态产物与音频子目录，禁止访问 `.env`、`studio_state.json`、源码及引擎日志）
 * `127.0.0.1:17868` — 托管本地 `audio.cpp` 主配音服务（[breeze_engine.py](breeze_engine.py)，按需启动，可随时一键卸载释放内存）
 * `127.0.0.1:17869` — 本地音效 Worker（[sfx_engine.py](sfx_engine.py) / [sfx_worker.py](sfx_worker.py)，macOS 独立 `uv` MLX 隔离环境，Windows/Linux 自动复用 `audio.cpp v0.9.8` GGUF）
-* `127.0.0.1:17871` — 独立 `audio.cpp v0.9.8` 增强模型槽位服务（[audiocpp_addons.py](audiocpp_addons.py)，单槽位按需切换 CosyVoice3 / Voice Isolator / Qwen3-ASR / ACE-Step / HeartMuLa / SoulX-Singer / YingMusic-Singer+ / BS-RoFormer，避免多模型常驻挤占内存）
-* `127.0.0.1:17872` — 独立按需懒加载 `llama-server` 本地离线 LLM 服务（[local_llm_engine.py](local_llm_engine.py)，运行 `Qwen3.5-4B-Q4_K_M`，可随时一键卸载释放内存）
+* `127.0.0.1:17871` — 独立 `audio.cpp v0.9.8` 增强模型槽位服务（[audiocpp_addons.py](audiocpp_addons.py)，单槽位按需切换 17 个扩展模型：CosyVoice3 / Voice Isolator / Qwen3-ASR / ACE Music V1 Flash / ACE-Step 1.5 (Turbo/Base/XL SFT) / HeartMuLa / SoulX-Singer / YingMusic-Singer+ / BS-RoFormer 等，避免多模型常驻挤占内存）
+* `127.0.0.1:17872` — 独立按需懒加载 `llama-server` 本地离线 LLM 服务（[local_llm_engine.py](local_llm_engine.py)，运行 `Qwen3.5-4B-Q4_K_M`，可随时一键释放内存）
+* `0.0.0.0:8799`（**默认关闭**，需在「引擎与设置」手动开启）— 局域网遥控服务（[remote_control.py](remote_control.py)，手机扫码配对远程操控播放与创作状态，支持会话吊销与来源校验）
 * **本地请求防护**：默认只监听 `127.0.0.1`；后端校验 `Host` 必须是回环地址（测试进程 `testserver` 除外）、写请求的 `Origin` 必须精确命中本机允许来源（`null` 与外部来源一律 403）、按路由上限预检 `Content-Length`；前端 HTML 附带 CSP（`script-src 'self' 'unsafe-inline'` 等）。
 * **会联网的时机（透明说明）**：① 启动约 3 秒后默认请求一次 GitHub 检查新版本（可设 `SONORA_DISABLE_UPDATE_CHECK=1` 关闭）；② 仅在配置了 `GEMINI_API_KEY` 时，调用 Gemini TTS/LLM 或显式选择 Gemini 转写/识别引擎才会把文本或音频发往 Google——本地 Qwen3-ASR 识别失败时**默认不会**自动上传云端，需设置 `SONORA_ALLOW_CLOUD_ASR_FALLBACK=1` 才启用回退；③ 下载模型/引擎时访问 HuggingFace、ModelScope、hf-mirror、gh-proxy 或 GitHub Releases（`SONORA_DOWNLOAD_SOURCE=official` 可只用官方源）；④ 一键更新访问 GitHub。
 * **Tauri 备用端口说明**：当 8788 被非 Sonora 进程占用时外壳会改用临时端口运行，此时受 capability 限制，标题栏拖拽/双击最大化不可用并在界面给出提示；释放 8788 后重启即可恢复。
@@ -165,7 +172,7 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 * **第三方模型权重（运行期按需由用户从官方/社区仓库自行下载，不包含在本代码仓中）**：
   * **Breeze-TTS-2**（via `audio.cpp` GGUF）：推理引擎代码为 Apache-2.0，**模型权重仅限研究与非商业用途**，使用前请遵守上游模型卡条款；
   * **Stable Audio 3**（Medium / Small-SFX / Small-Music，via MLX / `audio.cpp` GGUF）：遵循 **Stability AI Community License**（年营收 \$100 万美元以下可免费商用）；
-  * **Qwen3-ASR / Qwen3-ForcedAligner / Qwen3.5-4B / CosyVoice3 / ACE-Step 1.5 / HeartMuLa / SoulX-Singer / YingMusic-Singer+ / BS-RoFormer / Voice Isolator / RNNoise**：各自遵循对应上游仓库与模型卡的开源或社区许可条款，商业使用前请核对上游声明。
+  * **ACE Music V1 Flash / ACE-Step 1.5 / Qwen3-ASR / Qwen3-ForcedAligner / Qwen3.5-4B / CosyVoice3 / HeartMuLa / SoulX-Singer / YingMusic-Singer+ / BS-RoFormer / Voice Isolator / RNNoise**：各自遵循对应上游仓库与模型卡的开源或社区许可条款（其中 ACE Music V1 Flash 等带营收门槛或署名要求），商业使用前请核对上游声明。
 * **演示音频提示**：`demo_audio/` 仅供本地功能演示；如你进行二次分发，请替换为自有版权或 CC0 音频素材。
 
 ---
@@ -199,14 +206,16 @@ cd frontend && npm test && cd ..
 # 注意：Tauri 要求 externalBin 对应文件存在才能通过 cargo 校验，需先放一个占位 sidecar（真实打包前由 build_sidecar.py 覆盖）：
 mkdir -p src-tauri/binaries
 TRIPLE=$(rustc -vV | awk '/^host:/ {print $2}' | tr -d '\r')
-EXT=""; [ "$(uname -s)" = "MINGW"* ] || [ "$OS" = "Windows_NT" ] && EXT=".exe"
+EXT=""
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXT=".exe" ;; esac
+[ "${OS:-}" = "Windows_NT" ] && EXT=".exe"
 touch "src-tauri/binaries/sonora-backend-${TRIPLE}${EXT}"
 cargo check --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
-> 前端 30 个 vitest 用例覆盖抽出的纯函数（`state-sync.ts` 合并决策/时间戳/退避、`api.ts` 错误解析、`storage.ts` 清洗与归一化）与全站文案字典守卫（`copy.ts` 中英文完整性、占位符对齐、废弃术语/英文 aria-label 扫描，5 例）；`App.tsx` 里的防抖/重试接线与 .tsx 组件未做渲染测试，后端 82 个用例位于 `tests/test_server.py`。
+> 前端 96 个 vitest 用例覆盖纯函数（`state-sync.ts`、`api.ts`、`storage.ts`、`playback.ts`、`llm.ts`、`song-extend.ts`、`audio-shutdown.ts`、`platform.ts`、`copy.ts` 文案字典守卫）以及局域网遥控组件；后端 `tests/test_server.py` 共 104 个单元测试（另有 `tests/test_remote_control.py` 覆盖局域网遥控）。
 >
 > 可访问性/读屏自动化实测（axe-core + 真实键盘 Tab/Escape + 对比度计算，覆盖 13 个视图、首次引导与命令面板，深/浅双主题）：
 >

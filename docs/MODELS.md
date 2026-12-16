@@ -12,7 +12,7 @@
 | 内置离线 LLM 模型 | `qwen3.5-4b` / `Qwen3.5-4B-Q4_K_M.gguf`（2.74 GB） | `models/llm` | `LOCAL_LLM_MODEL_SHA256` |
 | SFX 隔离环境（macOS MLX） | `mlx` / `mlx-audio` / `torch` / `soundfile` / `diffusers` | uv 隔离 venv | 依赖上游包 |
 
-## 2. audio.cpp 扩展模型（15 个 addon）
+## 2. audio.cpp 扩展模型（17 个 addon）
 
 | ID | 名称 | 任务 | 文件（大小 MB） |
 |---|---|---|---|
@@ -22,6 +22,8 @@
 | `qwen3_asr_1_7b` | Qwen3-ASR 1.7B + 共享 Aligner | asr | qwen3-asr-1.7b-q8_0.gguf (2358.5), qwen3-forced-aligner-0.6b-q8_0.gguf (1089.7) |
 | `ace_step` | ACE-Step 1.5 Turbo (bf16) | gen | ace-step-1.5-turbo-bf16.gguf (9623.0) |
 | `ace_step_q8` | ACE-Step 1.5 Turbo (q8) | gen | ace-step-1.5-turbo-q8_0.gguf (5898.9) |
+| `ace_step_base_q8` | ACE-Step 1.5 Base (q8) | gen | ace-step-1.5-base-q8_0.gguf（含非蒸馏全 CFG 续写/重绘） |
+| `ace_step_xl_sft_q8dit` | ACE-Step 1.5 XL SFT (q8 DiT) | gen | 4B Q8 DiT + BF16 规划器（建议 24GB+ 内存） |
 | `heartmula` | HeartMuLa 3B | gen | heartmula-q8_0.gguf (7304.9) |
 | `soulx_singer_svc` | SoulX-Singer | svc | soulx-singer-svc-q8_0.gguf (1520.1), bs-roformer-ep368-q8_0.gguf (164.5) |
 | `yingmusic_singer_plus` | YingMusic-Singer+ | gen | yingmusic-singer-plus-f16.gguf (1782.5), bs-roformer-ep368-q8_0.gguf (164.5) |

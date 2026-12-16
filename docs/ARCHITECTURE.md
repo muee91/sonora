@@ -12,7 +12,7 @@
 | audio.cpp 扩展模型槽位 | `127.0.0.1:17871` | 单槽位按需切换模型，20s 健康等待 | `audiocpp_addons.py` |
 | 内置离线 LLM（llama-server） | `127.0.0.1:17872` | 按需拉起，90s 健康等待 | `local_llm_engine.py` |
 
-- 桌面壳：`src-tauri/`（Tauri 2）。优先使用 8788；被非 Sonora 进程占用时分配临时端口并通过 `SidecarState.app_port` 限制 WebView 只允许导航到该端口。外部链接统一交给系统浏览器打开。
+- 桌面壳：`src-tauri/`（Tauri 2，开发回退路径仅限 `#[cfg(debug_assertions)]`）。macOS 本地包装壳位于 `scripts/macos_shell/Main.swift` + `ShellBackendPolicy.swift`（由 `scripts/build_macos_app.py` 通过 `.new`/`.bak` 原子替换安装，以独立进程组启动后端，退出时淡出 Web Audio 并先发 TERM 再发 KILL 清理进程组；严格校验回环协议与当前监听端口）。优先使用 8788；被非 Sonora 进程占用时分配临时端口，后端始终将实际端口合入 `allowed_origins`。
 - 非 Windows 平台 sidecar 以独立进程组（`process_group(0)`）启动，退出时向整个进程组发送 TERM/KILL，确保 ffmpeg/引擎子进程被回收。
 - Tauri capability 的 `remote.urls` 仅授权 `127.0.0.1:8788` / `localhost:8788`；当 8788 被占用回退临时端口时窗口拖拽/双击最大化不可用，前端会弹出一次提示。
 - 每个引擎管理器都有两把锁：`_lock`（状态快照 / 子进程句柄）与 `_start_lock`（冷启动生命周期）。`get_status()` 只取 `_lock`，因此引擎冷启动不会阻塞 `/api/health` 或设置页轮询。
@@ -46,8 +46,8 @@
 ## 5. LLM 调用与密钥作用域
 
 - 请求方显式传入的 `api_key` 仅用于该次请求。
-- 未传时使用 `.env` 中 `OPENAI_COMPAT_API_KEY`，但**只在以下情况附带**：目标是内置预设主机（`_DEFAULT_LLM_KEY_HOSTS`）或通过 `POST /api/settings/llm-key {api_key, base_url}` 显式绑定的主机（存入 `OPENAI_COMPAT_API_HOSTS`）。回环地址和未绑定主机永远不会收到已存密钥。
-- `_validate_openai_compat_url`：仅允许 http(s)；禁止 URL 内嵌凭据；非回环目标必须 https；拒绝私网/链路本地/回环/保留 IP 字面量；对域名解析全部 A/AAAA 并拒绝指向上述地址的结果（`198.18.0.0/15` 代理 fake-IP 除外）。外发请求禁用重定向（`_NoRedirectHandler`）。
+- 未传时使用 `.env` 中 `OPENAI_COMPAT_API_KEY`，但**只在以下情况附带**：目标是内置预设主机（`_DEFAULT_LLM_KEY_HOSTS`）或通过 `POST /api/settings/llm-key {api_key, base_url}` 显式绑定的主机（存入 `OPENAI_COMPAT_API_HOSTS`，重新保存新自定义主机时会替换旧自定义主机而非累加）。回环地址和未绑定主机永远不会收到已存密钥。
+- `_validate_openai_compat_url`：仅允许 http(s)；禁止 URL 内嵌凭据；非回环目标必须 https；拒绝私网/链路本地/回环/保留 IP 字面量；对域名解析全部 A/AAAA 并拒绝指向上述地址或 DNS 解析失败的结果（fail-closed；`198.18.0.0/15` 代理 fake-IP 除外）。外发请求禁用重定向（`_NoRedirectHandler`）。
 
 ## 6. 前后端状态同步
 
@@ -66,4 +66,5 @@
 - `server.py` 仍为单体文件（约 9 千行），`SongStudioView.tsx` / `SettingsView.tsx` 等视图仍超过 4 千行；后续改动请优先按领域拆分而非继续追加。
 - Breeze-TTS-2 权重固定 SHA-256（`HF_MODEL_SHA256`，约 5.08 GB），下载支持 `.part` + HTTP Range 断点续传并在安装完成时强制校验；托管 `audiocpp_server` 用 `.audiocpp_server.sha256` 标记校验复用；Stable Audio 3 的三个 HF 仓库在 `SFX_MODEL_MAP` 中固定 `revision`。
 - 出网清单与开关：启动版本检查（`SONORA_DISABLE_UPDATE_CHECK=1` 关闭）、云端 ASR 自动回退（默认关闭，`SONORA_ALLOW_CLOUD_ASR_FALLBACK=1` 开启）、模型下载镜像（`SONORA_DOWNLOAD_SOURCE=official` 只用官方源）。
+- 存储清理（`POST /api/storage/cleanup`）同时覆盖 `WORK_DIR` 与独立的 `RUNTIME_DIR/exports_tmp`，跳过 `SONGS_DIR/.stem_cache` 内部缓存，并复用单次 `studio_state.json` 解析结果；孤儿文件移动至 `workspace_trash` 保留 7 天软删除。
 - 环境变量总表见仓库根 `.env.example`。

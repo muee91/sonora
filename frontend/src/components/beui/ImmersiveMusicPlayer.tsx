@@ -1520,6 +1520,35 @@ export function ImmersiveMusicPlayer({
                   </div>
                 )}
 
+                {hasLyrics && !isAligning && timingMode !== 'asr' && (
+                  <div className="mb-3 inline-flex items-center gap-2 text-[11px] text-ink-muted/85 select-none">
+                    <span className="border-b border-dotted border-ink-muted/50">
+                      {isZh ? '估算时间轴 · 未精确对齐' : 'Estimated timing · not ASR-aligned'}
+                    </span>
+                    {onRequestAlign && track && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playUiSound('tick', soundEnabled)
+                          void onRequestAlign(
+                            {
+                              id: track.id,
+                              url: track.url,
+                              lyrics: rawLyrics,
+                              language: track.language || '',
+                              duration: effectiveDuration || track.duration || 0,
+                            },
+                            true,
+                          )
+                        }}
+                        className="text-amber-600 dark:text-amber-300/90 hover:underline cursor-pointer"
+                      >
+                        {isZh ? '重新对齐' : 'Retry'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {parsedLyrics.map((entry, idx) => {
                   if (entry.kind === 'tag') {
                     return (

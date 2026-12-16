@@ -6944,7 +6944,15 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
         except Exception:
             dur = 0.0
 
-    if addon_manager.is_any_asr_installed() and not addon_manager.is_busy():
+    fallback_reason = "no_asr_installed"
+    fallback_warning = ""
+    if not addon_manager.is_any_asr_installed():
+        fallback_reason = "no_asr_installed"
+        fallback_warning = "尚未安装本地 Qwen3-ASR 语音识别模型，已按字数估算歌词时间轴。"
+    elif addon_manager.is_busy():
+        fallback_reason = "engine_busy"
+        fallback_warning = "本地模型正在忙，已临时按字数估算时间轴，稍后可重试对齐。"
+    else:
         try:
             lang = (req.language or "").strip() or "zh-CN"
             asr_res = await asyncio.to_thread(
@@ -6973,7 +6981,7 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
                         )
                         matched += refined
                     except Exception as exc:
-                        print(f"[align-lyrics] ForcedAligner refinement skipped: {exc}")
+                        logger.warning("[align-lyrics] ForcedAligner refinement skipped: %s", exc)
                 return {
                     "ok": True,
                     "mode": "asr",
@@ -6982,8 +6990,13 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
                     "total_lines": len(lines),
                     "timings": timings,
                 }
+            fallback_reason = "low_match"
+            fallback_warning = f"语音识别仅匹配到 {matched}/{len(lines)} 句，已回退为字数估算时间轴。"
+            logger.warning("[align-lyrics] Low ASR match (%d/%d), falling back to estimate", matched, len(lines))
         except Exception as exc:
-            print(f"[align-lyrics] ASR fallback to estimation: {exc}")
+            fallback_reason = "asr_error"
+            fallback_warning = f"语音识别对齐失败，已回退为字数估算时间轴（{str(exc)[:120]}）。"
+            logger.warning("[align-lyrics] ASR fallback to estimation: %s", exc)
 
     timings = _estimate_lyric_timings(lines, dur)
     return {
@@ -6992,6 +7005,8 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
         "matched_lines": 0,
         "total_lines": len(lines),
         "timings": timings,
+        "fallback_reason": fallback_reason,
+        "warning": fallback_warning,
     }
 
 

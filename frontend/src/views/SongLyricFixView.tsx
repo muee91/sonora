@@ -1309,7 +1309,18 @@ export function SongLyricFixView({
                 <h2 className="font-display text-[15px] font-semibold text-ink-primary whitespace-nowrap">
                   {isZh ? '逐句歌词纠音' : 'Line-by-Line Lyric Editor'}
                 </h2>
-                <span className="text-[11px] font-mono-tabular text-ink-muted whitespace-nowrap shrink-0">
+                <span
+                  title={
+                    timingMode === 'asr'
+                      ? isZh
+                        ? '已由本地语音识别精确对齐时间轴'
+                        : 'Precisely aligned by local ASR'
+                      : isZh
+                        ? '当前为按字数估算时间轴；在「引擎与设置」安装本地 Qwen3-ASR 后可精准逐句对齐'
+                        : 'Estimated by character length; install local Qwen3-ASR in Settings for exact alignment'
+                  }
+                  className="text-[11px] font-mono-tabular text-ink-muted whitespace-nowrap shrink-0 cursor-help"
+                >
                   {timingMode === 'asr'
                     ? isZh
                       ? 'ASR 对齐'

@@ -263,19 +263,39 @@ export function FloatingAudioDock({
                     const thumbUrl =
                       track.coverUrl ||
                       (track.source === 'song' || track.source === 'cover' ? defaultCoverUrl : undefined)
-                    if (thumbUrl) {
-                      return (
-                        <img
-                          src={thumbUrl}
-                          alt=""
-                          className="w-9 h-9 rounded-lg object-cover shrink-0 border border-border-subtle"
-                        />
-                      )
-                    }
-                    return (
+                    const thumbNode = thumbUrl ? (
+                      <img
+                        src={thumbUrl}
+                        alt=""
+                        className="w-9 h-9 rounded-lg object-cover shrink-0 border border-border-subtle"
+                      />
+                    ) : (
                       <div className="w-9 h-9 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-muted shrink-0">
                         <Disc3 className={`w-4 h-4 ${effectivePlaying ? 'text-amber-400 animate-spin' : ''}`} style={{ animationDuration: '6s' }} />
                       </div>
+                    )
+                    if (!onTogglePlayerView) return thumbNode
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          onTogglePlayerView()
+                        }}
+                        aria-label={
+                          playerViewOpen
+                            ? isZh ? '收起全屏播放器' : 'Collapse Player'
+                            : isZh ? '展开全屏播放器' : 'Expand Player'
+                        }
+                        title={
+                          playerViewOpen
+                            ? isZh ? '收起全屏播放器' : 'Collapse Player'
+                            : isZh ? '展开全屏播放器与歌词' : 'Open Fullscreen Player'
+                        }
+                        className="shrink-0 rounded-lg transition-all hover:ring-2 hover:ring-amber-400/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer"
+                      >
+                        {thumbNode}
+                      </button>
                     )
                   })()}
                   <div className="min-w-0 flex-1">

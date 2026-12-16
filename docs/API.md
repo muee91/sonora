@@ -35,9 +35,12 @@
 ## 幂等与副作用说明
 
 - 合成类接口每次调用都会新建随机文件名产物（`take_*` / `turn_*` / `song_*` 等），重复提交不会覆盖旧文件；失败时会回滚本次创建的临时/分段文件。
-- `POST /api/settings/llm-key`：`api_key` 非空时写入 `.env`；提供 `base_url` 时记录其主机到 `OPENAI_COMPAT_API_HOSTS`；空 key 会清除两者。
-- `POST /api/storage/cleanup`：仅删除 `_SAFE_CLEANUP_EXTS` 扩展名、未被 `studio_state.json` 引用且超过 `min_age_sec` 的音频文件；服务端读取 `RUNTIME_DIR/studio_state.json`（及旧版 `WORK_DIR/studio_state.json`），状态文件不存在或解析失败返回 409，拒绝清理。`keep_urls` 仅作补充引用。
-- `POST /api/app/update`：仅源码运行、`.git` 存在、origin 指向官方仓库 `muee91/sonora`、无未提交的已跟踪改动且无引擎任务运行时可用；执行 `git fetch` + `pull --ff-only` 后按变更运行 pip/npm/build，后续步骤失败会自动 `git reset --hard` 回滚到更新前提交；返回 `deps_updated / frontend_rebuilt / app_rebuilt / restart_required`。
+- `POST /api/settings/llm-key`：`api_key` 非空时写入 `.env`；提供非回环 `base_url` 时先经 SSRF 校验再以该主机覆盖 `OPENAI_COMPAT_API_HOSTS`（空 key 会清除两者）。
+- `POST /api/storage/cleanup`：扫描 `WORK_DIR`（跳过 `.stem_cache`）与 `RUNTIME_DIR/exports_tmp`，仅软删除 `_SAFE_CLEANUP_EXTS` 扩展名、未被 `studio_state.json` 引用且超过 `min_age_sec` 的音频文件（移入 `workspace_trash` 保留 7 天）；状态文件不存在或解析失败返回 409，拒绝清理。
+- `POST /api/app/update`：仅源码运行、`.git` 存在、origin 严格匹配 `https://github.com/<owner>/<repo>[.git]` 或 SSH 等价格式、非 detached HEAD、无未提交的已跟踪改动且无引擎任务运行时可用；执行 `git fetch/pull --ff-only origin <branch>` 后按变更运行 pip/npm/build，后续步骤失败会回滚代码提交并如实提示已变更的依赖或构建产物；返回 `deps_updated / frontend_rebuilt / app_rebuilt / restart_required`。
+- `POST /api/music/song/align-lyrics`：使用本地 Qwen3-ASR + ForcedAligner 精修；不可用或失败时返回 `mode: "estimated"` 并附带 `fallback_reason` 与 `warning` 提示。
+- `POST /api/llm/models`：Gemini 列表请求通过 `x-goog-api-key` 请求头鉴权（不在 URL query 传密钥）。
+- `POST /api/tts/batch-split`：同时支持 `breeze-tts-2`、`cosyvoice3-tts` 与 Gemini 云端模型。
 - `POST /api/local/breeze/cancel`：取消正在进行的 Breeze 合成（重置本地引擎进程），`{"ok": true, "cancelled": bool}`。
 - 快速配音导出复用 `POST /api/music/song/export`（`audio_url` 指向 `/workspace_audio/takes/...`，`format` 为 `mp3`/`wav`/`flac`，建议 `save_to_export_dir: true` 写入导出目录并返回 `saved_path`）。
 - `POST /api/music/song/export`：当 `save_to_export_dir` 为真（或全局自动保存开启）时用原子占位命名写入导出目录；否则以附件流返回。

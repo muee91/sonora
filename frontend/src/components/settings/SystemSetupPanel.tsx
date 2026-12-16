@@ -177,11 +177,11 @@ export function SystemSetupPanel({
         titleZh: 'AI 音乐创作包',
         titleEn: 'AI Music Studio',
         descZh: preferCompactSong
-          ? 'ACE-Step 1.5 Q8 写歌、原词翻唱、伴奏拆轨与乐器 Loop'
-          : 'ACE-Step 1.5 写歌、原词翻唱、伴奏拆轨与乐器 Loop',
+          ? 'ACE-Step 1.5 Q8 写歌 + 翻唱 + Qwen3-ASR 同步歌词 + 乐器 Loop + 离线写词'
+          : 'ACE-Step 1.5 写歌 + 翻唱 + Qwen3-ASR 同步歌词 + 乐器 Loop + 离线写词',
         descEn: preferCompactSong
-          ? 'ACE-Step 1.5 Q8 song gen, SVC cover, stems & loops'
-          : 'ACE-Step 1.5 song gen, SVC cover, stems & loops',
+          ? 'ACE-Step 1.5 Q8 song, SVC cover, Qwen3-ASR lyric sync, loops & offline LLM'
+          : 'ACE-Step 1.5 song, SVC cover, Qwen3-ASR lyric sync, loops & offline LLM',
         licenseZh: '全部可商用 / 社区商用',
         licenseEn: 'Commercial / Community OK',
         licenseCommercialSafe: true,
@@ -189,6 +189,7 @@ export function SystemSetupPanel({
         targets: [
           { kind: 'addon', addonId: songAddon },
           { kind: 'addon', addonId: 'soulx_singer_svc' },
+          { kind: 'addon', addonId: 'qwen3_asr' },
           { kind: 'sfx', modelId: 'small-music' },
           { kind: 'local_llm' },
         ] as BundleTarget[],

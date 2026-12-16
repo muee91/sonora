@@ -8,9 +8,11 @@ import {
   FolderSearch,
   Globe,
   Loader2,
+  Music2,
   Radar,
   SlidersHorizontal,
   Sparkles,
+  Waves,
 } from 'lucide-react'
 import { apiGet, apiPost } from '../lib/api'
 import { COPY, fmt, txt } from '../lib/copy'
@@ -53,6 +55,7 @@ export function OnboardingModal({
   const [showWorkspace, setShowWorkspace] = useState(false)
   const [picking, setPicking] = useState<PathTarget | null>(null)
   const [savingPaths, setSavingPaths] = useState(false)
+  const [selectedGoal, setSelectedGoal] = useState<'voice' | 'song' | 'sfx'>('song')
   const [dlSource, setDlSource] = useState<'auto' | 'cn' | 'official'>(
     (backend.download_source as 'auto' | 'cn' | 'official') || 'auto',
   )
@@ -179,10 +182,14 @@ export function OnboardingModal({
     }
   }
 
-  // Only speech-capable engines count as "ready to make the first voiceover".
+  // Readiness checks for the 3 primary creator routes.
   const speechReady = Boolean(
     backend.breeze_ready || backend.cosyvoice3_tts_ready || backend.has_gemini_key,
   )
+  const songReady = Boolean(backend.song_ready || backend.ace_step_ready)
+  const sfxReady = Boolean(backend.sfx_ready)
+  const activeGoalReady =
+    selectedGoal === 'voice' ? speechReady : selectedGoal === 'song' ? songReady : sfxReady
 
   const pathRow = (
     target: PathTarget,
@@ -288,56 +295,99 @@ export function OnboardingModal({
                 <h2 className="font-display text-[23px] font-semibold tracking-tight text-ink-primary">
                   {isZh ? '欢迎使用 Sonora · 声澜' : 'Welcome to Sonora'}
                 </h2>
-                <p className="text-[13px] text-ink-muted leading-relaxed mt-1.5 max-w-[360px]">
-                  {speechReady
-                    ? isZh
-                      ? '本地配音引擎已就绪，可以直接开始创作旁白、歌曲与音效。'
-                      : txt(COPY.onboarding.ready, isZh)
-                    : isZh
-                      ? '先安装配音模型，之后就能在本地离线完成配音。也可以先浏览工作区。'
-                      : 'Install the speech model once to voice scripts locally offline, or explore the studio first.'}
+                <p className="text-[13px] text-ink-muted leading-relaxed mt-1.5 max-w-[380px]">
+                  {isZh
+                    ? '按你想做的第一件事选一个轻装起点，其它模型随时可按需再下。'
+                    : 'Pick what you want to create first — download only what you need.'}
                 </p>
               </div>
 
-              <div
-                className={`rounded-2xl border px-4 py-3.5 flex items-center justify-between gap-3 ${
-                  speechReady
-                    ? 'bg-emerald-500/[0.06] border-emerald-400/25'
-                    : 'bg-surface-inner/80 border-border-default'
-                }`}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                      speechReady
-                        ? 'bg-emerald-500/12 text-emerald-400'
-                        : 'bg-slate-900/[0.05] dark:bg-white/[0.05] text-ink-secondary'
-                    }`}
-                  >
-                    {speechReady ? (
-                      <Check className="w-4 h-4 stroke-[2.4]" />
-                    ) : (
-                      <AudioLines className="w-4 h-4" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[13.5px] font-semibold text-ink-primary truncate">
-                      Breeze-TTS-2
-                    </div>
-                    <div className="text-[12px] text-ink-muted truncate mt-0.5">
-                      {speechReady
-                        ? isZh
-                          ? '已就绪 · 本地离线'
-                          : 'Ready · Local offline'
-                        : isZh
-                          ? '本地离线 · 仅非商研究'
-                          : 'Local offline · Non-commercial'}
-                    </div>
-                  </div>
-                </div>
-                <span className="font-mono-tabular text-[12px] text-ink-muted shrink-0">
-                  {speechReady ? (isZh ? '已安装' : 'Installed') : '5.1 GB'}
-                </span>
+              <div className="space-y-2">
+                {(
+                  [
+                    {
+                      id: 'song' as const,
+                      icon: Music2,
+                      title: isZh ? 'AI 写歌' : 'AI Songwriting',
+                      sub: isZh
+                        ? 'ACE Music V1 Flash Q8 · 可商用 · 推荐新手'
+                        : 'ACE Music V1 Flash Q8 · Community license',
+                      size: '6.3 GB',
+                      ready: songReady,
+                    },
+                    {
+                      id: 'voice' as const,
+                      icon: AudioLines,
+                      title: isZh ? '配音 / 克隆' : 'Voice & Cloning',
+                      sub: isZh
+                        ? 'Breeze-TTS-2 · 仅非商研究（或配 Gemini Key）'
+                        : 'Breeze-TTS-2 · Non-commercial (or Gemini key)',
+                      size: '5.1 GB',
+                      ready: speechReady,
+                    },
+                    {
+                      id: 'sfx' as const,
+                      icon: Waves,
+                      title: isZh ? '音效 / 配乐' : 'SFX & Scoring',
+                      sub: isZh
+                        ? 'Stable Audio 3 · 社区商用 · 拟音与 Loop'
+                        : 'Stable Audio 3 · Community license',
+                      size: '轻量',
+                      ready: sfxReady,
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const Icon = opt.icon
+                  const active = selectedGoal === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        playUiSound('tick', soundEnabled)
+                        setSelectedGoal(opt.id)
+                      }}
+                      className={`w-full text-left rounded-2xl border px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                        opt.ready
+                          ? active
+                            ? 'bg-emerald-500/[0.08] border-emerald-400/45'
+                            : 'bg-emerald-500/[0.04] border-emerald-400/20 hover:border-emerald-400/35'
+                          : active
+                            ? 'bg-amber-500/[0.08] border-amber-400/45'
+                            : 'bg-surface-inner/80 border-border-default hover:border-border-strong'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                            opt.ready
+                              ? 'bg-emerald-500/12 text-emerald-500 dark:text-emerald-400'
+                              : active
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                                : 'bg-slate-900/[0.05] dark:bg-white/[0.05] text-ink-secondary'
+                          }`}
+                        >
+                          {opt.ready ? (
+                            <Check className="w-4 h-4 stroke-[2.4]" />
+                          ) : (
+                            <Icon className="w-4 h-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-ink-primary truncate">
+                            {opt.title}
+                          </div>
+                          <div className="text-[11.5px] text-ink-muted truncate mt-0.5">
+                            {opt.sub}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="font-mono-tabular text-[11.5px] text-ink-muted shrink-0">
+                        {opt.ready ? (isZh ? '已就绪' : 'Ready') : opt.size}
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
 
               <div className="space-y-2.5 pt-0.5">
@@ -346,16 +396,24 @@ export function OnboardingModal({
                   size="lg"
                   variant="primary"
                   soundEnabled={soundEnabled}
-                  onClick={() => finish(!speechReady)}
+                  onClick={() => finish(!activeGoalReady)}
                   className="w-full justify-center h-11 text-[13.5px]"
                 >
                   <ArrowRight className="w-4 h-4" />
                   <span>
-                    {speechReady
+                    {activeGoalReady
                       ? txt(COPY.onboarding.primaryCta, isZh)
-                      : isZh
-                        ? '前往安装配音模型'
-                        : 'Install Speech Model'}
+                      : selectedGoal === 'song'
+                        ? isZh
+                          ? '前往下载写歌模型'
+                          : 'Download Song Model'
+                        : selectedGoal === 'sfx'
+                          ? isZh
+                            ? '前往下载音效模型'
+                            : 'Download SFX Model'
+                          : isZh
+                            ? '前往下载配音模型'
+                            : 'Download Speech Model'}
                   </span>
                 </PillButton>
 

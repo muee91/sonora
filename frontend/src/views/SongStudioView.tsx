@@ -3192,23 +3192,6 @@ export function SongStudioView({
                   </div>
                 </div>
 
-                {backend.checked && !hasLlm && !attachedSong && (
-                  <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] text-[11.5px] text-[#9ea5b6]">
-                    <span className="truncate">
-                      {isZh
-                        ? '可在「引擎与设置」一键下载内置离线 Qwen3.5-4B（2.6 GB 免 Key），或接入本机 Ollama / DeepSeek / Gemini'
-                        : 'Download built-in offline Qwen3.5-4B (2.6 GB, no key) in Settings, or connect local Ollama / DeepSeek / Gemini.'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onOpenSettings(false)}
-                      className="shrink-0 text-amber-300 hover:text-amber-200 underline cursor-pointer font-medium"
-                    >
-                      {isZh ? '去配置' : 'Configure'}
-                    </button>
-                  </div>
-                )}
-
                 <div
                   onDragOver={(e) => {
                     e.preventDefault()
@@ -3772,6 +3755,11 @@ export function SongStudioView({
                       sound="spark"
                       soundEnabled={soundEnabled}
                       onClick={handleSimpleDirectGenerate}
+                      title={
+                        isZh
+                          ? '首次加载与生成整首歌曲约需 1–3 分钟，可在后台运行'
+                          : 'First load & generation typically takes 1–3 min and runs in background'
+                      }
                       className="h-9 px-4 text-[12.5px]"
                     >
                       <Music2 className="w-3.5 h-3.5" />
@@ -5400,31 +5388,38 @@ export function SongStudioView({
                             className="p-4"
                           >
                           <div className="flex items-start justify-between gap-2.5 mb-2.5">
-                            {coverThumb &&
-                              (onUpdateSongMeta ? (
-                                <button
-                                  type="button"
-                                  title={isZh ? '编辑歌曲信息 / 更换封面' : 'Edit song info / cover'}
-                                  aria-label={isZh ? '编辑歌曲信息' : 'Edit song info'}
-                                  onClick={() => {
-                                    playUiSound('switch', soundEnabled)
-                                    setMetaTarget(item)
-                                  }}
-                                  className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-white/[0.08] mt-0.5 hover:border-amber-400/60 hover:ring-1 hover:ring-amber-400/25 transition-all cursor-pointer group/cover"
-                                >
+                            {onUpdateSongMeta ? (
+                              <button
+                                type="button"
+                                title={isZh ? '编辑歌曲信息 / 更换封面' : 'Edit song info / cover'}
+                                aria-label={isZh ? '编辑歌曲信息' : 'Edit song info'}
+                                onClick={() => {
+                                  playUiSound('switch', soundEnabled)
+                                  setMetaTarget(item)
+                                }}
+                                className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-white/[0.08] mt-0.5 bg-surface-inner flex items-center justify-center text-ink-muted hover:text-amber-400 hover:border-amber-400/60 hover:ring-1 hover:ring-amber-400/25 transition-all cursor-pointer group/cover"
+                              >
+                                {coverThumb ? (
                                   <img
                                     src={coverThumb}
                                     alt=""
                                     className="w-full h-full object-cover"
                                   />
-                                </button>
-                              ) : (
-                                <img
-                                  src={coverThumb}
-                                  alt=""
-                                  className="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/[0.08] mt-0.5"
-                                />
-                              ))}
+                                ) : (
+                                  <Disc3 className="w-4.5 h-4.5" />
+                                )}
+                              </button>
+                            ) : coverThumb ? (
+                              <img
+                                src={coverThumb}
+                                alt=""
+                                className="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/[0.08] mt-0.5"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-lg shrink-0 border border-white/[0.08] mt-0.5 bg-surface-inner flex items-center justify-center text-ink-muted">
+                                <Disc3 className="w-4.5 h-4.5" />
+                              </div>
+                            )}
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <span className="text-[13.5px] font-semibold text-ink-primary truncate">
@@ -5502,6 +5497,7 @@ export function SongStudioView({
                                 <SongCardLyricTicker
                                   lyrics={item.lyrics}
                                   timings={item.lyricTimings}
+                                  timingMode={item.lyricTimingMode}
                                   duration={item.duration}
                                   currentTime={player.currentTime}
                                   isPlaying={player.isPlaying}
@@ -5854,8 +5850,9 @@ export function SongStudioView({
                                       {isZh ? '改词 / 纠音' : 'Fix Lyrics'}
                                     </DropdownMenuItem>
                                   )}
-                                  {(isAceStep || preferredAceStepFallback) && (
+                                  {(isAceStep || preferredAceStepFallback) ? (
                                     <>
+                                      <DropdownMenuSeparator />
                                       <DropdownMenuItem onSelect={() => openSongForRoute(item, 'repaint')}>
                                         <Paintbrush className="w-3.5 h-3.5 mr-2 text-purple-400" />
                                         {isZh ? '局部重绘 (编曲)' : 'Repaint Section'}
@@ -5869,16 +5866,36 @@ export function SongStudioView({
                                         {isZh ? '风格重编 / 改词重唱' : 'Style Remix / Re-sing'}
                                       </DropdownMenuItem>
                                     </>
+                                  ) : (
+                                    <>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem disabled>
+                                        <Paintbrush className="w-3.5 h-3.5 mr-2 opacity-50" />
+                                        <span>
+                                          {isZh ? '重绘 / 续写（需 ACE-Step 1.5）' : 'Edit / Extend (needs ACE-Step 1.5)'}
+                                        </span>
+                                      </DropdownMenuItem>
+                                    </>
                                   )}
-                                  {!item.instrumental && Boolean(backend.stems_6_ready) && (
-                                    <DropdownMenuItem
-                                      disabled={Boolean(separatingIds[item.id])}
-                                      onSelect={() => handleSeparateSong(item, '6stem')}
-                                    >
-                                      <Sparkles className="w-3.5 h-3.5 mr-2 text-emerald-400" />
-                                      {isZh ? '拆 6 轨分轨' : 'Split 6 Stems'}
-                                    </DropdownMenuItem>
+                                  {!item.instrumental && (
+                                    backend.stems_6_ready ? (
+                                      <DropdownMenuItem
+                                        disabled={Boolean(separatingIds[item.id])}
+                                        onSelect={() => handleSeparateSong(item, '6stem')}
+                                      >
+                                        <Sparkles className="w-3.5 h-3.5 mr-2 text-emerald-400" />
+                                        {isZh ? '拆 6 轨分轨' : 'Split 6 Stems'}
+                                      </DropdownMenuItem>
+                                    ) : (
+                                      <DropdownMenuItem disabled>
+                                        <Sparkles className="w-3.5 h-3.5 mr-2 opacity-50" />
+                                        <span>
+                                          {isZh ? '拆 6 轨分轨（需 BS-RoFormer 6 轨）' : '6 Stems (needs BS-RoFormer SW)'}
+                                        </span>
+                                      </DropdownMenuItem>
+                                    )
                                   )}
+                                  <DropdownMenuSeparator />
                                   {(() => {
                                     const vocUrl =
                                       item.vocalsUrl ||

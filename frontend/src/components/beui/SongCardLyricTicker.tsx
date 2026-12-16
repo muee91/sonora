@@ -6,6 +6,7 @@ import type { LyricTimingLine } from '../../types'
 export interface SongCardLyricTickerProps {
   lyrics: string
   timings?: LyricTimingLine[]
+  timingMode?: 'asr' | 'estimated'
   duration: number
   currentTime: number
   isPlaying: boolean
@@ -37,6 +38,7 @@ function estimateTimings(lines: string[], duration: number): LyricTimingLine[] {
 export function SongCardLyricTicker({
   lyrics,
   timings,
+  timingMode,
   duration,
   currentTime,
   isPlaying,
@@ -78,9 +80,18 @@ export function SongCardLyricTicker({
   const nextTime = nextIdx < effectiveTimings.length ? effectiveTimings[nextIdx]?.start : undefined
   const motionKey = `${activeIdx}:${primaryText}`
 
+  const isEstimated = timingMode !== 'asr' || !timings || timings.length !== singableLines.length
+
   return (
     <div
       aria-live="off"
+      title={
+        isEstimated
+          ? isZh
+            ? '当前歌词为字数估算时间轴（尚未经语音识别精确对齐）'
+            : 'Estimated lyric timing (not yet ASR-aligned)'
+          : undefined
+      }
       className="relative mt-1.5 h-[39px] overflow-hidden select-none"
     >
       <AnimatePresence mode="popLayout" initial={false}>
