@@ -215,7 +215,6 @@ export function ImmersiveMusicPlayer({
   const [mixerOpen, setMixerOpen] = useState(false)
   const [mixerEngaged, setMixerEngaged] = useState(false)
   const [coverPalette, setCoverPalette] = useState<CoverPalette>(DEFAULT_COVER_PALETTE)
-  const [dnaCopiedFlash, setDnaCopiedFlash] = useState(false)
   const [mixerChannels, setMixerChannels] = useState<MixerStemState[]>([])
   const [mixerLoading, setMixerLoading] = useState(false)
   const [mixerLoadProgress, setMixerLoadProgress] = useState({ loaded: 0, total: 0 })
@@ -1315,59 +1314,23 @@ export function ImmersiveMusicPlayer({
                 }
                 return null
               })()}
-            {((matchedSong && (matchedSong.bpm || matchedSong.keyscale || matchedSong.seed != null)) ||
-              (audioSpace !== 'studio' && onChangeAudioSpace)) && (
+            {audioSpace !== 'studio' && onChangeAudioSpace && (
                 <div className="pt-1 flex flex-wrap items-center justify-center gap-1.5">
-                  {matchedSong && (matchedSong.bpm || matchedSong.keyscale || matchedSong.seed != null) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const parts = [
-                          matchedSong.bpm ? `${matchedSong.bpm} BPM` : '',
-                          matchedSong.keyscale || '',
-                          matchedSong.timesignature || '',
-                          matchedSong.seed != null ? `seed ${matchedSong.seed}` : '',
-                        ].filter(Boolean)
-                        void navigator.clipboard?.writeText(parts.join(' · ')).catch(() => {})
-                        setDnaCopiedFlash(true)
-                        playUiSound('tick', soundEnabled)
-                        window.setTimeout(() => setDnaCopiedFlash(false), 1400)
-                      }}
-                      title={isZh ? '点击复制 BPM / 调式 / 种子' : 'Click to copy BPM / key / seed'}
-                      className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-border-subtle/70 font-mono-tabular text-[10.5px] text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
-                    >
-                      {dnaCopiedFlash ? (
-                        <span className="text-emerald-400">{isZh ? '已复制参数' : 'Copied'}</span>
-                      ) : (
-                        <span>
-                          {[
-                            matchedSong.bpm ? `${matchedSong.bpm} BPM` : '',
-                            matchedSong.keyscale || '',
-                            matchedSong.timesignature || '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ') || `seed ${matchedSong.seed}`}
-                        </span>
-                      )}
-                    </button>
-                  )}
-                  {audioSpace !== 'studio' && onChangeAudioSpace && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playUiSound('switch', soundEnabled)
-                        onChangeAudioSpace('studio')
-                      }}
-                      title={isZh ? '点击恢复原声直出' : 'Click to reset to Studio'}
-                      className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full bg-amber-400/15 border border-amber-400/30 text-[10.5px] font-medium text-amber-400 cursor-pointer"
-                    >
-                      <span>
-                        {isZh
-                          ? AUDIO_SPACE_PRESETS.find((p) => p.id === audioSpace)?.labelZh
-                          : AUDIO_SPACE_PRESETS.find((p) => p.id === audioSpace)?.labelEn}
-                      </span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiSound('switch', soundEnabled)
+                      onChangeAudioSpace('studio')
+                    }}
+                    title={isZh ? '点击恢复原声直出' : 'Click to reset to Studio'}
+                    className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full bg-amber-400/15 border border-amber-400/30 text-[10.5px] font-medium text-amber-400 cursor-pointer"
+                  >
+                    <span>
+                      {isZh
+                        ? AUDIO_SPACE_PRESETS.find((p) => p.id === audioSpace)?.labelZh
+                        : AUDIO_SPACE_PRESETS.find((p) => p.id === audioSpace)?.labelEn}
+                    </span>
+                  </button>
                 </div>
               )}
             </div>
