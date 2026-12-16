@@ -225,6 +225,8 @@ function RemoteAppInner({
     setGestureNotice(null)
     setBannerAlert(null)
     setBusyAction(null)
+    setRefreshingTasks(false)
+    setRefreshingLibrary(false)
     setCancellingTaskId(null)
     setCreateSubmitting(false)
   }, [abortAllReads])
@@ -331,45 +333,59 @@ function RemoteAppInner({
     const authGen = authGenRef.current
     const libGen = ++libraryGenRef.current
     const tasksGen = ++tasksGenRef.current
+    // Abort any overlapping standalone refreshes so superseded finally blocks never leave spinners stuck
+    libraryAbortRef.current?.abort()
+    libraryAbortRef.current = null
+    tasksAbortRef.current?.abort()
+    tasksAbortRef.current = null
     hydrateAbortRef.current?.abort()
     const ac = new AbortController()
     hydrateAbortRef.current = ac
 
-    const results = await Promise.allSettled([
-      client.getPlayerState(ac.signal),
-      client.getPresets(ac.signal),
-      client.getTasks(ac.signal),
-      client.getLibrary(libraryFilterRef.current, 50, ac.signal),
-    ])
+    try {
+      const results = await Promise.allSettled([
+        client.getPlayerState(ac.signal),
+        client.getPresets(ac.signal),
+        client.getTasks(ac.signal),
+        client.getLibrary(libraryFilterRef.current, 50, ac.signal),
+      ])
 
-    if (ac.signal.aborted || authGen !== authGenRef.current) return
+      if (ac.signal.aborted || authGen !== authGenRef.current) return
 
-    for (const r of results) {
-      if (r.status === 'rejected' && r.reason instanceof RemoteApiError && r.reason.isAuthRevoked) {
-        handleSessionRevoked(r.reason.detail)
-        return
+      for (const r of results) {
+        if (r.status === 'rejected' && r.reason instanceof RemoteApiError && r.reason.isAuthRevoked) {
+          handleSessionRevoked(r.reason.detail)
+          return
+        }
       }
-    }
 
-    const [psRes, presetsRes, tasksRes, libRes] = results
-    if (psRes.status === 'fulfilled') {
-      setPlayerState(psRes.value)
-      if (psRes.value.last_gesture_error?.requires_desktop_gesture) {
-        setGestureNotice(
-          psRes.value.last_gesture_error.message || txt(COPY.remote.gestureRequired, isZhRef.current),
-        )
+      const [psRes, presetsRes, tasksRes, libRes] = results
+      if (psRes.status === 'fulfilled') {
+        setPlayerState(psRes.value)
+        if (psRes.value.last_gesture_error?.requires_desktop_gesture) {
+          setGestureNotice(
+            psRes.value.last_gesture_error.message || txt(COPY.remote.gestureRequired, isZhRef.current),
+          )
+        }
       }
-    }
-    if (presetsRes.status === 'fulfilled') {
-      setPresets(presetsRes.value)
-    }
-    if (tasksRes.status === 'fulfilled' && tasksGen === tasksGenRef.current) {
-      setTasks(tasksRes.value.tasks)
-      setAddonTask(tasksRes.value.addon_task)
-      setEngineBusy(tasksRes.value.engine_busy)
-    }
-    if (libRes.status === 'fulfilled' && libGen === libraryGenRef.current) {
-      setLibraryItems(libRes.value.items)
+      if (presetsRes.status === 'fulfilled') {
+        setPresets(presetsRes.value)
+      }
+      if (tasksRes.status === 'fulfilled' && tasksGen === tasksGenRef.current) {
+        setTasks(tasksRes.value.tasks)
+        setAddonTask(tasksRes.value.addon_task)
+        setEngineBusy(tasksRes.value.engine_busy)
+      }
+      if (libRes.status === 'fulfilled' && libGen === libraryGenRef.current) {
+        setLibraryItems(libRes.value.items)
+      }
+    } finally {
+      if (libGen === libraryGenRef.current) {
+        setRefreshingLibrary(false)
+      }
+      if (tasksGen === tasksGenRef.current) {
+        setRefreshingTasks(false)
+      }
     }
   }, [handleSessionRevoked])
 
@@ -807,6 +823,7 @@ function RemoteAppInner({
     const msg = txt(COPY.remote.auditionExpiredNotice, isZhRef.current)
     setBannerAlert(msg)
     announceAlert(msg)
+    void loadTasks()
     void loadLibrary(libraryFilterRef.current).then((freshItems) => {
       if (!freshItems || !current?.itemId) return
       const refreshed = freshItems.find((it) => it.id === current.itemId)
@@ -845,6 +862,7 @@ function RemoteAppInner({
         setBannerAlert(msg)
         announceAlert(msg)
         void loadLibrary(libraryFilterRef.current)
+        void loadTasks()
         return
       }
       const msg = txt(COPY.remote.downloadFailedNotice, isZhRef.current)

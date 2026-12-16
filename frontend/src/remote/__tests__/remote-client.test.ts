@@ -368,4 +368,44 @@ describe('MobileRemoteWsClient', () => {
 
     wsClient.destroy()
   })
+
+  it('ensureConnected() probes nominally OPEN half-open socket with immediate ping and reconnects after 4s without pong (P2-3)', () => {
+    vi.useFakeTimers()
+    const sockets: FakeWebSocket[] = []
+
+    const wsClient = new MobileRemoteWsClient({
+      location: { protocol: 'http:', host: '192.168.1.24:8799' },
+      createWebSocket: (url) => {
+        const s = new FakeWebSocket(url)
+        sockets.push(s)
+        return s
+      },
+      onMessage: vi.fn(),
+      onRevoked: vi.fn(),
+      heartbeatMs: 20000,
+      pongTimeoutMs: 10000,
+      wakePongTimeoutMs: 4000,
+      reconnectBaseMs: 500,
+    })
+
+    wsClient.start()
+    sockets[0].emitOpen()
+    expect(sockets[0].sent).toHaveLength(0)
+
+    // Wake while nominally OPEN -> sends immediate ping
+    wsClient.ensureConnected()
+    expect(sockets[0].sent).toEqual([JSON.stringify({ type: 'ping' })])
+
+    // Still open at 3999ms; at 4000ms without pong, tears down and schedules reconnect
+    vi.advanceTimersByTime(3999)
+    expect(sockets[0].closedWith).toBeNull()
+    expect(sockets).toHaveLength(1)
+
+    vi.advanceTimersByTime(1)
+    expect(sockets[0].closedWith?.code).toBe(1000)
+    vi.advanceTimersByTime(500)
+    expect(sockets).toHaveLength(2)
+
+    wsClient.destroy()
+  })
 })

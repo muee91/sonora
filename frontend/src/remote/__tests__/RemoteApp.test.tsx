@@ -820,4 +820,102 @@ describe('RemoteApp mobile UI & security invariants', () => {
     await flushMicrotasks()
     expect(container.querySelector('[data-testid="remote-now-playing-title"]')?.textContent).toBe('夜航船')
   })
+
+  it('resets refreshing state cleanly when visibilitychange interrupts an in-flight refresh and refreshes tasks+library on 404 download handle expiry (P2-1, P2-4)', async () => {
+    let holdManualLib = false
+    let libCalls = 0
+    let tasksCalls = 0
+    const pendingManualLib: { resolve: ((r: Response) => void) | null } = { resolve: null }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/remote/session') {
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: 'rem_ref', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'csrf_ref_123',
+        })
+      }
+      if (url === '/api/remote/player/state') return jsonResp({ ok: true, ...SAMPLE_PLAYER_STATE })
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') {
+        tasksCalls += 1
+        return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [SAMPLE_TASK] })
+      }
+      if (url.startsWith('/api/remote/library')) {
+        libCalls += 1
+        if (holdManualLib) {
+          holdManualLib = false
+          return await new Promise<Response>((resolve, reject) => {
+            pendingManualLib.resolve = resolve
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'))
+            })
+          })
+        }
+        return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
+      }
+      if (url.startsWith('/api/remote/download/')) {
+        return jsonResp({ detail: '媒体资源句柄不存在或已过期。' }, 404)
+      }
+      return jsonResp({ ok: true })
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => new FakeMobileSocket(url)}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // Switch to Library tab and trigger a slow manual refresh
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-library"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+
+    const refreshBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('刷新列表'),
+    ) as HTMLButtonElement | undefined
+    expect(refreshBtn).toBeDefined()
+
+    holdManualLib = true
+    await act(async () => {
+      refreshBtn?.click()
+    })
+    expect(refreshBtn?.disabled).toBe(true)
+
+    // While manual refresh is still in flight, trigger visibilitychange -> visible
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await flushMicrotasks()
+
+    // Hydrate aborted the stale refresh and cleanly reset refreshingLibrary -> button is clickable again
+    expect(refreshBtn?.disabled).toBe(false)
+
+    // Trigger expired 404 download -> refreshes BOTH library and tasks in-page without navigating away
+    const libBefore = libCalls
+    const tasksBefore = tasksCalls
+    await act(async () => {
+      ;(
+        container.querySelector('[data-testid="remote-library-download-song_01"]') as HTMLAnchorElement
+      )?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-action-alert"]')?.textContent).toContain('下载链接已过期')
+    expect(libCalls).toBeGreaterThan(libBefore)
+    expect(tasksCalls).toBeGreaterThan(tasksBefore)
+  })
 })

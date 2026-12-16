@@ -752,6 +752,7 @@ export interface MobileRemoteWsClientOptions {
   onStatusChange?: (status: MobileWsStatus) => void
   heartbeatMs?: number
   pongTimeoutMs?: number
+  wakePongTimeoutMs?: number
   handshakeTimeoutMs?: number
   reconnectBaseMs?: number
   reconnectMaxMs?: number
@@ -777,6 +778,7 @@ export class MobileRemoteWsClient {
   private readonly onStatusChange?: (status: MobileWsStatus) => void
   private readonly heartbeatMs: number
   private readonly pongTimeoutMs: number
+  private readonly wakePongTimeoutMs: number
   private readonly handshakeTimeoutMs: number
   private readonly reconnectBaseMs: number
   private readonly reconnectMaxMs: number
@@ -805,6 +807,7 @@ export class MobileRemoteWsClient {
     this.onStatusChange = opts.onStatusChange
     this.heartbeatMs = opts.heartbeatMs ?? 20000
     this.pongTimeoutMs = opts.pongTimeoutMs ?? 10000
+    this.wakePongTimeoutMs = opts.wakePongTimeoutMs ?? 4000
     this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 8000
     this.reconnectBaseMs = opts.reconnectBaseMs ?? 1200
     this.reconnectMaxMs = opts.reconnectMaxMs ?? 15000
@@ -834,10 +837,28 @@ export class MobileRemoteWsClient {
     return true
   }
 
-  /** Immediately trigger a fresh connection if active and not currently open (e.g. tab wake / online). */
+  /**
+   * Resume/wake check (e.g. `visibilitychange` -> `visible` or `window.online`):
+   * - If disconnected or reconnecting, reconnects immediately.
+   * - If nominally `OPEN`, sends an immediate `ping` with a short pong deadline (`wakePongTimeoutMs`,
+   *   default 4s) so half-open zombie mobile sockets are detected and reconnected quickly.
+   */
   ensureConnected(): void {
     if (!this.active || !this.url) return
-    if (this.ws && this.ws.readyState === REMOTE_WS_OPEN) return
+    const sock = this.ws
+    if (sock && sock.readyState === REMOTE_WS_OPEN) {
+      try {
+        sock.send(JSON.stringify({ type: 'ping' }))
+      } catch {
+        this.teardownSocket()
+        this.reconnectAttempt = 0
+        if (this.active) this.connect()
+        return
+      }
+      this.schedulePongTimeout(sock, this.wakePongTimeoutMs)
+      this.scheduleHeartbeat()
+      return
+    }
     this.reconnectAttempt = 0
     this.connect()
   }
@@ -963,9 +984,10 @@ export class MobileRemoteWsClient {
     }, this.heartbeatMs)
   }
 
-  private schedulePongTimeout(sock: RemoteWebSocketLike): void {
+  private schedulePongTimeout(sock: RemoteWebSocketLike, timeoutOverrideMs?: number): void {
     this.clearPongTimer()
-    if (!this.active || this.pongTimeoutMs <= 0) return
+    const limit = timeoutOverrideMs ?? this.pongTimeoutMs
+    if (!this.active || limit <= 0) return
     this.pongTimer = this.setTimer(() => {
       this.pongTimer = null
       if (!this.active || this.ws !== sock) return
@@ -975,7 +997,7 @@ export class MobileRemoteWsClient {
       if (this.active) {
         this.scheduleReconnect()
       }
-    }, this.pongTimeoutMs)
+    }, limit)
   }
 
   private scheduleReconnect(): void {

@@ -67,7 +67,9 @@ MAX_LAN_JSON_BODY_BYTES = 256 * 1024
 MAX_TASK_HISTORY = 50
 MAX_QUEUED_TASKS = 20
 WS_SEND_TIMEOUT_SEC = 1.5
-SHUTDOWN_TOTAL_TIMEOUT_SEC = 2.0
+WS_CLOSE_TIMEOUT_SEC = 0.3
+SHUTDOWN_TOTAL_TIMEOUT_SEC = 3.0
+UVICORN_GRACEFUL_SHUTDOWN_SEC = 1.2
 TASK_THREAD_DRAIN_TIMEOUT_SEC = 30.0
 SHUTDOWN_THREAD_DRAIN_TIMEOUT_SEC = 1.0
 
@@ -915,8 +917,9 @@ class RemoteTaskQueue:
         self._active_run_task: Optional[asyncio.Task[Any]] = None
         self._active_task_id: Optional[str] = None
         self._inflight_threads: List[Tuple[threading.Event, asyncio.Future[Any]]] = []
-        self._thread_drain_timeout_sec = max(0.1, float(thread_drain_timeout_sec))
-        self._shutdown_drain_timeout_sec = max(0.1, float(shutdown_drain_timeout_sec))
+        self._shutting_down: bool = False
+        self._thread_drain_timeout_sec = max(0.01, float(thread_drain_timeout_sec))
+        self._shutdown_drain_timeout_sec = max(0.01, float(shutdown_drain_timeout_sec))
         self._on_task_update = on_task_update
         self._on_generation_completed = on_generation_completed
         self._on_cancel_running = on_cancel_running
@@ -1141,13 +1144,14 @@ class RemoteTaskQueue:
                 pass
         return purged
 
-    async def cancel_and_clear_all(self) -> int:
+    async def cancel_and_clear_all(self, *, drain_timeout_sec: Optional[float] = None) -> int:
         """Cancel all queued/running remote tasks and clear all remote queue state (disable/NIC switch)."""
         running_rec: Optional[RemoteTaskRecord] = None
         now_iso = _iso_now()
         now_mono = time.monotonic()
 
         with self._lock:
+            self._shutting_down = True
             worker = self._worker_task
             active = self._active_run_task
             active_id = self._active_task_id
@@ -1168,31 +1172,40 @@ class RemoteTaskQueue:
             self._tasks.clear()
             self._order.clear()
 
-        # Only trigger engine cancel hook if an actual remote task was actively running
-        # (never blindly kill an unrelated desktop-started local inference task).
-        if running_rec is not None and self._on_cancel_running is not None:
-            try:
-                self._on_cancel_running(running_rec)
-            except Exception:
-                pass
-        if active is not None and not active.done():
-            active.cancel()
-        if worker is not None and not worker.done():
-            worker.cancel()
-            try:
-                await asyncio.wait_for(asyncio.gather(worker, return_exceptions=True), timeout=0.6)
-            except Exception:
-                pass
-        await self.wait_inflight_threads(timeout_sec=self._shutdown_drain_timeout_sec)
+        try:
+            # Only trigger engine cancel hook if an actual remote task was actively running
+            # (never blindly kill an unrelated desktop-started local inference task).
+            if running_rec is not None and self._on_cancel_running is not None:
+                try:
+                    self._on_cancel_running(running_rec)
+                except Exception:
+                    pass
+            if active is not None and not active.done():
+                active.cancel()
+            if worker is not None and not worker.done():
+                worker.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.gather(worker, return_exceptions=True), timeout=0.4)
+                except Exception:
+                    pass
+            wait_sec = self._shutdown_drain_timeout_sec if drain_timeout_sec is None else max(0.0, float(drain_timeout_sec))
+            await self.wait_inflight_threads(timeout_sec=wait_sec)
+        finally:
+            with self._lock:
+                self._shutting_down = False
         return count
 
-    async def shutdown(self) -> None:
-        await self.cancel_and_clear_all()
+    async def shutdown(self, *, drain_timeout_sec: Optional[float] = None) -> None:
+        await self.cancel_and_clear_all(drain_timeout_sec=drain_timeout_sec)
 
     async def _worker_loop(self) -> None:
         while True:
-            # Ensure any previously cancelled in-flight worker thread has exited before starting next task.
-            await self.wait_inflight_threads(timeout_sec=self._thread_drain_timeout_sec)
+            # Never dequeue the next task while a previously cancelled engine worker thread is still running.
+            while not await self.wait_inflight_threads(timeout_sec=self._thread_drain_timeout_sec):
+                with self._lock:
+                    if self._shutting_down or not self._pending:
+                        self._worker_task = None
+                        return
             item: Optional[Tuple[str, Callable[[], Coroutine[Any, Any, Dict[str, Any]]], RemoteTaskRecord]] = None
             with self._lock:
                 while self._pending:
@@ -1273,9 +1286,6 @@ class RemoteTaskQueue:
                 await self._on_task_update(rec)
             if still_present and rec.status == "completed" and rec.desktop_item and self._on_generation_completed is not None:
                 await self._on_generation_completed(rec)
-            # If the task was cancelled while running in a worker thread, drain the thread before next loop.
-            if rec.cancel_requested or rec.status == "cancelled":
-                await self.wait_inflight_threads(timeout_sec=self._thread_drain_timeout_sec)
 
 
 # ---------------------------------------------------------------------------
@@ -1665,28 +1675,58 @@ class RemoteWsHub:
             self._pending_commands.pop(cmd_id, None)
             return {"ok": True, "command_id": cmd_id, "dispatched": True}
 
-    async def close_session_phones(self, session_id: str, code: int = 4001, reason: str = "Session revoked") -> int:
+    async def close_session_phones(
+        self,
+        session_id: str,
+        code: int = 4001,
+        reason: str = "Session revoked",
+        *,
+        timeout_sec: float = WS_CLOSE_TIMEOUT_SEC,
+    ) -> int:
         targets = [c for c in list(self._phone_clients.values()) if c.session_id == session_id]
         for client in targets:
             self._phone_clients.pop(client.client_id, None)
+        if not targets:
+            return 0
+
+        async def _close_one(client: _PhoneWsClient) -> None:
             try:
-                await _ws_close(client.ws, client.loop, code=code, reason=reason)
+                await asyncio.wait_for(
+                    _ws_close(client.ws, client.loop, code=code, reason=reason),
+                    timeout=max(0.05, float(timeout_sec)),
+                )
             except Exception:
                 pass
+
+        await asyncio.gather(*(_close_one(c) for c in targets), return_exceptions=True)
         return len(targets)
 
-    async def close_all_phones(self, code: int = 1001, reason: str = "Remote control disabled") -> int:
+    async def close_all_phones(
+        self,
+        code: int = 1001,
+        reason: str = "Remote control disabled",
+        *,
+        timeout_sec: float = WS_CLOSE_TIMEOUT_SEC,
+    ) -> int:
         targets = list(self._phone_clients.values())
         self._phone_clients.clear()
-        for client in targets:
-            try:
-                await _ws_close(client.ws, client.loop, code=code, reason=reason)
-            except Exception:
-                pass
         for fut, fut_loop in list(self._pending_commands.values()):
             if not fut.done() and not fut_loop.is_closed():
                 fut_loop.call_soon_threadsafe(fut.cancel)
         self._pending_commands.clear()
+        if not targets:
+            return 0
+
+        async def _close_one(client: _PhoneWsClient) -> None:
+            try:
+                await asyncio.wait_for(
+                    _ws_close(client.ws, client.loop, code=code, reason=reason),
+                    timeout=max(0.05, float(timeout_sec)),
+                )
+            except Exception:
+                pass
+
+        await asyncio.gather(*(_close_one(c) for c in targets), return_exceptions=True)
         return len(targets)
 
 
@@ -2365,52 +2405,105 @@ class RemoteControlManager:
             await self._notify_desktop_status()
             return self.get_status(interfaces=interfaces)
 
-    async def _disable_locked(self) -> None:
-        """Ordered teardown: stop listener -> close all phone WSs -> revoke all sessions/codes/handles."""
-        # 1. Stop accepting any new requests and shut down listener first.
+    def active_session_count(self) -> int:
+        """Fast in-memory active session count (zero NIC subprocess probing)."""
+        with self._lock:
+            return len(self._sessions_by_id)
+
+    async def _disable_locked(self, *, total_budget_sec: float = SHUTDOWN_TOTAL_TIMEOUT_SEC) -> None:
+        """Unified-deadline teardown: graceful stop -> unconditional forced cleanup in `finally`."""
+        budget = max(0.2, float(total_budget_sec))
+        deadline = time.monotonic() + budget
+
+        # Snapshot handles while retaining references on `self` until cleanup finishes;
+        # immediately fail-closed by disabling state & revoking sessions/handles.
         with self._lock:
             self._enabled = False
             self._bind_ip = None
             self._bind_port = None
-            srv = self._uvicorn_server
-            srv_task = self._server_task
-            sock = self._listening_socket
-            self._uvicorn_server = None
-            self._server_task = None
-            self._listening_socket = None
-
-        if srv is not None:
-            srv.should_exit = True
-
-        # 2. Immediately close all connected mobile WebSocket sessions.
-        await self.hub.close_all_phones(code=1001, reason="Remote control disabled")
-
-        # 3. Wait for uvicorn sub-server task to exit cleanly (force exit on timeout).
-        if srv_task is not None and not srv_task.done():
-            try:
-                await asyncio.wait_for(asyncio.shield(srv_task), timeout=2.0)
-            except Exception:
-                if srv is not None:
-                    srv.force_exit = True
-                srv_task.cancel()
-                try:
-                    await asyncio.wait_for(asyncio.gather(srv_task, return_exceptions=True), timeout=1.0)
-                except Exception:
-                    pass
-        if sock is not None:
-            try:
-                sock.close()
-            except OSError:
-                pass
-
-        # 4. Revoke all in-memory sessions, pairing code, CSRF tokens, handles, and queued/running remote tasks.
-        with self._lock:
             self._epoch += 1
             self._pairing = None
             self._sessions_by_hash.clear()
             self._sessions_by_id.clear()
+            srv = self._uvicorn_server
+            srv_task = self._server_task
+            sock = self._listening_socket
         self.handles.revoke_all()
-        await self.tasks.cancel_and_clear_all()
+
+        try:
+            # 1. Request graceful uvicorn exit.
+            if srv is not None:
+                srv.should_exit = True
+
+            # 2. Concurrently close all mobile WS connections with short per-client timeout.
+            ws_timeout = min(WS_CLOSE_TIMEOUT_SEC, max(0.05, deadline - time.monotonic()))
+            await self.hub.close_all_phones(
+                code=1001,
+                reason="Remote control disabled",
+                timeout_sec=ws_timeout,
+            )
+
+            # 3. Wait for graceful uvicorn shutdown up to bounded graceful slice.
+            if srv_task is not None and not srv_task.done():
+                rem = deadline - time.monotonic()
+                graceful_slice = min(UVICORN_GRACEFUL_SHUTDOWN_SEC, max(0.05, rem * 0.45))
+                if rem > 0.05:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(srv_task), timeout=graceful_slice)
+                    except (asyncio.TimeoutError, Exception):
+                        pass
+        finally:
+            # 4. Unconditional forced cleanup (runs even on TimeoutError or CancelledError).
+            if srv is not None and (srv_task is None or not srv_task.done()):
+                srv.should_exit = True
+                srv.force_exit = True
+            if srv_task is not None and not srv_task.done():
+                srv_task.cancel()
+                force_wait = min(0.35, max(0.08, deadline - time.monotonic()))
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(asyncio.gather(srv_task, return_exceptions=True)),
+                        timeout=force_wait,
+                    )
+                except BaseException:
+                    pass
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            with self._lock:
+                self._enabled = False
+                self._bind_ip = None
+                self._bind_port = None
+                self._pairing = None
+                self._sessions_by_hash.clear()
+                self._sessions_by_id.clear()
+                if self._uvicorn_server is srv:
+                    self._uvicorn_server = None
+                if self._server_task is srv_task:
+                    self._server_task = None
+                if self._listening_socket is sock:
+                    self._listening_socket = None
+            self.handles.revoke_all()
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(
+                        self.hub.close_all_phones(
+                            code=1001,
+                            reason="Remote control disabled",
+                            timeout_sec=min(WS_CLOSE_TIMEOUT_SEC, 0.2),
+                        )
+                    ),
+                    timeout=0.25,
+                )
+            except BaseException:
+                pass
+            drain_budget = max(0.05, min(self.tasks._shutdown_drain_timeout_sec, deadline - time.monotonic()))
+            try:
+                await asyncio.shield(self.tasks.cancel_and_clear_all(drain_timeout_sec=drain_budget))
+            except BaseException:
+                pass
 
     async def disable(self) -> Dict[str, Any]:
         async with self._lifecycle_lock:
@@ -2420,28 +2513,23 @@ class RemoteControlManager:
         return await self.get_status_async()
 
     async def shutdown(self, *, timeout_sec: float = SHUTDOWN_TOTAL_TIMEOUT_SEC) -> None:
-        """Bounded graceful shutdown hook invoked from main `_app_lifespan` exit."""
-        async def _do_shutdown() -> None:
-            async with self._lifecycle_lock:
-                await self._disable_locked()
-            await self.tasks.shutdown()
-
+        """Bounded graceful shutdown hook invoked from main `_app_lifespan` exit (unified deadline)."""
+        budget = max(0.2, float(timeout_sec))
+        deadline = time.monotonic() + budget
+        lock_acquired = False
         try:
-            await asyncio.wait_for(_do_shutdown(), timeout=max(0.2, float(timeout_sec)))
+            await asyncio.wait_for(self._lifecycle_lock.acquire(), timeout=min(0.4, budget * 0.25))
+            lock_acquired = True
         except asyncio.TimeoutError:
             logger.warning(
-                "RemoteControlManager.shutdown timed out after %.2fs; forcing state revocation.",
-                timeout_sec,
+                "RemoteControlManager.shutdown could not acquire lifecycle lock in time; proceeding with forced teardown."
             )
-            with self._lock:
-                self._enabled = False
-                self._bind_ip = None
-                self._bind_port = None
-                self._epoch += 1
-                self._pairing = None
-                self._sessions_by_hash.clear()
-                self._sessions_by_id.clear()
-            self.handles.revoke_all()
+        try:
+            rem = max(0.15, deadline - time.monotonic())
+            await self._disable_locked(total_budget_sec=rem)
+        finally:
+            if lock_acquired:
+                self._lifecycle_lock.release()
 
     def refresh_pairing_code(self, *, interfaces: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         with self._lock:
@@ -3749,7 +3837,7 @@ def register_desktop_remote_routes(app: FastAPI, manager: RemoteControlManager) 
                 {
                     "type": "connected",
                     "enabled": manager.enabled,
-                    "active_sessions": manager.get_status()["active_sessions"],
+                    "active_sessions": manager.active_session_count(),
                 }
             )
             await manager.hub.broadcast_to_phones({"type": "desktop_status", "desktop_connected": True})

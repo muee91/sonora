@@ -2107,6 +2107,208 @@ class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_shutdown_forced_cleanup_with_blocked_server_hung_ws_and_inflight_thread(self):
+        import threading
+
+        real_ifaces = rc.detect_private_interfaces()
+        if not real_ifaces:
+            self.skipTest("No active private IPv4 interface available in this test environment.")
+        real_ip = real_ifaces[0]["ip"]
+
+        class _HungCloseWs:
+            async def send_json(self, _payload: Dict[str, Any]) -> None:
+                pass
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                await asyncio.sleep(10.0)
+
+        async def _run():
+            mgr = rc.RemoteControlManager(
+                rc.ServerBackendBridge(server),
+                default_port=0,
+                interface_detector=lambda: [dict(real_ifaces[0])],
+            )
+            stuck_gate = threading.Event()
+            try:
+                st = await mgr.enable(bind_ip=real_ip, port=8799, start_server=True)
+                bound_port = st["port"]
+                real_srv = mgr._uvicorn_server
+                real_srv_task = mgr._server_task
+                self.assertIsNotNone(real_srv)
+                self.assertIsNotNone(real_srv_task)
+
+                # Stop the real uvicorn loop gently first, then replace `_server_task` with a task
+                # that ignores `should_exit` while keeping the real `listening_socket` and `real_srv`,
+                # so we deterministically exercise forced exit + socket release + port rebind.
+                real_srv.should_exit = True
+                real_srv.force_exit = True
+                try:
+                    await asyncio.wait_for(asyncio.gather(real_srv_task, return_exceptions=True), timeout=1.5)
+                except Exception:
+                    real_srv_task.cancel()
+                real_srv.should_exit = False
+                real_srv.force_exit = False
+
+                fresh_sock, fresh_port = mgr._bind_single_interface_socket(real_ip, bound_port)
+                blocked_srv_task = asyncio.create_task(asyncio.sleep(30.0))
+                with mgr._lock:
+                    mgr._listening_socket = fresh_sock
+                    mgr._server_task = blocked_srv_task
+                    mgr._uvicorn_server = real_srv
+                    mgr._bind_port = fresh_port
+
+                # Register hung mobile WS connections (whose close() hangs for 10s)
+                mgr.hub.register_phone(_HungCloseWs(), "sess_hung_1")
+                mgr.hub.register_phone(_HungCloseWs(), "sess_hung_2")
+
+                # Start a blocking to_thread task
+                started = threading.Event()
+
+                def _stuck_job() -> Dict[str, Any]:
+                    started.set()
+                    stuck_gate.wait(timeout=5.0)
+                    return {"audio_url": "/workspace_audio/takes/ok.wav", "duration": 1.0}
+
+                mgr.tasks.enqueue(
+                    kind="tts",
+                    title="Blocked TTS",
+                    prompt_preview="blocked",
+                    runner=lambda: mgr.tasks.run_in_thread(_stuck_job),
+                    owner_session_id="sess_hung_1",
+                )
+                for _ in range(100):
+                    if started.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(started.is_set())
+
+                t0 = time.monotonic()
+                await mgr.shutdown(timeout_sec=0.8)
+                elapsed = time.monotonic() - t0
+
+                # 1) Completed within bounded budget (far below 10s hung WS / 30s blocked server)
+                self.assertLess(elapsed, 2.0)
+                self.assertFalse(mgr.enabled)
+                # 2) Forced uvicorn exit & cancelled server task
+                self.assertTrue(real_srv.force_exit)
+                self.assertTrue(blocked_srv_task.done())
+                # 3) Hub sockets cleared
+                self.assertEqual(mgr.hub.phone_ws_count_for_session("sess_hung_1"), 0)
+                self.assertEqual(mgr.hub.phone_ws_count_for_session("sess_hung_2"), 0)
+                # 4) Listening socket closed -> port can be rebound immediately
+                probe_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                try:
+                    probe_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    probe_sock.bind((real_ip, fresh_port))
+                finally:
+                    probe_sock.close()
+                # 5) Task queue cleared and worker/active cleared
+                self.assertEqual(mgr.tasks.list_records(), [])
+                self.assertIsNone(mgr.tasks.get_active_record())
+
+                # 6) Release stuck thread -> re-enable & run a fresh task cleanly without interference
+                stuck_gate.set()
+                await asyncio.sleep(0.05)
+                st2 = await mgr.enable(bind_ip=real_ip, port=8799, start_server=False)
+                self.assertTrue(st2["enabled"])
+                fresh_ran = threading.Event()
+
+                def _fresh_job() -> Dict[str, Any]:
+                    fresh_ran.set()
+                    return {"audio_url": "/workspace_audio/takes/ok.wav", "duration": 1.0}
+
+                t_fresh = mgr.tasks.enqueue(
+                    kind="tts",
+                    title="Fresh After Shutdown",
+                    prompt_preview="fresh",
+                    runner=lambda: mgr.tasks.run_in_thread(_fresh_job),
+                    owner_session_id="sess_new",
+                )
+                for _ in range(100):
+                    rec = mgr.tasks.get(t_fresh.task_id)
+                    if rec is not None and rec.status == "completed":
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(fresh_ran.is_set())
+                self.assertEqual(mgr.tasks.get(t_fresh.task_id).status, "completed")
+            finally:
+                stuck_gate.set()
+                await mgr.shutdown()
+
+        asyncio.run(_run())
+
+    def test_wait_inflight_threads_timeout_never_dequeues_next_task_early(self):
+        import threading
+
+        async def _run():
+            active_in_thread = 0
+            max_concurrent = 0
+            job1_entered = threading.Event()
+            job1_release = threading.Event()
+            job2_entered = threading.Event()
+
+            # Very short drain slice (0.05s) while job1 stays blocked for 0.22s
+            queue = rc.RemoteTaskQueue(thread_drain_timeout_sec=0.05, shutdown_drain_timeout_sec=0.5)
+
+            def _job(entered_ev: threading.Event, release_ev: Optional[threading.Event]) -> Dict[str, Any]:
+                nonlocal active_in_thread, max_concurrent
+                active_in_thread += 1
+                max_concurrent = max(max_concurrent, active_in_thread)
+                entered_ev.set()
+                try:
+                    if release_ev is not None:
+                        release_ev.wait(timeout=3.0)
+                    return {"audio_url": "/workspace_audio/takes/ok.wav", "duration": 1.0}
+                finally:
+                    active_in_thread -= 1
+
+            try:
+                t1 = queue.enqueue(
+                    kind="tts",
+                    title="Long Cancelled Job",
+                    prompt_preview="1",
+                    runner=lambda: queue.run_in_thread(_job, job1_entered, job1_release),
+                    owner_session_id="s1",
+                )
+                for _ in range(100):
+                    if job1_entered.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(job1_entered.is_set())
+
+                await queue.cancel(t1.task_id, owner_session_id="s1")
+                t2 = queue.enqueue(
+                    kind="sfx",
+                    title="Queued Job 2",
+                    prompt_preview="2",
+                    runner=lambda: queue.run_in_thread(_job, job2_entered, None),
+                    owner_session_id="s1",
+                )
+
+                # Wait well past the 0.05s drain timeout slice (0.18s) -> job2 MUST STILL be waiting
+                await asyncio.sleep(0.18)
+                self.assertFalse(
+                    job2_entered.is_set(),
+                    "Worker must NOT dequeue job2 after drain timeout while job1 thread is still alive",
+                )
+
+                # Release job1 -> now job2 runs and completes with strict concurrency == 1
+                job1_release.set()
+                for _ in range(150):
+                    rec2 = queue.get(t2.task_id)
+                    if rec2 is not None and rec2.status == "completed":
+                        break
+                    await asyncio.sleep(0.01)
+
+                self.assertTrue(job2_entered.is_set())
+                self.assertEqual(queue.get(t2.task_id).status, "completed")
+                self.assertEqual(max_concurrent, 1)
+            finally:
+                job1_release.set()
+                await queue.shutdown()
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()
