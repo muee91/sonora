@@ -188,7 +188,12 @@ def _read_app_version(version_path: Optional[Path] = None) -> str:
 
 
 APP_VERSION = _read_app_version()
-GITHUB_REPO = os.environ.get("SONORA_GITHUB_REPO", "muee91/sonora").strip() or "muee91/sonora"
+_RAW_GITHUB_REPO = (os.environ.get("SONORA_GITHUB_REPO", "muee91/sonora").strip() or "muee91/sonora").strip("/")
+GITHUB_REPO = (
+    _RAW_GITHUB_REPO
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", _RAW_GITHUB_REPO)
+    else "muee91/sonora"
+)
 # Per-process identity for desktop shells (Swift/WKWebView shell + Tauri): lets a freshly
 # launched app tell its own sidecar / a live sibling app apart from a stale orphan backend
 # left behind by a previous launcher before deciding whether to adopt or replace it.
@@ -391,22 +396,24 @@ def _run_idle_unload_sweep(now: Optional[float] = None) -> List[str]:
         if breeze_manager.is_running() and not breeze_manager.is_busy():
             if (ts - _LAST_HEAVY_ACTIVITY.get("breeze", ts)) >= cutoff:
                 try:
-                    breeze_manager.unload()
+                    breeze_manager.unload(force=False)
                     unloaded.append("breeze")
                 except Exception as exc:
                     logger.warning("Idle-unload breeze skipped: %s", exc)
         if addon_manager.is_heavy_model_loaded() and not addon_manager.is_busy():
             if (ts - _LAST_HEAVY_ACTIVITY.get("addons", ts)) >= cutoff:
                 try:
-                    addon_manager.unload()
-                    unloaded.append("addons")
+                    res = addon_manager.unload(force=False)
+                    if not (isinstance(res, dict) and res.get("skipped_busy")):
+                        unloaded.append("addons")
                 except Exception as exc:
                     logger.warning("Idle-unload addons skipped: %s", exc)
         if sfx_manager.is_running() and not sfx_manager.is_busy():
             if (ts - _LAST_HEAVY_ACTIVITY.get("sfx", ts)) >= cutoff:
                 try:
-                    sfx_manager.unload()
-                    unloaded.append("sfx")
+                    res = sfx_manager.unload(force=False)
+                    if not (isinstance(res, dict) and res.get("skipped_busy")):
+                        unloaded.append("sfx")
                 except Exception as exc:
                     logger.warning("Idle-unload sfx skipped: %s", exc)
     finally:
@@ -445,19 +452,19 @@ def _activate_heavy_audio_slot(target_slot: Literal["breeze", "addons", "sfx"]) 
         if target_slot != "breeze":
             try:
                 if breeze_manager.is_running() and not breeze_manager.is_busy():
-                    breeze_manager.unload()
+                    breeze_manager.unload(force=False)
             except Exception as exc:
                 logger.warning("Auto-evict breeze skipped: %s", exc)
         if target_slot != "addons":
             try:
                 if addon_manager.is_heavy_model_loaded() and not addon_manager.is_busy():
-                    addon_manager.unload()
+                    addon_manager.unload(force=False)
             except Exception as exc:
                 logger.warning("Auto-evict addons skipped: %s", exc)
         if target_slot != "sfx":
             try:
                 if sfx_manager.is_running() and not sfx_manager.is_busy():
-                    sfx_manager.unload()
+                    sfx_manager.unload(force=False)
             except Exception as exc:
                 logger.warning("Auto-evict sfx skipped: %s", exc)
     finally:
@@ -597,6 +604,12 @@ def run_ffmpeg(
     except subprocess.CalledProcessError as e:
         tail = (e.stderr or e.stdout or str(e)).strip()[-400:]
         low = tail.lower()
+        if "rnnoise" in low or ".rnnn" in low:
+            logger.warning("ffmpeg rnnoise model error (%s): %s", err_prefix, tail)
+            raise HTTPException(
+                status_code=500,
+                detail="RNNoise 降噪模型文件缺失或无法读取，请改用标准降噪或在模型目录补齐 rnnoise.rnnn。",
+            )
         if any(tok in low for tok in ("invalid data found", "does not contain any stream", "moov atom not found", "no such file or directory", "end of file")):
             logger.warning("ffmpeg failed (%s): %s", err_prefix, tail)
             raise HTTPException(
@@ -666,7 +679,7 @@ def build_denoise_filter(strength: str = "standard", use_rnnoise: Optional[bool]
         rnnoise_ok = DENOISE_MODEL_PATH.is_file() if use_rnnoise is None else bool(use_rnnoise)
         if rnnoise_ok:
             return (
-                "highpass=f=80,adeclick,arnndn=m='models/denoise/rnnoise.rnnn':mix=0.88,afftdn=nr=8:nf=-36:tn=1,loudnorm=I=-16:TP=-1.5:LRA=11",
+                "highpass=f=80,adeclick,arnndn=m='rnnoise.rnnn':mix=0.88,afftdn=nr=8:nf=-36:tn=1,loudnorm=I=-16:TP=-1.5:LRA=11",
                 "RNNoise 神经降噪",
             )
         return (
@@ -682,10 +695,11 @@ def build_denoise_filter(strength: str = "standard", use_rnnoise: Optional[bool]
 def denoise_wav_file(src: Path, dst: Path, strength: str = "standard") -> str:
     """Denoise and normalize an audio file to 24kHz mono WAV without modifying src."""
     af, label = build_denoise_filter(strength)
+    ff_cwd = str(DENOISE_MODEL_PATH.parent) if (strength == "strong" and DENOISE_MODEL_PATH.is_file()) else str(DATA_DIR)
     run_ffmpeg(
         ["ffmpeg", "-y", "-i", str(src), "-af", af, "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(dst)],
         err_prefix="Audio denoising failed",
-        cwd=str(DATA_DIR),
+        cwd=ff_cwd,
     )
     return label
 
@@ -1445,12 +1459,20 @@ def _validate_openai_compat_url(raw_url: str) -> str:
                 detail="Private or link-local OpenAI-compatible base_url is blocked by SSRF guard.",
             )
         # 2) Hostnames: resolve every A/AAAA record and reject any that maps to an internal address
-        #    (defeats DNS rebinding / attacker domains pointing at 127.0.0.1 or 169.254.x.x).
+        #    (defeats DNS rebinding / attacker domains pointing at 127.0.0.1 or 169.254.x.x). Fail closed on DNS error.
         if ip_obj is None:
             try:
                 infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-            except OSError:
-                infos = []
+            except OSError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="无法解析 OpenAI 兼容服务地址域名（DNS 解析失败），请检查地址或网络后重试。",
+                ) from exc
+            if not infos:
+                raise HTTPException(
+                    status_code=400,
+                    detail="OpenAI 兼容服务地址域名未返回任何有效 IP。",
+                )
             for info in infos:
                 addr = info[4][0]
                 try:
@@ -2062,11 +2084,17 @@ def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "a
 
 _SERVER_PORT = int(os.environ.get("PORT", "8788") or "8788")
 _default_origins = f"http://127.0.0.1:8788,http://localhost:8788,http://127.0.0.1:{_SERVER_PORT},http://localhost:{_SERVER_PORT}"
-allowed_origins = list(dict.fromkeys(
+_env_origins = [
     o.strip()
     for o in os.environ.get("ALLOWED_ORIGINS", _default_origins).split(",")
     if o.strip()
-))
+]
+# Always permit the actual bound loopback port so custom ALLOWED_ORIGINS never breaks ephemeral desktop fallback ports.
+allowed_origins = list(dict.fromkeys([
+    *_env_origins,
+    f"http://127.0.0.1:{_SERVER_PORT}",
+    f"http://localhost:{_SERVER_PORT}",
+]))
 
 
 def _shutdown_all_local_engines(fast: bool = True) -> None:
@@ -2198,6 +2226,39 @@ def prepare_breeze_ref(
                             detail="无法自动识别这段参考音频的台词：请确认已安装本地 Qwen3-ASR 识别模型（「引擎与设置 → 引擎与模型」），或在「克隆声音」中手动填写参考音频对应的文字后再生成。",
                         ) from exc
     return cached_wav, resolved_text
+
+
+def _apply_wav_speed(wav_bytes: bytes, speed: Optional[float]) -> bytes:
+    """Apply pitch-preserving FFmpeg atempo scaling when speed is specified and != 1.0."""
+    if speed is None:
+        return wav_bytes
+    try:
+        factor = float(speed)
+    except (TypeError, ValueError):
+        return wav_bytes
+    if not math.isfinite(factor) or abs(factor - 1.0) < 0.01:
+        return wav_bytes
+    factor = max(0.5, min(2.0, factor))
+    with tempfile.TemporaryDirectory(prefix="sonora_speed_") as td:
+        src = Path(td) / "in.wav"
+        dst = Path(td) / "out.wav"
+        src.write_bytes(wav_bytes)
+        run_ffmpeg(
+            ["ffmpeg", "-y", "-i", str(src), "-af", f"atempo={factor:.4f}", "-c:a", "pcm_s16le", str(dst)],
+            err_prefix="Audio speed adjust failed",
+            timeout=60,
+        )
+        return dst.read_bytes()
+
+
+def _parse_finite_nonneg_float(value: Any, default: float, field_name: str = "timestamp") -> float:
+    try:
+        num = float(default if value is None or value == "" else value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be numeric.")
+    if not math.isfinite(num):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a finite number.")
+    return max(0.0, num)
 
 
 def breeze_tts_call(
@@ -2560,8 +2621,24 @@ def _run_update_cmd(cmd: List[str], label: str, timeout: int = 60, cwd: Optional
     return (proc.stdout or "").strip()
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _is_trusted_github_origin_url(remote_url: str, expected_repo: str) -> bool:
+    clean_url = (remote_url or "").strip()
+    repo = (expected_repo or "").strip().strip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        return False
+    pattern = rf"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/){re.escape(repo)}(?:\.git)?/?$"
+    return bool(re.fullmatch(pattern, clean_url, flags=re.IGNORECASE))
+
+
 def _fetch_latest_github_version(repo: str, current_version: str) -> dict:
     """Fetch latest release from GitHub API, with rate-limit/404 fallback to release redirect & raw VERSION."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError(f"Invalid GitHub repo identifier: {repo}")
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": f"Sonora/{current_version}",
@@ -2571,8 +2648,9 @@ def _fetch_latest_github_version(repo: str, current_version: str) -> dict:
         headers["Authorization"] = f"Bearer {gh_token}"
     release_api = f"https://api.github.com/repos/{repo}/releases/latest"
     req = urllib.request.Request(release_api, headers=headers, method="GET")
+    open_fn = urllib.request.build_opener(_NoRedirectHandler()).open if gh_token else urllib.request.urlopen
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with open_fn(req, timeout=5) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             data = json.loads(raw) if raw.strip() else {}
             latest = str(data.get("tag_name") or data.get("name") or "").lstrip("vV").strip()
@@ -2717,10 +2795,17 @@ def api_app_update():
 
         remote_url = _run_update_cmd(["git", "remote", "get-url", "origin"], "检查远端仓库", timeout=15).strip()
         expected_repo = GITHUB_REPO.strip().strip("/")
-        if not re.search(rf"(^|[/:]){re.escape(expected_repo)}(?:\.git)?$", remote_url):
+        if not _is_trusted_github_origin_url(remote_url, expected_repo):
             raise HTTPException(
                 status_code=400,
                 detail=f"origin 远端不是受信任的官方仓库（期望 {expected_repo}，实际 {remote_url or '空'}），已中止一键更新。",
+            )
+
+        current_branch = _run_update_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], "检查当前分支", timeout=10).strip()
+        if not current_branch or current_branch == "HEAD" or not re.fullmatch(r"[A-Za-z0-9._/\-]+", current_branch):
+            raise HTTPException(
+                status_code=400,
+                detail="当前处于分离头指针（detached HEAD）状态或分支名异常，已中止一键更新。",
             )
 
         dirty = _run_update_cmd(
@@ -2745,8 +2830,8 @@ def api_app_update():
         )
         old_hashes = {p: _file_sha256(p) for p in watched_files}
 
-        _run_update_cmd(["git", "fetch", "origin"], "拉取远端更新 (git fetch)", timeout=60)
-        _run_update_cmd(["git", "pull", "--ff-only"], "合并最新代码 (git pull --ff-only)", timeout=60)
+        _run_update_cmd(["git", "fetch", "origin", current_branch], "拉取远端更新 (git fetch)", timeout=60)
+        _run_update_cmd(["git", "pull", "--ff-only", "origin", current_branch], "合并最新代码 (git pull --ff-only)", timeout=60)
 
         new_head = _run_update_cmd(["git", "rev-parse", "HEAD"], "读取更新后提交", timeout=10).strip()
         new_version = _read_app_version()
@@ -2813,11 +2898,22 @@ def api_app_update():
                 except Exception as rb_exc:
                     logger.error("App update rollback failed (%s); manual recovery: git reset --hard %s", rb_exc, old_head)
                 if rb_ok:
-                    logger.error("App update failed after pull; rolled back to %s: %s", old_head, exc)
-                    raise HTTPException(
-                        status_code=500,
-                        detail="更新在后续步骤失败，已自动回滚到更新前的版本，原环境可继续使用。详情已写入应用日志。",
-                    ) from exc
+                    logger.error(
+                        "App update failed after pull; git reset to %s (deps=%s frontend=%s app=%s): %s",
+                        old_head, deps_updated, frontend_rebuilt, app_rebuilt, exc,
+                    )
+                    mutated = []
+                    if deps_updated:
+                        mutated.append("Python 依赖")
+                    if frontend_rebuilt:
+                        mutated.append("前端构建产物（dist）")
+                    if app_rebuilt:
+                        mutated.append("/Applications/Sonora.app")
+                    if mutated:
+                        rb_msg = f"更新失败，代码已回滚至旧提交，但以下环境已发生变更需手动核对或重装：{'、'.join(mutated)}。详情已写入应用日志。"
+                    else:
+                        rb_msg = "更新在后续步骤失败，代码已回滚至更新前版本（依赖与构建产物未变更）。详情已写入应用日志。"
+                    raise HTTPException(status_code=500, detail=rb_msg) from exc
                 raise HTTPException(
                     status_code=500,
                     detail=f"更新失败且自动回滚未成功，请手动执行：git reset --hard {old_head}",
@@ -3108,19 +3204,24 @@ def api_set_llm_key(req: GeminiKeyReq):
             status_code=400,
             detail="API Key 格式不合法（不能包含空格、引号、换行或 Shell 特殊字符）。",
         )
-    bound_host = _normalize_url_host(req.base_url) if (val and getattr(req, "base_url", "")) else ""
-    if bound_host and _is_loopback_host(bound_host):
-        bound_host = ""
-    prev_hosts = [h.strip().lower() for h in os.environ.get("OPENAI_COMPAT_API_HOSTS", "").split(",") if h.strip()]
+    raw_base_url = getattr(req, "base_url", "") or ""
+    bound_host = ""
+    if val and raw_base_url.strip():
+        _validate_openai_compat_url(raw_base_url)
+        cand_host = _normalize_url_host(raw_base_url)
+        if cand_host and not _is_loopback_host(cand_host):
+            bound_host = cand_host
     if val:
         _write_dotenv_key("OPENAI_COMPAT_API_KEY", val)
-        if bound_host:
-            merged = list(dict.fromkeys([*prev_hosts, bound_host]))[-16:]
-            _write_dotenv_key("OPENAI_COMPAT_API_HOSTS", ",".join(merged))
-            with _ENV_LOCK:
-                os.environ["OPENAI_COMPAT_API_HOSTS"] = ",".join(merged)
+        # Replace (not accumulate) bound custom host so replacing a key never keeps authorizing a stale host.
+        next_hosts = bound_host if bound_host else ""
+        _write_dotenv_key("OPENAI_COMPAT_API_HOSTS", next_hosts)
         with _ENV_LOCK:
             os.environ["OPENAI_COMPAT_API_KEY"] = val
+            if next_hosts:
+                os.environ["OPENAI_COMPAT_API_HOSTS"] = next_hosts
+            else:
+                os.environ.pop("OPENAI_COMPAT_API_HOSTS", None)
     else:
         _write_dotenv_key("OPENAI_COMPAT_API_KEY", "")
         _write_dotenv_key("OPENAI_COMPAT_API_HOSTS", "")
@@ -3245,6 +3346,7 @@ def api_synthesize(req: SynthesizeReq):
             req.seed,
             polyphone_fixes=req.polyphone_fixes,
         )
+        wav_bytes = _apply_wav_speed(wav_bytes, req.speed)
     elif eff_model == "cosyvoice3-tts":
         wav_bytes = cosyvoice3_tts_call(
             req.text,
@@ -3257,6 +3359,7 @@ def api_synthesize(req: SynthesizeReq):
     else:
         key = get_gemini_key()
         wav_bytes = gemini_tts_call(key, eff_model, req.text, req.style, req.voice_id, req.speakers, req.sample_rate)
+        wav_bytes = _apply_wav_speed(wav_bytes, req.speed)
     fname = f"take_{uuid.uuid4().hex[:8]}.wav"
     TAKES_DIR.mkdir(parents=True, exist_ok=True)
     out = TAKES_DIR / fname
@@ -3424,23 +3527,34 @@ def api_batch_split(req: BatchSplitReq):
     eff_model = (req.model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
     validate_engine_voice(eff_model, req.voice_id, req.ref_audio, req.voice_persona)
 
-    if eff_model == "breeze-tts-2":
+    if eff_model in ("breeze-tts-2", "cosyvoice3-tts"):
         results = []
         seg_paths: List[Path] = []
         master_path: Optional[Path] = None
         try:
             for idx, seg in enumerate(req.segments):
-                wav_bytes = breeze_tts_call(
-                    seg.get("text", ""),
-                    seg.get("style", ""),
-                    req.voice_persona,
-                    req.ref_audio,
-                    req.ref_text,
-                    req.language,
-                    req.guidance_scale,
-                    seg.get("seed", req.seed),
-                    polyphone_fixes=req.polyphone_fixes,
-                )
+                if eff_model == "cosyvoice3-tts":
+                    wav_bytes = cosyvoice3_tts_call(
+                        seg.get("text", ""),
+                        style=seg.get("style", ""),
+                        ref_audio_url=req.ref_audio,
+                        ref_text=req.ref_text,
+                        speed=req.speed if req.speed is not None else 1.0,
+                        seed=seg.get("seed", req.seed),
+                    )
+                else:
+                    wav_bytes = breeze_tts_call(
+                        seg.get("text", ""),
+                        seg.get("style", ""),
+                        req.voice_persona,
+                        req.ref_audio,
+                        req.ref_text,
+                        req.language,
+                        req.guidance_scale,
+                        seg.get("seed", req.seed),
+                        polyphone_fixes=req.polyphone_fixes,
+                    )
+                    wav_bytes = _apply_wav_speed(wav_bytes, req.speed)
                 fname = f"take_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
                 fpath = TAKES_DIR / fname
                 seg_paths.append(fpath)
@@ -3461,7 +3575,7 @@ def api_batch_split(req: BatchSplitReq):
             raise
         return {
             "ok": True,
-            "strategy": "breeze_sequential",
+            "strategy": "cosyvoice3_sequential" if eff_model == "cosyvoice3-tts" else "breeze_sequential",
             "master_url": f"/workspace_audio/takes/{master_name}",
             "segments": results,
         }
@@ -3517,67 +3631,77 @@ def api_batch_split(req: BatchSplitReq):
     # Opt-in continuous_split
     joined = "\n<long pause>\n".join(s.get("text", "").strip() for s in req.segments)
     style = req.segments[0].get("style", "")
-    wav_bytes = gemini_tts_call(key, eff_model, joined, style, req.voice_id, req.speakers)
+    wav_bytes = _apply_wav_speed(
+        gemini_tts_call(key, eff_model, joined, style, req.voice_id, req.speakers),
+        req.speed,
+    )
     master_name = f"batch_{uuid.uuid4().hex[:8]}.wav"
     master_path = TAKES_DIR / master_name
-    master_path.write_bytes(wav_bytes)
-    total_dur = probe_duration(master_path)
+    split_paths: List[Path] = []
+    try:
+        master_path.write_bytes(wav_bytes)
+        total_dur = probe_duration(master_path)
 
-    n = len(req.segments)
-    if n == 1:
+        n = len(req.segments)
+        if n == 1:
+            return {
+                "ok": True,
+                "strategy": "continuous_split",
+                "master_url": f"/workspace_audio/takes/{master_name}",
+                "segments": [{"id": req.segments[0].get("id") or "seg_1", "audio_url": f"/workspace_audio/takes/{master_name}", "duration": total_dur}],
+            }
+
+        ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
+        try:
+            proc = subprocess.run(
+                [ffmpeg_bin, "-i", str(master_path), "-af", "silencedetect=noise=-35dB:d=0.6", "-f", "null", "-"],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                **_subprocess_kwargs(text=True),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(status_code=504, detail="静音检测超时，已终止分段任务。") from exc
+        silences = []
+        cur_start = None
+        for line in proc.stderr.splitlines():
+            m1 = re.search(r"silence_start:\s*([0-9.]+)", line)
+            m2 = re.search(r"silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)", line)
+            if m1:
+                cur_start = float(m1.group(1))
+            elif m2 and cur_start is not None:
+                end = float(m2.group(1))
+                dur = float(m2.group(2))
+                silences.append(((cur_start + end) / 2.0, dur))
+                cur_start = None
+
+        top_cuts = sorted(sorted(silences, key=lambda x: x[1], reverse=True)[: n - 1], key=lambda x: x[0])
+        cut_points = [0.0] + [c[0] for c in top_cuts] + [total_dur]
+        if len(cut_points) < n + 1:
+            cut_points = [total_dur * i / n for i in range(n + 1)]
+
+        results = []
+        for idx, seg in enumerate(req.segments):
+            s_t, e_t = cut_points[idx], cut_points[idx + 1]
+            seg_name = f"split_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
+            seg_path = TAKES_DIR / seg_name
+            split_paths.append(seg_path)
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(master_path), "-ss", f"{s_t:.3f}", "-to", f"{e_t:.3f}", "-c", "copy", str(seg_path)],
+                err_prefix="Segment split failed",
+            )
+            results.append({"id": seg.get("id") or f"seg_{idx+1}", "audio_url": f"/workspace_audio/takes/{seg_name}", "duration": probe_duration(seg_path)})
+
         return {
             "ok": True,
             "strategy": "continuous_split",
             "master_url": f"/workspace_audio/takes/{master_name}",
-            "segments": [{"id": req.segments[0]["id"], "audio_url": f"/workspace_audio/takes/{master_name}", "duration": total_dur}],
+            "segments": results,
         }
-
-    ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
-    try:
-        proc = subprocess.run(
-            [ffmpeg_bin, "-i", str(master_path), "-af", "silencedetect=noise=-35dB:d=0.6", "-f", "null", "-"],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            **_subprocess_kwargs(text=True),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(status_code=504, detail="静音检测超时，已终止分段任务。") from exc
-    silences = []
-    cur_start = None
-    for line in proc.stderr.splitlines():
-        m1 = re.search(r"silence_start:\s*([0-9.]+)", line)
-        m2 = re.search(r"silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)", line)
-        if m1:
-            cur_start = float(m1.group(1))
-        elif m2 and cur_start is not None:
-            end = float(m2.group(1))
-            dur = float(m2.group(2))
-            silences.append(((cur_start + end) / 2.0, dur))
-            cur_start = None
-
-    top_cuts = sorted(sorted(silences, key=lambda x: x[1], reverse=True)[: n - 1], key=lambda x: x[0])
-    cut_points = [0.0] + [c[0] for c in top_cuts] + [total_dur]
-    if len(cut_points) < n + 1:
-        cut_points = [total_dur * i / n for i in range(n + 1)]
-
-    results = []
-    for idx, seg in enumerate(req.segments):
-        s_t, e_t = cut_points[idx], cut_points[idx + 1]
-        seg_name = f"split_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
-        seg_path = TAKES_DIR / seg_name
-        run_ffmpeg(
-            ["ffmpeg", "-y", "-i", str(master_path), "-ss", f"{s_t:.3f}", "-to", f"{e_t:.3f}", "-c", "copy", str(seg_path)],
-            err_prefix="Segment split failed",
-        )
-        results.append({"id": seg["id"], "audio_url": f"/workspace_audio/takes/{seg_name}", "duration": probe_duration(seg_path)})
-
-    return {
-        "ok": True,
-        "strategy": "continuous_split",
-        "master_url": f"/workspace_audio/takes/{master_name}",
-        "segments": results,
-    }
+    except Exception:
+        for pth in [*split_paths, master_path]:
+            pth.unlink(missing_ok=True)
+        raise
 
 
 @app.get("/api/voices/cloud")
@@ -4764,13 +4888,8 @@ def api_adr_export_subtitles(req: AdrExportSubtitlesReq):
             txt = str(seg.get("text") or "").strip()
             if not txt:
                 continue
-            try:
-                s = max(0.0, float(seg.get("start") or 0.0))
-                e = max(s + 0.05, float(seg.get("end") or (s + 1.0)))
-            except (TypeError, ValueError):
-                raise HTTPException(status_code=400, detail="Segment start/end must be numeric.")
-            if s != s or e != e:
-                raise HTTPException(status_code=400, detail="Segment start/end must be finite numbers.")
+            s = _parse_finite_nonneg_float(seg.get("start"), 0.0, "Segment start")
+            e = max(s + 0.05, _parse_finite_nonneg_float(seg.get("end"), s + 1.0, "Segment end"))
             blocks.append(f"{idx}\n{fmt_srt_ts(s)} --> {fmt_srt_ts(e)}\n{txt}")
             idx += 1
         return {
@@ -4800,8 +4919,8 @@ def api_adr_export_subtitles(req: AdrExportSubtitlesReq):
         txt = str(seg.get("text") or "").strip()
         if not txt:
             continue
-        s = max(0.0, float(seg.get("start") or 0.0))
-        e = max(s + 0.05, float(seg.get("end") or (s + 1.0)))
+        s = _parse_finite_nonneg_float(seg.get("start"), 0.0, "Segment start")
+        e = max(s + 0.05, _parse_finite_nonneg_float(seg.get("end"), s + 1.0, "Segment end"))
         words = seg.get("words") if isinstance(seg.get("words"), list) else []
         if words:
             parts: List[str] = []
@@ -4812,8 +4931,8 @@ def api_adr_export_subtitles(req: AdrExportSubtitlesReq):
                 w_txt = str(w.get("text") or w.get("word") or "").strip()
                 if not w_txt:
                     continue
-                ws = max(prev_end, float(w.get("start") or prev_end))
-                we = max(ws + 0.02, float(w.get("end") or (ws + 0.1)))
+                ws = max(prev_end, _parse_finite_nonneg_float(w.get("start"), prev_end, "Word start"))
+                we = max(ws + 0.02, _parse_finite_nonneg_float(w.get("end"), ws + 0.1, "Word end"))
                 gap_cs = int(round(max(0.0, ws - prev_end) * 100.0))
                 if gap_cs >= 5:
                     parts.append(f"{{\\k{gap_cs}}}")
@@ -4951,36 +5070,7 @@ def api_adr_patch(req: AdrPatchReq):
                 seed=eff_seed,
                 polyphone_fixes=req.polyphone_fixes,
             )
-            raw_line.write_bytes(wav_bytes)
-        elif req.engine == "cosyvoice3_local":
-            candidates = [
-                s for i, s in enumerate(segs)
-                if i != req.target_index
-                and not s.get("patched")
-                and (s.get("orig_text") or s.get("text") or "").strip()
-            ]
-            within_cap = [s for s in candidates if _safe_seg_dur(s) <= BREEZE_MAX_REF_SEC]
-            if within_cap:
-                best = max(within_cap, key=lambda x: float(x["end"]) - float(x["start"]))
-                ref_start = max(0.0, float(best["start"]))
-                ref_end = min(total_dur, float(best["end"])) if total_dur > 0 else float(best["end"])
-                ref_text = (best.get("orig_text") or best.get("text") or "").strip()
-            else:
-                ref_start, ref_end = 0.0, min(BREEZE_MAX_REF_SEC, total_dur)
-                ref_text = ""
-            run_ffmpeg(
-                ["ffmpeg", "-y", "-i", str(src_path), "-ss", f"{ref_start:.3f}", "-to", f"{ref_end:.3f}", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_24k)],
-                err_prefix="Failed to slice CosyVoice3 reference audio",
-            )
-            eff_seed = req.seed if req.seed is not None else random.SystemRandom().randint(1, 2147483647)
-            wav_bytes = cosyvoice3_tts_call(
-                req.new_text,
-                style=req.style,
-                ref_audio_url=f"/workspace_audio/adr/{ref_24k.name}",
-                ref_text=ref_text,
-                seed=eff_seed,
-            )
-            raw_line.write_bytes(wav_bytes)
+            raw_line.write_bytes(_apply_wav_speed(wav_bytes, req.speed))
         else:
             eff_model = (req.model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
             if eff_model == "breeze-tts-2":
@@ -4992,7 +5082,7 @@ def api_adr_patch(req: AdrPatchReq):
                 raise HTTPException(status_code=400, detail="Gemini API patching requires a selected voice_id.")
             validate_engine_voice(eff_model, req.voice_id)
             wav_bytes = gemini_tts_call(get_gemini_key(), eff_model, req.new_text, req.style, req.voice_id)
-            raw_line.write_bytes(wav_bytes)
+            raw_line.write_bytes(_apply_wav_speed(wav_bytes, req.speed))
 
         orig_lufs = measure_wav_lufs(src_path)
         target_lufs = max(-28.0, min(-10.0, round(orig_lufs, 1))) if orig_lufs is not None else -16.0
@@ -5378,6 +5468,7 @@ def api_breeze_test(req: BreezeTestReq):
         req.seed,
         polyphone_fixes=req.polyphone_fixes,
     )
+    wav_bytes = _apply_wav_speed(wav_bytes, req.speed)
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     fname = f"breeze_test_{uuid.uuid4().hex[:8]}.wav"
     TAKES_DIR.mkdir(parents=True, exist_ok=True)
@@ -5681,9 +5772,14 @@ def api_llm_models(req: LlmModelsReq):
                 status_code=400,
                 detail="尚未配置 Gemini API Key，请先配置 Key 后再拉取模型列表。",
             )
-        url = f"{GEMINI_API_BASE}/models?key={urllib.parse.quote(api_key, safe='')}&pageSize=100"
+        url = f"{GEMINI_API_BASE}/models?pageSize=100"
         try:
-            data = _llm_raw_request(url, method="GET", headers={"User-Agent": "Sonora/2.0"}, timeout=12.0)
+            data = _llm_raw_request(
+                url,
+                method="GET",
+                headers=gemini_headers(api_key, json_body=False),
+                timeout=12.0,
+            )
         except urllib.error.HTTPError as exc:
             if exc.code in (400, 401, 403):
                 raise HTTPException(status_code=400, detail="API Key 无效或无权限，请检查 Gemini API Key 是否正确") from exc
@@ -8278,7 +8374,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
         out_wav = SONGS_DIR / f"song_fix_{ts}_{uid}.wav"
         tmp_dir = Path(tempfile.mkdtemp(prefix=f"sonora_fix_{uid}_"))
         t0 = time.monotonic()
-        addon_manager.reset_task_cancel()
+        addon_manager.reset_task_cancel_if_idle()
 
         def _check_cancelled() -> None:
             if addon_manager.is_task_cancelled():
@@ -8493,7 +8589,8 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
             out_wav.unlink(missing_ok=True)
             raise
         finally:
-            addon_manager._clear_task_state()
+            if not addon_manager.is_busy():
+                addon_manager._clear_task_state()
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     try:
@@ -9856,21 +9953,26 @@ def _collect_referenced_workspace_paths(extra_urls: Optional[List[str]] = None) 
 
 
 def _scan_workspace_storage(
-    extra_urls: Optional[List[str]] = None, min_age_sec: int = 600
+    extra_urls: Optional[List[str]] = None,
+    min_age_sec: int = 600,
+    referenced: Optional[set[Path]] = None,
 ) -> Dict[str, Any]:
     work_root = WORK_DIR.resolve()
-    referenced = _collect_referenced_workspace_paths(extra_urls=extra_urls)
+    exports_root = EXPORTS_DIR.resolve()
+    stem_cache_root = (SONGS_DIR / ".stem_cache").resolve()
+    if referenced is None:
+        referenced = _collect_referenced_workspace_paths(extra_urls=extra_urls)
     now = time.time()
 
     scan_dirs = (
-        ("takes", TAKES_DIR),
-        ("voices", VOICES_DIR),
-        ("exports", EXPORTS_DIR),
-        ("adr", ADR_DIR),
-        ("sfx", SFX_DIR),
-        ("songs", SONGS_DIR),
-        ("covers", COVERS_DIR),
-        ("vc", VC_DIR),
+        ("takes", TAKES_DIR, work_root),
+        ("voices", VOICES_DIR, work_root),
+        ("exports", EXPORTS_DIR, exports_root),
+        ("adr", ADR_DIR, work_root),
+        ("sfx", SFX_DIR, work_root),
+        ("songs", SONGS_DIR, work_root),
+        ("covers", COVERS_DIR, work_root),
+        ("vc", VC_DIR, work_root),
     )
 
     total_audio_bytes = 0
@@ -9883,7 +9985,7 @@ def _scan_workspace_storage(
     orphan_paths: List[Path] = []
     breakdown: List[Dict[str, Any]] = []
 
-    for label, folder in scan_dirs:
+    for label, folder, root_guard in scan_dirs:
         dir_orphan_count = 0
         dir_orphan_bytes = 0
         if folder.is_dir():
@@ -9897,7 +9999,9 @@ def _scan_workspace_storage(
                     resolved = p.resolve()
                 except OSError:
                     continue
-                if not resolved.is_relative_to(work_root):
+                if not resolved.is_relative_to(root_guard):
+                    continue
+                if label == "songs" and resolved.is_relative_to(stem_cache_root):
                     continue
                 sz = st.st_size
                 total_audio_bytes += sz
@@ -9970,9 +10074,10 @@ class StorageCleanupRequest(BaseModel):
 @app.post("/api/storage/cleanup")
 def api_storage_cleanup(req: StorageCleanupRequest):
     work_root = WORK_DIR.resolve()
+    exports_root = EXPORTS_DIR.resolve()
     # Fail closed: never delete workspace audio unless the persisted studio state could be read
     # and parsed, otherwise in-use projects would be misclassified as orphans.
-    _, state_files, state_errors = _collect_referenced_workspace_paths_with_status(extra_urls=req.keep_urls)
+    referenced, state_files, state_errors = _collect_referenced_workspace_paths_with_status(extra_urls=req.keep_urls)
     if state_errors:
         raise HTTPException(
             status_code=409,
@@ -9983,7 +10088,7 @@ def api_storage_cleanup(req: StorageCleanupRequest):
             status_code=409,
             detail="尚未找到已保存的工作台状态（studio_state.json），已取消清理以避免误删作品。请先打开一次工作台并生成一条记录后再试。",
         )
-    scan = _scan_workspace_storage(extra_urls=req.keep_urls, min_age_sec=req.min_age_sec)
+    scan = _scan_workspace_storage(extra_urls=req.keep_urls, min_age_sec=req.min_age_sec, referenced=referenced)
     targets: List[Path] = scan.pop("_orphan_paths", [])
     deleted_count = 0
     failed_count = 0
@@ -10007,10 +10112,12 @@ def api_storage_cleanup(req: StorageCleanupRequest):
 
     for p in targets:
         try:
-            if p.is_symlink() or not p.is_file() or not p.is_relative_to(work_root):
+            in_work = p.is_relative_to(work_root)
+            in_exports = p.is_relative_to(exports_root)
+            if p.is_symlink() or not p.is_file() or (not in_work and not in_exports):
                 continue
             sz = p.stat().st_size
-            rel = p.relative_to(work_root)
+            rel = p.relative_to(work_root) if in_work else Path("exports_tmp") / p.relative_to(exports_root)
             dest = trash_batch / rel
             if dest.exists():
                 dest = dest.with_name(f"{dest.stem}.{uuid.uuid4().hex[:6]}{dest.suffix}")
@@ -10030,7 +10137,7 @@ def api_storage_cleanup(req: StorageCleanupRequest):
                 except OSError:
                     pass
 
-    fresh = _scan_workspace_storage(extra_urls=req.keep_urls, min_age_sec=req.min_age_sec)
+    fresh = _scan_workspace_storage(extra_urls=req.keep_urls, min_age_sec=req.min_age_sec, referenced=referenced)
     fresh.pop("_orphan_paths", None)
     return {
         "ok": True,

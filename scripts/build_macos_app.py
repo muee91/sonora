@@ -149,9 +149,27 @@ def build_app() -> None:
             stderr=subprocess.DEVNULL,
         )
 
-        if DEST_APP.exists():
-            shutil.rmtree(DEST_APP)
-        shutil.copytree(staged_app, DEST_APP, symlinks=True)
+        # Atomic swap via sibling .new / .bak directories so a copy failure never deletes DEST_APP.
+        new_app = DEST_APP.with_name(f".{APP_NAME}.new.{os.getpid()}")
+        bak_app = DEST_APP.with_name(f".{APP_NAME}.bak.{os.getpid()}")
+        for stale in (new_app, bak_app):
+            if stale.exists():
+                shutil.rmtree(stale)
+        shutil.copytree(staged_app, new_app, symlinks=True)
+        moved_old = False
+        try:
+            if DEST_APP.exists():
+                os.replace(DEST_APP, bak_app)
+                moved_old = True
+            os.replace(new_app, DEST_APP)
+        except Exception:
+            if new_app.exists():
+                shutil.rmtree(new_app, ignore_errors=True)
+            if moved_old and bak_app.exists() and not DEST_APP.exists():
+                os.replace(bak_app, DEST_APP)
+            raise
+        if moved_old and bak_app.exists():
+            shutil.rmtree(bak_app, ignore_errors=True)
 
     if Path(LSREGISTER).exists():
         subprocess.run(

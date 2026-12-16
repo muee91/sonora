@@ -890,8 +890,10 @@ class BreezeTTSManager:
     def is_busy(self) -> bool:
         return self._infer_lock.locked()
 
-    def unload(self) -> None:
+    def unload(self, force: bool = False) -> None:
         acquired = self._infer_lock.acquire(timeout=1.5)
+        if not acquired and not force:
+            return
         try:
             with self._lock:
                 if self.is_running():

@@ -959,50 +959,59 @@ class SfxEngineManager:
     def is_busy(self) -> bool:
         return self._infer_lock.locked()
 
-    def unload(self, fast: bool = False) -> dict:
+    def unload(self, fast: bool = False, force: bool = False) -> dict:
         """Unload weights and stop the worker process completely so macOS/Win/Linux reclaims memory."""
         if not is_apple_silicon() and self.addon_manager is not None:
             try:
-                self.addon_manager.unload(fast=fast)
+                res = self.addon_manager.unload(fast=fast, force=force)
+                if isinstance(res, dict) and res.get("skipped_busy"):
+                    return {"ok": True, "skipped_busy": True, "running": True}
             except Exception:
                 pass
             self.invalidate_status_cache()
             if fast:
                 return {"ok": True, "running": False, "model_loaded": False}
             return self.get_status(force=True)
+        acquired = self._infer_lock.acquire(timeout=0.2 if fast else 1.5)
+        if not acquired and not force:
+            return {"ok": True, "skipped_busy": True, "running": True}
         http_timeout = 0.5 if fast else 5
         wait_sec = 1.0 if fast else 4.0
-        with self._lock:
-            try:
-                self._loopback_request("/unload", payload={}, method="POST", timeout=http_timeout)
-            except Exception:
-                pass
-            pids = self._find_managed_pids()
-            for pid in pids:
+        try:
+            with self._lock:
                 try:
-                    if IS_WINDOWS:
-                        subprocess.run(
-                            ["taskkill", "/PID", str(pid), "/T", "/F"],
-                            capture_output=True, check=False, timeout=5, **_subprocess_kwargs(),
-                        )
-                    else:
-                        os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+                    self._loopback_request("/unload", payload={}, method="POST", timeout=http_timeout)
                 except Exception:
                     pass
-            if pids and not IS_WINDOWS:
-                deadline = time.time() + wait_sec
-                while time.time() < deadline:
-                    if not self._find_managed_pids():
-                        break
-                    time.sleep(0.1)
-                for pid in self._find_managed_pids():
+                pids = self._find_managed_pids()
+                for pid in pids:
                     try:
-                        os.kill(pid, signal.SIGKILL)
+                        if IS_WINDOWS:
+                            subprocess.run(
+                                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                                capture_output=True, check=False, timeout=5, **_subprocess_kwargs(),
+                            )
+                        else:
+                            os.kill(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
                     except Exception:
                         pass
-            self._proc = None
+                if pids and not IS_WINDOWS:
+                    deadline = time.time() + wait_sec
+                    while time.time() < deadline:
+                        if not self._find_managed_pids():
+                            break
+                        time.sleep(0.1)
+                    for pid in self._find_managed_pids():
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except Exception:
+                            pass
+                self._proc = None
+        finally:
+            if acquired:
+                self._infer_lock.release()
             try:
                 self._pid_file().unlink(missing_ok=True)
             except Exception:

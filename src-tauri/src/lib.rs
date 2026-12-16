@@ -401,6 +401,7 @@ fn resolve_bundled_ffmpeg(app: &tauri::AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|p| is_real_binary(p))
 }
 
+#[cfg(debug_assertions)]
 fn find_dev_project_root() -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
@@ -437,9 +438,12 @@ fn build_sidecar_command(
         "sonora-backend"
     };
 
+    #[cfg(debug_assertions)]
     let force_dev_python = std::env::var("SONORA_USE_DEV_PYTHON")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    #[cfg(not(debug_assertions))]
+    let force_dev_python = false;
 
     let mut cmd = if !force_dev_python {
         let exe_sibling = std::env::current_exe()
@@ -451,17 +455,37 @@ fn build_sidecar_command(
             let mut c = Command::new(bin_path);
             c.current_dir(data_dir);
             c
-        } else if let Some(root) = find_dev_project_root() {
-            build_python_dev_command(&root)
         } else {
-            return Err(format!(
-                "未找到后端可执行文件 ({sidecar_name}) 或源码 server.py，请重新安装 Sonora。"
-            ));
+            #[cfg(debug_assertions)]
+            {
+                if let Some(root) = find_dev_project_root() {
+                    build_python_dev_command(&root)
+                } else {
+                    return Err(format!(
+                        "未找到后端可执行文件 ({sidecar_name}) 或源码 server.py，请重新安装 Sonora。"
+                    ));
+                }
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                return Err(format!(
+                    "未找到后端可执行文件 ({sidecar_name})，请重新安装 Sonora。"
+                ));
+            }
         }
-    } else if let Some(root) = find_dev_project_root() {
-        build_python_dev_command(&root)
     } else {
-        return Err("SONORA_USE_DEV_PYTHON=1 已设置，但未找到 server.py。".to_string());
+        #[cfg(debug_assertions)]
+        {
+            if let Some(root) = find_dev_project_root() {
+                build_python_dev_command(&root)
+            } else {
+                return Err("SONORA_USE_DEV_PYTHON=1 已设置，但未找到 server.py。".to_string());
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            unreachable!()
+        }
     };
 
     cmd.env("HOST", "127.0.0.1")
@@ -509,6 +533,7 @@ fn build_sidecar_command(
     Ok((cmd, log_path))
 }
 
+#[cfg(debug_assertions)]
 fn build_python_dev_command(project_root: &Path) -> Command {
     let venv_python = if cfg!(target_os = "windows") {
         project_root.join(".venv").join("Scripts").join("python.exe")

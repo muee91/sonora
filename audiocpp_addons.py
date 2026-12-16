@@ -878,6 +878,17 @@ class AudioCppAddonManager:
     def reset_task_cancel(self) -> None:
         self._task_cancel_event.clear()
 
+    def reset_task_cancel_if_idle(self) -> bool:
+        """Clear cancel flag only when no inference lock holder is active."""
+        acquired = self._infer_lock.acquire(blocking=False)
+        if not acquired:
+            return False
+        try:
+            self._task_cancel_event.clear()
+            return True
+        finally:
+            self._infer_lock.release()
+
     def is_task_cancelled(self) -> bool:
         return self._task_cancel_event.is_set()
 
@@ -2445,8 +2456,8 @@ class AudioCppAddonManager:
             if eff_addon == "ace_step_xl_sft_q8dit"
             else ("ACE-Step 1.5 Base" if eff_addon == "ace_step_base_q8" else "ACE-Step 1.5")
         )
-        self.reset_task_cancel()
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="song",
@@ -2688,8 +2699,8 @@ class AudioCppAddonManager:
             max(1.0, min(600.0, float(duration_sec if duration_sec > 0 else (45.0 if instrumental else 90.0)))),
             2,
         )
-        self.reset_task_cancel()
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="song",
@@ -2766,8 +2777,8 @@ class AudioCppAddonManager:
         timeout: int = 420,
     ) -> Dict[str, Any]:
         """Transcribe an audio file into an editable ABC notation score via SheetSage2 (FP32 orig)."""
-        self.reset_task_cancel()
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="score",
@@ -2850,8 +2861,8 @@ class AudioCppAddonManager:
         eff_abc = (abc or "").strip()
         if eff_abc and eff_cot == "off":
             eff_cot = "full"
-        self.reset_task_cancel()
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="song",
@@ -2945,8 +2956,8 @@ class AudioCppAddonManager:
         eff_tags = (tags or "").strip()
         if not eff_tags:
             raise ValueError("MuLaCover 需要填写风格/乐器标签（tags）。")
-        self.reset_task_cancel()
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="song",
@@ -3121,8 +3132,8 @@ class AudioCppAddonManager:
         timeout: int = 900,
     ) -> Dict[str, Any]:
         """Full AI singing cover pipeline: optional BS-RoFormer split -> vocal check -> SoulX-Singer SVC -> FFmpeg mix."""
-        self.reset_task_cancel()
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="cover",
@@ -3308,8 +3319,8 @@ class AudioCppAddonManager:
         if align_val not in ("sentence_level", "put_to_front"):
             raise ValueError(f"Unsupported lyric_alignment: {align_val} (expected 'sentence_level' or 'put_to_front')")
 
-        self.reset_task_cancel()
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="cover",
@@ -3584,8 +3595,8 @@ class AudioCppAddonManager:
         """Split an audio file into 6 stems (vocals, drums, bass, guitar, piano, other) using BS-RoFormer SW."""
         out_dir.mkdir(parents=True, exist_ok=True)
         wav_44k = out_dir / "mix_44k.wav"
-        self.reset_task_cancel()
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="stems",
@@ -3828,8 +3839,10 @@ class AudioCppAddonManager:
     def is_busy(self) -> bool:
         return self._infer_lock.locked()
 
-    def unload(self, fast: bool = False) -> dict:
+    def unload(self, fast: bool = False, force: bool = False) -> dict:
         acquired = self._infer_lock.acquire(timeout=0.2 if fast else 1.5)
+        if not acquired and not force:
+            return {"running": True, "skipped_busy": True, "loaded_model_id": self._loaded_model_id}
         try:
             self.shutdown(fast=fast or not acquired)
         finally:

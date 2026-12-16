@@ -223,6 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var startedServerByApp = false
     private var audioSilencedForExit = false
     private var isSilencingForExit = false
+    private var exitSilenceWaiters: [() -> Void] = []
     private var allowWindowClose = false
     private var lastMouseDownEvent: NSEvent?
     private var lastMouseDownAt: TimeInterval = 0
@@ -303,19 +304,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
     }
 
+    private func isLoopbackHost(_ rawHost: String?) -> Bool {
+        guard let h = rawHost?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+    }
+
+    private func isAllowedAppURL(_ url: URL?) -> Bool {
+        guard let url = url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http",
+              isLoopbackHost(url.host) else {
+            return false
+        }
+        return (url.port ?? 80) == self.port
+    }
+
+    @available(macOS 12.0, *)
+    private func isAllowedAppOrigin(_ origin: WKSecurityOrigin) -> Bool {
+        let proto = origin.protocol.lowercased()
+        guard proto == "http", isLoopbackHost(origin.host) else {
+            return false
+        }
+        let effPort = origin.port == 0 ? 80 : origin.port
+        return effPort == self.port
+    }
+
+    private func enqueueExitSilence(_ waiter: @escaping () -> Void) {
+        exitSilenceWaiters.append(waiter)
+        if isSilencingForExit {
+            return
+        }
+        isSilencingForExit = true
+        silenceAudioThen { [weak self] in
+            guard let self = self else {
+                waiter()
+                return
+            }
+            self.audioSilencedForExit = true
+            self.isSilencingForExit = false
+            let pending = self.exitSilenceWaiters
+            self.exitSilenceWaiters.removeAll()
+            for fn in pending {
+                fn()
+            }
+        }
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if allowWindowClose || audioSilencedForExit {
             return true
         }
-        if isSilencingForExit {
-            return false
-        }
-        isSilencingForExit = true
-        silenceAudioThen { [weak self] in
+        enqueueExitSilence { [weak self] in
             guard let self = self else { return }
-            self.audioSilencedForExit = true
             self.allowWindowClose = true
-            self.isSilencingForExit = false
             sender.close()
         }
         return false
@@ -325,17 +368,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         if audioSilencedForExit {
             return .terminateNow
         }
-        if isSilencingForExit {
-            return .terminateLater
-        }
-        isSilencingForExit = true
-        silenceAudioThen { [weak self] in
-            guard let self = self else {
-                sender.reply(toApplicationShouldTerminate: true)
-                return
-            }
-            self.audioSilencedForExit = true
-            self.isSilencingForExit = false
+        enqueueExitSilence {
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -351,13 +384,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             mouseUpMonitor = nil
         }
         lastMouseDownEvent = nil
-        if startedServerByApp, let proc = serverProcess, proc.isRunning {
-            proc.terminate()
-            let deadline = Date().addingTimeInterval(2.5)
-            while proc.isRunning && Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.05)
+        if startedServerByApp, let proc = serverProcess {
+            let pid = proc.processIdentifier
+            if pid > 0 {
+                let pgid = -pid
+                var exited = (kill(pgid, 0) != 0 && !proc.isRunning)
+                if !exited {
+                    _ = kill(pgid, SIGTERM)
+                    let deadline = Date().addingTimeInterval(2.5)
+                    while Date() < deadline {
+                        if !proc.isRunning && kill(pgid, 0) != 0 {
+                            exited = true
+                            break
+                        }
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                    if !exited {
+                        _ = kill(pgid, SIGKILL)
+                        let killDeadline = Date().addingTimeInterval(0.4)
+                        while Date() < killDeadline {
+                            if !proc.isRunning && kill(pgid, 0) != 0 {
+                                exited = true
+                                break
+                            }
+                            Thread.sleep(forTimeInterval: 0.04)
+                        }
+                    }
+                }
+                if exited {
+                    try? FileManager.default.removeItem(at: pidFileURL)
+                }
             }
-            try? FileManager.default.removeItem(at: pidFileURL)
         }
     }
 
@@ -711,8 +768,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         let qLog = shellSingleQuote(logFileURL.path)
         let cmd = """
         export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
-        [ -f "$HOME/.zprofile" ] && source "$HOME/.zprofile" >/dev/null 2>&1 || true
-        [ -f "$HOME/.zshrc" ] && source "$HOME/.zshrc" >/dev/null 2>&1 || true
         PROJ_DIR=\(qDir)
         LOG_FILE=\(qLog)
         export PORT=\(port)
@@ -721,9 +776,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         if [ -x "$PROJ_DIR/.venv/bin/python" ]; then
           PY="$PROJ_DIR/.venv/bin/python"
         else
-          PY="$(command -v python3)"
+          PY="$(command -v python3 || true)"
         fi
-        exec "$PY" "$PROJ_DIR/server.py" >> "$LOG_FILE" 2>&1
+        if [ -z "$PY" ]; then
+          echo "Sonora launcher error: python3 not found" >> "$LOG_FILE"
+          exit 127
+        fi
+        exec "$PY" -c 'import os, sys; os.setpgrp(); os.execv(sys.argv[1], sys.argv[1:])' "$PY" "$PROJ_DIR/server.py" >> "$LOG_FILE" 2>&1
         """
 
         let proc = Process()
@@ -772,6 +831,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     // MARK: - WKScriptMessageHandler (Window Actions & Base64 Blob Save)
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if #available(macOS 12.0, *) {
+            guard isAllowedAppOrigin(message.frameInfo.securityOrigin) else {
+                return
+            }
+        } else {
+            guard isAllowedAppURL(message.webView?.url) else {
+                return
+            }
+        }
         if message.name == "windowAction" {
             guard let body = message.body as? [String: Any],
                   let action = body["action"] as? String else {
@@ -806,9 +874,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
         guard message.name == "saveFile",
               let body = message.body as? [String: Any],
-              let filename = body["filename"] as? String,
+              let rawFilename = body["filename"] as? String,
               let b64 = body["base64"] as? String,
+              b64.utf8.count <= 256 * 1024 * 1024,
               let data = Data(base64Encoded: b64) else {
+            return
+        }
+        let filename = (rawFilename as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !filename.isEmpty, filename != ".", filename != ".." else {
             return
         }
         let panel = NSSavePanel()
@@ -872,7 +945,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     @available(macOS 12.0, *)
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        if origin.host == "127.0.0.1" || origin.host == "localhost" {
+        if isAllowedAppOrigin(origin) {
             decisionHandler(.grant)
         } else {
             decisionHandler(.deny)
@@ -881,12 +954,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     // MARK: - WKNavigationDelegate & WKDownloadDelegate
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if let url = navigationAction.request.url,
-           let scheme = url.scheme?.lowercased(),
-           (scheme == "http" || scheme == "https"),
-           let host = url.host?.lowercased(),
-           host != "127.0.0.1" && host != "localhost" {
-            NSWorkspace.shared.open(url)
+        if let url = navigationAction.request.url {
+            let scheme = url.scheme?.lowercased() ?? ""
+            if scheme == "http" || scheme == "https" {
+                if isAllowedAppURL(url) {
+                    decisionHandler(.allow)
+                    return
+                }
+                if !isLoopbackHost(url.host) {
+                    NSWorkspace.shared.open(url)
+                }
+                decisionHandler(.cancel)
+                return
+            }
+            if scheme == "about" || scheme == "blob" || scheme == "data" {
+                decisionHandler(.allow)
+                return
+            }
             decisionHandler(.cancel)
             return
         }

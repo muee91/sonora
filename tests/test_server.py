@@ -1323,7 +1323,10 @@ class ServerUnitTests(unittest.TestCase):
             '{"tag_name":"v9.2.0","html_url":"https://github.com/muee91/sonora/releases/tag/v9.2.0",'
             '"body":"New features","published_at":"2026-12-12T00:00:00Z"}'
         )
-        with patch.object(server.urllib.request, "urlopen", return_value=FakeResp(rel_json)) as mock_open:
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": ""}, clear=False),
+            patch.object(server.urllib.request, "urlopen", return_value=FakeResp(rel_json)) as mock_open,
+        ):
             r1 = server.api_app_check_update(force=True)
             r2 = server.api_app_check_update(force=False)
         self.assertTrue(r1["ok"])
@@ -1395,6 +1398,8 @@ class ServerUnitTests(unittest.TestCase):
                     "_run_update_cmd",
                     side_effect=lambda cmd, *a, **kw: "https://github.com/muee91/sonora.git"
                     if cmd[:2] == ["git", "remote"]
+                    else "main"
+                    if cmd[:3] == ["git", "rev-parse", "--abbrev-ref"]
                     else " M server.py",
                 ),
             ):
@@ -1414,6 +1419,8 @@ class ServerUnitTests(unittest.TestCase):
                     return "https://github.com/muee91/sonora.git"
                 if cmd[:2] == ["git", "status"]:
                     return ""
+                if cmd[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+                    return "main"
                 if cmd[:2] == ["git", "rev-parse"]:
                     if (root / "VERSION").read_text(encoding="utf-8").strip() == "1.0.0":
                         return "aaaa1111"
@@ -3140,7 +3147,9 @@ class ServerUnitTests(unittest.TestCase):
 
         # 4. POST /api/llm/models -> Gemini /v1beta/models filters generateContent & puts gemini- first
         def fake_gemini_models(url, payload=None, method="GET", headers=None, timeout=12.0):
-            self.assertIn("/models?key=AIzaSyTestGeminiKey", url)
+            self.assertNotIn("key=", url)
+            self.assertIn("/models?pageSize=100", url)
+            self.assertEqual((headers or {}).get("x-goog-api-key"), "AIzaSyTestGeminiKey")
             return {
                 "models": [
                     {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
@@ -5507,3 +5516,95 @@ class BackendIdentityAndLlmHostTests(unittest.TestCase):
         self.assertTrue(body.get("ok"))
         self.assertIn("active", body)
         self.assertIsInstance(body["active"], bool)
+
+
+class BatchTwoHardeningTests(unittest.TestCase):
+    """Regression coverage for Batch 2 blind-review security, concurrency, and correctness fixes."""
+
+    def test_github_origin_validation_is_strictly_anchored(self):
+        self.assertTrue(server._is_trusted_github_origin_url("https://github.com/muee91/sonora.git", "muee91/sonora"))
+        self.assertTrue(server._is_trusted_github_origin_url("https://github.com/muee91/sonora", "muee91/sonora"))
+        self.assertTrue(server._is_trusted_github_origin_url("git@github.com:muee91/sonora.git", "muee91/sonora"))
+        self.assertTrue(server._is_trusted_github_origin_url("ssh://git@github.com/muee91/sonora.git", "muee91/sonora"))
+        self.assertFalse(server._is_trusted_github_origin_url("https://evil.com/muee91/sonora.git", "muee91/sonora"))
+        self.assertFalse(server._is_trusted_github_origin_url("https://github.com.evil.com/muee91/sonora.git", "muee91/sonora"))
+        self.assertFalse(server._is_trusted_github_origin_url("https://github.com/evil/muee91/sonora.git", "muee91/sonora"))
+
+    def test_denoise_filter_uses_basename_and_validates_rnnoise_error(self):
+        af, label = server.build_denoise_filter("strong", use_rnnoise=True)
+        self.assertIn("arnndn=m='rnnoise.rnnn'", af)
+        self.assertNotIn("models/denoise/rnnoise.rnnn", af)
+        self.assertIn("RNNoise", label)
+
+    def test_openai_compat_url_dns_failure_fails_closed(self):
+        from fastapi import HTTPException
+        with patch.object(server.socket, "getaddrinfo", side_effect=OSError("DNS down")):
+            with self.assertRaises(HTTPException) as ctx:
+                server._validate_openai_compat_url("https://unresolvable.example.com/v1")
+            self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_adr_export_subtitles_ass_rejects_nan_and_non_numeric(self):
+        client = TestClient(server.app)
+        for bad_val in ("abc", float("nan"), float("inf")):
+            if isinstance(bad_val, float):
+                continue  # JSON cannot encode literal NaN/Inf via TestClient
+            r = client.post(
+                "/api/adr/export-subtitles",
+                json={"format": "ass", "segments": [{"start": bad_val, "end": 2.0, "text": "hi"}]},
+            )
+            self.assertEqual(r.status_code, 400)
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as ctx:
+            server._parse_finite_nonneg_float(float("nan"), 0.0, "start")
+        self.assertEqual(ctx.exception.status_code, 400)
+        with self.assertRaises(HTTPException) as ctx2:
+            server._parse_finite_nonneg_float(float("inf"), 0.0, "end")
+        self.assertEqual(ctx2.exception.status_code, 400)
+
+    def test_storage_scan_handles_exports_and_skips_stem_cache(self):
+        old_ts = time.time() - 3600
+        exp_file = server.EXPORTS_DIR / "stale_export_test.wav"
+        exp_file.parent.mkdir(parents=True, exist_ok=True)
+        exp_file.write_bytes(b"RIFF" + b"\x00" * 64)
+        os.utime(exp_file, (old_ts, old_ts))
+
+        stem_cache_dir = server.SONGS_DIR / ".stem_cache" / "abc123"
+        stem_cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_file = stem_cache_dir / "vocals.wav"
+        cache_file.write_bytes(b"RIFF" + b"\x00" * 64)
+        os.utime(cache_file, (old_ts, old_ts))
+        try:
+            res = server._scan_workspace_storage(min_age_sec=600, referenced=set())
+            orphans = set(res["_orphan_paths"])
+            self.assertIn(exp_file.resolve(), orphans)
+            self.assertNotIn(cache_file.resolve(), orphans)
+        finally:
+            exp_file.unlink(missing_ok=True)
+            cache_file.unlink(missing_ok=True)
+
+    def test_addon_unload_skips_when_busy_and_not_forced(self):
+        with tempfile.TemporaryDirectory() as td:
+            mgr = server.AudioCppAddonManager(pathlib.Path(td), pathlib.Path(td) / "rt")
+            mgr._infer_lock.acquire()
+            try:
+                with patch.object(mgr, "shutdown") as mock_shut:
+                    res = mgr.unload(fast=True, force=False)
+                    self.assertTrue(res.get("skipped_busy"))
+                    mock_shut.assert_not_called()
+            finally:
+                mgr._infer_lock.release()
+
+    def test_llm_key_replaces_previous_custom_host(self):
+        client = TestClient(server.app)
+        written: dict[str, str] = {}
+        with patch.object(server, "_write_dotenv_key", side_effect=lambda k, v: written.__setitem__(k, v)):
+            with patch.object(server, "_validate_openai_compat_url", return_value="https://new-host.example/v1"):
+                with patch.dict(os.environ, {"OPENAI_COMPAT_API_HOSTS": "old-host.example"}, clear=False):
+                    r = client.post(
+                        "/api/settings/llm-key",
+                        json={"api_key": "sk-new-key-1234", "base_url": "https://new-host.example/v1"},
+                    )
+                    self.assertEqual(r.status_code, 200, r.text)
+                    self.assertEqual(written.get("OPENAI_COMPAT_API_HOSTS"), "new-host.example")
+                    self.assertEqual(os.environ.get("OPENAI_COMPAT_API_HOSTS"), "new-host.example")
+
