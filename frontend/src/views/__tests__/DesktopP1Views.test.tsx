@@ -13,6 +13,8 @@ import type {
 import { SystemSetupPanel } from '../../components/settings/SystemSetupPanel'
 import { QuickStudioView } from '../QuickStudioView'
 import { SettingsView } from '../SettingsView'
+import { AppUpdateCard } from '../../components/settings/AppUpdateCard'
+import { LicenseBadge } from '../../components/settings/LicenseBadge'
 import { SfxView } from '../SfxView'
 import { SongStudioView } from '../SongStudioView'
 import { VocalCoverView } from '../VocalCoverView'
@@ -597,6 +599,72 @@ describe('Desktop blind review P1 view behaviors', () => {
       toggleBtn?.click()
     })
     expect(container.textContent).toContain('口播 1/3')
+  })
+
+  it('P2 #26/#27: LicenseBadge is keyboard-focusable with inline non-commercial label, empty LLM model has no dangling dot, About page primary CTA is Check Updates', async () => {
+    globalThis.fetch = installDefaultFetchMock() as unknown as typeof fetch
+    const base = makeSharedProps({
+      state: {
+        ...getDefaultState(),
+        lang: 'zh',
+        model: 'gemini-3.8-flash-tts',
+        llm: { ...getDefaultState().llm, provider: 'openai_compat', model: '' },
+      },
+      backend: makeBackend({ has_gemini_key: true, has_llm_api_key: true }),
+    })
+    await act(async () => {
+      root.render(
+        <SettingsView
+          {...base}
+          focusKeyNonce={0}
+          onResetDemoData={vi.fn()}
+          activeSubTab="engines"
+          onChangeSubTab={vi.fn()}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    // Empty model must not render a dangling separator
+    expect(container.textContent).toMatch(/OpenAI \/ Ollama · 未填写模型/)
+    expect(container.textContent).not.toContain('OpenAI / Ollama ·  ')
+
+    // LicenseBadge compact: focusable + explicit inline non-commercial short label
+    await act(async () => {
+      root.render(<LicenseBadge compact locale="zh" tier="non_commercial" note="研究用途" />)
+    })
+    const badge = container.querySelector('[data-testid="license-badge-short-label"]')?.parentElement as HTMLElement | null
+    expect(badge?.getAttribute('tabindex')).toBe('0')
+    expect(container.textContent).toContain('仅非商')
+
+    // About page: Check Updates is the amber primary action, Welcome Guide is secondary
+    const onCheckUpdate = vi.fn()
+    await act(async () => {
+      root.render(
+        <AppUpdateCard
+          locale="zh"
+          currentVersion="2.0.1"
+          ffmpegReady
+          updateInfo={null}
+          checkingUpdate={false}
+          updatingApp={false}
+          releaseUrl="https://example.com"
+          authorProfileUrl="https://example.com/a"
+          authorHandle="@a"
+          onCheckUpdate={onCheckUpdate}
+          onOneClickUpdate={vi.fn()}
+          onResetDemo={vi.fn()}
+          onOpenOnboarding={vi.fn()}
+        />,
+      )
+    })
+    const checkBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('检查更新'),
+    ) as HTMLButtonElement | undefined
+    const guideBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('欢迎引导'),
+    ) as HTMLButtonElement | undefined
+    expect(checkBtn?.className).toContain('bg-amber-500')
+    expect(guideBtn?.className).not.toContain('bg-amber-500')
   })
 
   it('VoicesView & VocalCoverView (#25): accurate navigation path and unambiguous cover label', async () => {

@@ -39,6 +39,7 @@
   --color-ink-muted: var(--ink-muted);
   --color-border-subtle: var(--border-subtle);
   --color-border-strong: var(--border-strong);
+  --color-border-default: var(--border-default);
   --color-status-emerald-bg: var(--status-emerald-bg);
   --color-status-emerald-border: var(--status-emerald-border);
   --color-status-emerald-ink: var(--status-emerald-ink);
@@ -135,6 +136,7 @@
     --ink-muted: #7a8296;
     --border-subtle: rgba(255, 255, 255, 0.07);
     --border-strong: rgba(255, 255, 255, 0.14);
+    --border-default: rgba(255, 255, 255, 0.1);
     --status-emerald-bg: rgba(16, 185, 129, 0.12);
     --status-emerald-border: rgba(52, 211, 153, 0.30);
     --status-emerald-ink: #6ee7b7;
@@ -495,6 +497,7 @@ html[data-theme='light'] {
   --ink-muted: #526078;
   --border-subtle: rgba(15, 23, 42, 0.085);
   --border-strong: rgba(15, 23, 42, 0.16);
+  --border-default: rgba(15, 23, 42, 0.12);
   --status-emerald-bg: #ecfdf5;
   --status-emerald-border: rgba(5, 150, 105, 0.32);
   --status-emerald-ink: #047857;
@@ -564,6 +567,28 @@ html[data-theme='light'] input[type='range'].beui-slider::-webkit-slider-thumb {
   background: #f59e0b;
   border: 2px solid #ffffff;
   box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.45), 0 2px 6px rgba(15, 23, 42, 0.22);
+}
+/* Firefox light slider parity (::-moz-range-* so controls remain visible on Alabaster surfaces) */
+html[data-theme='light'] input[type='range'].beui-slider::-moz-range-track {
+  background: rgba(15, 23, 42, 0.13);
+}
+html[data-theme='light'] input[type='range'].beui-slider::-moz-range-progress {
+  background: #d97706;
+}
+html[data-theme='light'] input[type='range'].beui-slider::-moz-range-thumb {
+  background: #f59e0b;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.45), 0 2px 6px rgba(15, 23, 42, 0.22);
+}
+html[data-theme='light'] input[type='range'].dock-volume-slider::-moz-range-track {
+  background: rgba(15, 23, 42, 0.16);
+}
+html[data-theme='light'] input[type='range'].dock-volume-slider::-moz-range-thumb {
+  background: #111827;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+}
+html[data-theme='light'] input[type='range'].dock-volume-slider.is-boosted::-moz-range-thumb {
+  background: #d97706;
 }
 
 /* Light Placeholders (WCAG AA >= 4.5:1 on #f1f3f7 / #ffffff) */
@@ -813,8 +838,9 @@ html[data-theme='light'] [class*='text-[#4e5668]'] {
   color: #526078 !important;
 }
 
-/* Plain text-white (ONLY on neutral light surfaces — preserve white ink inside solid colored buttons/avatars) */
-html[data-theme='light'] [class~='text-white']:not([class*='bg-emerald-500']):not([class*='bg-amber-500']):not([class*='bg-rose-500']):not([class*='bg-sky-500']):not([class*='bg-purple-500']):not([class*='bg-indigo-500']):not([class*='from-amber-']):not([class*='from-emerald-']) {
+/* Plain text-white (ONLY on neutral light surfaces — preserve white ink inside solid colored buttons/avatars
+   AND inside dark cover/photo overlays such as bg-black/45, from-black/75 so cover captions stay legible) */
+html[data-theme='light'] [class~='text-white']:not([class*='bg-emerald-500']):not([class*='bg-amber-500']):not([class*='bg-rose-500']):not([class*='bg-sky-500']):not([class*='bg-purple-500']):not([class*='bg-indigo-500']):not([class*='from-amber-']):not([class*='from-emerald-']):not([class*='bg-black/']):not([class*='from-black']):not([class*='via-black']) {
   color: #0f172a !important;
 }
 html[data-theme='light'] [class~='hover:text-white']:hover,
@@ -1050,6 +1076,14 @@ html.theme-transitioning::view-transition-new(root) {
 html:not([data-theme='light']) [class*='text-[#6d7588]'],
 html:not([data-theme='light']) [class*='text-[#757e92]'] {
   color: #8a93a6 !important;
+}
+
+/* Dark-theme placeholder floor: #555e72 / #565f73 / #4e5668 / #5c6477 scored ~2.6–3.6:1 on dark inputs.
+   Lift every dark input/textarea placeholder to #8a93a6 (≥5.7:1) so hints stay readable. */
+html:not([data-theme='light']) input::placeholder,
+html:not([data-theme='light']) textarea::placeholder {
+  color: #8a93a6 !important;
+  opacity: 1;
 }
 
 /* Light-theme amber-500 text (icon/line accent) needs the same AA floor as amber-400. */

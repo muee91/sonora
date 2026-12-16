@@ -3,6 +3,9 @@ import { COPY, txt } from '../lib/copy'
 import {
   buildSafeRemoteDownloadUrl,
   buildSafeRemoteMediaUrl,
+  copyErrorDesc,
+  resolveRemoteError,
+  type RemoteErrorDesc,
   type RemoteLibraryItemDto,
   type RemoteLibraryKind,
   type RemotePlayOrder,
@@ -182,9 +185,17 @@ export function useMobileAudioPlayer({
   const [isMuted, setIsMutedState] = useState(false)
   const [isVolumeWritable, setIsVolumeWritable] = useState<boolean>(() => detectVolumeWritable(null))
   const [playOrder, setPlayOrder] = useState<RemotePlayOrder>('list')
-  const [autoplayNotice, setAutoplayNotice] = useState<string | null>(null)
+  const [autoplayNoticeActive, setAutoplayNoticeActive] = useState(false)
   const [isRecoveringAudio, setIsRecoveringAudio] = useState(false)
-  const [playbackError, setPlaybackError] = useState<string | null>(null)
+  const [playbackErrorDesc, setPlaybackErrorDesc] = useState<RemoteErrorDesc | null>(null)
+  const autoplayNotice = autoplayNoticeActive ? txt(COPY.remote.mobileAutoplayNotice, isZh) : null
+  const playbackError = resolveRemoteError(playbackErrorDesc, isZh)
+  const setAutoplayNotice = useCallback((next: string | null) => {
+    setAutoplayNoticeActive(next !== null)
+  }, [])
+  const setPlaybackError = useCallback((next: string | null) => {
+    setPlaybackErrorDesc(next === null ? null : copyErrorDesc(COPY.remote.audioPlaybackFailed))
+  }, [])
 
   const isZhRef = useRef(isZh)
   isZhRef.current = isZh

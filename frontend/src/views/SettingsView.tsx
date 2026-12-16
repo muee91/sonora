@@ -2436,8 +2436,12 @@ export function SettingsView({
                                     : 'Not Installed'
                               }`
                             : state.llm.provider === 'gemini'
-                              ? `Gemini · ${state.llm.model}`
-                              : `OpenAI / Ollama · ${state.llm.model}`}
+                              ? `Gemini · ${state.llm.model.trim() || (isZh ? '未填写模型' : 'No model')}`
+                              : state.llm.model.trim()
+                                ? `OpenAI / Ollama · ${state.llm.model.trim()}`
+                                : isZh
+                                  ? 'OpenAI / Ollama · 未填写模型'
+                                  : 'OpenAI / Ollama · No model'}
                         </span>
                         <ChevronDown
                           className={`w-4 h-4 text-ink-muted transition-transform duration-200 ${
@@ -2510,7 +2514,7 @@ export function SettingsView({
                                           ? '搜索模型（如 deepseek / qwen / claude）…'
                                           : 'Search models (e.g. deepseek / qwen / claude)…'
                                       }
-                                      className="w-full h-8 pl-8 pr-3 rounded-full bg-white/[0.03] border border-white/[0.07] text-[11.5px] text-[#f4f5f8] placeholder:text-[#555e72] focus:outline-none focus:border-amber-400/45"
+                                      className="w-full h-8 pl-8 pr-3 rounded-full bg-white/[0.03] border border-white/[0.07] text-[11.5px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
                                     />
                                   </div>
                                   <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#8d95a7] shrink-0">
@@ -2886,7 +2890,7 @@ export function SettingsView({
                                         }))
                                       }}
                                       placeholder="https://api.deepseek.com/v1"
-                                      className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#4e5668] focus:outline-none focus:border-amber-400/45"
+                                      className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
                                     />
                                   </div>
 
@@ -2925,7 +2929,7 @@ export function SettingsView({
                                                 ? 'sk-...（本机 Ollama 可留空）'
                                                 : 'sk-... (optional for local Ollama)'
                                           }
-                                          className="w-full h-9 pl-3 pr-9 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#4e5668] focus:outline-none focus:border-amber-400/45"
+                                          className="w-full h-9 pl-3 pr-9 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
                                         />
                                         <button
                                           type="button"
@@ -3008,7 +3012,7 @@ export function SettingsView({
                                         }))
                                       }}
                                       placeholder="deepseek-chat"
-                                      className="flex-1 min-w-[200px] h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#4e5668] focus:outline-none focus:border-amber-400/45"
+                                      className="flex-1 min-w-[200px] h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
                                     />
                                     <PillButton
                                       variant="secondary"

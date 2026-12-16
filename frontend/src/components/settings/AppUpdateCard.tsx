@@ -120,7 +120,11 @@ export function AppUpdateCard({
           type="button"
           disabled={checkingUpdate}
           onClick={onCheckUpdate}
-          className="inline-flex items-center justify-center gap-2 h-9.5 px-4.5 rounded-xl bg-surface-card hover:bg-surface-hover border border-border-default text-[13px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
+          className={`inline-flex items-center justify-center gap-2 h-9.5 px-4.5 rounded-xl text-[13px] transition-colors cursor-pointer disabled:opacity-50 ${
+            hasOneClickUpdate
+              ? 'bg-surface-card hover:bg-surface-hover border border-border-default font-medium text-ink-primary'
+              : 'bg-amber-500 hover:bg-amber-400 text-[#090b10] font-semibold'
+          }`}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
           <span>
@@ -138,11 +142,7 @@ export function AppUpdateCard({
           <button
             type="button"
             onClick={onOpenOnboarding}
-            className={`inline-flex items-center justify-center gap-2 h-9.5 px-4.5 rounded-xl text-[13px] transition-colors cursor-pointer ${
-              hasOneClickUpdate
-                ? 'bg-surface-card hover:bg-surface-hover border border-border-default font-medium text-ink-primary'
-                : 'bg-amber-500 hover:bg-amber-400 text-[#090b10] font-semibold'
-            }`}
+            className="inline-flex items-center justify-center gap-2 h-9.5 px-4.5 rounded-xl bg-surface-card hover:bg-surface-hover border border-border-default text-[13px] font-medium text-ink-primary transition-colors cursor-pointer"
           >
             <ArrowRight className="w-3.5 h-3.5" />
             <span>{isZh ? '欢迎引导' : 'Welcome Guide'}</span>

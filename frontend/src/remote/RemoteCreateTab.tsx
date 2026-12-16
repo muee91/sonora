@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, Mic, Music, RefreshCw, Sparkles } from 'lucide-react'
 import { COPY, fmt, txt } from '../lib/copy'
 import {
-  formatRemoteError,
+  copyErrorDesc,
+  describeRemoteError,
+  resolveRemoteError,
+  type RemoteErrorDesc,
   type RemoteGenerateSfxInput,
   type RemoteGenerateSongInput,
   type RemoteGenerateTtsInput,
@@ -88,7 +91,8 @@ export function RemoteCreateTab({
     songLang,
   } = draft
 
-  const [formError, setFormError] = useState<string | null>(null)
+  const [formError, setFormError] = useState<RemoteErrorDesc | null>(null)
+  const formErrorText = resolveRemoteError(formError, isZh)
   const formErrorRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -150,7 +154,7 @@ export function RemoteCreateTab({
         onDraftChange((prev) => ({ ...prev, ttsText: '', ttsStyle: '' }))
       }
     } catch (err) {
-      setFormError(formatRemoteError(err, isZh, 'request'))
+      setFormError(describeRemoteError(err, 'request'))
     }
   }
 
@@ -171,7 +175,7 @@ export function RemoteCreateTab({
         onDraftChange((prev) => ({ ...prev, sfxPrompt: '' }))
       }
     } catch (err) {
-      setFormError(formatRemoteError(err, isZh, 'request'))
+      setFormError(describeRemoteError(err, 'request'))
     }
   }
 
@@ -182,7 +186,7 @@ export function RemoteCreateTab({
     const lyrics = songLyrics.trim()
     if (!songReady || !style) return
     if (!songInstrumental && !lyrics) {
-      setFormError(txt(COPY.remote.songLyricsRequired, isZh))
+      setFormError(copyErrorDesc(COPY.remote.songLyricsRequired))
       return
     }
     try {
@@ -199,7 +203,7 @@ export function RemoteCreateTab({
         onDraftChange((prev) => ({ ...prev, songTitle: '', songStyle: '', songLyrics: '' }))
       }
     } catch (err) {
-      setFormError(formatRemoteError(err, isZh, 'request'))
+      setFormError(describeRemoteError(err, 'request'))
     }
   }
 
@@ -375,14 +379,14 @@ export function RemoteCreateTab({
                   />
                 </div>
 
-                {formError && (
+                {formErrorText && (
                   <div
                     ref={formErrorRef}
                     role="alert"
                     data-testid="remote-create-form-error"
                     className="rounded-2xl px-3.5 py-2.5 text-xs bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)]"
                   >
-                    {formError}
+                    {formErrorText}
                   </div>
                 )}
 
@@ -484,14 +488,14 @@ export function RemoteCreateTab({
                   />
                 </div>
 
-                {formError && (
+                {formErrorText && (
                   <div
                     ref={formErrorRef}
                     role="alert"
                     data-testid="remote-create-form-error"
                     className="rounded-2xl px-3.5 py-2.5 text-xs bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)]"
                   >
-                    {formError}
+                    {formErrorText}
                   </div>
                 )}
 
@@ -645,14 +649,14 @@ export function RemoteCreateTab({
                   </div>
                 </div>
 
-                {formError && (
+                {formErrorText && (
                   <div
                     ref={formErrorRef}
                     role="alert"
                     data-testid="remote-create-form-error"
                     className="rounded-2xl px-3.5 py-2.5 text-xs bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)]"
                   >
-                    {formError}
+                    {formErrorText}
                   </div>
                 )}
 

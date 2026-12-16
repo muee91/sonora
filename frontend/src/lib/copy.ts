@@ -568,6 +568,10 @@ export const COPY = {
     errorBoundaryTitle: e('手机端页面遇到异常', 'Mobile Page Error'),
     errorBoundaryDesc: e('点击下方按钮重新加载页面。', 'Tap below to reload the page.'),
     errorBoundaryReload: e('重新加载', 'Reload'),
+    errorBoundaryCopy: e('复制错误', 'Copy Error'),
+    errorBoundaryCopied: e('已复制', 'Copied'),
+    errorBoundaryReset: e('重置偏好并重载', 'Reset Preferences & Reload'),
+    docTitle: e('Sonora · 手机端', 'Sonora Mobile'),
   },
   errors: {
     installVcModel: e('请先在「{path}」下载 CosyVoice3 口播换声模型', 'Install the CosyVoice3 speech voice-swap model in {path} first'),

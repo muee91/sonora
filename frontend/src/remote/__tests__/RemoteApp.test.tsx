@@ -12,6 +12,7 @@ import {
   type RemoteWebSocketLike,
 } from '../remote-client'
 import { clampAudioVolume, detectVolumeWritable } from '../useMobileAudioPlayer'
+import { REMOTE_LANG_STORAGE_KEY } from '../remote-client'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -2577,5 +2578,83 @@ describe('RemoteApp mobile local player & security invariants', () => {
       expect(container.querySelector('[data-testid="remote-revoked-banner"]')).not.toBeNull()
       expect(container.textContent).not.toContain('确认后串会话任务')
     }
+  })
+
+  it('P2 #28: persists mobile language preference only, syncs document.lang/title, and re-translates visible errors on language switch', async () => {
+    window.localStorage.setItem(REMOTE_LANG_STORAGE_KEY, 'zh')
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/session') {
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: 'rem_lang', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'csrf_lang_secret',
+        })
+      }
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') {
+        return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
+      }
+      if (url.startsWith('/api/remote/library')) {
+        return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
+      }
+      if (url === '/api/remote/generate/tts' && method === 'POST') {
+        throw new TypeError('Failed to fetch')
+      }
+      return jsonResp({ ok: true })
+    })
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => new FakeMobileSocket(url)}
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(document.title).toContain('Sonora')
+
+    // Trigger a localized error on Create tab
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-create"]') as HTMLButtonElement)?.click()
+    })
+    const ta = container.querySelector('#remote-tts-text') as HTMLTextAreaElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(ta, '触发网络错误')
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-tts-submit"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    const errZh = container.querySelector('[data-testid="remote-create-form-error"]')?.textContent || ''
+    expect(errZh).toContain('无法连接到电脑端')
+
+    // Toggle language -> stored preference updated, doc lang/title synced, error re-translated
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-lang-toggle"]') as HTMLButtonElement)?.click()
+    })
+    expect(window.localStorage.getItem(REMOTE_LANG_STORAGE_KEY)).toBe('en')
+    expect(document.documentElement.lang).toBe('en')
+    const errEn = container.querySelector('[data-testid="remote-create-form-error"]')?.textContent || ''
+    expect(errEn).toContain('Cannot reach your computer')
+    expect(errEn).not.toBe(errZh)
+
+    // Only non-sensitive language preference is persisted
+    const storedKeys = Object.keys(window.localStorage)
+    expect(storedKeys).toContain(REMOTE_LANG_STORAGE_KEY)
+    const allValues = storedKeys.map((k) => `${k}=${window.localStorage.getItem(k)}`).join(';')
+    expect(allValues).not.toContain('csrf_lang_secret')
+    expect(allValues).not.toContain('rem_lang')
+    window.localStorage.removeItem(REMOTE_LANG_STORAGE_KEY)
   })
 })

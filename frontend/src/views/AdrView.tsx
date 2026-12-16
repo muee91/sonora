@@ -1361,7 +1361,7 @@ export function AdrView({
                     ? '留空自动贴合原录音语气；每次重录自动换新随机效果'
                     : 'Leave blank to match original tone; varies slightly on each retry'
                 }
-                className="flex-1 h-8 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-[#565f73] focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
               />
             </div>
             <span className="text-[11px] text-ink-muted shrink-0">
