@@ -5956,6 +5956,22 @@ class SongAiComposeReq(BaseModel):
     llm_api_key: Optional[str] = None
 
 
+def _infer_song_language_from_idea(idea: str, fallback: str = "zh") -> str:
+    """Override default UI language when the song idea explicitly names a vocal language."""
+    low = (idea or "").strip().lower()
+    if any(k in low for k in ("粤语", "粵語", "广东话", "廣東話", "粤曲", "cantonese")):
+        return "yue"
+    if any(k in low for k in ("英文歌", "英语歌", "英文", "英语", "english")):
+        return "en"
+    if any(k in low for k in ("日语歌", "日文歌", "日语", "日文", "japanese", "日本語")):
+        return "ja"
+    if any(k in low for k in ("韩语歌", "韩文歌", "韩语", "韩文", "korean", "한국어")):
+        return "ko"
+    if any(k in low for k in ("普通话", "国语", "國語", "华语", "中文歌", "mandarin")):
+        return "zh"
+    return fallback or "zh"
+
+
 @app.post("/api/music/song/ai-compose")
 def api_music_song_ai_compose(req: SongAiComposeReq):
     """Expand a 1-sentence song inspiration into structured style_prompt, lyrics, BPM, key & duration via LLM."""
@@ -5987,10 +6003,13 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
             detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」一键下载内置离线 Qwen3.5-4B（2.6 GB 免 Key），或接入本机 Ollama / DeepSeek / Gemini API Key。",
         )
 
-    lang_code = (req.language or "zh").strip().lower()
+    lang_code = _infer_song_language_from_idea(idea, (req.language or "zh").strip().lower())
     lang_map = {
         "zh": "Mandarin Chinese (中文普通话)",
-        "yue": "Cantonese Chinese (粤语歌词，使用地道粤语用词)",
+        "yue": (
+            "Cantonese Chinese (粤语歌词：请使用地道粤语口语用词与粤语韵脚，"
+            "例如 佢/喺/嘅/唔/咗/冇/咁/嗰/仲/返 等，绝不要写成普通话书面语歌词)"
+        ),
         "en": "English",
         "ja": "Japanese (日本語)",
         "ko": "Korean (한국어 / 韩语歌词)",
@@ -6001,7 +6020,7 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
     is_ace_music = mid_low in ("ace_music", "ace_music_q4")
     inst_mode = bool(req.instrumental)
     max_dur_sec = 600 if is_ace_music else 360
-    engine_desc = "ACE Music V1 Flash" if is_ace_music else "ACE-Step 1.5 Turbo"
+    engine_desc = "ACE Music V1 Flash" if is_ace_music else "ACE-Step 1.5"
 
     sys_prompt = (
         f"You are an award-winning music producer and lyricist for local AI song generation ({engine_desc}). "
@@ -6063,6 +6082,7 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         "keyscale": key_out,
         "timesignature": ts_out,
         "duration_sec": dur_out,
+        "language": lang_code,
         "instrumental": inst_mode,
     }
 

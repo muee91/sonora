@@ -5221,6 +5221,46 @@ class BlindReviewFixTests(unittest.TestCase):
             self.assertEqual(xl_opts["guidance_scale"], 8.5)
             self.assertEqual(xl_opts["shift"], 3.0)
 
+    def test_ai_compose_infers_cantonese_and_explicit_languages(self):
+        client = TestClient(server.app)
+        self.assertEqual(server._infer_song_language_from_idea("90年代港风粤语歌", "zh"), "yue")
+        self.assertEqual(server._infer_song_language_from_idea("一首温柔的广东话情歌", "zh"), "yue")
+        self.assertEqual(server._infer_song_language_from_idea("late night english pop", "zh"), "en")
+        self.assertEqual(server._infer_song_language_from_idea("治愈系日语歌", "zh"), "ja")
+        self.assertEqual(server._infer_song_language_from_idea("海边兜风复古流行", "zh"), "zh")
+
+        captured = {}
+
+        def fake_llm(user_prompt, sys_prompt, llm_config=None, json_schema=None):
+            captured["user_prompt"] = user_prompt
+            return {
+                "title": "霓虹旧梦",
+                "style_prompt": "90s Hong Kong ballad",
+                "lyrics": "[verse]\n夜雨落喺街灯下",
+                "bpm": 82,
+                "keyscale": "A minor",
+                "timesignature": "4",
+                "duration_sec": 195,
+            }
+
+        with patch.object(server, "call_llm_json", side_effect=fake_llm):
+            res = client.post(
+                "/api/music/song/ai-compose",
+                json={
+                    "idea": "90年代港风深情粤语歌",
+                    "language": "zh",
+                    "model_id": "ace_music",
+                    "llm_provider": "openai_compat",
+                    "llm_base_url": "https://api.deepseek.com/v1",
+                    "llm_model": "deepseek-chat",
+                    "llm_api_key": "sk-test",
+                },
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["language"], "yue")
+        self.assertIn("粤语", captured["user_prompt"])
+
+
 
 
 

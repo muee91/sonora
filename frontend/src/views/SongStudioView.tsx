@@ -1686,6 +1686,7 @@ export function SongStudioView({
           keyscale?: string | null
           timesignature?: string | null
           duration_sec?: number | null
+          language?: string | null
         }>('/api/music/song/ai-compose', {
           idea: cleanIdea,
           language: isAceStep || isAceMusic ? (language === 'auto' ? (isZh ? 'zh' : 'en') : language) : isZh ? 'zh' : 'en',
@@ -1696,6 +1697,14 @@ export function SongStudioView({
           llm_base_url: state.llm.base_url,
           llm_api_key: state.llm.api_key || '',
         })
+        const validLang = (
+          res.language && ['zh', 'yue', 'en', 'ja', 'ko', 'auto'].includes(res.language)
+            ? res.language
+            : undefined
+        ) as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto' | undefined
+        if (validLang && validLang !== language) {
+          setLanguage(validLang)
+        }
         setAiDraftTitle((res.title || '').trim())
         if (res.style_prompt) setStylePrompt(res.style_prompt)
         if (res.lyrics !== undefined) setLyrics(res.lyrics)
@@ -1748,6 +1757,7 @@ export function SongStudioView({
       durationSec?: number
       route?: SongRoute
       instrumental?: boolean
+      language?: 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto'
     }) => {
       if (generating) {
         onNotify(
@@ -1772,6 +1782,7 @@ export function SongStudioView({
       const useBpmStr = override?.bpm ?? bpm
       const useKey = override?.keyscale ?? keyscale
       const useTimeSig = override?.timesignature ?? timesignature
+      const useLanguage = override?.language ?? language
       const runRoute: SongRoute = isAceStep ? (override?.route ?? effectiveRoute) : 'text2music'
 
       if (!useStyle) {
@@ -1951,7 +1962,7 @@ export function SongStudioView({
           meta_comment: dMeta?.comment?.trim() || '',
         }
         if (isAceStep) {
-          payload.language = language !== 'auto' ? language : ''
+          payload.language = useLanguage !== 'auto' ? useLanguage : ''
           payload.bpm = parsedBpm != null && Number.isFinite(parsedBpm) ? parsedBpm : null
           payload.keyscale = useKey || null
           payload.timesignature = useTimeSig || null
@@ -1995,7 +2006,7 @@ export function SongStudioView({
             }
           }
         } else if (isAceMusic) {
-          payload.language = language !== 'auto' ? language : 'auto'
+          payload.language = useLanguage !== 'auto' ? useLanguage : 'auto'
           payload.instrumental = useInstrumental
           payload.generate_score = generateScore
           payload.loop_depth = loopDepth
@@ -2033,7 +2044,7 @@ export function SongStudioView({
           lyrics: finalLyrics,
           abcScore: res.abc_score || undefined,
           modelId: usedModelId,
-          language: usedAce || usedAceMusic ? language : 'auto',
+          language: usedAce || usedAceMusic ? useLanguage : 'auto',
           duration: res.duration || (useDur > 0 ? useDur : 60),
           route: usedAce ? runRoute : 'text2music',
           instrumental: usedAce || usedAceMusic ? useInstrumental : undefined,
@@ -2221,6 +2232,11 @@ export function SongStudioView({
     }
     const drafted = await handleAiCompose(idea, false)
     if (drafted) {
+      const draftedLang = (
+        drafted.language && ['zh', 'yue', 'en', 'ja', 'ko', 'auto'].includes(drafted.language)
+          ? drafted.language
+          : undefined
+      ) as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto' | undefined
       await handleGenerateSong({
         title: drafted.title || '',
         stylePrompt: drafted.style_prompt || idea,
@@ -2228,6 +2244,7 @@ export function SongStudioView({
         bpm: drafted.bpm != null ? String(drafted.bpm) : '',
         keyscale: drafted.keyscale || '',
         timesignature: drafted.timesignature || '',
+        language: draftedLang,
         route: 'text2music',
         durationSec:
           durationSec > 0
@@ -4602,9 +4619,9 @@ export function SongStudioView({
               )}
               </AnimatePresence>
 
-              {/* Compact 1-row controls: Language + Duration + Instrumental (ACE-Step ONLY) + Portal Arrangement Tuning */}
-              <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 flex-wrap xl:flex-nowrap min-w-0">
+              {/* Compact controls: Language + Duration on left; Instrumental + Arrangement grouped right (wraps cleanly, zero overlap) */}
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                   {(isAceStep || isAceMusic) && (
                     <Select
                      
@@ -4692,7 +4709,9 @@ export function SongStudioView({
                       />
                     </div>
                   )}
+                </div>
 
+                <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                   {supportsInstrumental && (
                     <button
                       type="button"
@@ -4716,31 +4735,31 @@ export function SongStudioView({
                       <span>{isZh ? '纯音乐' : 'Inst.'}</span>
                     </button>
                   )}
-                </div>
 
-                <button
-                  ref={composerMode === 'custom' ? tuneBtnRef : undefined}
-                  type="button"
-                  aria-haspopup="dialog"
-                  aria-expanded={tuneOpen}
-                  onClick={() => {
-                    playUiSound('tap', soundEnabled)
-                    setTuneOpen((v) => !v)
-                  }}
-                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    tuneOpen || hasCustomTuning
-                      ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
-                      : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.07] hover:text-white'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400/90" />
-                  <span>{isZh ? '编曲微调' : 'Arrangement'}</span>
-                  {isAceStep && bpm.trim() && (
-                    <span className="font-mono-tabular text-[10.5px] text-amber-300">
-                      {bpm}BPM
-                    </span>
-                  )}
-                </button>
+                  <button
+                    ref={composerMode === 'custom' ? tuneBtnRef : undefined}
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-expanded={tuneOpen}
+                    onClick={() => {
+                      playUiSound('tap', soundEnabled)
+                      setTuneOpen((v) => !v)
+                    }}
+                    className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      tuneOpen || hasCustomTuning
+                        ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
+                        : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.07] hover:text-white'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400/90" />
+                    <span>{isZh ? '编曲微调' : 'Arrangement'}</span>
+                    {isAceStep && bpm.trim() && (
+                      <span className="font-mono-tabular text-[10.5px] text-amber-300">
+                        {bpm}BPM
+                      </span>
+                    )}
+                  </button>
+                </div>
               </div>
             </ConcentricCard>
             </div>
