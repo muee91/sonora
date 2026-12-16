@@ -457,7 +457,8 @@ class BreezeTTSManager:
             "message": "",
             "error": "",
         }
-        atexit.register(self.shutdown)
+        if os.environ.get("SONORA_DISABLE_ENGINE_ATEXIT") != "1":
+            atexit.register(self.shutdown)
 
     def invalidate_status_cache(self) -> None:
         self._status_cache = None

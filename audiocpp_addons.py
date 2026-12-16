@@ -813,7 +813,8 @@ class AudioCppAddonManager:
             "message": "",
             "error": "",
         }
-        atexit.register(self.shutdown)
+        if os.environ.get("SONORA_DISABLE_ENGINE_ATEXIT") != "1":
+            atexit.register(self.shutdown)
 
     @staticmethod
     def _resolve_port() -> int:

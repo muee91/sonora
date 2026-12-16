@@ -19,6 +19,10 @@ from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+os.environ.setdefault("SONORA_DISABLE_ENGINE_ATEXIT", "1")
+os.environ.setdefault("BREEZE_PORT", "27868")
+os.environ.setdefault("SFX_PORT", "27869")
+os.environ.setdefault("AUDIOCPP_ADDON_PORT", "27871")
 import breeze_engine
 import server
 

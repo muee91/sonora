@@ -20,6 +20,11 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+import os
+os.environ.setdefault("SONORA_DISABLE_ENGINE_ATEXIT", "1")
+os.environ.setdefault("BREEZE_PORT", "27868")
+os.environ.setdefault("SFX_PORT", "27869")
+os.environ.setdefault("AUDIOCPP_ADDON_PORT", "27871")
 import remote_control as rc
 import server
 
@@ -1822,7 +1827,10 @@ class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
             blocker.close()
 
     def test_main_8788_management_routes_and_security_boundary_intact(self):
-        with TestClient(server.app) as client:
+        with (
+            patch.object(server, "_shutdown_all_local_engines"),
+            TestClient(server.app) as client,
+        ):
             # Desktop management routes are protected by :8788 _local_request_guard_middleware
             self.assertEqual(client.get("/api/remote/status", headers={"Host": "evil.example"}).status_code, 403)
             self.assertEqual(
@@ -1878,7 +1886,10 @@ class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
             interface_detector=lambda: [dict(x) for x in fake_ifaces],
         )
         try:
-            with patch.object(server, "remote_manager", fresh_mgr):
+            with (
+                patch.object(server, "remote_manager", fresh_mgr),
+                patch.object(server, "_shutdown_all_local_engines") as mock_shutdown_engines,
+            ):
                 with TestClient(server.app):
                     asyncio.run(fresh_mgr.enable(bind_ip="192.168.10.20", port=8799, start_server=False))
                     self.assertTrue(fresh_mgr.enabled)
@@ -1886,6 +1897,7 @@ class LiveSubServerAndMainAppRegressionTests(unittest.TestCase):
                 self.assertFalse(fresh_mgr.enabled)
                 self.assertTrue(fresh_mgr.shutting_down)
                 self.assertEqual(fresh_mgr.get_status()["active_sessions"], 0)
+                mock_shutdown_engines.assert_called_once_with(fast=True)
         finally:
             asyncio.run(fresh_mgr.shutdown())
 
