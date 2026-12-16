@@ -113,4 +113,4 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
   3. `txt()` / `fmt()` 取词与填充行为；
   4. 扫描 `src/` 禁止出现废弃菜单/术语写法（`copy.ts` 自身除外）；
   5. 扫描 `.tsx` 禁止英文字面量 `aria-label`。
-- 运行：`cd frontend && npm test`（合计 153 个前端用例）。
+- 运行：`cd frontend && npm test`（合计 154 个前端用例）。

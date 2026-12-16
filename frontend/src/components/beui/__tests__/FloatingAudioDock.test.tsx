@@ -224,4 +224,48 @@ describe('FloatingAudioDock (#9, #24)', () => {
     })
     expect(onVolumeChange).toHaveBeenCalledWith(1)
   })
+
+  it('normalizes legacy volume > 1 so aria-valuenow <= 100 and ArrowDown stays <= 1', async () => {
+    const onVolumeChange = vi.fn()
+    const songTrack: AudioTrack = {
+      id: 'song-1',
+      url: '/demo_audio/song.wav',
+      title: 'Midnight Rain',
+      subtitle: 'Ballad',
+      duration: 120,
+      source: 'song',
+      lyrics: '[verse]\nHello',
+    }
+    await act(async () => {
+      root.render(
+        <FloatingAudioDock
+          player={makePlayer(songTrack)}
+          locale="zh"
+          soundEnabled={false}
+          volume={2.4}
+          muted={false}
+          onVolumeChange={onVolumeChange}
+          onToggleMute={vi.fn()}
+          onTogglePlay={vi.fn()}
+          onSeek={vi.fn()}
+          onCycleRate={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      )
+    })
+    const slider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement
+    expect(Number(slider.getAttribute('aria-valuenow'))).toBeLessThanOrEqual(100)
+    expect(Number(slider.getAttribute('aria-valuenow'))).toBe(100)
+    await act(async () => {
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    const downVal = onVolumeChange.mock.calls[onVolumeChange.mock.calls.length - 1]?.[0]
+    expect(downVal).toBeLessThanOrEqual(1)
+    expect(downVal).toBeGreaterThanOrEqual(0)
+    await act(async () => {
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    })
+    const upVal = onVolumeChange.mock.calls[onVolumeChange.mock.calls.length - 1]?.[0]
+    expect(upVal).toBeLessThanOrEqual(1)
+  })
 })

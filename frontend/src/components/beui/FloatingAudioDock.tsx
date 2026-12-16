@@ -167,9 +167,12 @@ export function FloatingAudioDock({
   const liveRatio =
     effectiveDuration > 0 ? Math.min(1, Math.max(0, effectiveCurrentTime / effectiveDuration)) : 0
   const activeRatio = scrubRatio !== null ? scrubRatio : liveRatio
-  const effectiveVolume = muted ? 0 : volume
+  // Normalize any legacy persisted volume (>1 from the old 0–3 boost range) into 0–1 so
+  // aria-valuenow never exceeds aria-valuemax=100 and keyboard steps stay within unity.
+  const normalizedVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1
+  const effectiveVolume = muted ? 0 : normalizedVolume
   const volumePct = Math.round(effectiveVolume * 100)
-  const isBoosted = !muted && volume > 1.001
+  const isBoosted = false
   const volTrackPct = volToTrackPct(effectiveVolume)
   const hasSections = minimalMode && sections.length > 0 && effectiveDuration > 0
   const hoverTimeSec = hoverRatio !== null ? hoverRatio * effectiveDuration : null
@@ -620,12 +623,13 @@ export function FloatingAudioDock({
                         onVolumeChange(1.0)
                       }}
                       onKeyDown={(e) => {
+                        const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
                         if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
                           e.preventDefault()
-                          onVolumeChange(Math.min(1, Math.round((effectiveVolume + 0.05) * 20) / 20))
+                          onVolumeChange(clamp01(Math.round((effectiveVolume + 0.05) * 20) / 20))
                         } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
                           e.preventDefault()
-                          onVolumeChange(Math.max(0, Math.round((effectiveVolume - 0.05) * 20) / 20))
+                          onVolumeChange(clamp01(Math.round((effectiveVolume - 0.05) * 20) / 20))
                         } else if (e.key === 'Home') {
                           e.preventDefault()
                           onVolumeChange(0)
