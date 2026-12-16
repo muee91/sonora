@@ -1,3 +1,5 @@
+import { registerAudioShutdownHook } from '../../lib/audio-shutdown'
+
 export type UiSoundKind = 'tap' | 'switch' | 'pop' | 'success' | 'spark' | 'tick'
 
 let sharedCtx: AudioContext | null = null
@@ -6,6 +8,11 @@ let lastSoundAt = 0
 if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && sharedCtx && sharedCtx.state === 'running') {
+      sharedCtx.suspend().catch(() => {})
+    }
+  })
+  registerAudioShutdownHook(() => {
+    if (sharedCtx && sharedCtx.state === 'running') {
       sharedCtx.suspend().catch(() => {})
     }
   })

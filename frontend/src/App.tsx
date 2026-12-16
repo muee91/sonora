@@ -51,6 +51,11 @@ import { BrandMark } from './components/BrandMark'
 import { LaunchTransition } from './components/LaunchTransition'
 import { OnboardingModal } from './components/OnboardingModal'
 import { apiGet, apiPost, apiPut } from './lib/api'
+import {
+  fadeOutGainNode,
+  fadeOutMediaElement,
+  registerAudioShutdownHook,
+} from './lib/audio-shutdown'
 import { createAudioSpaceChain, type AudioSpaceChain, type AudioSpaceMode } from './lib/audio-space'
 import { isPlayerTrackStillPresent } from './lib/playback'
 import { pushRecentItem } from './lib/recent'
@@ -1111,7 +1116,36 @@ export function App() {
     audio.addEventListener('pause', onPause)
     audio.addEventListener('error', onError)
 
+    const unregisterAudioShutdown = registerAudioShutdownHook(() => {
+      const ag = audioGraphRef.current
+      const bg = bufferAudioRef.current
+      if (ag && ag.ctx.state === 'running') {
+        fadeOutGainNode(ag.ctx, ag.gain, 0.03)
+      }
+      if (bg && bg.ctx.state === 'running') {
+        fadeOutGainNode(bg.ctx, bg.gain, 0.03)
+      }
+      if (!ag) {
+        fadeOutMediaElement(audio, 36)
+      }
+      window.setTimeout(() => {
+        stopWebAudioPlayback()
+        try {
+          audio.pause()
+        } catch {
+          // ignore
+        }
+        if (ag && ag.ctx.state === 'running') {
+          ag.ctx.suspend().catch(() => {})
+        }
+        if (bg && bg.ctx.state === 'running') {
+          bg.ctx.suspend().catch(() => {})
+        }
+      }, 50)
+    })
+
     return () => {
+      unregisterAudioShutdown()
       seekAbortRef.current?.abort()
       stopWebAudioPlayback()
       audio.pause()

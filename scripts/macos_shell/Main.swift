@@ -212,7 +212,7 @@ private final class SonoraSplashView: NSView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKDownloadDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var splashView: SonoraSplashView?
@@ -221,6 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var revealScheduled = false
     private var serverProcess: Process?
     private var startedServerByApp = false
+    private var audioSilencedForExit = false
+    private var isSilencingForExit = false
+    private var allowWindowClose = false
     private var lastMouseDownEvent: NSEvent?
     private var lastMouseDownAt: TimeInterval = 0
     private var mouseDownMonitor: Any?
@@ -255,6 +258,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return true
+    }
+
+    private func silenceAudioThen(_ action: @escaping () -> Void) {
+        guard let wv = webView else {
+            action()
+            return
+        }
+        var didRun = false
+        let finish = {
+            if didRun { return }
+            didRun = true
+            if #available(macOS 12.0, *) {
+                wv.pauseAllMediaPlayback {
+                    action()
+                }
+            } else {
+                action()
+            }
+        }
+        let js = """
+        (function(){
+          try {
+            if (typeof window.__sonoraSilenceAudioForQuit === 'function') {
+              window.__sonoraSilenceAudioForQuit();
+              return true;
+            }
+            document.querySelectorAll('audio, video').forEach(function(el){
+              try { el.volume = 0; el.pause(); } catch(e){}
+            });
+          } catch(e){}
+          return false;
+        })();
+        """
+        wv.evaluateJavaScript(js) { _, _ in
+            // Allow Web Audio gain ramp (~30ms) + CoreAudio output buffer to drain cleanly to silence.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                finish()
+            }
+        }
+        // Hard safety cap so closing/quitting never hangs if WebContent is unresponsive.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            finish()
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if allowWindowClose || audioSilencedForExit {
+            return true
+        }
+        if isSilencingForExit {
+            return false
+        }
+        isSilencingForExit = true
+        silenceAudioThen { [weak self] in
+            guard let self = self else { return }
+            self.audioSilencedForExit = true
+            self.allowWindowClose = true
+            self.isSilencingForExit = false
+            sender.close()
+        }
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if audioSilencedForExit {
+            return .terminateNow
+        }
+        if isSilencingForExit {
+            return .terminateLater
+        }
+        isSilencingForExit = true
+        silenceAudioThen { [weak self] in
+            guard let self = self else {
+                sender.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            self.audioSilencedForExit = true
+            self.isSilencingForExit = false
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -316,7 +400,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     @objc private func reloadPage() {
-        webView?.reloadFromOrigin()
+        silenceAudioThen { [weak self] in
+            self?.webView?.reloadFromOrigin()
+        }
     }
 
     private func prefersLightTheme() -> Bool {
@@ -390,6 +476,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             return event
         }
 
+        window.delegate = self
         window.contentView = rootView
         window.makeKeyAndOrderFront(nil)
         splashShownAt = ProcessInfo.processInfo.systemUptime

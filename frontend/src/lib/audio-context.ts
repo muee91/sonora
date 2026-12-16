@@ -1,8 +1,21 @@
+import { fadeOutGainNode, registerAudioShutdownHook } from './audio-shutdown';
+
 type AudioContextCtor = typeof AudioContext;
 
 let context: AudioContext | null = null;
 let master: GainNode | null = null;
 let users = 0;
+
+if (typeof window !== 'undefined') {
+  registerAudioShutdownHook(() => {
+    const ctx = context;
+    if (!ctx || ctx.state !== 'running') return;
+    fadeOutGainNode(ctx, master, 0.025);
+    window.setTimeout(() => {
+      if (ctx.state === 'running') void ctx.suspend().catch(() => undefined);
+    }, 45);
+  });
+}
 
 /** Settings one mounted `SoundProvider` asks for. */
 export interface SoundSettingsEntry {

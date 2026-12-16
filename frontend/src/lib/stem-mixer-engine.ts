@@ -1,4 +1,5 @@
 import { normalizeAudioUrl } from './audio'
+import { fadeOutGainNode, registerAudioShutdownHook } from './audio-shutdown'
 import { createAudioSpaceChain, type AudioSpaceChain, type AudioSpaceMode } from './audio-space'
 
 export interface MixerStemSpec {
@@ -47,6 +48,7 @@ export class StemMixerEngine {
   private masterAnalyser: AnalyserNode | null = null
   private masterFreqData: Uint8Array<ArrayBuffer> | null = null
   private nodes = new Map<string, LoadedStemNode>()
+  private unregisterShutdown: (() => void) | null = null
   private duration = 0
   private isPlaying = false
   private startedAtCtx = 0
@@ -141,6 +143,11 @@ export class StemMixerEngine {
       this.masterGain.connect(this.spaceChain.input)
       this.spaceChain.output.connect(this.masterAnalyser)
       this.masterAnalyser.connect(this.ctx.destination)
+      if (!this.unregisterShutdown) {
+        this.unregisterShutdown = registerAudioShutdownHook(() => {
+          this.silenceForExit()
+        })
+      }
     }
 
     let loaded = 0
@@ -320,26 +327,29 @@ export class StemMixerEngine {
     }
   }
 
+  private silenceForExit() {
+    const ctx = this.ctx
+    if (!ctx || ctx.state !== 'running') return
+    fadeOutGainNode(ctx, this.masterGain, 0.03)
+    window.setTimeout(() => {
+      if (this.ctx === ctx && ctx.state === 'running') {
+        this.stopSources()
+        ctx.suspend().catch(() => {})
+      }
+    }, 55)
+  }
+
   dispose() {
     this.disposed = true
-    this.stopSources()
-    for (const node of this.nodes.values()) {
-      try {
-        node.gain.disconnect()
-        node.analyser.disconnect()
-      } catch {
-        // ignore
-      }
-    }
-    this.nodes.clear()
+    this.unregisterShutdown?.()
+    this.unregisterShutdown = null
     const ctxToClose = this.ctx
-    try {
-      this.masterGain?.disconnect()
-      this.spaceChain?.dispose()
-      this.masterAnalyser?.disconnect()
-    } catch {
-      // ignore
-    }
+    const masterToDrain = this.masterGain
+    const spaceToDispose = this.spaceChain
+    const analyserToDisconnect = this.masterAnalyser
+    const nodesToClean = Array.from(this.nodes.values())
+    const wasPlaying = this.isPlaying && Boolean(ctxToClose && ctxToClose.state === 'running')
+    this.nodes.clear()
     this.ctx = null
     this.masterGain = null
     this.spaceChain = null
@@ -348,11 +358,46 @@ export class StemMixerEngine {
     this.loaded = false
     this.loadPromise = null
     this.progressCb = null
-    // Defer AudioContext teardown past the exit animation frame so releasing ~360MB PCM never hitches UI.
-    if (ctxToClose && ctxToClose.state !== 'closed') {
-      window.setTimeout(() => {
+
+    const finalize = () => {
+      for (const node of nodesToClean) {
+        if (node.source) {
+          try {
+            node.source.stop()
+            node.source.disconnect()
+          } catch {
+            // ignore already-stopped sources
+          }
+          node.source = null
+        }
+        try {
+          node.gain.disconnect()
+          node.analyser.disconnect()
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        masterToDrain?.disconnect()
+        spaceToDispose?.dispose()
+        analyserToDisconnect?.disconnect()
+      } catch {
+        // ignore
+      }
+      if (ctxToClose && ctxToClose.state !== 'closed') {
         ctxToClose.close().catch(() => {})
-      }, 100)
+      }
+    }
+
+    if (wasPlaying) {
+      // Ramp master output smoothly down to zero before disconnecting/closing so speakers never pop.
+      fadeOutGainNode(ctxToClose, masterToDrain, 0.025)
+      window.setTimeout(finalize, 60)
+    } else if (ctxToClose && ctxToClose.state !== 'closed') {
+      // Defer AudioContext teardown past the exit animation frame so releasing ~360MB PCM never hitches UI.
+      window.setTimeout(finalize, 100)
+    } else {
+      finalize()
     }
   }
 }
