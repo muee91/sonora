@@ -3218,14 +3218,9 @@ export function App() {
                   <button
                     type="button"
                     title={txt(COPY.a11y.switchEngine, isZh)}
-                    className="relative z-10 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#090b10] border border-white/[0.08] font-mono-tabular text-[10.5px] text-[#cfd5e2] hover:border-amber-400/45 transition-colors cursor-pointer shrink-0"
+                    className="relative z-10 inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#090b10] border border-white/[0.08] font-mono-tabular text-[10.5px] text-[#cfd5e2] hover:border-amber-400/45 transition-colors cursor-pointer shrink-0"
                   >
                     <span>{engineShortLabel}</span>
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        engineReady ? 'bg-emerald-400' : 'bg-amber-400'
-                      }`}
-                    />
                   </button>
                 </MorphPopoverTrigger>
                 <MorphPopoverContent

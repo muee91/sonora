@@ -854,40 +854,24 @@ export function RemoteControlCard({
             </div>
 
             {/* Row 3: QR Pairing & TTL Countdown (visible when enabled) */}
-            {isEnabled && (
+            {isEnabled && qrModel && (
               <div className="px-5 py-4 flex flex-col sm:flex-row items-start gap-5">
                 {/* High-contrast light QR plate (reliable camera scan in both dark & light themes) */}
                 <div className="shrink-0 flex flex-col items-center gap-2">
                   <div className="bg-white p-3 rounded-2xl border border-black/10 shadow-sm w-[184px] h-[184px] flex items-center justify-center">
-                    {qrModel ? (
-                      <svg
-                        role="img"
-                        aria-label={txt(COPY.a11y.remoteQrImage, isZh)}
-                        data-testid="remote-pairing-qr-svg"
-                        viewBox={`0 0 ${qrModel.size} ${qrModel.size}`}
-                        width={160}
-                        height={160}
-                        shapeRendering="crispEdges"
-                        className="w-full h-full block"
-                      >
-                        <rect width={qrModel.size} height={qrModel.size} fill="#ffffff" />
-                        <path d={qrModel.path} fill="#0a0c12" />
-                      </svg>
-                    ) : (
-                      <div
-                        data-testid="remote-pairing-expired-box"
-                        role="status"
-                        aria-label={txt(COPY.remote.qrExpiredOverlayHint, isZh)}
-                        className="w-full h-full rounded-xl bg-slate-100 text-slate-700 flex flex-col items-center justify-center p-3 text-center gap-2 border border-dashed border-slate-300"
-                      >
-                        <RefreshCw className="w-5 h-5 text-slate-500" aria-hidden="true" />
-                        <span className="text-[11px] font-medium leading-snug">
-                          {pairingUrl && !validPairingUrl
-                            ? txt(COPY.remote.qrInvalidUrl, isZh)
-                            : txt(COPY.remote.qrExpired, isZh)}
-                        </span>
-                      </div>
-                    )}
+                    <svg
+                      role="img"
+                      aria-label={txt(COPY.a11y.remoteQrImage, isZh)}
+                      data-testid="remote-pairing-qr-svg"
+                      viewBox={`0 0 ${qrModel.size} ${qrModel.size}`}
+                      width={160}
+                      height={160}
+                      shapeRendering="crispEdges"
+                      className="w-full h-full block"
+                    >
+                      <rect width={qrModel.size} height={qrModel.size} fill="#ffffff" />
+                      <path d={qrModel.path} fill="#0a0c12" />
+                    </svg>
                   </div>
                 </div>
 
@@ -897,27 +881,18 @@ export function RemoteControlCard({
                       <span className="text-[13.5px] font-medium text-ink-primary">
                         {txt(COPY.remote.qrTitle, isZh)}
                       </span>
-                      {qrActive ? (
-                        <span
-                          data-testid="remote-pairing-countdown"
-                          className={`font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full border ${
-                            countdownSec <= 30
-                              ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
-                              : 'bg-status-sky-bg border-status-sky-border text-status-sky-ink'
-                          }`}
-                        >
-                          {fmt(txt(COPY.remote.qrCountdown, isZh), {
-                            time: formatCountdownMmSs(countdownSec),
-                          })}
-                        </span>
-                      ) : (
-                        <span
-                          data-testid="remote-pairing-expired-badge"
-                          className="text-[11px] px-2.5 py-0.5 rounded-full border bg-status-amber-bg border-status-amber-border text-status-amber-ink"
-                        >
-                          {txt(COPY.remote.qrExpired, isZh)}
-                        </span>
-                      )}
+                      <span
+                        data-testid="remote-pairing-countdown"
+                        className={`font-mono-tabular text-[11px] px-2.5 py-0.5 rounded-full border ${
+                          countdownSec <= 30
+                            ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                            : 'bg-status-sky-bg border-status-sky-border text-status-sky-ink'
+                        }`}
+                      >
+                        {fmt(txt(COPY.remote.qrCountdown, isZh), {
+                          time: formatCountdownMmSs(countdownSec),
+                        })}
+                      </span>
                     </div>
                     <p className="text-[11.5px] text-ink-muted leading-relaxed">
                       {txt(COPY.remote.qrSubtitle, isZh)}
@@ -938,7 +913,7 @@ export function RemoteControlCard({
                     </div>
                   )}
 
-                  {qrActive && activePairingCode && (
+                  {activePairingCode && (
                     <div
                       data-testid="remote-pairing-code-box"
                       className="rounded-2xl bg-surface-inner border border-border-default px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
@@ -978,7 +953,7 @@ export function RemoteControlCard({
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <PillButton
                       size="xs"
-                      variant={qrActive ? 'secondary' : 'primary'}
+                      variant="secondary"
                       disabled={busyAction !== null}
                       soundEnabled={soundEnabled}
                       aria-label={txt(COPY.a11y.remoteRefreshQr, isZh)}
@@ -992,7 +967,7 @@ export function RemoteControlCard({
                       <span>{txt(COPY.remote.refreshQr, isZh)}</span>
                     </PillButton>
 
-                    {qrActive && validPairingUrl && (
+                    {validPairingUrl && (
                       <PillButton
                         size="xs"
                         variant="ghost"
@@ -1025,6 +1000,98 @@ export function RemoteControlCard({
                       <li>{txt(COPY.remote.qrTipVpn, isZh)}</li>
                     </ul>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* Row 3b: Compact state when QR is expired/used or URL invalid (especially post-pairing) */}
+            {isEnabled && !qrModel && (
+              <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13.5px] font-medium text-ink-primary">
+                      {sessions.length > 0 && !(pairingUrl && !validPairingUrl)
+                        ? isZh
+                          ? '添新设备配对'
+                          : 'Pair Another Device'
+                        : txt(COPY.remote.qrTitle, isZh)}
+                    </span>
+                    <span
+                      data-testid="remote-pairing-expired-badge"
+                      className={`text-[11px] px-2.5 py-0.5 rounded-full border ${
+                        pairingUrl && !validPairingUrl
+                          ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                          : sessions.length > 0
+                            ? 'bg-status-emerald-bg border-status-emerald-border text-status-emerald-ink'
+                            : 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                      }`}
+                    >
+                      {pairingUrl && !validPairingUrl
+                        ? isZh
+                          ? '地址无效'
+                          : 'Invalid URL'
+                        : sessions.length > 0
+                          ? isZh
+                            ? `已配对 ${sessions.length} 台 · 配对码已失效`
+                            : `${sessions.length} paired · Code used`
+                          : isZh
+                            ? '配对码已过期'
+                            : 'Code expired'}
+                    </span>
+                  </div>
+
+                  <p
+                    data-testid="remote-pairing-expired-box"
+                    role="status"
+                    aria-label={txt(COPY.remote.qrExpiredOverlayHint, isZh)}
+                    className="text-[11.5px] text-ink-muted leading-relaxed"
+                  >
+                    {pairingUrl && !validPairingUrl
+                      ? txt(COPY.remote.qrInvalidUrl, isZh)
+                      : sessions.length > 0
+                        ? isZh
+                          ? '当前已有已配对设备，如需新增手机访问请点击右侧生成新二维码。'
+                          : 'A device is already paired. Generate a new QR code to add another.'
+                        : txt(COPY.remote.qrExpired, isZh)}
+                  </p>
+
+                  {boundAddress && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-secondary">
+                      <span>{txt(COPY.remote.bindAddressLabel, isZh)}:</span>
+                      <code className="font-mono-tabular px-2 py-0.5 rounded-lg bg-surface-inner border border-border-subtle text-ink-primary select-all">
+                        {`http://${boundAddress}/remote`}
+                      </code>
+                      {status?.desktop_connected && (
+                        <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-status-emerald-bg border border-status-emerald-border text-status-emerald-ink">
+                          {txt(COPY.remote.desktopBridgeOnline, isZh)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="shrink-0 flex items-center">
+                  <PillButton
+                    size="xs"
+                    variant={sessions.length > 0 ? 'secondary' : 'primary'}
+                    disabled={busyAction !== null}
+                    soundEnabled={soundEnabled}
+                    aria-label={txt(COPY.a11y.remoteRefreshQr, isZh)}
+                    onClick={() => void handleRefreshPairing()}
+                  >
+                    {busyAction === 'refresh' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    )}
+                    <span>
+                      {sessions.length > 0 && !(pairingUrl && !validPairingUrl)
+                        ? isZh
+                          ? '生成新二维码'
+                          : 'New QR Code'
+                        : txt(COPY.remote.refreshQr, isZh)}
+                    </span>
+                  </PillButton>
                 </div>
               </div>
             )}

@@ -906,4 +906,49 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     await flushMicrotasks()
     expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('NewerWin_333333')
   })
+
+  it('renders compact paired-device prompt without giant QR placeholder or tips when already paired and QR is expired', async () => {
+    globalThis.fetch = vi.fn(async () =>
+      jsonResp(
+        makeStatus({
+          enabled: true,
+          bind_ip: '192.168.1.24',
+          port: 8799,
+          pairing_url: '',
+          pairing_code: '',
+          pairing_expires_in: 0,
+          sessions: [
+            {
+              session_id: 's-android',
+              device_name: 'Android 手机',
+              client_ip: '192.168.101.133',
+              created_at: 1700000000,
+              last_seen_at: 1700000050,
+              ws_connected: false,
+            },
+          ],
+        }),
+      ),
+    ) as unknown as typeof fetch
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    expect(container.querySelector('[data-testid="remote-pairing-qr-svg"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-qr-tips"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-pairing-expired-badge"]')?.textContent).toContain('已配对 1 台')
+    expect(container.querySelector('[data-testid="remote-pairing-expired-box"]')?.textContent).toContain('当前已有已配对设备')
+    expect(
+      container.querySelector(`button[aria-label="${txt(COPY.a11y.remoteRefreshQr, true)}"]`),
+    ).not.toBeNull()
+  })
 })
