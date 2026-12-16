@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "a11y:audit": "node scripts/a11y-audit.mjs"
+    "a11y:audit": "node scripts/a11y-audit.mjs",
+    "e2e:remote": "node scripts/remote-e2e-audit.mjs"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",

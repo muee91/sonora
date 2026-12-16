@@ -14,6 +14,9 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes('vite/preload-helper')) return 'preload'
+          if (id.includes('/src/lib/copy.ts')) return 'copy'
+          if (id.includes('/src/remote/')) return 'remote'
           if (!id.includes('node_modules')) return undefined
           if (id.includes('abcjs')) return 'abcjs'
           if (id.includes('framer-motion') || id.includes('motion-dom') || id.includes('motion-utils')) return 'motion'

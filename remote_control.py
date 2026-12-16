@@ -139,6 +139,7 @@ _ALLOWED_PLAYER_ACTIONS: Set[str] = {
     "seek",
     "prev_song",
     "next_song",
+    "cycle_order",
     "set_volume",
     "toggle_mute",
     "set_playback_rate",
@@ -1273,6 +1274,7 @@ class RemoteWsHub:
             "mixer_transport": None,
             "playback_volume": 1.0,
             "is_muted": False,
+            "play_order": "list",
             "player_view_open": False,
             "song_history": [],
             "updated_at": None,
@@ -1387,12 +1389,18 @@ class RemoteWsHub:
         except (TypeError, ValueError):
             vol_f = 1.0
 
+        raw_order = raw_msg.get("playOrder", raw_msg.get("play_order"))
+        if raw_order is None and isinstance(raw_player, dict):
+            raw_order = raw_player.get("playOrder", raw_player.get("play_order"))
+        play_order = raw_order if raw_order in ("list", "single", "shuffle") else "list"
+
         with self._state_lock:
             self._desktop_snapshot = {
                 "player": sanitized_player,
                 "mixer_transport": sanitized_mixer,
                 "playback_volume": vol_f,
                 "is_muted": bool(raw_msg.get("isMuted", raw_msg.get("is_muted", False))),
+                "play_order": play_order,
                 "player_view_open": bool(raw_msg.get("playerViewOpen", raw_msg.get("player_view_open", False))),
                 "song_history": sanitized_songs if raw_songs is not None else self._desktop_snapshot.get("song_history", []),
                 "updated_at": _iso_now(),
@@ -1448,6 +1456,7 @@ class RemoteWsHub:
             "mixer_transport": snap.get("mixer_transport"),
             "playback_volume": snap.get("playback_volume", 1.0),
             "is_muted": bool(snap.get("is_muted", False)),
+            "play_order": snap.get("play_order", "list"),
             "player_view_open": bool(snap.get("player_view_open", False)),
             "song_queue_count": len(snap.get("song_history") or []),
             "updated_at": snap.get("updated_at"),

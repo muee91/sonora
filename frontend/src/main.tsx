@@ -1,19 +1,30 @@
-import { StrictMode } from 'react'
+import { StrictMode, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MotionConfig } from 'framer-motion'
 import './index.css'
-import { App } from './App'
-import { ErrorBoundary } from './components/ErrorBoundary'
-import { TooltipProvider } from './components/motion/tooltip'
+
+const DesktopShell = lazy(() => import('./DesktopShell'))
+const RemoteApp = lazy(() => import('./remote/RemoteApp'))
+
+function isRemotePathname(pathname: string): boolean {
+  return pathname === '/remote' || pathname.startsWith('/remote/')
+}
+
+const isRemote = typeof window !== 'undefined' && isRemotePathname(window.location.pathname)
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary>
-      <MotionConfig reducedMotion="user">
-        <TooltipProvider delay={120} closeDelay={0} skipDelay={250}>
-          <App />
-        </TooltipProvider>
-      </MotionConfig>
-    </ErrorBoundary>
+    <Suspense
+      fallback={
+        <div
+          className="h-full w-full flex items-center justify-center bg-[var(--surface-canvas)] text-[var(--ink-secondary)] text-sm font-display"
+          role="status"
+          aria-live="polite"
+        >
+          Sonora
+        </div>
+      }
+    >
+      {isRemote ? <RemoteApp /> : <DesktopShell />}
+    </Suspense>
   </StrictMode>,
 )

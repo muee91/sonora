@@ -912,15 +912,25 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
                             },
                             "playbackVolume": 0.85,
                             "isMuted": False,
+                            "playOrder": "shuffle",
                             "playerViewOpen": True,
                         }
                     )
                     ps_msg = mob_ws.receive_json()
                     self.assertEqual(ps_msg["type"], "player_state")
                     self.assertEqual(ps_msg["player"]["track"]["title"], "夜航船")
+                    self.assertEqual(ps_msg["play_order"], "shuffle")
                     self.assertTrue(ps_msg["player"]["track"]["cover_handle"])
                     self.assertTrue(ps_msg["mixer_transport"]["active"])
                     _assert_no_sensitive_leaks(self, json.dumps(ps_msg, ensure_ascii=False))
+
+                    # Phone sends cycle_order via WS -> Desktop receives command
+                    mob_ws.send_json({"type": "player_command", "action": "cycle_order", "payload": {}})
+                    order_cmd = desk_ws.receive_json()
+                    self.assertEqual(order_cmd["type"], "player_command")
+                    self.assertEqual(order_cmd["action"], "cycle_order")
+                    order_ack = mob_ws.receive_json()
+                    self.assertEqual(order_ack["type"], "command_ack")
 
                     # Phone sends player_command via WS -> Desktop receives command -> responds NotAllowedError
                     mob_ws.send_json({"type": "player_command", "action": "play", "payload": {}})

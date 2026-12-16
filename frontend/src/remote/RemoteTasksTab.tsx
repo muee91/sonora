@@ -1,0 +1,286 @@
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Download,
+  Headphones,
+  Loader2,
+  RefreshCw,
+  XCircle,
+} from 'lucide-react'
+import { COPY, fmt, txt } from '../lib/copy'
+import {
+  buildSafeRemoteDownloadUrl,
+  buildSafeRemoteMediaUrl,
+  type RemoteAddonTaskDto,
+  type RemoteTaskDto,
+} from './remote-client'
+
+interface RemoteTasksTabProps {
+  isZh: boolean
+  tasks: RemoteTaskDto[]
+  addonTask: RemoteAddonTaskDto | null
+  engineBusy: boolean
+  refreshing: boolean
+  cancellingId: string | null
+  onRefresh: () => Promise<void>
+  onCancelTask: (task: RemoteTaskDto) => Promise<void>
+  onAuditionHandle: (title: string, mediaHandle: string) => void
+}
+
+export function RemoteTasksTab({
+  isZh,
+  tasks,
+  addonTask,
+  engineBusy,
+  refreshing,
+  cancellingId,
+  onRefresh,
+  onCancelTask,
+  onAuditionHandle,
+}: RemoteTasksTabProps) {
+  const hasOwnRunning = tasks.some((t) => t.status === 'running')
+
+  const kindLabel = (kind: RemoteTaskDto['kind']): string => {
+    if (kind === 'song') return txt(COPY.remote.kindSong, isZh)
+    if (kind === 'sfx') return txt(COPY.remote.kindSfx, isZh)
+    return txt(COPY.remote.kindTake, isZh)
+  }
+
+  const statusMeta = (status: RemoteTaskDto['status']) => {
+    switch (status) {
+      case 'queued':
+        return {
+          label: txt(COPY.remote.tasksStatusQueued, isZh),
+          cls: 'bg-[var(--status-sky-bg)] border-[var(--status-sky-border)] text-[var(--status-sky-ink)]',
+          Icon: Clock,
+        }
+      case 'running':
+        return {
+          label: txt(COPY.remote.tasksStatusRunning, isZh),
+          cls: 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]',
+          Icon: Loader2,
+        }
+      case 'completed':
+        return {
+          label: txt(COPY.remote.tasksStatusCompleted, isZh),
+          cls: 'bg-[var(--status-emerald-bg)] border-[var(--status-emerald-border)] text-[var(--status-emerald-ink)]',
+          Icon: CheckCircle2,
+        }
+      case 'failed':
+        return {
+          label: txt(COPY.remote.tasksStatusFailed, isZh),
+          cls: 'bg-[var(--status-rose-bg)] border-[var(--status-rose-border)] text-[var(--status-rose-ink)]',
+          Icon: AlertCircle,
+        }
+      case 'cancelled':
+        return {
+          label: txt(COPY.remote.tasksStatusCancelled, isZh),
+          cls: 'bg-[var(--surface-recessed)] border-[var(--border-strong)] text-[var(--ink-secondary)]',
+          Icon: XCircle,
+        }
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="font-display text-lg font-semibold text-[var(--ink-primary)]">
+          {txt(COPY.remote.tasksHeading, isZh)}
+        </h1>
+        <button
+          type="button"
+          onClick={() => void onRefresh()}
+          disabled={refreshing}
+          className="min-h-[44px] px-3.5 rounded-full bg-[var(--surface-card)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+          <span>{txt(COPY.remote.tasksRefresh, isZh)}</span>
+        </button>
+      </div>
+
+      {/* Non-sensitive engine_busy notice (when another session or desktop is using inference engine) */}
+      {engineBusy && !addonTask && !hasOwnRunning && (
+        <div
+          role="status"
+          data-testid="remote-engine-busy-notice"
+          className="rounded-2xl px-3.5 py-3 text-xs bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)]"
+        >
+          {txt(COPY.remote.tasksEngineBusy, isZh)}
+        </div>
+      )}
+
+      {/* Owned addon_task live progress card */}
+      {addonTask && addonTask.active && (
+        <section
+          data-testid="remote-addon-progress"
+          className="rounded-3xl bg-[var(--surface-card)] border border-[var(--status-amber-border)] p-4 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+              {txt(COPY.remote.tasksAddonTitle, isZh)}
+            </h2>
+            <span className="text-xs font-mono-tabular font-semibold text-[var(--status-amber-ink)]">
+              {Math.round(Math.max(0, Math.min(100, addonTask.percent)))}%
+            </span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label={txt(COPY.remote.tasksAddonTitle, isZh)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(Math.max(0, Math.min(100, addonTask.percent)))}
+            className="h-2 rounded-full bg-[var(--surface-recessed)] overflow-hidden"
+          >
+            <div
+              className="h-full rounded-full bg-amber-400 transition-all duration-300"
+              style={{ width: `${Math.max(4, Math.min(100, addonTask.percent))}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-xs text-[var(--ink-secondary)]">
+            <span>
+              {addonTask.stage || addonTask.task_type}
+              {addonTask.total_steps > 0
+                ? ` · ${fmt(txt(COPY.remote.tasksStepCount, isZh), {
+                    step: addonTask.step,
+                    total: addonTask.total_steps,
+                  })}`
+                : ''}
+            </span>
+            <span className="font-mono-tabular">{Math.round(addonTask.elapsed_sec)}s</span>
+          </div>
+        </section>
+      )}
+
+      {/* Task cards */}
+      {tasks.length === 0 ? (
+        <div
+          data-testid="remote-tasks-empty"
+          className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-6 text-center text-sm text-[var(--ink-secondary)]"
+        >
+          {txt(COPY.remote.tasksEmpty, isZh)}
+        </div>
+      ) : (
+        <ul className="space-y-3" data-testid="remote-tasks-list">
+          {tasks.map((task) => {
+            const meta = statusMeta(task.status)
+            const StatusIcon = meta.Icon
+            const canCancel = task.status === 'queued' || task.status === 'running'
+            const isCancelling = cancellingId === task.task_id
+            const safeMediaHandle =
+              task.result?.media_handle && buildSafeRemoteMediaUrl(task.result.media_handle)
+                ? task.result.media_handle
+                : null
+            const safeDownloadUrl = buildSafeRemoteDownloadUrl(task.result?.download_handle)
+
+            return (
+              <li
+                key={task.task_id}
+                data-testid={`remote-task-card-${task.task_id}`}
+                className="rounded-3xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-4 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-secondary)]">
+                        {kindLabel(task.kind)}
+                      </span>
+                      <span
+                        data-testid={`remote-task-status-${task.task_id}`}
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${meta.cls}`}
+                      >
+                        <StatusIcon
+                          className={`w-3 h-3 ${task.status === 'running' ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>{meta.label}</span>
+                      </span>
+                    </div>
+                    <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)] mt-1.5 break-words">
+                      {task.title}
+                    </h2>
+                    {task.prompt_preview && task.prompt_preview !== task.title && (
+                      <p className="text-xs text-[var(--ink-secondary)] mt-0.5 line-clamp-2">
+                        {task.prompt_preview}
+                      </p>
+                    )}
+                  </div>
+                  <span className="text-xs font-mono-tabular text-[var(--ink-secondary)] shrink-0">
+                    {task.elapsed_sec > 0 ? `${task.elapsed_sec.toFixed(1)}s` : ''}
+                  </span>
+                </div>
+
+                {task.status === 'running' && (
+                  <div
+                    role="progressbar"
+                    aria-label={task.title}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(Math.max(5, Math.min(100, task.progress)))}
+                    className="h-1.5 rounded-full bg-[var(--surface-recessed)] overflow-hidden"
+                  >
+                    <div
+                      className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                      style={{ width: `${Math.max(8, Math.min(100, task.progress))}%` }}
+                    />
+                  </div>
+                )}
+
+                {task.error && (
+                  <p className="text-xs rounded-xl px-3 py-2 bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)]">
+                    {task.error}
+                  </p>
+                )}
+
+                {canCancel && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={isCancelling}
+                      aria-label={fmt(txt(COPY.a11y.remoteCancelTask, isZh), { title: task.title })}
+                      data-testid={`remote-task-cancel-${task.task_id}`}
+                      onClick={() => void onCancelTask(task)}
+                      className="min-h-[44px] px-4 rounded-full bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-xs font-medium text-[var(--status-rose-ink)] cursor-pointer disabled:opacity-50"
+                    >
+                      {isCancelling
+                        ? txt(COPY.remote.tasksCancelling, isZh)
+                        : txt(COPY.remote.tasksCancel, isZh)}
+                    </button>
+                  </div>
+                )}
+
+                {task.status === 'completed' && (safeMediaHandle || safeDownloadUrl) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {safeMediaHandle && (
+                      <button
+                        type="button"
+                        onClick={() => onAuditionHandle(task.title, safeMediaHandle)}
+                        className="min-h-[44px] px-3.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{txt(COPY.remote.libraryAudition, isZh)}</span>
+                      </button>
+                    )}
+                    {safeDownloadUrl && (
+                      <a
+                        href={safeDownloadUrl}
+                        download
+                        aria-label={fmt(txt(COPY.a11y.remoteDownloadItem, isZh), {
+                          title: task.title,
+                        })}
+                        className="min-h-[44px] px-3.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{txt(COPY.remote.libraryDownload, isZh)}</span>
+                      </a>
+                    )}
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
