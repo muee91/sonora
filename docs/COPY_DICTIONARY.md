@@ -83,6 +83,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 | `quick.readyMissingBreeze` 等 | 缺模型/缺 Key 的可操作提示 | 必须包含「引擎与设置 → 引擎与模型」路径 |
 | `errors.installVcModel` | 请先在「{path}」下载 CosyVoice3 原声换声模型 | `path` 传 `paths.enginesModels` |
 | `onboarding.*` / `settings.*` | 首次引导与设置页关键文案 | 含 `fmt` 变量的百分比/路径提示 |
+| `remote.*` | 局域网手机控制设置卡片、一次性配对码倒计时、网卡区分、设备管理、安全与防火墙提示、手势限制提示 | 严格区分为「仅限受信任私有网络 HTTP，不提供端到端加密」与「仅私有网络」防火墙提示；绝不写「已加密」 |
 
 ### 文案书写规则
 
@@ -96,6 +97,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 
 - 所有图标按钮、无可见文字的输入框必须提供本地化 `aria-label`（来自 `COPY.a11y`），不再写英文硬编码。
   测试禁止 `aria-label="[A-Za-z ...]"` 形式的字面量（品牌缩写 BPM/WAV/MP3/FLAC 除外）。
+- 局域网手机控制控件使用 `COPY.a11y.remoteToggle`、`remoteInterfaceSelect`、`remoteQrImage`、`remoteRefreshQr`、`remoteCopyLink`、`remoteKickDevice`、`remoteKickAll`。
 - 每个 `role="tablist"` 必须带名称（`SlidingTabs` 的 `ariaLabel` prop），如 `studioModeTabs`、
   `quickVoiceModeTabs`、`settingsTabs`、`adrLangTabs` 等。
 - Toast 屏幕阅读器播报使用常驻 `role="status" aria-live="polite"` 区域（错误时为 `role="alert"`），

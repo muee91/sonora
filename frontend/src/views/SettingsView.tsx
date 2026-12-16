@@ -60,6 +60,7 @@ import {
 } from '@/components/motion/select'
 import { Switch } from '@/components/motion/switch'
 import { LicenseBadge } from '../components/settings/LicenseBadge'
+import { RemoteControlCard } from '../components/settings/RemoteControlCard'
 import { StoragePathsCard } from '../components/settings/StoragePathsCard'
 import { SystemSetupPanel, type BundleTarget } from '../components/settings/SystemSetupPanel'
 import { apiDelete, apiGet, apiPost, apiPostForm } from '../lib/api'
@@ -742,6 +743,7 @@ export function SettingsView({
   onOpenOnboarding,
   activeSubTab: controlledSubTab,
   onChangeSubTab,
+  onRemoteEnabledChange,
 }: SettingsViewProps) {
   const isZh = locale === 'zh'
   const engine = state.model
@@ -4762,6 +4764,13 @@ export function SettingsView({
                   </div>
                 </div>
               </ConcentricCard>
+
+              <RemoteControlCard
+                locale={locale}
+                soundEnabled={soundEnabled}
+                onNotify={onNotify}
+                onRemoteEnabledChange={onRemoteEnabledChange}
+              />
 
               <div className="px-0.5 pt-2 flex items-center justify-between gap-2">
                 <h2 className="font-display text-[13px] font-semibold text-ink-secondary">

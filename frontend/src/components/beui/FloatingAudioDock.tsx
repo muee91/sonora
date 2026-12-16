@@ -13,12 +13,22 @@ import type { Locale, PlayerState } from '../../types'
 import { BEUI_SPRING_SHEET, BEUI_SPRING_TACTILE } from './springs'
 import { playUiSound } from './uiSound'
 
+export interface ExternalTransportStem {
+  id: string
+  label: string
+  gain: number
+  muted: boolean
+  solo: boolean
+}
+
 export interface ExternalTransportState {
   isPlaying: boolean
   currentTime: number
   duration: number
-  onTogglePlay: () => void
+  onTogglePlay: () => void | Promise<void>
   onSeek: (time: number) => void
+  stems?: ExternalTransportStem[]
+  onChangeStem?: (stemId: string, patch: { volume?: number; muted?: boolean; solo?: boolean }) => void
 }
 
 export interface FloatingAudioDockProps {
@@ -145,7 +155,7 @@ export function FloatingAudioDock({
     else onSeek(t)
   }
   const dispatchTogglePlay = () => {
-    if (externalTransport) externalTransport.onTogglePlay()
+    if (externalTransport) void Promise.resolve(externalTransport.onTogglePlay()).catch(() => {})
     else onTogglePlay()
   }
   const liveRatio =

@@ -54,8 +54,16 @@ import { apiGet, apiPost, apiPut } from './lib/api'
 import { createAudioSpaceChain, type AudioSpaceChain, type AudioSpaceMode } from './lib/audio-space'
 import { isPlayerTrackStillPresent } from './lib/playback'
 import { pushRecentItem } from './lib/recent'
+import {
+  DesktopRemoteBridge,
+  buildDesktopWsUrl,
+  isNotAllowedError,
+  mergeRemoteGenerationIntoState,
+  type RemoteGenerationCompletedMessage,
+  type RemotePlaybackHandlers,
+} from './lib/remote-bridge'
 import type { SongSectionBand } from './lib/player-visuals'
-import { COPY, txt } from './lib/copy'
+import { COPY, fmt, txt } from './lib/copy'
 import {
   MAX_STATE_SAVE_RETRIES,
   STATE_SAVE_DEBOUNCE_MS,
@@ -93,6 +101,7 @@ import type {
   PlayerState,
   Project,
   QuickVoiceMode,
+  RemoteStatusResponse,
   SettingsTab,
   SfxTrackType,
   SongHistoryItem,
@@ -203,6 +212,8 @@ export function App() {
   const [replicateOpen, setReplicateOpen] = useState(false)
   const [focusKeyNonce, setFocusKeyNonce] = useState(0)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('engines')
+  const [remoteEnabled, setRemoteEnabled] = useState(false)
+  const remoteBridgeRef = useRef<DesktopRemoteBridge | null>(null)
 
   // Longform batch render progress
   const [batchProgress, setBatchProgress] = useState({ active: false, current: 0, total: 0 })
@@ -1240,14 +1251,14 @@ export function App() {
     [ensureBufferAudioCtx, stopWebAudioPlayback],
   )
 
-  const onPlayTrack = useCallback(
-    (track: AudioTrack, seekTime?: number) => {
+  const playTrackWithResult = useCallback(
+    (track: AudioTrack, seekTime?: number): Promise<void> => {
       const audio = audioElRef.current
-      if (!audio) return
+      if (!audio) return Promise.resolve()
       const url = normalizeAudioUrl(track.url)
       if (!url) {
         onNotify(isZh ? '该条记录没有可播放音频' : 'No audio URL available', 'warning')
-        return
+        return Promise.resolve()
       }
 
       seekAbortRef.current?.abort()
@@ -1289,7 +1300,7 @@ export function App() {
       const targetHref = new URL(url, window.location.origin).href
       const sameSrc = currentSrcHref === targetHref && audio.readyState >= 1
 
-      const startHtmlAudio = () => {
+      const startHtmlAudio = (): Promise<void> => {
         ensureAudioGraph(audio)
         setPlayer((prev) => ({
           ...prev,
@@ -1333,8 +1344,8 @@ export function App() {
           audio.load()
         }
 
-        const startPlayback = () => {
-          if (seekCtrl.signal.aborted) return
+        const startPlayback = (): Promise<void> => {
+          if (seekCtrl.signal.aborted) return Promise.resolve()
           ensureAudioGraph(audio)
           audio.defaultPlaybackRate = player.playbackRate
           audio.playbackRate = player.playbackRate
@@ -1343,25 +1354,34 @@ export function App() {
           } else if (sameSrc) {
             audio.currentTime = startAt
           }
-          audio.play().catch((err) => {
+          return audio.play().catch((err) => {
             // AbortError is a superseded seek; NotSupportedError is reported via the audio 'error'
             // listener with localized copy — never surface raw WebKit English messages.
             if (err?.name === 'AbortError' || err?.name === 'NotSupportedError') return
             const msg = playbackErrorMessage(err, isZhRef.current)
-            if (!msg) return
-            setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
-            onNotify(msg, 'error')
+            if (msg) {
+              setPlayer((p) => ({ ...p, isPlaying: false, error: msg }))
+              onNotify(msg, 'error')
+            }
+            if (isNotAllowedError(err)) throw err
           })
         }
 
         if (startAt > 0.01 && audio.readyState < 1) {
-          audio.addEventListener('loadedmetadata', startPlayback, {
-            once: true,
-            signal: seekCtrl.signal,
+          return new Promise<void>((resolve, reject) => {
+            audio.addEventListener(
+              'loadedmetadata',
+              () => {
+                void startPlayback().then(resolve, reject)
+              },
+              {
+                once: true,
+                signal: seekCtrl.signal,
+              },
+            )
           })
-        } else {
-          startPlayback()
         }
+        return startPlayback()
       }
 
       // Speech & short-audio fast-path via Web Audio AudioBufferSourceNode:
@@ -1382,13 +1402,12 @@ export function App() {
 
           const cached = decodedCacheRef.current.get(url)
           if (cached) {
-            startWebAudioNode(cached, startAt, seekCtrl.signal).catch(() => {
-              if (!seekCtrl.signal.aborted) startHtmlAudio()
+            return startWebAudioNode(cached, startAt, seekCtrl.signal).catch(() => {
+              if (!seekCtrl.signal.aborted) return startHtmlAudio()
             })
-            return
           }
 
-          fetch(url, { signal: seekCtrl.signal })
+          return fetch(url, { signal: seekCtrl.signal })
             .then((r) => {
               if (!r.ok) throw new Error(`HTTP ${r.status}`)
               return r.arrayBuffer()
@@ -1406,15 +1425,14 @@ export function App() {
             })
             .catch((err) => {
               if (seekCtrl.signal.aborted || err?.name === 'AbortError') return
-              startHtmlAudio()
+              return startHtmlAudio()
             })
-          return
         }
       }
 
       webPlayRef.current.url = ''
       webPlayRef.current.buffer = null
-      startHtmlAudio()
+      return startHtmlAudio()
     },
     [
       isZh,
@@ -1425,6 +1443,13 @@ export function App() {
       stopWebAudioPlayback,
       startWebAudioNode,
     ],
+  )
+
+  const onPlayTrack = useCallback(
+    (track: AudioTrack, seekTime?: number) => {
+      void playTrackWithResult(track, seekTime).catch(() => {})
+    },
+    [playTrackWithResult],
   )
 
   const buildSongTrack = useCallback(
@@ -1653,10 +1678,10 @@ export function App() {
     [setState],
   )
 
-  const handleStepSong = useCallback(
-    (delta: -1 | 1) => {
+  const handleStepSongWithResult = useCallback(
+    (delta: -1 | 1): Promise<void> => {
       const list = state.songHistory
-      if (!list.length) return
+      if (!list.length) return Promise.resolve()
       const curId = activeTrackRef.current?.id
       const curIdx = list.findIndex((s) => s.id === curId)
       let nextIdx = curIdx >= 0 ? (curIdx + delta + list.length) % list.length : 0
@@ -1665,9 +1690,16 @@ export function App() {
         if (pick === curIdx) pick = (pick + 1) % list.length
         nextIdx = pick
       }
-      onPlayTrack(buildSongTrack(list[nextIdx]))
+      return playTrackWithResult(buildSongTrack(list[nextIdx]))
     },
-    [state.songHistory, playOrder, onPlayTrack, buildSongTrack],
+    [state.songHistory, playOrder, playTrackWithResult, buildSongTrack],
+  )
+
+  const handleStepSong = useCallback(
+    (delta: -1 | 1) => {
+      void handleStepSongWithResult(delta).catch(() => {})
+    },
+    [handleStepSongWithResult],
   )
 
   const onTogglePlay = useCallback(() => {
@@ -1783,30 +1815,288 @@ export function App() {
     onStopPlayback,
   ])
 
+  const handleSetPlaybackRate = useCallback(
+    (rawRate: number) => {
+      const nextRate = Math.max(0.5, Math.min(2.0, Number(rawRate.toFixed(2))))
+      const wp = webPlayRef.current
+      const active = activeTrackRef.current
+      if (wp.active && wp.buffer && active && nextRate !== 1.0 && bufferAudioRef.current && audioElRef.current) {
+        const elapsed = Math.max(0, bufferAudioRef.current.ctx.currentTime - wp.startedAtCtx)
+        const pos = Math.min(wp.buffer.duration, wp.offsetAtStart + elapsed)
+        stopWebAudioPlayback()
+        wp.url = ''
+        wp.buffer = null
+        const audio = audioElRef.current
+        const url = normalizeAudioUrl(active.url)
+        audio.src = url
+        audio.defaultPlaybackRate = nextRate
+        audio.playbackRate = nextRate
+        audio.currentTime = pos
+        audio.play().catch(() => {})
+      } else if (audioElRef.current) {
+        audioElRef.current.defaultPlaybackRate = nextRate
+        audioElRef.current.playbackRate = nextRate
+      }
+      setPlayer((prev) => ({ ...prev, playbackRate: nextRate }))
+    },
+    [stopWebAudioPlayback],
+  )
+
   const onCycleRate = useCallback(() => {
     const idx = PLAYBACK_RATES.indexOf(player.playbackRate)
     const nextRate = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length]
-    const wp = webPlayRef.current
-    const active = activeTrackRef.current
-    if (wp.active && wp.buffer && active && nextRate !== 1.0 && bufferAudioRef.current && audioElRef.current) {
-      const elapsed = Math.max(0, bufferAudioRef.current.ctx.currentTime - wp.startedAtCtx)
-      const pos = Math.min(wp.buffer.duration, wp.offsetAtStart + elapsed)
-      stopWebAudioPlayback()
-      wp.url = ''
-      wp.buffer = null
-      const audio = audioElRef.current
-      const url = normalizeAudioUrl(active.url)
-      audio.src = url
-      audio.defaultPlaybackRate = nextRate
-      audio.playbackRate = nextRate
-      audio.currentTime = pos
-      audio.play().catch(() => {})
-    } else if (audioElRef.current) {
-      audioElRef.current.defaultPlaybackRate = nextRate
-      audioElRef.current.playbackRate = nextRate
+    handleSetPlaybackRate(nextRate)
+  }, [player.playbackRate, handleSetPlaybackRate])
+
+  // LAN Mobile Remote Control (PR 2): desktop-only loopback WS bridge (:8788/api/remote/desktop-ws)
+  const latestPlayerRef = useRef<PlayerState>(player)
+  latestPlayerRef.current = player
+  const latestMixerTransportRef = useRef<ExternalTransportState | null>(mixerTransport)
+  latestMixerTransportRef.current = playerViewOpen && player.track ? mixerTransport : null
+  const latestMutedRef = useRef<boolean>(isMuted)
+  latestMutedRef.current = isMuted
+  const latestPlayerViewOpenRef = useRef<boolean>(playerViewOpen)
+  latestPlayerViewOpenRef.current = playerViewOpen
+
+  const remotePlayActiveOrFirst = useCallback(async (): Promise<void> => {
+    const audio = audioElRef.current
+    const track = activeTrackRef.current
+    if (!audio) return
+    if (!track) {
+      const firstSong = latestStateRef.current.songHistory[0]
+      if (!firstSong) return
+      await playTrackWithResult(buildSongTrack(firstSong))
+      return
     }
-    setPlayer((prev) => ({ ...prev, playbackRate: nextRate }))
-  }, [player.playbackRate, stopWebAudioPlayback])
+    const wp = webPlayRef.current
+    if (
+      wp.buffer &&
+      wp.url === normalizeAudioUrl(track.url) &&
+      latestPlayerRef.current.playbackRate === 1.0
+    ) {
+      if (!wp.active) {
+        let resumeAt = wp.pausedAt
+        if (track.stopAt != null && resumeAt >= track.stopAt - 0.05) {
+          resumeAt = track.startTime ?? 0
+        } else if (resumeAt >= wp.buffer.duration - 0.05) {
+          resumeAt = track.startTime ?? 0
+        }
+        try {
+          await startWebAudioNode(wp.buffer, resumeAt)
+        } catch (err) {
+          if (isNotAllowedError(err)) throw err
+          wp.buffer = null
+          wp.url = ''
+          await playTrackWithResult(track, resumeAt)
+        }
+      }
+      return
+    }
+    if (audio.paused) {
+      ensureAudioGraph(audio)
+      if (track.stopAt != null && audio.currentTime >= track.stopAt - 0.05) {
+        audio.currentTime = track.startTime ?? 0
+      }
+      await audio.play()
+    }
+  }, [playTrackWithResult, buildSongTrack, startWebAudioNode, ensureAudioGraph])
+
+  const remoteTogglePlayMain = useCallback(async (): Promise<void> => {
+    if (latestPlayerRef.current.isPlaying) {
+      handlePauseMainAudio()
+      return
+    }
+    await remotePlayActiveOrFirst()
+  }, [handlePauseMainAudio, remotePlayActiveOrFirst])
+
+  const remoteSelectItem = useCallback(
+    async (itemId: string, kind?: string): Promise<boolean> => {
+      const curr = latestStateRef.current
+      const zh = isZhRef.current
+
+      if (!kind || kind === 'song') {
+        const song = curr.songHistory.find((s) => s.id === itemId)
+        if (song) {
+          await playTrackWithResult(buildSongTrack(song))
+          return true
+        }
+      }
+      if (!kind || kind === 'sfx') {
+        const sfx = curr.sfxHistory.find((x) => x.id === itemId)
+        if (sfx) {
+          await playTrackWithResult({
+            id: sfx.id,
+            url: sfx.audioUrl,
+            title: sfx.prompt || (zh ? '音效作品' : 'SFX'),
+            subtitle: sfx.trackType || 'sfx',
+            duration: sfx.duration,
+            source: 'sfx',
+          })
+          return true
+        }
+      }
+      if (!kind || kind === 'take' || kind === 'tts' || kind === 'quick') {
+        const take = curr.quickHistory.find((q) => q.id === itemId)
+        if (take) {
+          await playTrackWithResult({
+            id: take.id,
+            url: take.audioUrl,
+            title: take.voiceName || (zh ? '文字转语音' : 'TTS'),
+            subtitle: take.text,
+            duration: take.duration,
+            source: 'quick',
+          })
+          return true
+        }
+      }
+      if (!kind || kind === 'cover') {
+        const cover = curr.coverHistory.find((c) => c.id === itemId)
+        if (cover) {
+          await playTrackWithResult({
+            id: cover.id,
+            url: cover.audioUrl,
+            title: cover.sourceTitle || cover.targetVoiceName || (zh ? 'AI 翻唱' : 'AI Cover'),
+            subtitle: cover.targetVoiceName || '',
+            duration: cover.duration,
+            source: 'cover',
+          })
+          return true
+        }
+      }
+      return false
+    },
+    [playTrackWithResult, buildSongTrack],
+  )
+
+  const remoteHandlersRef = useRef<RemotePlaybackHandlers>({
+    getMixerTransport: () => latestMixerTransportRef.current,
+    isPlaying: () => latestPlayerRef.current.isPlaying,
+    onTogglePlay: remoteTogglePlayMain,
+    onPlay: remotePlayActiveOrFirst,
+    onPause: handlePauseMainAudio,
+    onStop: onStopPlayback,
+    onPrevSong: () => handleStepSongWithResult(-1),
+    onNextSong: () => handleStepSongWithResult(1),
+    onSeek,
+    onSelectItem: remoteSelectItem,
+    onCyclePlayOrder: () =>
+      setPlayOrder((p) => (p === 'list' ? 'single' : p === 'single' ? 'shuffle' : 'list')),
+    onSetVolume: handleVolumeChange,
+    onToggleMute: handleToggleMute,
+    onSetPlaybackRate: handleSetPlaybackRate,
+    onTogglePlayerView: () => setPlayerViewOpen((v) => !v),
+    onGestureRequired: (msg) => onNotifyRef.current(msg, 'warning'),
+  })
+  remoteHandlersRef.current = {
+    getMixerTransport: () => latestMixerTransportRef.current,
+    isPlaying: () => latestPlayerRef.current.isPlaying,
+    onTogglePlay: remoteTogglePlayMain,
+    onPlay: remotePlayActiveOrFirst,
+    onPause: handlePauseMainAudio,
+    onStop: onStopPlayback,
+    onPrevSong: () => handleStepSongWithResult(-1),
+    onNextSong: () => handleStepSongWithResult(1),
+    onSeek,
+    onSelectItem: remoteSelectItem,
+    onCyclePlayOrder: () =>
+      setPlayOrder((p) => (p === 'list' ? 'single' : p === 'single' ? 'shuffle' : 'list')),
+    onSetVolume: handleVolumeChange,
+    onToggleMute: handleToggleMute,
+    onSetPlaybackRate: handleSetPlaybackRate,
+    onTogglePlayerView: () => setPlayerViewOpen((v) => !v),
+    onGestureRequired: (msg) => onNotifyRef.current(msg, 'warning'),
+  }
+
+  const handleRemoteGenerationCompleted = useCallback(
+    (event: RemoteGenerationCompletedMessage) => {
+      const preview = mergeRemoteGenerationIntoState(latestStateRef.current, event)
+      if (!preview.added) return
+      setState((prev) => mergeRemoteGenerationIntoState(prev, event).nextState)
+      if (event.kind === 'song') {
+        handleSongCreated()
+      }
+      onNotifyRef.current(
+        fmt(txt(COPY.remote.generationSynced, isZhRef.current), { title: preview.title }),
+        'success',
+      )
+    },
+    [handleSongCreated],
+  )
+
+  useEffect(() => {
+    if (!remoteEnabled) {
+      remoteBridgeRef.current?.destroy()
+      remoteBridgeRef.current = null
+      return
+    }
+    const bridge = new DesktopRemoteBridge({
+      url: buildDesktopWsUrl(window.location),
+      isZh: () => isZhRef.current,
+      handlers: {
+        getMixerTransport: () => remoteHandlersRef.current.getMixerTransport(),
+        isPlaying: () => remoteHandlersRef.current.isPlaying(),
+        onTogglePlay: () => remoteHandlersRef.current.onTogglePlay(),
+        onPlay: () => remoteHandlersRef.current.onPlay(),
+        onPause: () => remoteHandlersRef.current.onPause(),
+        onStop: () => remoteHandlersRef.current.onStop(),
+        onPrevSong: () => remoteHandlersRef.current.onPrevSong(),
+        onNextSong: () => remoteHandlersRef.current.onNextSong(),
+        onSeek: (t) => remoteHandlersRef.current.onSeek(t),
+        onSelectItem: (id, kind) => remoteHandlersRef.current.onSelectItem(id, kind),
+        onCyclePlayOrder: () => remoteHandlersRef.current.onCyclePlayOrder(),
+        onSetVolume: (v) => remoteHandlersRef.current.onSetVolume(v),
+        onToggleMute: () => remoteHandlersRef.current.onToggleMute(),
+        onSetPlaybackRate: (r) => remoteHandlersRef.current.onSetPlaybackRate(r),
+        onTogglePlayerView: () => remoteHandlersRef.current.onTogglePlayerView(),
+        onGestureRequired: (m) => remoteHandlersRef.current.onGestureRequired?.(m),
+      },
+      onGenerationCompleted: handleRemoteGenerationCompleted,
+      onRemoteStatus: (st) => {
+        if (!st.enabled) {
+          setRemoteEnabled(false)
+        }
+      },
+    })
+    remoteBridgeRef.current = bridge
+    bridge.start()
+    bridge.pushSnapshot({
+      player: latestPlayerRef.current,
+      mixerTransport: latestMixerTransportRef.current,
+      volume: latestStateRef.current.playbackVolume,
+      muted: latestMutedRef.current,
+      playOrder: playOrderRef.current,
+      playerViewOpen: latestPlayerViewOpenRef.current,
+      songHistory: latestStateRef.current.songHistory,
+    })
+    return () => {
+      bridge.destroy()
+      if (remoteBridgeRef.current === bridge) {
+        remoteBridgeRef.current = null
+      }
+    }
+  }, [remoteEnabled, handleRemoteGenerationCompleted])
+
+  useEffect(() => {
+    if (!remoteEnabled || !remoteBridgeRef.current) return
+    remoteBridgeRef.current.pushSnapshot({
+      player,
+      mixerTransport: playerViewOpen && player.track ? mixerTransport : null,
+      volume: state.playbackVolume,
+      muted: isMuted,
+      playOrder,
+      playerViewOpen,
+      songHistory: state.songHistory,
+    })
+  }, [
+    remoteEnabled,
+    player,
+    mixerTransport,
+    state.playbackVolume,
+    isMuted,
+    playOrder,
+    playerViewOpen,
+    state.songHistory,
+  ])
 
   // Real Backend APIs: /api/health, /api/voices/cloud, /api/app/check-update
   const refreshCloudVoices = useCallback(
@@ -1848,6 +2138,11 @@ export function App() {
 
   useEffect(() => {
     refreshHealth()
+    apiGet<RemoteStatusResponse>('/api/remote/status')
+      .then((res) => {
+        if (res?.ok && res.enabled) setRemoteEnabled(true)
+      })
+      .catch(() => {})
     const updateTimer = window.setTimeout(() => {
       apiGet<UpdateInfo>('/api/app/check-update')
         .then((res) => {
@@ -3433,6 +3728,8 @@ export function App() {
                   onOpenOnboarding={() => setOnboardingForceOpen(true)}
                   activeSubTab={settingsTab}
                   onChangeSubTab={setSettingsTab}
+                  remoteEnabled={remoteEnabled}
+                  onRemoteEnabledChange={setRemoteEnabled}
                 />
               </div>
             ) : null}

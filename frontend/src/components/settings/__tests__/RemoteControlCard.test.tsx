@@ -1,0 +1,427 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { COPY, txt } from '../../../lib/copy'
+import type { RemoteNetworkInterface, RemoteStatusResponse } from '../../../types'
+import {
+  RemoteControlCard,
+  buildQrSvgModel,
+  formatCountdownMmSs,
+  formatInterfaceOptionLabel,
+  isValidOneTimePairingUrl,
+} from '../RemoteControlCard'
+
+// Enable React 19 act() support in Vitest happy-dom
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+// Disable happy-dom's incomplete WAAPI implementation (its Animation.cancel() emits unhandled AbortError)
+if (typeof Element !== 'undefined') {
+  Object.defineProperty(Element.prototype, 'animate', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  })
+}
+
+const PHYSICAL_NIC: RemoteNetworkInterface = {
+  ip: '192.168.1.24',
+  interface: 'en0',
+  label: 'en0 (192.168.1.24)',
+  is_virtual: false,
+  is_vpn: false,
+  is_cgnat: false,
+  is_default_route: true,
+  recommended: true,
+  priority: 140,
+}
+
+const VPN_NIC: RemoteNetworkInterface = {
+  ip: '100.64.0.9',
+  interface: 'utun4',
+  label: 'utun4 (100.64.0.9)',
+  is_virtual: true,
+  is_vpn: true,
+  is_cgnat: true,
+  is_default_route: false,
+  recommended: false,
+  priority: 0,
+}
+
+const VIRTUAL_NIC: RemoteNetworkInterface = {
+  ip: '172.17.0.1',
+  interface: 'docker0',
+  label: 'docker0 (172.17.0.1)',
+  is_virtual: true,
+  is_vpn: false,
+  is_cgnat: false,
+  is_default_route: false,
+  recommended: false,
+  priority: 50,
+}
+
+function makeStatus(overrides: Partial<RemoteStatusResponse> = {}): RemoteStatusResponse {
+  return {
+    ok: true,
+    enabled: false,
+    bind_ip: null,
+    port: null,
+    url: null,
+    pairing_url: null,
+    pairing_code: null,
+    pairing_expires_in: 0,
+    desktop_connected: false,
+    active_sessions: 0,
+    sessions: [],
+    interfaces: [PHYSICAL_NIC, VIRTUAL_NIC, VPN_NIC],
+    preferred_ip: PHYSICAL_NIC.ip,
+    default_port: 8799,
+    last_error: null,
+    ...overrides,
+  }
+}
+
+function jsonResp(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+}
+
+describe('RemoteControlCard pure helpers', () => {
+  it('validates strict #pair=<code> one-time URLs and rejects long-lived credential params', () => {
+    expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote#pair=AbCdEfGh123456')).toBe(true)
+    expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote')).toBe(false)
+    expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote?token=secret#pair=AbCdEfGh123456')).toBe(false)
+    expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote#pair=AbCdEfGh&session=xyz')).toBe(false)
+    expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote#pair=short')).toBe(false)
+  })
+
+  it('builds a valid SVG QR model with ISO 4-module quiet zone', () => {
+    const model = buildQrSvgModel('http://192.168.1.24:8799/remote#pair=AbCdEfGh123456')
+    expect(model.size).toBeGreaterThanOrEqual(29) // >= version 1 (21) + 2*4 border
+    expect(model.path.startsWith('M')).toBe(true)
+  })
+
+  it('formats countdown and distinguishes physical / virtual / VPN interfaces', () => {
+    expect(formatCountdownMmSs(300)).toBe('05:00')
+    expect(formatCountdownMmSs(65)).toBe('01:05')
+    expect(formatCountdownMmSs(0)).toBe('00:00')
+    expect(formatInterfaceOptionLabel(PHYSICAL_NIC, true)).toContain('物理私网')
+    expect(formatInterfaceOptionLabel(PHYSICAL_NIC, true)).toContain('推荐')
+    expect(formatInterfaceOptionLabel(VIRTUAL_NIC, true)).toContain('虚拟网卡')
+    expect(formatInterfaceOptionLabel(VPN_NIC, true)).toContain('VPN')
+  })
+})
+
+describe('RemoteControlCard interactive UI & accessibility', () => {
+  let container: HTMLDivElement
+  let root: Root
+  const originalFetch = globalThis.fetch
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+    globalThis.fetch = originalFetch
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('renders disabled by default, toggles on/off, renders SVG QR, and exposes security & a11y labels', async () => {
+    const enabledState = makeStatus({
+      enabled: true,
+      bind_ip: PHYSICAL_NIC.ip,
+      port: 8799,
+      url: 'http://192.168.1.24:8799/remote',
+      pairing_url: 'http://192.168.1.24:8799/remote#pair=OneTimeCode987654',
+      pairing_code: 'OneTimeCode987654',
+      pairing_expires_in: 300,
+      desktop_connected: true,
+    })
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status' && method === 'GET') return jsonResp(makeStatus())
+      if (url === '/api/remote/enable' && method === 'POST') return jsonResp(enabledState)
+      if (url === '/api/remote/disable' && method === 'POST') return jsonResp(makeStatus())
+      return jsonResp({ ok: true })
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const onNotify = vi.fn()
+    const onEnabledChange = vi.fn()
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={onNotify}
+          onRemoteEnabledChange={onEnabledChange}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // Default off
+    const toggle = container.querySelector('[role="switch"]') as HTMLButtonElement | null
+    expect(toggle).not.toBeNull()
+    expect(toggle?.getAttribute('aria-checked')).toBe('false')
+    expect(toggle?.getAttribute('aria-label')).toBe(txt(COPY.a11y.remoteToggle, true))
+    expect(container.querySelector('[data-testid="remote-status-badge"]')?.textContent).toContain('已关闭')
+    expect(container.querySelector('[data-testid="remote-pairing-qr-svg"]')).toBeNull()
+
+    // Security & firewall notices always visible
+    const notice = container.querySelector('[data-testid="remote-security-notice"]')?.textContent || ''
+    expect(notice).toContain('受信任私有网络')
+    expect(notice).toContain('不提供端到端加密')
+    expect(notice).toContain('仅私有网络')
+    expect(container.querySelector('[data-testid="remote-interface-switch-hint"]')?.textContent).toContain(
+      '作废旧会话与旧二维码',
+    )
+
+    // Toggle ON
+    await act(async () => {
+      toggle?.click()
+    })
+    await flushMicrotasks()
+
+    expect(onEnabledChange).toHaveBeenLastCalledWith(true)
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    expect(container.querySelector('[data-testid="remote-status-badge"]')?.textContent).toContain('局域网可访问')
+    expect(container.querySelector('[data-testid="remote-bound-address"]')?.textContent).toBe('192.168.1.24:8799')
+
+    const svg = container.querySelector('[data-testid="remote-pairing-qr-svg"]')
+    expect(svg).not.toBeNull()
+    expect(svg?.getAttribute('role')).toBe('img')
+    expect(svg?.getAttribute('aria-label')).toBe(txt(COPY.a11y.remoteQrImage, true))
+    expect(svg?.querySelector('rect')?.getAttribute('fill')).toBe('#ffffff')
+    expect(svg?.querySelector('path')?.getAttribute('d')).toBeTruthy()
+    expect(container.querySelector('[data-testid="remote-pairing-countdown"]')?.textContent).toContain('05:00')
+
+    // Toggle OFF
+    await act(async () => {
+      toggle?.click()
+    })
+    await flushMicrotasks()
+
+    expect(onEnabledChange).toHaveBeenLastCalledWith(false)
+    expect(toggle?.getAttribute('aria-checked')).toBe('false')
+    expect(container.querySelector('[data-testid="remote-pairing-qr-svg"]')).toBeNull()
+  })
+
+  it('handles TTL countdown expiration, manual QR refresh, NIC switching, and single/all session revocation', async () => {
+    vi.useFakeTimers()
+
+    let currentStatus = makeStatus({
+      enabled: true,
+      bind_ip: PHYSICAL_NIC.ip,
+      port: 8799,
+      url: 'http://192.168.1.24:8799/remote',
+      pairing_url: 'http://192.168.1.24:8799/remote#pair=InitialCode12345',
+      pairing_code: 'InitialCode12345',
+      pairing_expires_in: 2,
+      active_sessions: 2,
+      sessions: [
+        {
+          session_id: 'rem_aaa',
+          device_name: 'iPhone',
+          client_ip: '192.168.1.50',
+          created_at: 1700000000,
+          last_seen_at: 1700000100,
+          ws_connected: true,
+        },
+        {
+          session_id: 'rem_bbb',
+          device_name: 'iPad',
+          client_ip: '192.168.1.51',
+          created_at: 1700000000,
+          last_seen_at: 1700000050,
+          ws_connected: false,
+        },
+      ],
+    })
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status' && method === 'GET') {
+        return jsonResp(currentStatus)
+      }
+      if (url === '/api/remote/pairing/refresh' && method === 'POST') {
+        currentStatus = {
+          ...currentStatus,
+          pairing_url: 'http://192.168.1.24:8799/remote#pair=RefreshedCode67890',
+          pairing_code: 'RefreshedCode67890',
+          pairing_expires_in: 300,
+        }
+        return jsonResp(currentStatus)
+      }
+      if (url === '/api/remote/enable' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as { bind_ip?: string }
+        const nextIp = body.bind_ip || VPN_NIC.ip
+        currentStatus = {
+          ...currentStatus,
+          bind_ip: nextIp,
+          url: `http://${nextIp}:8799/remote`,
+          pairing_url: `http://${nextIp}:8799/remote#pair=NewNicCode54321`,
+          pairing_code: 'NewNicCode54321',
+          pairing_expires_in: 300,
+          active_sessions: 0,
+          sessions: [],
+        }
+        return jsonResp(currentStatus)
+      }
+      if (url === '/api/remote/sessions/rem_aaa' && method === 'DELETE') {
+        currentStatus = {
+          ...currentStatus,
+          active_sessions: 1,
+          sessions: currentStatus.sessions.filter((s) => s.session_id !== 'rem_aaa'),
+        }
+        return jsonResp({ ok: true, revoked_session_id: 'rem_aaa', active_sessions: 1 })
+      }
+      if (url === '/api/remote/sessions' && method === 'DELETE') {
+        currentStatus = {
+          ...currentStatus,
+          active_sessions: 0,
+          sessions: [],
+        }
+        return jsonResp({ ok: true, revoked_count: 1, active_sessions: 0 })
+      }
+      return jsonResp({ ok: true })
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const onNotify = vi.fn()
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={onNotify}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // Initial countdown 00:02 -> advance 2s -> expired
+    expect(container.querySelector('[data-testid="remote-pairing-countdown"]')?.textContent).toContain('00:02')
+    await act(async () => {
+      vi.advanceTimersByTime(2000)
+    })
+    expect(container.querySelector('[data-testid="remote-pairing-qr-svg"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-pairing-expired-badge"]')).not.toBeNull()
+
+    // Click Refresh QR -> restores QR & 05:00 countdown
+    const refreshBtn = container.querySelector(
+      `button[aria-label="${txt(COPY.a11y.remoteRefreshQr, true)}"]`,
+    ) as HTMLButtonElement | null
+    expect(refreshBtn).not.toBeNull()
+    await act(async () => {
+      refreshBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-qr-svg"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="remote-pairing-countdown"]')?.textContent).toContain('05:00')
+
+    // Revoke single device (iPhone)
+    expect(container.querySelector('[data-testid="remote-devices-heading"]')?.textContent).toContain('2')
+    const kickIphoneBtn = container.querySelector(
+      'button[aria-label="断开设备 iPhone"]',
+    ) as HTMLButtonElement | null
+    expect(kickIphoneBtn).not.toBeNull()
+    await act(async () => {
+      kickIphoneBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-devices-heading"]')?.textContent).toContain('1')
+
+    // Revoke all remaining devices
+    const kickAllBtn = container.querySelector(
+      `button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`,
+    ) as HTMLButtonElement | null
+    expect(kickAllBtn).not.toBeNull()
+    await act(async () => {
+      kickAllBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-devices-heading"]')?.textContent).toContain('0')
+
+    // Switch network interface via Select -> calls POST /api/remote/enable with new bind_ip
+    const selectTrigger = container.querySelector(
+      '[data-testid="remote-interface-trigger"]',
+    ) as HTMLButtonElement | null
+    expect(selectTrigger).not.toBeNull()
+    expect(selectTrigger?.getAttribute('aria-describedby')).toBe('remote-interface-label')
+    await act(async () => {
+      selectTrigger?.click()
+    })
+    const vpnOption = container.querySelector('[role="option"][data-listbox-id="100.64.0.9"]') as HTMLButtonElement | null
+    expect(vpnOption).not.toBeNull()
+    expect(vpnOption?.textContent).toContain('VPN')
+    await act(async () => {
+      vpnOption?.click()
+    })
+    await flushMicrotasks()
+
+    expect(container.querySelector('[data-testid="remote-bound-address"]')?.textContent).toBe('100.64.0.9:8799')
+    expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('旧会话与二维码已作废'), 'warning')
+  })
+
+  it('refuses to render QR SVG for invalid credential-bearing URLs and localizes a11y attributes in English', async () => {
+    globalThis.fetch = vi.fn(async () =>
+      jsonResp(
+        makeStatus({
+          enabled: true,
+          bind_ip: PHYSICAL_NIC.ip,
+          port: 8799,
+          url: 'http://192.168.1.24:8799/remote',
+          pairing_url: 'http://192.168.1.24:8799/remote?token=leaked_long_lived_secret',
+          pairing_expires_in: 300,
+        }),
+      ),
+    ) as unknown as typeof fetch
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="en"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    expect(container.querySelector('[data-testid="remote-pairing-qr-svg"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-pairing-expired-box"]')?.textContent).toContain(
+      txt(COPY.remote.qrInvalidUrl, false),
+    )
+    expect(container.querySelector('[role="switch"]')?.getAttribute('aria-label')).toBe(
+      txt(COPY.a11y.remoteToggle, false),
+    )
+    const notice = container.querySelector('[data-testid="remote-security-notice"]')?.textContent || ''
+    expect(notice).toContain('trusted private networks')
+    expect(notice).toContain('Private networks')
+  })
+})
