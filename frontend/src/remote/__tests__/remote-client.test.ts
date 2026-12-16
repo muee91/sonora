@@ -186,30 +186,50 @@ describe('remote-client security validators', () => {
     expect(buildMobileWsUrl({ protocol: 'http:', host: '192.168.1.24:8799/evil' })).toBeNull()
   })
 
-  it('parses bare pairing codes and full #pair= URLs while rejecting malformed links (#1)', () => {
-    expect(parseManualPairingCode('  AbCdEf123456  ')).toEqual({ ok: true, code: 'AbCdEf123456' })
-    expect(parseManualPairingCode('http://192.168.1.24:8799/remote#pair=AbCdEf123456')).toEqual({
+  it('strictly parses bare pairing codes, pure #pair= fragments, and valid private LAN / same-origin http /remote URLs while rejecting evil/wrong-path/https URLs (#1, Round2 #3)', () => {
+    const loc = { host: '192.168.1.24:8799' }
+    // Valid (a) bare pairing code
+    expect(parseManualPairingCode('  AbCdEf123456  ', loc)).toEqual({ ok: true, code: 'AbCdEf123456' })
+    // Valid (b) pure #pair=... fragment
+    expect(parseManualPairingCode('  #pair=AbCdEf123456&foo=bar  ', loc)).toEqual({
       ok: true,
       code: 'AbCdEf123456',
     })
-    expect(parseManualPairingCode('  #pair=AbCdEf123456&foo=bar  ')).toEqual({
+    // Valid (c) full http:// private LAN /remote (or /remote/) URL or same-origin host
+    expect(parseManualPairingCode('http://192.168.1.24:8799/remote#pair=AbCdEf123456', loc)).toEqual({
       ok: true,
       code: 'AbCdEf123456',
     })
-    expect(parseManualPairingCode('pair=AbCdEf123456')).toEqual({ ok: true, code: 'AbCdEf123456' })
-    expect(parseManualPairingCode('   ')).toEqual({ ok: false, reason: 'empty' })
-    expect(parseManualPairingCode('http://192.168.1.24:8799/remote')).toEqual({
-      ok: false,
-      reason: 'invalid',
+    expect(parseManualPairingCode('http://10.0.0.5:8799/remote/#pair=AbCdEf123456', loc)).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
     })
-    expect(parseManualPairingCode('http://192.168.1.24:8799/remote#pair=bad')).toEqual({
-      ok: false,
-      reason: 'invalid',
+    expect(parseManualPairingCode('http://127.0.0.1:8799/remote#pair=AbCdEf123456', { host: '127.0.0.1:8799' })).toEqual({
+      ok: true,
+      code: 'AbCdEf123456',
     })
-    expect(parseManualPairingCode('../etc/passwd')).toEqual({ ok: false, reason: 'invalid' })
+
+    // Rejected: empty, external domain, non-http scheme, wrong path, public IP, query params, bare key=value
+    expect(parseManualPairingCode('   ', loc)).toEqual({ ok: false, reason: 'empty' })
+    const rejected = [
+      'https://evil.example/#pair=AbCdEf123456',
+      'https://192.168.1.24:8799/remote#pair=AbCdEf123456',
+      'http://evil.example/remote#pair=AbCdEf123456',
+      'http://8.8.8.8:8799/remote#pair=AbCdEf123456',
+      'http://192.168.1.24:8799/admin#pair=AbCdEf123456',
+      'http://192.168.1.24:8799/remote',
+      'http://192.168.1.24:8799/remote?x=1#pair=AbCdEf123456',
+      'http://192.168.1.24:8799/remote#pair=bad',
+      'javascript:alert(1)#pair=AbCdEf123456',
+      'pair=AbCdEf123456',
+      '../etc/passwd',
+    ]
+    for (const bad of rejected) {
+      expect(parseManualPairingCode(bad, loc), bad).toEqual({ ok: false, reason: 'invalid' })
+    }
   })
 
-  it('formats network and HTTP errors into bilingual human copy without leaking technical jargon (#8)', () => {
+  it('formats network, HTTP, and unknown runtime errors strictly via allowlisted localized copy without leaking internals (#8, Round2 #7)', () => {
     const netZh = formatRemoteError(new TypeError('Failed to fetch'), true)
     expect(netZh).toContain('Wi-Fi')
     expect(netZh).not.toContain('Failed to fetch')
@@ -217,6 +237,25 @@ describe('remote-client security validators', () => {
     const netEn = formatRemoteError(new TypeError('Failed to fetch'), false)
     expect(netEn).toContain('Wi-Fi')
     expect(netEn).not.toContain('Failed to fetch')
+
+    // Network socket errors like ECONNRESET map cleanly to network error in both ZH and EN
+    const resetEn = formatRemoteError(new Error('read ECONNRESET'), false)
+    expect(resetEn).toContain('Wi-Fi')
+    expect(resetEn).not.toContain('ECONNRESET')
+    const resetZh = formatRemoteError(new Error('read ECONNRESET'), true)
+    expect(resetZh).toContain('Wi-Fi')
+    expect(resetZh).not.toContain('ECONNRESET')
+
+    // Unknown English developer exceptions (e.g., RuntimeError: boom) NEVER pass through in EN or ZH
+    const boomEn = formatRemoteError(new Error('RuntimeError: boom'), false)
+    expect(boomEn).toBe('Request failed. Please try again.')
+    expect(boomEn).not.toContain('RuntimeError')
+    expect(boomEn).not.toContain('boom')
+    const boomZh = formatRemoteError(new Error('RuntimeError: boom'), true)
+    expect(boomZh).toBe('操作未能完成，请稍后重试。')
+    const api400En = formatRemoteError(new RemoteApiError(400, 'RuntimeError: boom'), false)
+    expect(api400En).toBe('Request failed. Please try again.')
+    expect(api400En).not.toContain('RuntimeError')
 
     expect(formatRemoteError(new RemoteApiError(401, 'Missing CSRF token'), true)).not.toContain('CSRF')
     expect(formatRemoteError(new RemoteApiError(403, 'Forbidden'), true)).toContain('访问被拒绝')

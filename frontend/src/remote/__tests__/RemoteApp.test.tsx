@@ -1421,4 +1421,257 @@ describe('RemoteApp mobile local player & security invariants', () => {
     expect(libFetchCount).toBeGreaterThan(libBeforeRetry)
     expect(container.querySelector('[data-testid="remote-player-error"]')).toBeNull()
   })
+
+  it('guards write handlers with authGenRef so late responses across logout + re-pair never pollute new session tasks, tab, or alerts (Round2 #1)', async () => {
+    let resolveOldTts: ((res: Response) => void) | null = null
+    let rejectOldCancel: ((err: unknown) => void) | null = null
+    let sessionNum = 1
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/session') {
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            authenticated: true,
+            desktop_connected: true,
+            session: { session_id: `rem_s${sessionNum}`, device_name: `Phone ${sessionNum}`, created_at: 1700000000 },
+            csrf_token: `csrf_s${sessionNum}`,
+          }),
+        )
+      }
+      if (url === '/api/remote/pair' && method === 'POST') {
+        sessionNum += 1
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            session: { session_id: `rem_s${sessionNum}`, device_name: `Phone ${sessionNum}`, created_at: 1700000100 },
+            csrf_token: `csrf_s${sessionNum}`,
+          }),
+        )
+      }
+      if (url === '/api/remote/logout' && method === 'POST') return Promise.resolve(jsonResp({ ok: true }))
+      if (url === '/api/remote/presets') return Promise.resolve(jsonResp(SAMPLE_PRESETS))
+      if (url === '/api/remote/tasks') {
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            addon_task: null,
+            engine_busy: false,
+            tasks: sessionNum === 1 ? [SAMPLE_TASK] : [],
+          }),
+        )
+      }
+      if (url.startsWith('/api/remote/library')) {
+        return Promise.resolve(jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length }))
+      }
+      if (url === '/api/remote/generate/tts' && method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          resolveOldTts = resolve
+        })
+      }
+      if (url === '/api/remote/tasks/rtask_demo_001/cancel' && method === 'POST') {
+        return new Promise<Response>((_resolve, reject) => {
+          rejectOldCancel = reject
+        })
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => new FakeMobileSocket(url)}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // Start slow cancel in Session 1
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-tasks"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-task-cancel-rtask_demo_001"]') as HTMLButtonElement)?.click()
+    })
+    expect(rejectOldCancel).not.toBeNull()
+
+    // Start slow TTS generate in Session 1
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-create"]') as HTMLButtonElement)?.click()
+    })
+    const ttsTextarea = container.querySelector('#remote-tts-text') as HTMLTextAreaElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(ttsTextarea, '旧会话慢请求')
+      ttsTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-tts-submit"]') as HTMLButtonElement)?.click()
+    })
+    expect(resolveOldTts).not.toBeNull()
+
+    // Logout from Session 1 while both writes are in flight
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-library"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-library-logout-btn"]') as HTMLButtonElement)?.click()
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-logout-confirm-btn"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+
+    // Re-pair as Session 2 (starts on Player tab with empty tasks)
+    const codeInput = container.querySelector('#remote-pair-code') as HTMLInputElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(codeInput, 'NewSessionCode_222')
+      codeInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-pair-submit"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('#remote-panel-player')).not.toBeNull()
+
+    // Now resolve old Session 1 TTS response AND reject old Session 1 cancel request
+    await act(async () => {
+      resolveOldTts?.(
+        jsonResp({
+          ok: true,
+          task_id: 'rtask_leaked_old',
+          task: { ...SAMPLE_TASK, task_id: 'rtask_leaked_old', title: '旧会话泄露任务' },
+        }),
+      )
+      rejectOldCancel?.(new TypeError('Failed to fetch'))
+    })
+    await flushMicrotasks()
+
+    // Must remain on Player tab (not forced to Tasks), no old alert shown, and Tasks tab stays empty!
+    expect(container.querySelector('#remote-panel-player')).not.toBeNull()
+    expect(container.querySelector('[data-testid="remote-action-alert"]')).toBeNull()
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-tasks"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-task-card-rtask_leaked_old"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-tasks-empty"]')).not.toBeNull()
+  })
+
+  it('traps focus in Logout confirm modal (initial focus on Cancel, Tab cycle, Escape/Cancel restores focus) and revokes pending Blob URLs on early unmount (Round2 #2, #4)', async () => {
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-audio-url-1')
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout')
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/remote/session') {
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: 'rem_focus', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'csrf_focus_123',
+        })
+      }
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
+      if (url.startsWith('/api/remote/library')) {
+        return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
+      }
+      if (url.startsWith('/api/remote/download/')) {
+        return new Response(new Blob(['RIFF'], { type: 'audio/wav' }), {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="demo.wav"' },
+        })
+      }
+      return jsonResp({ ok: true })
+    })
+
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => new FakeMobileSocket(url)}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // Navigate to Library
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-nav-library"]') as HTMLButtonElement)?.click()
+    })
+    await flushMicrotasks()
+
+    // Focus trigger button & open Logout confirm modal
+    const logoutTrigger = container.querySelector('[data-testid="remote-library-logout-btn"]') as HTMLButtonElement
+    logoutTrigger.focus()
+    expect(document.activeElement).toBe(logoutTrigger)
+
+    await act(async () => {
+      logoutTrigger.click()
+    })
+
+    const cancelBtn = container.querySelector('[data-testid="remote-logout-cancel-btn"]') as HTMLButtonElement
+    const confirmBtn = container.querySelector('[data-testid="remote-logout-confirm-btn"]') as HTMLButtonElement
+    expect(cancelBtn).not.toBeNull()
+    expect(confirmBtn).not.toBeNull()
+    // Initial focus lands on safe Cancel button
+    expect(document.activeElement).toBe(cancelBtn)
+
+    // Tab forward from last focusable (confirmBtn) wraps back to cancelBtn
+    confirmBtn.focus()
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    expect(document.activeElement).toBe(cancelBtn)
+
+    // Shift+Tab from first focusable (cancelBtn) wraps to confirmBtn
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }),
+      )
+    })
+    expect(document.activeElement).toBe(confirmBtn)
+
+    // Escape closes modal and restores focus to logoutTrigger
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(container.querySelector('[data-testid="remote-logout-confirm-dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(logoutTrigger)
+
+    // Trigger download -> creates blob URL with 60s timer; unmounting early MUST revoke & clear timer (#4)
+    await act(async () => {
+      ;(container.querySelector('[data-testid="remote-library-download-song_01"]') as HTMLAnchorElement)?.click()
+    })
+    await flushMicrotasks()
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectUrlSpy).not.toHaveBeenCalled()
+
+    await act(async () => {
+      root.unmount()
+    })
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-audio-url-1')
+    expect(clearTimeoutSpy).toHaveBeenCalled()
+
+    // Re-create root so afterEach unmount succeeds cleanly
+    root = createRoot(container)
+  })
 })

@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react'
 import { COPY, fmt, txt } from '../lib/copy'
+import { useFocusTrap } from '../lib/hooks/use-focus-trap'
 import {
   MobileRemoteWsClient,
   RemoteApiClient,
@@ -172,9 +173,10 @@ function RemoteAppInner({
 
   const wsRef = useRef<MobileRemoteWsClient | null>(null)
   const mainRef = useRef<HTMLElement | null>(null)
+  const logoutDialogPanelRef = useRef<HTMLDivElement | null>(null)
   const srStatusTimerRef = useRef<number | null>(null)
   const srAlertTimerRef = useRef<number | null>(null)
-  const blobRevokeTimersRef = useRef<Set<number>>(new Set())
+  const blobRevokeTimersRef = useRef<Map<number, string>>(new Map())
   const downloadingUrlsRef = useRef<Set<string>>(new Set())
   const authGenRef = useRef(0)
   const presetsGenRef = useRef(0)
@@ -220,17 +222,26 @@ function RemoteAppInner({
     }, 10)
   }, [])
 
+  const revokeAllPendingBlobs = useCallback(() => {
+    for (const [timerId, blobUrl] of blobRevokeTimersRef.current.entries()) {
+      window.clearTimeout(timerId)
+      try {
+        URL.revokeObjectURL(blobUrl)
+      } catch {
+        // Ignore revoke errors
+      }
+    }
+    blobRevokeTimersRef.current.clear()
+  }, [])
+
   useEffect(() => {
     return () => {
       abortAllReads()
       if (srStatusTimerRef.current !== null) window.clearTimeout(srStatusTimerRef.current)
       if (srAlertTimerRef.current !== null) window.clearTimeout(srAlertTimerRef.current)
-      for (const id of blobRevokeTimersRef.current) {
-        window.clearTimeout(id)
-      }
-      blobRevokeTimersRef.current.clear()
+      revokeAllPendingBlobs()
     }
-  }, [abortAllReads])
+  }, [abortAllReads, revokeAllPendingBlobs])
 
   // Reset main scroll position whenever switching tabs or auth screens
   useEffect(() => {
@@ -241,17 +252,10 @@ function RemoteAppInner({
     }
   }, [activeTab, authPhase])
 
-  // Allow dismissing logout confirmation dialog with Escape
-  useEffect(() => {
-    if (!logoutConfirmOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setLogoutConfirmOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [logoutConfirmOpen])
+  // Focus trap, initial safe focus (Cancel button), Escape handling & focus restoration for Logout confirm dialog
+  useFocusTrap(logoutConfirmOpen && authPhase === 'authenticated', logoutDialogPanelRef, {
+    onEscape: () => setLogoutConfirmOpen(false),
+  })
 
   const clearSensitiveState = useCallback(() => {
     authGenRef.current += 1
@@ -259,6 +263,7 @@ function RemoteAppInner({
     libraryGenRef.current += 1
     tasksGenRef.current += 1
     abortAllReads()
+    revokeAllPendingBlobs()
     wsRef.current?.stop()
     wsRef.current = null
     playerResetRef.current()
@@ -287,7 +292,7 @@ function RemoteAppInner({
     downloadingUrlsRef.current.clear()
     setDownloadingUrls(new Set())
     setLogoutConfirmOpen(false)
-  }, [abortAllReads])
+  }, [abortAllReads, revokeAllPendingBlobs])
 
   const handleSessionRevoked = useCallback(
     (_reason?: string) => {
@@ -765,10 +770,10 @@ function RemoteAppInner({
   }, [activeTab, authPhase, engineBusy, hasActiveTasks, loadTasks, taskPollMs])
 
   const handleManualReconnect = useCallback(async () => {
+    const authGen = authGenRef.current
     wsRef.current?.ensureConnected()
     const client = apiRef.current
     if (client) {
-      const authGen = authGenRef.current
       try {
         const res = await client.checkSession()
         if (authGen !== authGenRef.current) return
@@ -783,6 +788,7 @@ function RemoteAppInner({
         }
       }
     }
+    if (authGen !== authGenRef.current) return
     void hydrateAuthenticatedData()
   }, [handleSessionRevoked, hydrateAuthenticatedData])
 
@@ -790,7 +796,7 @@ function RemoteAppInner({
     e.preventDefault()
     const client = apiRef.current
     if (!client) return
-    const parsed = parseManualPairingCode(pairCodeInput)
+    const parsed = parseManualPairingCode(pairCodeInput, locationOverride)
     if (!parsed.ok) {
       if (authPhase === 'revoked') {
         setAuthPhase('unauthenticated')
@@ -802,22 +808,27 @@ function RemoteAppInner({
       )
       return
     }
+    const gen = authGenRef.current
     setPairSubmitting(true)
     setPairError(null)
     try {
       const res = await client.pair(parsed.code, deviceNameInput.trim() || undefined)
+      if (authGenRef.current !== gen) return
       setPairCodeInput('')
       setSession(res.session)
       setAuthPhase('authenticated')
       announceStatus(txt(COPY.remote.desktopOnline, isZh))
       void hydrateAuthenticatedData()
     } catch (err) {
+      if (authGenRef.current !== gen) return
       if (authPhase === 'revoked') {
         setAuthPhase('unauthenticated')
       }
       setPairError(formatRemoteError(err, isZh, 'pair'))
     } finally {
-      setPairSubmitting(false)
+      if (authGenRef.current === gen) {
+        setPairSubmitting(false)
+      }
     }
   }
 
@@ -842,79 +853,102 @@ function RemoteAppInner({
   const handleCancelTask = async (task: RemoteTaskDto) => {
     const client = apiRef.current
     if (!client) return
+    const gen = authGenRef.current
     setCancellingTaskId(task.task_id)
     try {
       const res = await client.cancelTask(task.task_id)
+      if (authGenRef.current !== gen) return
       setTasks((prev) => upsertTask(prev, res.task))
-      announceStatus(fmt(txt(COPY.remote.tasksCancelledNotice, isZh), { title: task.title }))
+      announceStatus(fmt(txt(COPY.remote.tasksCancelledNotice, isZhRef.current), { title: task.title }))
     } catch (err) {
+      if (authGenRef.current !== gen) return
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
         return
       }
       setBannerAlert(formatRemoteError(err, isZhRef.current, 'request'))
     } finally {
-      setCancellingTaskId(null)
+      if (authGenRef.current === gen) {
+        setCancellingTaskId(null)
+      }
     }
   }
 
-  const handleSubmitTts = async (input: RemoteGenerateTtsInput) => {
+  const handleSubmitTts = async (input: RemoteGenerateTtsInput): Promise<boolean> => {
     const client = apiRef.current
-    if (!client) return
+    if (!client) return false
+    const gen = authGenRef.current
     setCreateSubmitting(true)
     try {
       const res = await client.generateTts(input)
+      if (authGenRef.current !== gen) return false
       setTasks((prev) => upsertTask(prev, res.task))
       setActiveTab('tasks')
-      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZh), { title: res.task.title }))
+      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZhRef.current), { title: res.task.title }))
+      return true
     } catch (err) {
+      if (authGenRef.current !== gen) return false
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
-        return
+        return false
       }
       throw err
     } finally {
-      setCreateSubmitting(false)
+      if (authGenRef.current === gen) {
+        setCreateSubmitting(false)
+      }
     }
   }
 
-  const handleSubmitSfx = async (input: RemoteGenerateSfxInput) => {
+  const handleSubmitSfx = async (input: RemoteGenerateSfxInput): Promise<boolean> => {
     const client = apiRef.current
-    if (!client) return
+    if (!client) return false
+    const gen = authGenRef.current
     setCreateSubmitting(true)
     try {
       const res = await client.generateSfx(input)
+      if (authGenRef.current !== gen) return false
       setTasks((prev) => upsertTask(prev, res.task))
       setActiveTab('tasks')
-      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZh), { title: res.task.title }))
+      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZhRef.current), { title: res.task.title }))
+      return true
     } catch (err) {
+      if (authGenRef.current !== gen) return false
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
-        return
+        return false
       }
       throw err
     } finally {
-      setCreateSubmitting(false)
+      if (authGenRef.current === gen) {
+        setCreateSubmitting(false)
+      }
     }
   }
 
-  const handleSubmitSong = async (input: RemoteGenerateSongInput) => {
+  const handleSubmitSong = async (input: RemoteGenerateSongInput): Promise<boolean> => {
     const client = apiRef.current
-    if (!client) return
+    if (!client) return false
+    const gen = authGenRef.current
     setCreateSubmitting(true)
     try {
       const res = await client.generateSong(input)
+      if (authGenRef.current !== gen) return false
       setTasks((prev) => upsertTask(prev, res.task))
       setActiveTab('tasks')
-      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZh), { title: res.task.title }))
+      announceStatus(fmt(txt(COPY.remote.tasksSubmittedNotice, isZhRef.current), { title: res.task.title }))
+      return true
     } catch (err) {
+      if (authGenRef.current !== gen) return false
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
-        return
+        return false
       }
       throw err
     } finally {
-      setCreateSubmitting(false)
+      if (authGenRef.current === gen) {
+        setCreateSubmitting(false)
+      }
     }
   }
 
@@ -936,11 +970,13 @@ function RemoteAppInner({
     const client = apiRef.current
     if (!client) return
     if (downloadingUrlsRef.current.has(downloadUrl)) return
+    const gen = authGenRef.current
     downloadingUrlsRef.current.add(downloadUrl)
     setDownloadingUrls(new Set(downloadingUrlsRef.current))
     setBannerAlert(null)
     try {
       const { blob, filename } = await client.fetchDownloadBlob(downloadUrl, title || 'sonora_audio')
+      if (authGenRef.current !== gen) return
       const blobUrl = URL.createObjectURL(blob)
       try {
         const anchor = document.createElement('a')
@@ -951,14 +987,16 @@ function RemoteAppInner({
         anchor.click()
         anchor.remove()
       } finally {
-        // Keep blob URL alive for 60s so iOS Safari download confirmation sheets do not fail mid-save
+        // Keep blob URL alive for 60s so iOS Safari download confirmation sheets do not fail mid-save,
+        // while tracking timerId -> blobUrl so unmount/logout immediately revokes pending object URLs.
         const timerId = window.setTimeout(() => {
           blobRevokeTimersRef.current.delete(timerId)
           URL.revokeObjectURL(blobUrl)
         }, 60_000)
-        blobRevokeTimersRef.current.add(timerId)
+        blobRevokeTimersRef.current.set(timerId, blobUrl)
       }
     } catch (err) {
+      if (authGenRef.current !== gen) return
       if (err instanceof RemoteApiError && err.isAuthRevoked) {
         handleSessionRevoked(err.detail)
         return
@@ -975,8 +1013,10 @@ function RemoteAppInner({
       setBannerAlert(msg)
       announceAlert(msg)
     } finally {
-      downloadingUrlsRef.current.delete(downloadUrl)
-      setDownloadingUrls(new Set(downloadingUrlsRef.current))
+      if (authGenRef.current === gen) {
+        downloadingUrlsRef.current.delete(downloadUrl)
+        setDownloadingUrls(new Set(downloadingUrlsRef.current))
+      }
     }
   }
 
@@ -1353,11 +1393,19 @@ function RemoteAppInner({
                       autoComplete="off"
                       autoCapitalize="none"
                       spellCheck={false}
+                      aria-describedby="remote-pair-code-hint"
                       value={pairCodeInput}
                       onChange={(e) => setPairCodeInput(e.target.value)}
                       placeholder={txt(COPY.remote.pairCodePlaceholder, isZh)}
                       className="w-full min-h-[44px] rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-strong)] px-3.5 text-base font-mono-tabular text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
                     />
+                    <p
+                      id="remote-pair-code-hint"
+                      data-testid="remote-pair-code-hint"
+                      className="text-xs text-[var(--ink-secondary)] leading-relaxed"
+                    >
+                      {txt(COPY.remote.pairCodeHint, isZh)}
+                    </p>
                   </div>
 
                   <div className="space-y-1.5">
@@ -1654,7 +1702,11 @@ function RemoteAppInner({
             if (e.target === e.currentTarget) setLogoutConfirmOpen(false)
           }}
         >
-          <div className="w-full max-w-sm rounded-3xl bg-[var(--surface-card)] border border-[var(--border-strong)] p-5 shadow-2xl space-y-4">
+          <div
+            ref={logoutDialogPanelRef}
+            tabIndex={-1}
+            className="w-full max-w-sm rounded-3xl bg-[var(--surface-card)] border border-[var(--border-strong)] p-5 shadow-2xl space-y-4 focus:outline-none"
+          >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] flex items-center justify-center shrink-0">
                 <LogOut className="w-5 h-5" aria-hidden="true" />

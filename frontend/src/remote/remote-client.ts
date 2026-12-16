@@ -264,79 +264,120 @@ export type ManualPairingCodeResult =
   | { ok: true; code: string }
   | { ok: false; reason: 'empty' | 'invalid' }
 
+function isAllowedPrivateLanIpv4(rawIp: string): boolean {
+  const parts = rawIp.split('.')
+  if (parts.length !== 4) return false
+  const octets: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false
+    if (part.length > 1 && part.startsWith('0')) return false
+    const n = Number(part)
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false
+    octets.push(n)
+  }
+  const [a, b] = octets
+  if (a === 0 || a === 127 || a >= 224) return false
+  if (a === 169 && b === 254) return false
+  if (a === 198 && (b === 18 || b === 19)) return false
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
+
+function extractPairCodeFromFragment(fragment: string): string | null {
+  const cleaned = fragment.startsWith('#') ? fragment.slice(1) : fragment
+  if (!cleaned) return null
+  for (const part of cleaned.split('&')) {
+    const eqIdx = part.indexOf('=')
+    if (eqIdx <= 0) continue
+    const key = part.slice(0, eqIdx).trim()
+    if (key !== 'pair') continue
+    const rawVal = part.slice(eqIdx + 1)
+    let decoded = rawVal
+    try {
+      decoded = decodeURIComponent(rawVal)
+    } catch {
+      decoded = rawVal
+    }
+    const candidate = decoded.trim()
+    if (candidate && !CTRL_OR_SPACE_RE.test(candidate) && PAIR_CODE_RE.test(candidate)) {
+      return candidate
+    }
+    return null
+  }
+  return null
+}
+
 /**
- * Parse manual pairing input that may be either a bare one-time pairing code
- * or a pasted full pairing link / fragment (`http://<lan>:<port>/remote#pair=<code>` or `#pair=<code>`).
+ * Strictly parse manual pairing input. Accepts ONLY:
+ * (a) a bare one-time pairing code (`^[A-Za-z0-9_-]{6,128}$`),
+ * (b) a pure `#pair=<code>` fragment, or
+ * (c) a full `http://` LAN URL whose host is a valid private IPv4 (RFC1918 / CGNAT) or matches
+ *     the current same-origin `location.host`, whose path is `/remote` (optional trailing `/`),
+ *     with no query/userinfo and a valid `#pair=<code>` fragment.
  * Never persists or logs the extracted code.
  */
-export function parseManualPairingCode(rawInput: string): ManualPairingCodeResult {
+export function parseManualPairingCode(
+  rawInput: string,
+  loc?: Pick<RemoteLocationLike, 'host'>,
+): ManualPairingCodeResult {
   const trimmed = typeof rawInput === 'string' ? rawInput.trim() : ''
   if (!trimmed) return { ok: false, reason: 'empty' }
+  if (CTRL_OR_SPACE_RE.test(trimmed)) return { ok: false, reason: 'invalid' }
 
-  let candidate = trimmed
-  const hashIdx = trimmed.indexOf('#')
-  const looksLikeUrlOrParam =
-    hashIdx >= 0 ||
-    /^https?:\/\//i.test(trimmed) ||
-    trimmed.includes('/') ||
-    trimmed.includes('?') ||
-    trimmed.startsWith('pair=')
-
-  if (looksLikeUrlOrParam) {
-    let segment = ''
-    if (hashIdx >= 0) {
-      segment = trimmed.slice(hashIdx + 1)
-    } else if (trimmed.startsWith('pair=')) {
-      segment = trimmed
-    } else if (trimmed.includes('?')) {
-      segment = trimmed.slice(trimmed.indexOf('?') + 1)
-    } else {
-      return { ok: false, reason: 'invalid' }
-    }
-
-    let extracted: string | null = null
-    for (const part of segment.split('&')) {
-      const eqIdx = part.indexOf('=')
-      if (eqIdx <= 0) continue
-      const key = part.slice(0, eqIdx).trim()
-      if (key !== 'pair') continue
-      const rawVal = part.slice(eqIdx + 1)
-      let decoded = rawVal
-      try {
-        decoded = decodeURIComponent(rawVal)
-      } catch {
-        decoded = rawVal
-      }
-      extracted = decoded.trim()
-      break
-    }
-    if (!extracted) return { ok: false, reason: 'invalid' }
-    candidate = extracted
+  // (a) Bare pairing code
+  if (PAIR_CODE_RE.test(trimmed)) {
+    return { ok: true, code: trimmed }
   }
 
-  if (CTRL_OR_SPACE_RE.test(candidate) || !PAIR_CODE_RE.test(candidate)) {
+  // (b) Pure #pair=... fragment
+  if (trimmed.startsWith('#')) {
+    const code = extractPairCodeFromFragment(trimmed)
+    return code ? { ok: true, code } : { ok: false, reason: 'invalid' }
+  }
+
+  // (c) Full http:// LAN URL pointing to /remote (or /remote/)
+  if (!/^http:\/\//i.test(trimmed) || trimmed.includes('\\') || trimmed.includes('@') || trimmed.includes('?')) {
     return { ok: false, reason: 'invalid' }
   }
-  return { ok: true, code: candidate }
-}
 
-const TECHNICAL_JARGON_RE =
-  /failed to fetch|networkerror|load failed|fetch failed|econnrefused|typeerror|missing csrf|invalid remote|^http\s+\d{3}\b|资源句柄|0\.0\.0\.0|server\.py|traceback|exception/i
-
-function isCleanUserFacingDetail(detail: string, isZh: boolean): boolean {
-  const trimmed = detail.trim()
-  if (!trimmed || trimmed.length > 180) return false
-  if (TECHNICAL_JARGON_RE.test(trimmed)) return false
-  if (isZh) {
-    // Require Chinese characters in zh mode so raw English backend errors never leak through
-    return /[\u4e00-\u9fff]/.test(trimmed)
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return { ok: false, reason: 'invalid' }
   }
-  // In English mode, avoid leaking Chinese-only backend details
-  return !/[\u4e00-\u9fff]/.test(trimmed)
+  if (parsed.protocol !== 'http:') return { ok: false, reason: 'invalid' }
+  if (parsed.username !== '' || parsed.password !== '') return { ok: false, reason: 'invalid' }
+  if (parsed.search !== '') return { ok: false, reason: 'invalid' }
+  if (parsed.pathname !== '/remote' && parsed.pathname !== '/remote/') {
+    return { ok: false, reason: 'invalid' }
+  }
+  if (parsed.port !== '' && !isValidPortStr(parsed.port)) {
+    return { ok: false, reason: 'invalid' }
+  }
+
+  const targetLoc = loc ?? (typeof window !== 'undefined' ? window.location : undefined)
+  const sameOriginHost =
+    targetLoc && typeof targetLoc.host === 'string' ? targetLoc.host.trim().toLowerCase() : ''
+  const isSameOrigin = Boolean(sameOriginHost) && parsed.host.toLowerCase() === sameOriginHost
+  if (!isAllowedPrivateLanIpv4(parsed.hostname) && !isSameOrigin) {
+    return { ok: false, reason: 'invalid' }
+  }
+
+  const code = extractPairCodeFromFragment(parsed.hash)
+  return code ? { ok: true, code } : { ok: false, reason: 'invalid' }
 }
+
+const NETWORK_ERROR_RE =
+  /failed to fetch|networkerror|load failed|fetch failed|network unreachable|econnrefused|econnreset|etimedout|err_network|err_connection_refused|err_internet_disconnected|socket hang up/i
 
 /**
- * Translate any network / HTTP / API error into clear, jargon-free bilingual user copy.
+ * Translate any network / HTTP / API error into clear, jargon-free bilingual user copy using
+ * strict status-code and known-error-code mapping (never passing through arbitrary unknown
+ * exception strings or backend internals).
  */
 export function formatRemoteError(
   err: unknown,
@@ -372,9 +413,6 @@ export function formatRemoteError(
     if (err.status >= 500) {
       return txt(COPY.remote.errServer, isZh)
     }
-    if (isCleanUserFacingDetail(err.detail, isZh)) {
-      return err.detail.trim()
-    }
     return context === 'pair'
       ? txt(COPY.remote.pairFailedDefault, isZh)
       : context === 'download'
@@ -383,14 +421,8 @@ export function formatRemoteError(
   }
 
   const raw = err instanceof Error ? err.message : String(err || '')
-  if (
-    err instanceof TypeError ||
-    /failed to fetch|networkerror|load failed|fetch failed|network unreachable|econnrefused/i.test(raw)
-  ) {
+  if (err instanceof TypeError || NETWORK_ERROR_RE.test(raw)) {
     return txt(COPY.remote.errNetwork, isZh)
-  }
-  if (isCleanUserFacingDetail(raw, isZh)) {
-    return raw.trim()
   }
   return context === 'pair'
     ? txt(COPY.remote.pairFailedDefault, isZh)

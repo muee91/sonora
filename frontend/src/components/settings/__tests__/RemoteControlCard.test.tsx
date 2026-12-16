@@ -726,4 +726,86 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     expect(confirmDialog).toHaveBeenCalledTimes(3)
     expect(fetchMock).toHaveBeenCalledWith('/api/remote/disable', expect.anything())
   })
+
+  it('ignores out-of-order stale status GET A that resolves after newer write POST B (Round2 #6)', async () => {
+    vi.useFakeTimers()
+    let resolveDelayedPoll: ((res: Response) => void) | null = null
+    let statusGetCount = 0
+
+    const initialEnabled = makeStatus({
+      enabled: true,
+      bind_ip: PHYSICAL_NIC.ip,
+      port: 8799,
+      url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=OldCode_111111`,
+      pairing_code: 'OldCode_111111',
+      pairing_expires_in: 200,
+    })
+
+    const refreshedStatus = makeStatus({
+      enabled: true,
+      bind_ip: PHYSICAL_NIC.ip,
+      port: 8799,
+      url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=FreshCode_222222`,
+      pairing_code: 'FreshCode_222222',
+      pairing_expires_in: 300,
+    })
+
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status' && method === 'GET') {
+        statusGetCount += 1
+        if (statusGetCount === 1) {
+          return Promise.resolve(jsonResp(initialEnabled))
+        }
+        // Poll GET A: deliberately delayed so it resolves AFTER POST B
+        return new Promise<Response>((resolve) => {
+          resolveDelayedPoll = resolve
+        })
+      }
+      if (url === '/api/remote/pairing/refresh' && method === 'POST') {
+        return Promise.resolve(jsonResp(refreshedStatus))
+      }
+      return Promise.resolve(jsonResp({ ok: true }))
+    }) as unknown as typeof fetch
+
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          pollIntervalMs={1000}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('OldCode_111111')
+
+    // Trigger poll GET A (stays in flight)
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(resolveDelayedPoll).not.toBeNull()
+
+    // While GET A is in flight, user triggers POST B (Refresh QR) -> resolves immediately with FreshCode_222222
+    const refreshBtn = container.querySelector(
+      `button[aria-label="${txt(COPY.a11y.remoteRefreshQr, true)}"]`,
+    ) as HTMLButtonElement
+    await act(async () => {
+      refreshBtn.click()
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('FreshCode_222222')
+
+    // Now stale GET A finally returns with OldCode_111111 -> MUST be ignored!
+    await act(async () => {
+      resolveDelayedPoll?.(jsonResp(initialEnabled))
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-pairing-code"]')?.textContent).toBe('FreshCode_222222')
+    vi.useRealTimers()
+  })
 })

@@ -323,9 +323,10 @@ export const COPY = {
     ),
     pairInProgress: e('正在核验一次性配对码…', 'Verifying one-time pairing code…'),
     pairCodeLabel: e('一次性配对码', 'One-time pairing code'),
-    pairCodePlaceholder: e(
-      '粘贴电脑端显示的一次性配对码或完整配对链接',
-      'Paste the one-time pairing code or full pairing link from your PC',
+    pairCodePlaceholder: e('输入配对码或粘贴链接', 'Enter code or paste link'),
+    pairCodeHint: e(
+      '支持直接输入电脑端显示的一次性配对码，或粘贴完整的配对链接。',
+      'Enter the one-time pairing code shown on your PC, or paste the full pairing link.',
     ),
     pairDeviceNameLabel: e('设备名称（可选）', 'Device name (optional)'),
     pairDeviceNamePlaceholder: e('例如：我的手机', 'e.g. My Phone'),

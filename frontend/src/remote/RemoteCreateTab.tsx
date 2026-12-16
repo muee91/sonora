@@ -54,9 +54,9 @@ interface RemoteCreateTabProps {
   onDraftChange: (updater: (prev: RemoteCreateDraft) => RemoteCreateDraft) => void
   onRetryPresets: () => Promise<void>
   submitting: boolean
-  onSubmitTts: (input: RemoteGenerateTtsInput) => Promise<void>
-  onSubmitSfx: (input: RemoteGenerateSfxInput) => Promise<void>
-  onSubmitSong: (input: RemoteGenerateSongInput) => Promise<void>
+  onSubmitTts: (input: RemoteGenerateTtsInput) => Promise<boolean>
+  onSubmitSfx: (input: RemoteGenerateSfxInput) => Promise<boolean>
+  onSubmitSong: (input: RemoteGenerateSongInput) => Promise<boolean>
 }
 
 export function RemoteCreateTab({
@@ -140,13 +140,15 @@ export function RemoteCreateTab({
     const text = ttsText.trim()
     if (!ttsReady || !text) return
     try {
-      await onSubmitTts({
+      const submitted = await onSubmitTts({
         text,
         voice_id: ttsVoiceId,
         style: ttsStyle.trim(),
         language: isZh ? 'zh-CN' : 'en-US',
       })
-      onDraftChange((prev) => ({ ...prev, ttsText: '', ttsStyle: '' }))
+      if (submitted) {
+        onDraftChange((prev) => ({ ...prev, ttsText: '', ttsStyle: '' }))
+      }
     } catch (err) {
       setFormError(formatRemoteError(err, isZh, 'request'))
     }
@@ -158,14 +160,16 @@ export function RemoteCreateTab({
     const prompt = sfxPrompt.trim()
     if (!sfxReady || !prompt) return
     try {
-      await onSubmitSfx({
+      const submitted = await onSubmitSfx({
         prompt,
         duration: sfxDuration,
         track_type: sfxType,
         normalize: true,
         loop_crossfade: sfxType === 'instrument',
       })
-      onDraftChange((prev) => ({ ...prev, sfxPrompt: '' }))
+      if (submitted) {
+        onDraftChange((prev) => ({ ...prev, sfxPrompt: '' }))
+      }
     } catch (err) {
       setFormError(formatRemoteError(err, isZh, 'request'))
     }
@@ -182,7 +186,7 @@ export function RemoteCreateTab({
       return
     }
     try {
-      await onSubmitSong({
+      const submitted = await onSubmitSong({
         title: songTitle.trim(),
         style_prompt: style,
         lyrics: songInstrumental ? '' : lyrics,
@@ -191,7 +195,9 @@ export function RemoteCreateTab({
         language: songLang,
         model_id: 'auto',
       })
-      onDraftChange((prev) => ({ ...prev, songTitle: '', songStyle: '', songLyrics: '' }))
+      if (submitted) {
+        onDraftChange((prev) => ({ ...prev, songTitle: '', songStyle: '', songLyrics: '' }))
+      }
     } catch (err) {
       setFormError(formatRemoteError(err, isZh, 'request'))
     }

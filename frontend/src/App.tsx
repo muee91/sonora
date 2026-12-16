@@ -70,11 +70,13 @@ import { COPY, fmt, txt } from './lib/copy'
 import {
   MAX_STATE_SAVE_RETRIES,
   STATE_SAVE_DEBOUNCE_MS,
+  clearErrorBoundaryReset,
   computeBackoffDelayMs,
   computeStateRichness,
-  consumeErrorBoundaryReset,
   decideStateHydration,
+  hasErrorBoundaryReset,
   readLocalSavedAt,
+  resolveBootHydrationWithReset,
   writeLocalSavedAt,
 } from './lib/state-sync'
 import { deriveSongTitle, normalizeAudioUrl } from './lib/audio'
@@ -518,6 +520,7 @@ export function App() {
   const saveRetryCountRef = useRef(0)
   const saveRetryTimerRef = useRef<number | null>(null)
   const saveWarnedRef = useRef(false)
+  const pendingErrorBoundaryResetRef = useRef<boolean>(hasErrorBoundaryReset())
 
   const pushStateToServer = useCallback((snapshot: AppState, attempt = 0): void => {
     const savedAt = Date.now()
@@ -525,6 +528,14 @@ export function App() {
       .then(() => {
         writeLocalSavedAt(savedAt)
         saveRetryCountRef.current = 0
+        if (
+          pendingErrorBoundaryResetRef.current &&
+          snapshot.activeTab === 'studio' &&
+          snapshot.studioMode === 'quick'
+        ) {
+          clearErrorBoundaryReset()
+          pendingErrorBoundaryResetRef.current = false
+        }
         if (dirtyStateRef.current === snapshot) dirtyStateRef.current = null
       })
       .catch(() => {
@@ -882,7 +893,9 @@ export function App() {
   // Hydrate durable studio state & automatic legacy WKWebView recovery on boot
   useEffect(() => {
     let cancelled = false
-    const forceStudioReset = consumeErrorBoundaryReset()
+    // Peek (do NOT prematurely consume) the ErrorBoundary reset flag so an offline boot
+    // keeps the flag intact until a future online sync confirms the server copy is overwritten.
+    const forceStudioReset = pendingErrorBoundaryResetRef.current || hasErrorBoundaryReset()
     apiGet<{
       ok: boolean
       state: unknown | null
@@ -905,12 +918,17 @@ export function App() {
               serverSavedAt,
               recoveredFromLegacy: Boolean(res.recovered_from_legacy),
             }) === 'local'
+          const chosenState = preferLocal ? localCurr : serverState
+          const resetOutcome = resolveBootHydrationWithReset(chosenState, serverState, forceStudioReset)
+
+          if (resetOutcome.shouldClearResetFlagNow) {
+            clearErrorBoundaryReset()
+            pendingErrorBoundaryResetRef.current = false
+          }
+
           if (preferLocal) {
-            const nextLocal: AppState = forceStudioReset
-              ? { ...localCurr, activeTab: 'studio', studioMode: 'quick' }
-              : localCurr
-            if (forceStudioReset) setState(nextLocal)
-            dirtyStateRef.current = nextLocal
+            if (forceStudioReset) setState(resetOutcome.nextState)
+            dirtyStateRef.current = resetOutcome.nextState
             writeLocalSavedAt(Date.now())
             stateHydratedRef.current = true
             // Previously local-won state was never pushed back; sync it now so server catches up.
@@ -918,18 +936,15 @@ export function App() {
               if (dirtyStateRef.current) pushStateToServer(dirtyStateRef.current)
             }, 50)
           } else {
-            const adoptedState: AppState = forceStudioReset
-              ? { ...serverState, activeTab: 'studio', studioMode: 'quick' }
-              : serverState
             writeLocalSavedAt(forceStudioReset ? Date.now() : serverSavedAt || Date.now())
             stateHydratedRef.current = true
-            if (serverSavedAt <= 0 || forceStudioReset) {
-              dirtyStateRef.current = adoptedState
+            if (serverSavedAt <= 0 || resetOutcome.shouldPushToServer) {
+              dirtyStateRef.current = resetOutcome.nextState
               stateSaveTimerRef.current = window.setTimeout(() => {
                 if (dirtyStateRef.current) pushStateToServer(dirtyStateRef.current)
               }, 50)
             }
-            setState(adoptedState)
+            setState(resetOutcome.nextState)
           }
           if (res.recovered_from_legacy) {
             const vCount = serverState.localBreezeVoices.length
@@ -943,12 +958,35 @@ export function App() {
               4200,
             )
           }
+        } else if (res?.ok && forceStudioReset) {
+          // Server has no stored state yet -> no conflicting server copy exists; persist reset state and clear flag
+          const resetLocal: AppState = {
+            ...latestStateRef.current,
+            activeTab: 'studio',
+            studioMode: 'quick',
+          }
+          saveState(resetLocal)
+          writeLocalSavedAt(Date.now())
+          setState(resetLocal)
+          clearErrorBoundaryReset()
+          pendingErrorBoundaryResetRef.current = false
         }
         stateHydratedRef.current = true
         setStateHydrated(true)
       })
       .catch(() => {
         if (!cancelled) {
+          // Offline boot: intentionally preserve ErrorBoundary reset flag for next online launch
+          if (forceStudioReset) {
+            const resetLocal: AppState = {
+              ...latestStateRef.current,
+              activeTab: 'studio',
+              studioMode: 'quick',
+            }
+            saveState(resetLocal)
+            writeLocalSavedAt(Date.now())
+            setState(resetLocal)
+          }
           stateHydratedRef.current = true
           setStateHydrated(true)
         }
@@ -956,7 +994,7 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [pushStateToServer])
 
   // Desktop OS class detection + native macOS Main.swift / Tauri 2 window drag & zoom
   useEffect(() => {

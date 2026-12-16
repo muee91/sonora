@@ -260,6 +260,7 @@ export function RemoteControlCard({
 
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyCodeResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const statusReqGenRef = useRef(0)
   const statusRef = useRef<RemoteStatusResponse | null>(status)
   statusRef.current = status
   const onRemoteEnabledChangeRef = useRef(onRemoteEnabledChange)
@@ -285,12 +286,14 @@ export function RemoteControlCard({
 
   const fetchStatus = useCallback(
     async (silent = false) => {
+      const reqGen = ++statusReqGenRef.current
       if (!silent) {
         setLoading(true)
         setLoadError(null)
       }
       try {
         const res = await apiGet<RemoteStatusResponse & { detail?: string; error?: string }>('/api/remote/status')
+        if (reqGen !== statusReqGenRef.current) return
         if (res?.ok) {
           applyStatus(res)
         } else {
@@ -305,6 +308,7 @@ export function RemoteControlCard({
           }
         }
       } catch (err) {
+        if (reqGen !== statusReqGenRef.current) return
         const msg = formatDesktopRemoteError(err, isZh, COPY.remote.loadStatusFailed)
         if (!statusRef.current) {
           setLoadError(msg)
@@ -315,7 +319,7 @@ export function RemoteControlCard({
           onNotify(msg, 'error')
         }
       } finally {
-        if (!silent) setLoading(false)
+        if (!silent && reqGen === statusReqGenRef.current) setLoading(false)
       }
     },
     [applyStatus, isZh, onNotify],
@@ -373,6 +377,7 @@ export function RemoteControlCard({
       })
       if (!ok) return
     }
+    const actionGen = ++statusReqGenRef.current
     setBusyAction('toggle')
     playUiSound('switch', soundEnabled)
     try {
@@ -380,6 +385,7 @@ export function RemoteControlCard({
         const body = selectedIp ? { bind_ip: selectedIp } : {}
         const res = await apiPost<RemoteStatusResponse & { detail?: string; error?: string }>('/api/remote/enable', body)
         if (res?.ok) {
+          statusReqGenRef.current = Math.max(statusReqGenRef.current, actionGen) + 1
           applyStatus(res)
           playUiSound('success', soundEnabled)
           const addr = res.bind_ip && res.port ? `${res.bind_ip}:${res.port}` : ''
@@ -391,6 +397,7 @@ export function RemoteControlCard({
       } else {
         const res = await apiPost<RemoteStatusResponse & { detail?: string; error?: string }>('/api/remote/disable')
         if (res?.ok) {
+          statusReqGenRef.current = Math.max(statusReqGenRef.current, actionGen) + 1
           applyStatus(res)
           onNotify(txt(COPY.remote.disabledToast, isZh), 'default')
         } else {
@@ -426,12 +433,14 @@ export function RemoteControlCard({
     playUiSound('switch', soundEnabled)
     if (!isEnabled) return
 
+    const actionGen = ++statusReqGenRef.current
     setBusyAction('switch-nic')
     try {
       const res = await apiPost<RemoteStatusResponse & { detail?: string; error?: string }>('/api/remote/enable', {
         bind_ip: nextIp,
       })
       if (res?.ok) {
+        statusReqGenRef.current = Math.max(statusReqGenRef.current, actionGen) + 1
         applyStatus(res)
         const addr = res.bind_ip && res.port ? `${res.bind_ip}:${res.port}` : nextIp
         onNotify(fmt(txt(COPY.remote.switchedInterfaceToast, isZh), { addr }), 'warning')
@@ -449,6 +458,7 @@ export function RemoteControlCard({
 
   const handleRefreshPairing = async () => {
     if (!isEnabled || busyAction !== null) return
+    const actionGen = ++statusReqGenRef.current
     setBusyAction('refresh')
     playUiSound('tick', soundEnabled)
     try {
@@ -456,6 +466,7 @@ export function RemoteControlCard({
         '/api/remote/pairing/refresh',
       )
       if (res?.ok) {
+        statusReqGenRef.current = Math.max(statusReqGenRef.current, actionGen) + 1
         applyStatus(res)
         playUiSound('success', soundEnabled)
         onNotify(txt(COPY.remote.refreshedQrToast, isZh), 'success')
@@ -499,6 +510,7 @@ export function RemoteControlCard({
 
   const handleRevokeSession = async (session: RemoteSessionInfo) => {
     if (busyAction !== null || revokingId !== null) return
+    statusReqGenRef.current += 1
     setRevokingId(session.session_id)
     playUiSound('tick', soundEnabled)
     try {
@@ -530,6 +542,7 @@ export function RemoteControlCard({
       })
       if (!ok) return
     }
+    statusReqGenRef.current += 1
     setBusyAction('revoke')
     playUiSound('tick', soundEnabled)
     try {

@@ -40,14 +40,66 @@ export function markErrorBoundaryReset(storage: SessionStorageLike | null = defa
   }
 }
 
-export function consumeErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): boolean {
+/** Non-destructively check whether an ErrorBoundary reset-to-studio flag is still pending. */
+export function hasErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): boolean {
   try {
-    if (!storage) return false
-    const active = storage.getItem(ERROR_BOUNDARY_RESET_KEY) === '1'
-    if (active) storage.removeItem(ERROR_BOUNDARY_RESET_KEY)
-    return active
+    return Boolean(storage && storage.getItem(ERROR_BOUNDARY_RESET_KEY) === '1')
   } catch {
     return false
+  }
+}
+
+/** Clear the pending ErrorBoundary reset flag once server state is confirmed synced or conflict-free. */
+export function clearErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): void {
+  try {
+    storage?.removeItem(ERROR_BOUNDARY_RESET_KEY)
+  } catch {
+    // ignore storage failures
+  }
+}
+
+export function consumeErrorBoundaryReset(storage: SessionStorageLike | null = defaultSessionStorage()): boolean {
+  const active = hasErrorBoundaryReset(storage)
+  if (active) clearErrorBoundaryReset(storage)
+  return active
+}
+
+export interface ErrorBoundaryBootSyncOutcome {
+  nextState: AppState
+  shouldPushToServer: boolean
+  shouldClearResetFlagNow: boolean
+}
+
+/**
+ * Pure boot-hydration resolver when an ErrorBoundary reset-to-studio flag is pending.
+ * - If server returned state (online), always forces `studio/quick` onto the chosen state.
+ * - Clears the flag immediately ONLY if the server copy already has `studio/quick` AND no server overwrite is needed;
+ *   otherwise keeps the flag set until `PUT /api/state` confirms the overwrite succeeded.
+ */
+export function resolveBootHydrationWithReset(
+  chosenState: AppState,
+  serverState: AppState | null,
+  forceStudioReset: boolean,
+): ErrorBoundaryBootSyncOutcome {
+  if (!forceStudioReset) {
+    return {
+      nextState: chosenState,
+      shouldPushToServer: false,
+      shouldClearResetFlagNow: false,
+    }
+  }
+  const resetState: AppState = {
+    ...chosenState,
+    activeTab: 'studio',
+    studioMode: 'quick',
+  }
+  const serverAlreadySafe =
+    serverState === null ||
+    (serverState.activeTab === 'studio' && serverState.studioMode === 'quick')
+  return {
+    nextState: resetState,
+    shouldPushToServer: !serverAlreadySafe,
+    shouldClearResetFlagNow: serverAlreadySafe,
   }
 }
 

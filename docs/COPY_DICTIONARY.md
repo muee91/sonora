@@ -97,7 +97,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 
 - 所有图标按钮、无可见文字的输入框必须提供本地化 `aria-label`（来自 `COPY.a11y`），不再写英文硬编码。
   测试禁止 `aria-label="[A-Za-z ...]"` 形式的字面量（品牌缩写 BPM/WAV/MP3/FLAC 除外）。
-- 局域网手机访问控件使用 `COPY.a11y.remoteToggle`、`remoteInterfaceSelect`、`remoteQrImage`、`remoteRefreshQr`、`remoteCopyLink`、`remoteKickDevice`、`remoteKickAll`，以及手机端 `/remote` 专用标签 `remoteBottomNav`、`remoteMainTabs`、`remoteCreateTabs`、`remoteLibraryFilters`、`remotePlaylistScope`、`remotePrevTrack`、`remoteNextTrack`、`remoteTogglePlay`、`remoteCycleOrder`、`remoteSeekSlider`、`remoteVolumeSlider`、`remoteToggleMute`、`remoteSwitchTheme`、`remoteSwitchLang`、`remoteLogout`、`remoteDismissAlert`、`remoteDownloadItem`、`remotePlayItem`、`remotePlayingItem`、`remoteCancelTask`、`remoteSongInstrumentalToggle`、`remoteSfxTrackTypes`。
+- 局域网手机访问控件使用 `COPY.a11y.remoteToggle`、`remoteInterfaceSelect`、`remoteQrImage`、`remoteRefreshQr`、`remoteCopyCode`、`remoteCopyLink`、`remoteKickDevice`、`remoteKickAll`，以及手机端 `/remote` 专用标签 `remoteBottomNav`、`remoteMainTabs`、`remoteCreateTabs`、`remoteLibraryFilters`、`remotePlaylistScope`、`remotePrevTrack`、`remoteNextTrack`、`remoteTogglePlay`、`remoteCycleOrder`、`remoteSeekSlider`、`remoteVolumeSlider`、`remoteToggleMute`、`remoteSwitchTheme`、`remoteSwitchLang`、`remoteLogout`、`remoteDismissAlert`、`remoteDownloadItem`、`remotePlayItem`、`remotePlayingItem`、`remotePauseItem`、`remoteResumeItem`、`remoteCancelTask`、`remoteSongInstrumentalToggle`、`remoteSfxTrackTypes`。
 - 每个 `role="tablist"` 必须带名称（`SlidingTabs` 的 `ariaLabel` prop），如 `studioModeTabs`、
   `quickVoiceModeTabs`、`settingsTabs`、`adrLangTabs` 等。
 - Toast 屏幕阅读器播报使用常驻 `role="status" aria-live="polite"` 区域（错误时为 `role="alert"`），
@@ -108,9 +108,9 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 ## 守卫与校验
 
 - `frontend/src/lib/__tests__/copy.test.ts`（5 个用例）：
-  1. 每个词条中英文均非空、无首尾空白（当前 351 条）；
+  1. 每个词条中英文均非空、无首尾空白（当前 408 条）；
   2. 中英文占位符集合一致；
   3. `txt()` / `fmt()` 取词与填充行为；
   4. 扫描 `src/` 禁止出现废弃菜单/术语写法（`copy.ts` 自身除外）；
   5. 扫描 `.tsx` 禁止英文字面量 `aria-label`。
-- 运行：`cd frontend && npm test`（合计 88 个前端用例）。
+- 运行：`cd frontend && npm test`（合计 112 个前端用例）。
