@@ -894,17 +894,143 @@ async function main() {
       }
     }
 
-    // 9. Refresh pairing code -> manual pair -> explicit Logout clears state & cookie
-    const refreshed = await (await fetch(`${info.desk_origin}/__e2e/refresh_pair`, { method: 'POST' })).json()
-    assert(Boolean(refreshed.pairing_code), 'Failed to refresh pairing code')
-    await page.locator('#remote-pair-code').fill(refreshed.pairing_code)
+    // 9. Late-logout 200 race regression: pending logout -> re-pair -> release logout 200 -> new session & CSRF stay valid while old cookie is 401
+    const refreshed1 = await (await fetch(`${info.desk_origin}/__e2e/refresh_pair`, { method: 'POST' })).json()
+    assert(Boolean(refreshed1.pairing_code), 'Failed to refresh pairing code #1')
+    await page.locator('#remote-pair-code').fill(refreshed1.pairing_code)
     await page.locator('[data-testid="remote-pair-submit"]').click()
     await page.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
+
+    const cookiesBeforeDelayedLogout = await context.cookies(info.remote_origin)
+    const oldSessionCookie = cookiesBeforeDelayedLogout.find((c) => c.name === 'sonora_remote_session' && c.value)
+    assert(Boolean(oldSessionCookie), 'Missing session cookie before delayed logout test')
+
+    let interceptedLogoutCookie = ''
+    let heldLogoutStatus = 0
+    let heldLogoutSetCookie = ''
+    let releaseDelayedLogout = null
+    let resolveLogoutIntercepted = null
+    const logoutInterceptedPromise = new Promise((resolve) => {
+      resolveLogoutIntercepted = resolve
+    })
+    const holdLogoutGate = new Promise((resolve) => {
+      releaseDelayedLogout = resolve
+    })
+
+    const delayedLogoutHandler = async (route) => {
+      const reqHeaders = await route.request().allHeaders()
+      interceptedLogoutCookie = reqHeaders.cookie || ''
+      // Forward the real request immediately while the browser still holds the OLD cookie + OLD CSRF,
+      // then hold delivery of the real backend 200 response until AFTER re-pairing completes.
+      const realResp = await route.fetch()
+      heldLogoutStatus = realResp.status()
+      heldLogoutSetCookie = realResp.headers()['set-cookie'] || ''
+      resolveLogoutIntercepted?.()
+      await holdLogoutGate
+      await route.fulfill({ response: realResp })
+    }
+    await page.route('**/api/remote/logout', delayedLogoutHandler)
+
+    // Click Logout -> UI MUST immediately clear state and show pairing screen while POST /logout response is still held
+    await page.locator('[data-testid="remote-header-logout"]').click()
+    await logoutInterceptedPromise
+    assert(
+      interceptedLogoutCookie.includes(`sonora_remote_session=${oldSessionCookie.value}`),
+      'Held POST /api/remote/logout did not carry the old session cookie',
+    )
+    assert(heldLogoutStatus === 200, `Expected real backend POST /api/remote/logout 200, got ${heldLogoutStatus}`)
+    assert(
+      !heldLogoutSetCookie.includes('sonora_remote_session'),
+      `Backend logout 200 must NOT emit Set-Cookie for sonora_remote_session: ${heldLogoutSetCookie}`,
+    )
+    await page.waitForSelector('[data-testid="remote-pairing-screen"]', { timeout: 4000 })
+    assert((await page.locator('[data-testid="remote-global-audio"]').count()) === 0, 'Global <audio> should be unmounted immediately on logout')
+
+    // Re-pair with a fresh code while the old POST /api/remote/logout 200 response is STILL in flight to the browser
+    const refreshed2 = await (await fetch(`${info.desk_origin}/__e2e/refresh_pair`, { method: 'POST' })).json()
+    assert(Boolean(refreshed2.pairing_code), 'Failed to refresh pairing code #2')
+    await page.locator('#remote-pair-code').fill(refreshed2.pairing_code)
+    await page.locator('[data-testid="remote-pair-submit"]').click()
+    await page.waitForSelector('[data-testid="remote-now-playing-title"]', { timeout: 8000 })
+
+    const cookiesAfterRepair = await context.cookies(info.remote_origin)
+    const newSessionCookie = cookiesAfterRepair.find((c) => c.name === 'sonora_remote_session' && c.value)
+    assert(
+      Boolean(newSessionCookie) && newSessionCookie.value !== oldSessionCookie.value,
+      'Re-pairing should issue a distinct new session cookie',
+    )
+
+    // Deliver the delayed old POST /api/remote/logout 200 response to the browser AFTER re-pair
+    const delayedLogoutRespPromise = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === '/api/remote/logout' && res.request().method() === 'POST',
+      { timeout: 6000 },
+    )
+    releaseDelayedLogout?.()
+    const delayedLogoutResp = await delayedLogoutRespPromise
+    assert(delayedLogoutResp.status() === 200, `Expected delayed POST /api/remote/logout to return 200, got ${delayedLogoutResp.status()}`)
+    const delayedLogoutSetCookie = (await delayedLogoutResp.allHeaders())['set-cookie'] || ''
+    assert(
+      !delayedLogoutSetCookie.includes('sonora_remote_session'),
+      `Delayed logout 200 must NOT emit Set-Cookie for sonora_remote_session: ${delayedLogoutSetCookie}`,
+    )
+    await page.unroute('**/api/remote/logout', delayedLogoutHandler)
+    await page.waitForTimeout(150)
+
+    // Verify new session cookie survived the delayed logout 200 response
+    const sessionCheckAfterLateLogout = await page.evaluate(async () => {
+      const res = await fetch('/api/remote/session', { credentials: 'same-origin' })
+      return { status: res.status }
+    })
+    assert(
+      sessionCheckAfterLateLogout.status === 200,
+      `Expected GET /api/remote/session 200 after late logout 200, got ${sessionCheckAfterLateLogout.status}`,
+    )
+
+    // Verify authenticated CSRF write succeeds on the new session (quick TTS enqueue -> 202)
+    await page.locator('[data-testid="remote-nav-create"]').click()
+    await page.locator('#remote-tts-text').fill('延迟登出竞态后新会话 CSRF 写验证')
+    const postLateWriteRespPromise = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === '/api/remote/generate/tts' && res.request().method() === 'POST',
+      { timeout: 6000 },
+    )
+    await page.locator('[data-testid="remote-tts-submit"]').click()
+    const postLateWriteResp = await postLateWriteRespPromise
+    assert(
+      postLateWriteResp.status() === 202,
+      `Expected POST /api/remote/generate/tts 202 on new session after late logout 200, got ${postLateWriteResp.status()}`,
+    )
+
+    // Verify the old cookie was genuinely revoked on the server -> 401
+    const oldCookieProbeRes = await fetch(`${info.remote_origin}/api/remote/session`, {
+      method: 'GET',
+      headers: {
+        Cookie: `sonora_remote_session=${oldSessionCookie.value}`,
+      },
+    })
+    assert(
+      oldCookieProbeRes.status === 401,
+      `Expected revoked old cookie to return 401, got ${oldCookieProbeRes.status}`,
+    )
+
+    // 10. Normal explicit logout clears UI immediately and revokes session server-side (401)
+    const finalLogoutRespPromise = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === '/api/remote/logout' && res.request().method() === 'POST',
+      { timeout: 6000 },
+    )
     await page.locator('[data-testid="remote-header-logout"]').click()
     await page.waitForSelector('[data-testid="remote-pairing-screen"]', { timeout: 6000 })
-    const cookiesAfterLogout = await context.cookies(info.remote_origin)
-    const remainingSession = cookiesAfterLogout.find((c) => c.name === 'sonora_remote_session' && c.value)
-    assert(!remainingSession, 'Session cookie should be cleared after logout')
+    const finalLogoutResp = await finalLogoutRespPromise
+    assert(finalLogoutResp.status() === 200, `Final logout expected 200, got ${finalLogoutResp.status()}`)
+    const finalRevokedProbe = await fetch(`${info.remote_origin}/api/remote/session`, {
+      method: 'GET',
+      headers: {
+        Cookie: `sonora_remote_session=${newSessionCookie.value}`,
+      },
+    })
+    assert(
+      finalRevokedProbe.status === 401,
+      `Expected final logged-out session cookie to return 401, got ${finalRevokedProbe.status}`,
+    )
 
     // Final invariant check: ZERO playback commands ever reached desktop-ws across the entire E2E run
     const finalDeskEvents = await (await fetch(`${info.desk_origin}/__e2e/events`)).json()
@@ -915,7 +1041,11 @@ async function main() {
     report.checks.revocationAndLogout = {
       ok: true,
       ws4001RevokedVerified: true,
-      manualRepairAndLogoutVerified: true,
+      delayedLogout200RaceVerified: true,
+      postLateLogoutSessionStatus: sessionCheckAfterLateLogout.status,
+      postLateLogoutCsrfWriteStatus: postLateWriteResp.status,
+      revokedOldCookieStatus: oldCookieProbeRes.status,
+      finalLogoutRevokedStatus: finalRevokedProbe.status,
       totalDesktopPlaybackCommands: finalDeskEvents.commands.length,
     }
 
@@ -959,7 +1089,7 @@ async function main() {
   console.log(`- Quick generate + capability gate + live queue + local play + cancel + desktop sync: PASS`)
   console.log(`- Library <audio> Range 206 (${report.checks.libraryStreamAndDownload.rangeResult.contentRange}) + attachment download (${report.checks.libraryStreamAndDownload.suggestedFilename}): PASS`)
   console.log(`- Page reload recovery (HttpOnly cookie -> GET /api/remote/session -> fresh CSRF write): PASS`)
-  console.log(`- Server revocation (WS 4001) + manual re-pair + logout (0 desktop commands total): PASS`)
+  console.log(`- Server revocation (WS 4001) + delayed logout 200 race (new session 200 + CSRF write 202 + old cookie 401) + logout (0 desktop commands total): PASS`)
   for (const theme of ['dark', 'light']) {
     const summary = Object.entries(report.a11y[theme])
       .map(([v, d]) => `${v}:${d.violationCount}/${d.interactiveCount}`)

@@ -646,7 +646,7 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
         self.assertEqual(client2.get("/api/remote/session").status_code, 401)
         self.assertEqual(client2.get(f"/api/remote/media/{old_handle}").status_code, 401)
 
-        # Pair on NIC 2, then test logout
+        # Pair on NIC 2, then test logout (server-side revocation WITHOUT deleting shared cookie)
         client2.cookies.clear()
         res2, csrf2 = self._pair_client(client2, st2["pairing_code"], ip="10.0.0.55", port=8799)
         self.assertEqual(res2.status_code, 200)
@@ -656,6 +656,15 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
             headers={"Origin": "http://10.0.0.55:8799", "Sec-Fetch-Site": "same-origin", "X-Sonora-CSRF": csrf2},
         )
         self.assertEqual(logout_res.status_code, 200)
+        # Logout MUST NOT emit Set-Cookie clearing `sonora_remote_session` (prevents out-of-order race wiping a new re-pair cookie)
+        logout_set_cookie_headers = [
+            v for k, v in logout_res.headers.multi_items() if k.lower() == "set-cookie"
+        ]
+        self.assertFalse(
+            any(rc.SESSION_COOKIE_NAME in hdr for hdr in logout_set_cookie_headers),
+            f"POST /api/remote/logout must not emit Set-Cookie for {rc.SESSION_COOKIE_NAME}: {logout_set_cookie_headers}",
+        )
+        # Original cookie is strictly revoked server-side -> 401
         client2.cookies.set(rc.SESSION_COOKIE_NAME, saved_cookie2)
         self.assertEqual(client2.get("/api/remote/session").status_code, 401)
 

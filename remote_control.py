@@ -3061,10 +3061,13 @@ class RemoteControlManager:
             }
 
         @sub.post("/api/remote/logout")
-        async def remote_logout(request: Request, response: Response):
+        async def remote_logout(request: Request):
             session = mgr.require_session(request, require_csrf=True)
             await mgr.revoke_session(session.session_id)
-            response.delete_cookie(key=SESSION_COOKIE_NAME, path="/", httponly=True, samesite="strict")
+            # Intentionally do NOT emit Set-Cookie / delete_cookie for the shared
+            # `sonora_remote_session` cookie: the old session is already revoked server-side
+            # (immediately returning 401), and omitting Set-Cookie prevents a delayed/out-of-order
+            # logout 200 response from deleting a newly paired session's cookie in the browser.
             return {"ok": True}
 
         # ---- Mobile Real-Time Task & Library Sync WebSocket ----
