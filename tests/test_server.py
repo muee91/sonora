@@ -5360,6 +5360,40 @@ class BlindReviewFixTests(unittest.TestCase):
         self.assertEqual(server._infer_song_language_from_idea("late night english pop", "zh"), "en")
         self.assertEqual(server._infer_song_language_from_idea("治愈系日语歌", "zh"), "ja")
         self.assertEqual(server._infer_song_language_from_idea("海边兜风复古流行", "zh"), "zh")
+        # Style modifiers like "retro Japanese city pop" must NOT override explicit Mandarin/UI language
+        self.assertEqual(
+            server._infer_song_language_from_idea("retro Japanese city pop, summer night drive, groovy slap bass", "zh"),
+            "zh",
+        )
+        # Explicit allow_language_infer=False (Custom mode "AI 写词") must honor req.language even with language words
+        with (
+            patch.object(server.local_llm_manager, "is_installed", return_value=True),
+            patch.object(
+                server,
+                "call_llm_json",
+                return_value={
+                    "title": "海边夜色",
+                    "style_prompt": "City pop, 80s funk pop",
+                    "lyrics": "[verse]\n海风吹过",
+                    "bpm": 112,
+                    "keyscale": "C major",
+                    "timesignature": "4",
+                    "duration_sec": 180,
+                },
+            ),
+        ):
+            client = TestClient(server.app)
+            r_strict = client.post(
+                "/api/music/song/ai-compose",
+                json={
+                    "idea": "治愈系日语歌 retro Japanese city pop",
+                    "language": "zh",
+                    "allow_language_infer": False,
+                    "llm_provider": "local_llm",
+                },
+            )
+            self.assertEqual(r_strict.status_code, 200, r_strict.text)
+            self.assertEqual(r_strict.json().get("language"), "zh")
 
         captured = {}
 

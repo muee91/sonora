@@ -5971,6 +5971,7 @@ SONG_AI_COMPOSE_SCHEMA = {
 class SongAiComposeReq(BaseModel):
     idea: str = Field(..., min_length=1, max_length=1200)
     language: str = Field(default="zh", max_length=32)
+    allow_language_infer: bool = True
     instrumental: bool = False
     model_id: str = Field(default="ace_step", max_length=32)
     llm: Optional[dict] = None
@@ -5985,13 +5986,20 @@ def _infer_song_language_from_idea(idea: str, fallback: str = "zh") -> str:
     low = (idea or "").strip().lower()
     if any(k in low for k in ("粤语", "粵語", "广东话", "廣東話", "粤曲", "cantonese")):
         return "yue"
-    if any(k in low for k in ("英文歌", "英语歌", "英文", "英语", "english")):
+    # Strip common genre/instrument adjectives so "retro Japanese city pop" never hijacks vocal language.
+    cleaned = re.sub(
+        r"\bjapanese\s+(?:city\s*pop|funk|retro|synth|jazz|lo-?fi|fusion|rock|indie|disco|vibe|style)\b",
+        " ",
+        low,
+    )
+    cleaned = re.sub(r"\benglish\s+horn\b", " ", cleaned)
+    if any(k in cleaned for k in ("英文歌", "英语歌", "英文", "英语", "english")):
         return "en"
-    if any(k in low for k in ("日语歌", "日文歌", "日语", "日文", "japanese", "日本語")):
+    if any(k in cleaned for k in ("日语歌", "日文歌", "日语", "日文", "japanese", "日本語")):
         return "ja"
-    if any(k in low for k in ("韩语歌", "韩文歌", "韩语", "韩文", "korean", "한국어")):
+    if any(k in cleaned for k in ("韩语歌", "韩文歌", "韩语", "韩文", "korean", "한국어")):
         return "ko"
-    if any(k in low for k in ("普通话", "国语", "國語", "华语", "中文歌", "mandarin")):
+    if any(k in cleaned for k in ("普通话", "国语", "國語", "华语", "中文歌", "mandarin")):
         return "zh"
     return fallback or "zh"
 
@@ -6027,7 +6035,8 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
             detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」一键下载内置离线 Qwen3.5-4B（2.6 GB 免 Key），或接入本机 Ollama / DeepSeek / Gemini API Key。",
         )
 
-    lang_code = _infer_song_language_from_idea(idea, (req.language or "zh").strip().lower())
+    req_lang = (req.language or "zh").strip().lower() or "zh"
+    lang_code = _infer_song_language_from_idea(idea, req_lang) if req.allow_language_infer else req_lang
     lang_map = {
         "zh": "Mandarin Chinese (中文普通话)",
         "yue": (

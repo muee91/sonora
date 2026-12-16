@@ -1665,7 +1665,7 @@ export function SongStudioView({
   )
 
   const handleAiCompose = useCallback(
-    async (ideaInput: string, switchToCustom = true) => {
+    async (ideaInput: string, switchToCustom = true, allowLanguageInfer = true) => {
       const cleanIdea = ideaInput.trim()
       if (!cleanIdea) {
         onNotify(
@@ -1700,6 +1700,7 @@ export function SongStudioView({
         }>('/api/music/song/ai-compose', {
           idea: cleanIdea,
           language: isAceStep || isAceMusic ? (language === 'auto' ? (isZh ? 'zh' : 'en') : language) : isZh ? 'zh' : 'en',
+          allow_language_infer: allowLanguageInfer,
           instrumental: (isAceStep || isAceMusic) && instrumental,
           model_id: effectiveSongModel,
           llm_provider: state.llm.provider,
@@ -1712,7 +1713,7 @@ export function SongStudioView({
             ? res.language
             : undefined
         ) as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto' | undefined
-        if (validLang && validLang !== language) {
+        if (allowLanguageInfer && validLang && validLang !== language) {
           setLanguage(validLang)
         }
         setAiDraftTitle((res.title || '').trim())
@@ -4843,7 +4844,7 @@ export function SongStudioView({
                     size="xs"
                     disabled={aiComposing || generating}
                     soundEnabled={soundEnabled}
-                    onClick={() => handleAiCompose(stylePrompt || simpleIdea, false)}
+                    onClick={() => handleAiCompose(stylePrompt || simpleIdea, false, false)}
                   >
                     {aiComposing ? (
                       <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
@@ -5801,6 +5802,12 @@ export function SongStudioView({
                                       setAiDraftTitle('')
                                       setStylePrompt(item.stylePrompt)
                                       setLyrics(item.lyrics === '[Instrumental]' ? '' : item.lyrics)
+                                      if (
+                                        item.language &&
+                                        ['zh', 'yue', 'en', 'ja', 'ko', 'auto'].includes(item.language)
+                                      ) {
+                                        setLanguage(item.language as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto')
+                                      }
                                       if (isAceStep) {
                                         setInstrumental(Boolean(item.instrumental))
                                       }
