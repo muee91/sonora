@@ -20,6 +20,12 @@ import {
   Upload,
 } from 'lucide-react'
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu'
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -35,6 +41,7 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { formatDesktopError } from '../lib/errors'
 import { revealInFolderLabel } from '../lib/platform'
 import { COPY, txt } from '../lib/copy'
 import { formatTimecode, normalizeAudioUrl } from '../lib/audio'
@@ -254,7 +261,7 @@ export function AdrView({
         'success',
       )
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setCuttingBusy(false)
     }
@@ -297,7 +304,7 @@ export function AdrView({
         'success',
       )
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setIsTrimmingSilences(false)
     }
@@ -412,8 +419,12 @@ export function AdrView({
         )
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `录音导入/识别失败：${msg}` : `ADR import failed: ${msg}`, 'error')
+      onNotify(
+        isZh
+          ? `录音导入/识别失败：${formatDesktopError(err, isZh)}`
+          : `ADR import failed: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     } finally {
       setIsImporting(false)
     }
@@ -476,8 +487,12 @@ export function AdrView({
       playUiSound('pop', soundEnabled)
     } catch (err) {
       stopMicResources()
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `无法启动麦克风：${msg}` : `Microphone error: ${msg}`, 'error')
+      onNotify(
+        isZh
+          ? `无法启动麦克风：${formatDesktopError(err, isZh)}`
+          : `Microphone error: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     }
   }
 
@@ -535,21 +550,23 @@ export function AdrView({
       } else if (res.engine === 'voice_isolator') {
         onNotify(
           isZh
-            ? '人声隔离完成 (Voice Isolator 48kHz)'
-            : 'Vocal isolation applied (Voice Isolator 48kHz)',
+            ? '人声隔离完成（已去除背景环境音）'
+            : 'Studio vocal isolation complete',
           'success',
         )
       } else {
         onNotify(
-          isZh
-            ? `人声降噪完成 (${res.method || 'standard'})`
-            : `Vocal denoise applied (${res.method || 'standard'})`,
+          isZh ? '人声降噪完成' : 'Vocal denoise applied',
           'success',
         )
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `人声降噪失败：${msg}` : `Denoise failed: ${msg}`, 'error')
+      onNotify(
+        isZh
+          ? `人声降噪失败：${formatDesktopError(err, isZh)}`
+          : `Denoise failed: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     } finally {
       setIsDenoising(false)
     }
@@ -739,14 +756,18 @@ export function AdrView({
         'success',
       )
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `局部补录失败：${msg}` : `ADR patch failed: ${msg}`, 'error')
+      onNotify(
+        isZh
+          ? `局部补录失败：${formatDesktopError(err, isZh)}`
+          : `ADR patch failed: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     } finally {
       setPatchingMap((prev) => ({ ...prev, [seg.id]: false }))
     }
   }
 
-  const handleExportMaster = async () => {
+  const handleExportMaster = async (format: 'wav' | 'mp3' | 'flac') => {
     if (!adrSession || !activeMasterUrl) return
     if (!ensureSessionAudio()) return
     try {
@@ -764,33 +785,38 @@ export function AdrView({
       const safeStem = safeFileStem(title, `sonora_adr_${adrSession.sessionId}_${monitorMode}`)
       const res = await exportSongWithMetadata({
         audioUrl: activeMasterUrl,
-        format: 'wav',
+        format,
         title,
         fallbackStem: safeStem,
       })
+      playUiSound('success', soundEnabled)
       onNotify(
         res.savedPath
           ? isZh
-            ? `已保存至 ${res.filename || `${safeStem}.wav`}`
-            : `Saved ${res.filename || `${safeStem}.wav`}`
+            ? `已保存至 ${res.filename || `${safeStem}.${format}`}`
+            : `Saved ${res.filename || `${safeStem}.${format}`}`
           : isZh
-            ? `已导出 ${res.filename || `${safeStem}.wav`}`
-            : `Exported ${res.filename || `${safeStem}.wav`}`,
+            ? `已导出 ${res.filename || `${safeStem}.${format}`}`
+            : `Exported ${res.filename || `${safeStem}.${format}`}`,
         'success',
         res.savedPath
           ? {
               label: revealInFolderLabel(isZh),
               onClick: () => {
                 revealExportedPath(res.savedPath).catch((err) =>
-                  onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                  onNotify(formatDesktopError(err, isZh), 'error'),
                 )
               },
             }
           : undefined,
       )
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `导出失败：${msg}` : `Export failed: ${msg}`, 'error')
+      onNotify(
+        isZh
+          ? `导出失败：${formatDesktopError(err, isZh)}`
+          : `Export failed: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     }
   }
 
@@ -825,8 +851,12 @@ export function AdrView({
         'success',
       )
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `导出字幕失败：${msg}` : `Subtitle export failed: ${msg}`, 'error')
+      onNotify(
+        isZh
+          ? `导出字幕失败：${formatDesktopError(err, isZh)}`
+          : `Subtitle export failed: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     } finally {
       setExportingSub(null)
     }
@@ -1056,8 +1086,8 @@ export function AdrView({
                   onClick={() => void handleExportSubtitles('ass')}
                   title={
                     isZh
-                      ? '导出字级卡拉 OK 字幕（Qwen3-ForcedAligner 字级时间轴）'
-                      : 'Export word-level karaoke ASS subtitles'
+                      ? '导出逐字同步高亮字幕（.ass 卡拉 OK 格式）'
+                      : 'Export word-synced karaoke subtitles (.ass)'
                   }
                   className="px-2.5 text-[11.5px] whitespace-nowrap"
                 >
@@ -1068,16 +1098,38 @@ export function AdrView({
                   )}
                   <span>{isZh ? '导出 ASS' : 'ASS'}</span>
                 </PillButton>
-                <PillButton
-                  variant="primary"
-                  size="sm"
-                  soundEnabled={soundEnabled}
-                  onClick={handleExportMaster}
-                  className="px-2.5 text-[11.5px] whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{isZh ? '导出 WAV' : 'Export WAV'}</span>
-                </PillButton>
+                <DropdownMenu sound={soundEnabled}>
+                  <DropdownMenuTrigger>
+                    <PillButton
+                      variant="primary"
+                      size="sm"
+                      soundEnabled={soundEnabled}
+                      aria-label={`${txt(COPY.actions.export, isZh)} ${adrSession.sourceName || ''}`}
+                      title={isZh ? '导出母带 WAV / MP3 / FLAC' : 'Export master WAV / MP3 / FLAC'}
+                      className="px-2.5 text-[11.5px] whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{txt(COPY.actions.export, isZh)}</span>
+                    </PillButton>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                    {(
+                      [
+                        { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
+                        { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
+                        { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
+                      ]
+                    ).map((opt) => (
+                      <DropdownMenuItem
+                        key={opt.fmt}
+                        onSelect={() => void handleExportMaster(opt.fmt)}
+                      >
+                        <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                        <span>{opt.label}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </>
             )}
           </div>
@@ -1306,14 +1358,14 @@ export function AdrView({
                 onChange={(e) => setPatchStyle(e.target.value)}
                 placeholder={
                   isZh
-                    ? '留空自动贴合原录音；每次重录自动随机换 Seed'
-                    : 'Leave blank to match original delivery; auto-randomizes Seed'
+                    ? '留空自动贴合原录音语气；每次重录自动换新随机效果'
+                    : 'Leave blank to match original tone; varies slightly on each retry'
                 }
                 className="flex-1 h-8 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-[#565f73] focus:outline-none focus:border-amber-400/45"
               />
             </div>
             <span className="text-[11px] text-ink-muted shrink-0">
-              {isZh ? '静音谷底过零切音 · 连点换 Seed 抽卡' : 'Silence-valley cut · Random Seed takes'}
+              {isZh ? '自动在停顿间隙无缝拼接 · 连点「重新补录」可换不同语气效果' : 'Auto-spliced at natural pauses · Retry for fresh takes'}
             </span>
           </div>
         )}

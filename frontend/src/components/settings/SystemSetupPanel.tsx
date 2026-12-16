@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { COPY } from '../../lib/copy'
+import { CANONICAL_MODEL_META } from '../../lib/model-meta'
 import {
   CheckCircle2,
   ChevronDown,
@@ -44,6 +45,9 @@ export interface SystemSetupPanelProps {
   sfxStatus: SfxStatus | null
   addonsStatus: AddonsStatus | null
   localLlmStatus: LocalLlmStatus | null
+  /** False when backend health is offline or model statuses have not been fetched yet. */
+  statusAvailable?: boolean
+  onRetryConnect?: () => void
   onRefreshStorage: () => void
   onCleanupStorage: () => void
   onInstallBundle: (targets: BundleTarget[], bundleTitle: string) => void
@@ -51,18 +55,18 @@ export interface SystemSetupPanelProps {
 
 const FALLBACK_GB: Record<string, number> = {
   breeze: 4.7,
-  'sfx:small-sfx': 3.49,
-  'sfx:small-music': 3.49,
-  'sfx:medium': 5.83,
+  'sfx:small-sfx': CANONICAL_MODEL_META.sfx_small.sizeGb,
+  'sfx:small-music': CANONICAL_MODEL_META.sfx_small.sizeGb,
+  'sfx:medium': CANONICAL_MODEL_META.sfx_medium.sizeGb,
   'addon:qwen3_asr': 2.14,
   'addon:voice_isolator': 0.24,
-  'addon:cosyvoice3_vc': 2.1,
+  'addon:cosyvoice3_vc': CANONICAL_MODEL_META.cosyvoice3.sizeGb,
   'addon:ace_step': 10.09,
-  'addon:ace_step_q8': 5.76,
+  'addon:ace_step_q8': CANONICAL_MODEL_META.ace_step_q8.sizeGb,
   'addon:ace_step_base_q8': 5.76,
   'addon:ace_step_xl_sft_q8dit': 9.97,
   'addon:soulx_singer_svc': 1.77,
-  local_llm: 2.55,
+  local_llm: CANONICAL_MODEL_META.local_llm.sizeGb,
 }
 
 function targetKey(t: BundleTarget): string {
@@ -83,11 +87,15 @@ export function SystemSetupPanel({
   sfxStatus,
   addonsStatus,
   localLlmStatus,
+  statusAvailable,
+  onRetryConnect,
   onRefreshStorage,
   onCleanupStorage,
   onInstallBundle,
 }: SystemSetupPanelProps) {
   const isZh = locale === 'zh'
+  const isStatusAvailable =
+    statusAvailable ?? Boolean(breezeStatus || sfxStatus || addonsStatus || localLlmStatus)
 
   const isTargetInstalled = (t: BundleTarget): boolean => {
     if (t.kind === 'breeze') return Boolean(breezeStatus?.ready || breezeStatus?.model_ready)
@@ -111,22 +119,8 @@ export function SystemSetupPanel({
     return a?.size_gb || FALLBACK_GB[targetKey(t)] || 2.0
   }
 
-  const anyLocalModelInstalled = useMemo(() => {
-    if (breezeStatus?.ready || breezeStatus?.model_ready) return true
-    if (localLlmStatus?.installed || localLlmStatus?.ready) return true
-    if (sfxStatus?.any_model_installed || sfxStatus?.models?.some((m) => m.installed)) return true
-    if (addonsStatus?.addons?.some((a) => a.installed)) return true
-    return false
-  }, [breezeStatus, localLlmStatus, sfxStatus, addonsStatus])
-
-  const [bundlesExpanded, setBundlesExpanded] = useState<boolean>(() => !anyLocalModelInstalled)
-  const [userToggledBundles, setUserToggledBundles] = useState(false)
-
-  useEffect(() => {
-    if (!userToggledBundles) {
-      setBundlesExpanded(!anyLocalModelInstalled)
-    }
-  }, [anyLocalModelInstalled, userToggledBundles])
+  // Default collapsed as a compact summary so API Key & Core Engines stay visible above the fold.
+  const [bundlesExpanded, setBundlesExpanded] = useState<boolean>(false)
 
   const bundles = useMemo(() => {
     const preferCompactSong =
@@ -156,7 +150,7 @@ export function SystemSetupPanel({
         icon: Film,
         titleZh: '影视 / 剧本全能包',
         titleEn: 'Cinema & Script Suite',
-        descZh: '多角色剧本、原声换声、AI 导演、拟音与字级字幕',
+        descZh: '多角色剧本、口播换声、AI 导演、拟音与字级字幕',
         descEn: 'Multi-role scripts, voice swap, AI director, foley & SRT',
         licenseZh: '含非商配音模型',
         licenseEn: 'Includes non-commercial TTS',
@@ -210,7 +204,11 @@ export function SystemSetupPanel({
           <span className="inline-flex items-center gap-1.5 font-medium text-ink-primary">
             <Cpu className="w-3.5 h-3.5 text-ink-muted shrink-0" />
             <span className="truncate max-w-[240px]">
-              {systemProfile?.chip_label || (isZh ? '正在检测硬件…' : 'Detecting hardware…')}
+              {!isStatusAvailable && !systemProfile?.chip_label
+                ? isZh
+                  ? '本地引擎未连接'
+                  : 'Engine offline'
+                : systemProfile?.chip_label || (isZh ? '正在检测硬件…' : 'Detecting hardware…')}
             </span>
           </span>
 
@@ -311,17 +309,28 @@ export function SystemSetupPanel({
 
         <button
           type="button"
+          aria-expanded={bundlesExpanded}
           onClick={() => {
-            setUserToggledBundles(true)
             setBundlesExpanded((v) => !v)
           }}
           className="inline-flex items-center gap-2 h-7 px-2 rounded-lg text-[12px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
         >
           <span>{isZh ? '场景化推荐套装' : 'Starter Bundles'}</span>
           {!bundlesExpanded && (
-            <span className="hidden sm:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-ink-muted">
+            <span
+              title={
+                isStatusAvailable
+                  ? undefined
+                  : isZh
+                    ? '引擎服务未连接或正在检查状态，暂无法统计模型数量'
+                    : 'Engine service offline or checking — counts unavailable'
+              }
+              className="hidden sm:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-ink-muted"
+            >
               {bundles.map((b) => {
-                const ready = b.targets.filter((t) => isTargetInstalled(t)).length
+                const ready = isStatusAvailable
+                  ? b.targets.filter((t) => isTargetInstalled(t)).length
+                  : null
                 const short =
                   b.id === 'podcast'
                     ? isZh
@@ -336,7 +345,7 @@ export function SystemSetupPanel({
                         : 'Music'
                 return (
                   <span key={b.id} className="whitespace-nowrap">
-                    {short} {ready}/{b.targets.length}
+                    {ready == null ? `${short} --` : `${short} ${ready}/${b.targets.length}`}
                   </span>
                 )
               })}
@@ -353,7 +362,34 @@ export function SystemSetupPanel({
       {/* Expandable Starter Bundles Grid */}
       {bundlesExpanded && (
         <div className="px-5 py-4 border-t border-border-subtle bg-surface-recessed/55 grid grid-cols-1 md:grid-cols-3 gap-3">
-          {bundles.map((b) => {
+          {!isStatusAvailable ? (
+            <div
+              data-testid="setup-panel-offline"
+              className="md:col-span-3 rounded-xl bg-surface-card border border-border-subtle px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-display text-[13px] font-semibold text-ink-primary">
+                  {isZh
+                    ? '本地引擎服务未连接，无法获取套装与模型状态'
+                    : 'Local engine service offline — bundle status unavailable'}
+                </div>
+                <div className="text-[12px] text-ink-muted">
+                  {isZh
+                    ? '请先启动或重新连接本地服务，拿到真实状态后将显示各套装就绪进度与下载入口。'
+                    : 'Reconnect the local engine service to inspect bundle readiness and install models.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onRetryConnect || onRefreshStorage}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{isZh ? '重新连接' : 'Reconnect'}</span>
+              </button>
+            </div>
+          ) : (
+            bundles.map((b) => {
             const Icon = b.icon
             const missing = b.targets.filter((t) => !isTargetInstalled(t))
             const installedCount = b.targets.length - missing.length
@@ -440,7 +476,8 @@ export function SystemSetupPanel({
                 </div>
               </div>
             )
-          })}
+          })
+          )}
         </div>
       )}
     </ConcentricCard>

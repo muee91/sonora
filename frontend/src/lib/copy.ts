@@ -37,7 +37,7 @@ export const COPY = {
   studioModes: {
     quick: e('文字转语音', 'Text to Speech'),
     longform: e('长篇剧本', 'Longform Script'),
-    vc: e('原声换声', 'Voice Swap'),
+    vc: e('口播换声', 'Speech Voice Swap'),
     adr: e('录音改词', 'ADR Patch'),
   },
   songModes: {
@@ -108,16 +108,16 @@ export const COPY = {
   },
   quick: {
     emptyHintSteps: e(
-      '① 在左侧输入或粘贴台词  ② 点右下角「生成语音」  ③ 试听后点「下载 MP3」',
-      '1) Type or paste your script on the left  2) Click Generate Voice  3) Audition and Download MP3',
+      '① 在左侧输入或粘贴台词  ② 点右下角「生成语音」  ③ 试听后点「导出」可选 WAV / MP3 / FLAC',
+      '1) Type or paste your script on the left  2) Click Generate Voice  3) Audition and click Export (WAV / MP3 / FLAC)',
     ),
     readyMissingBreeze: e(
       '本机还没有 Breeze-TTS-2 语音模型（约 5.1 GB）。请先到「{path}」下载，或切换到 Gemini 云端。',
       'Breeze-TTS-2 speech model (~5.1 GB) is not installed. Download it in "{path}", or switch to Gemini Cloud.',
     ),
     readyMissingCosy: e(
-      '本机还没有 CosyVoice3 声音模型。请先到「{path}」下载，或切换到 Breeze-TTS-2 / Gemini 云端。',
-      'CosyVoice3 model is not installed. Download it in "{path}", or switch to Breeze-TTS-2 / Gemini Cloud.',
+      '本机还没有 CosyVoice3 声音模型（约 2.1 GB）。请先到「{path}」下载，或切换到 Breeze-TTS-2 / Gemini 云端。',
+      'CosyVoice3 model (~2.1 GB) is not installed. Download it in "{path}", or switch to Breeze-TTS-2 / Gemini Cloud.',
     ),
     readyMissingGemini: e(
       '尚未配置 Gemini API Key。请到「{path}」填写，或切换到本地 Breeze-TTS-2。',
@@ -125,9 +125,10 @@ export const COPY = {
     ),
     engineNotReady: e('语音引擎尚未就绪，请先到设置里安装模型或配置 Key。', 'Speech engine is not ready. Install a model or configure a key in Settings first.'),
     ctaDownloadBreeze: e('还缺 Breeze-TTS-2 语音模型（约 5.1 GB）· 前往「{path}」下载 →', 'Breeze-TTS-2 model missing (~5.1 GB) · Install in {path} →'),
-    ctaDownloadCosy: e('还缺 CosyVoice3 模型 · 去「{path}」下载 →', 'CosyVoice3 missing · Install in {path} →'),
+    ctaDownloadCosy: e('还缺 CosyVoice3 模型（约 2.1 GB）· 前往「{path}」下载 →', 'CosyVoice3 missing (~2.1 GB) · Install in {path} →'),
     ctaConfigureGemini: e('还未配置 Gemini API Key · 前往「{path}」填写 →', 'Gemini API Key missing · Configure in {path} →'),
     primaryCtaDownloadBreeze: e('先下载配音模型（约 5.1 GB）', 'Get the speech model (5.1 GB)'),
+    primaryCtaDownloadCosy: e('先下载 CosyVoice3（约 2.1 GB）', 'Get CosyVoice3 (2.1 GB)'),
     primaryCtaConfigureGemini: e('去配置 Gemini Key', 'Configure Gemini Key'),
     primaryCtaGenerate: e('生成语音', 'Generate Voice'),
     longScriptWarning: e(
@@ -141,8 +142,8 @@ export const COPY = {
   onboarding: {
     title: e('欢迎使用 Sonora · 声澜', 'Welcome to Sonora'),
     intro: e(
-      '本地离线的 AI 配音、歌曲与音效工作台。做第一条旁白只要三步：① 在左侧输入台词 ② 点「生成语音」 ③ 试听后点「下载 MP3」。',
-      'Local-first AI voiceover, music and SFX studio. First voiceover in 3 steps: type your script, click Generate, then Download MP3.',
+      '本地离线的 AI 配音、歌曲与音效工作台。做第一条旁白只要三步：① 在左侧输入台词 ② 点「生成语音」 ③ 试听后点「导出」。',
+      'Local-first AI voiceover, music and SFX studio. First voiceover in 3 steps: type your script, click Generate, then Export.',
     ),
     ready: e('语音引擎已就绪，可以直接开始配音。', 'Speech engine is ready — you can start right away.'),
     missing: e(
@@ -154,8 +155,15 @@ export const COPY = {
     saveFolders: e('保存目录设置', 'Save folders'),
     downloadSourceTitle: e('模型下载线路', 'Model download source'),
     skip: e('跳过', 'Skip'),
+    exploreWorkspace: e('先逛逛，直接进入工作台', 'Explore workspace first'),
     openModelSettings: e('先看模型设置', 'Open model settings'),
     primaryCta: e('开始做第一条配音', 'Make my first voiceover'),
+    primaryCtaSong: e('开始创作第一首歌', 'Create my first song'),
+    primaryCtaSfx: e('开始生成第一条音效', 'Create my first SFX'),
+    dirtyPathsTitle: e('检测到目录路径有未保存的修改', 'Unsaved folder path changes'),
+    dirtyPathsDesc: e('是否保存修改后再关闭引导？', 'Save your folder changes before closing?'),
+    dirtyPathsSaveContinue: e('保存并继续', 'Save & Continue'),
+    dirtyPathsDiscard: e('放弃改动', 'Discard'),
     pathsUnavailable: e('暂时无法读取目录设置，请稍后在「{path}」里修改', 'Path settings unavailable; change later in {path}'),
     sourceSaved: e('下载线路已保存', 'Download source saved'),
     foldersSaved: e('目录已保存', 'Folders saved'),
@@ -562,7 +570,7 @@ export const COPY = {
     errorBoundaryReload: e('重新加载', 'Reload'),
   },
   errors: {
-    installVcModel: e('请先在「{path}」下载 CosyVoice3 原声换声模型', 'Install the CosyVoice3 voice-swap model in {path} first'),
+    installVcModel: e('请先在「{path}」下载 CosyVoice3 口播换声模型', 'Install the CosyVoice3 speech voice-swap model in {path} first'),
   },
   a11y: {
     sidebarNav: e('主导航', 'Main navigation'),
@@ -592,6 +600,7 @@ export const COPY = {
     pause: e('暂停', 'Pause'),
     audioScrubber: e('全局播放进度', 'Global playback scrubber'),
     volume: e('音量', 'Volume'),
+    stopAndClosePlayer: e('停止播放并关闭', 'Stop playback and close'),
     // Lists / destructive controls
     deletePreset: e('删除预设', 'Delete preset'),
     deleteTake: e('删除这条作品', 'Delete take'),

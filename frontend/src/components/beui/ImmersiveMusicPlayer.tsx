@@ -977,6 +977,51 @@ export function ImmersiveMusicPlayer({
             <span className="font-mono-tabular text-[11px] opacity-75">{songs.length}</span>
           </button>
 
+          <DropdownMenu sound={soundEnabled}>
+            <DropdownMenuTrigger>
+              <button
+                type="button"
+                disabled={Boolean(exportingFmt)}
+                aria-label={isZh ? '导出音频' : 'Export audio'}
+                title={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Export WAV / MP3 / FLAC'}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {exportingFmt ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>{isZh ? '导出' : 'Export'}</span>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="w-48 bg-popover border border-border-strong shadow-2xl"
+            >
+              <DropdownMenuItem
+                disabled={Boolean(exportingFmt)}
+                onSelect={() => void handleExportFormat('wav')}
+              >
+                <Download className="w-3.5 h-3.5 mr-2" />
+                <span>{isZh ? '导出 WAV（文字标签）' : 'Export WAV (tags)'}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={Boolean(exportingFmt)}
+                onSelect={() => void handleExportFormat('mp3')}
+              >
+                <Download className="w-3.5 h-3.5 mr-2" />
+                <span>{isZh ? '导出 MP3 320k（含封面）' : 'Export MP3 320k (cover)'}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={Boolean(exportingFmt)}
+                onSelect={() => void handleExportFormat('flac')}
+              >
+                <Download className="w-3.5 h-3.5 mr-2" />
+                <span>{isZh ? '导出 FLAC（无损 · 含封面）' : 'Export FLAC (cover)'}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
           {(hasLyrics || onUpdateSongMeta || onOpenScore) && (
             <DropdownMenu sound={soundEnabled}>
               <DropdownMenuTrigger>

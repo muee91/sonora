@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isPlayerTrackStillPresent } from '../playback'
+import { computeArrowSeekTarget, isPlayerTrackStillPresent } from '../playback'
 
 const sampleHistory = {
   songHistory: [{ id: 'song_1' }],
@@ -47,5 +47,70 @@ describe('isPlayerTrackStillPresent', () => {
     expect(isPlayerTrackStillPresent({ id: 'sfx_gone', source: 'sfx' }, sampleHistory)).toBe(false)
     expect(isPlayerTrackStillPresent({ id: 'voice-aud-1', source: 'voice' }, sampleHistory)).toBe(true)
     expect(isPlayerTrackStillPresent({ id: 'adr-1', source: 'adr' }, sampleHistory)).toBe(true)
+  })
+})
+
+describe('computeArrowSeekTarget (#23)', () => {
+  it('reads live Web Audio offset + elapsed time instead of 0 when htmlCurrentTime is 0', () => {
+    const next = computeArrowSeekTarget({
+      delta: 5,
+      isWebAudio: true,
+      webActive: true,
+      webBufferDuration: 24,
+      webOffsetAtStart: 8,
+      webStartedAtCtx: 100,
+      webPausedAt: 8,
+      ctxCurrentTime: 104.5, // live position = 12.5s
+      htmlCurrentTime: 0,
+      htmlDuration: NaN,
+      trackDuration: 24,
+    })
+    expect(next).toBeCloseTo(17.5, 4)
+  })
+
+  it('reads webPausedAt when paused in Web Audio fast-path and clamps to [0, duration]', () => {
+    const back = computeArrowSeekTarget({
+      delta: -5,
+      isWebAudio: true,
+      webActive: false,
+      webBufferDuration: 15,
+      webOffsetAtStart: 0,
+      webStartedAtCtx: 0,
+      webPausedAt: 11,
+      ctxCurrentTime: 200,
+      htmlCurrentTime: 0,
+      htmlDuration: 0,
+      trackDuration: 15,
+    })
+    expect(back).toBe(6)
+
+    const clampedEnd = computeArrowSeekTarget({
+      delta: 10,
+      isWebAudio: true,
+      webActive: false,
+      webBufferDuration: 15,
+      webOffsetAtStart: 0,
+      webStartedAtCtx: 0,
+      webPausedAt: 11,
+      htmlCurrentTime: 0,
+      htmlDuration: 0,
+      trackDuration: 15,
+    })
+    expect(clampedEnd).toBe(15)
+  })
+
+  it('uses HTML5 audio currentTime & duration when not in Web Audio fast-path', () => {
+    const next = computeArrowSeekTarget({
+      delta: -5,
+      isWebAudio: false,
+      webActive: false,
+      webOffsetAtStart: 0,
+      webStartedAtCtx: 0,
+      webPausedAt: 0,
+      htmlCurrentTime: 42,
+      htmlDuration: 180,
+      trackDuration: 180,
+    })
+    expect(next).toBe(37)
   })
 })

@@ -67,7 +67,9 @@ import { SystemSetupPanel, type BundleTarget } from '../components/settings/Syst
 import { apiDelete, apiGet, apiPost, apiPostForm } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, fmt, txt } from '../lib/copy'
+import { formatDesktopError } from '../lib/errors'
 import { isStoredLlmKeyHostUnbound } from '../lib/llm'
+import { CANONICAL_MODEL_META } from '../lib/model-meta'
 import type {
   AddonId,
   AddonModelInfo,
@@ -81,6 +83,7 @@ import type {
   LocalLlmDiscoverResponse,
   LocalLlmStatus,
   Locale,
+  SettingsFocusTarget,
   SettingsTab,
   SettingsViewProps,
   SfxModelInfo,
@@ -283,10 +286,10 @@ const FALLBACK_ADDONS: AddonModelInfo[] = [
     id: 'soulx_singer_svc',
     family: 'soulx_singer_svc',
     task: 'cover',
-    label_zh: 'SoulX-Singer 原词换声',
-    label_en: 'SoulX-Singer SVC Cover',
-    desc_zh: 'SVC 换声 + 伴奏分离',
-    desc_en: 'SVC cover + stem separation',
+    label_zh: 'SoulX-Singer 保留原词翻唱',
+    label_en: 'SoulX-Singer Original-Lyric Cover',
+    desc_zh: '保留原词换歌手音色 + 伴奏分离',
+    desc_en: 'Original-lyric voice cover + stem separation',
     size_gb: 1.8,
     installed: false,
     ready: false,
@@ -353,11 +356,11 @@ const ADDON_UI_META: Record<
   cosyvoice3_vc: {
     titleZh: 'CosyVoice3',
     titleEn: 'CosyVoice3',
-    subZh: '原声换音色 · 念词换声',
+    subZh: '口播换声 · 念词换声',
     subEn: 'Speech-to-speech voice swap',
-    variantZh: 'Q8_0 · S2S 换声',
-    variantEn: 'Q8_0 · S2S VC',
-    sizeNotInstalledZh: '2.1 GB',
+    variantZh: 'Q8_0 · 口播换声',
+    variantEn: 'Q8_0 · Speech VC',
+    sizeNotInstalledZh: `${CANONICAL_MODEL_META.cosyvoice3.sizeGb.toFixed(1)} GB`,
   },
   voice_isolator: {
     titleZh: 'Voice Isolator',
@@ -441,10 +444,10 @@ const ADDON_UI_META: Record<
     sizeNotInstalledZh: '7.7 GB',
   },
   soulx_singer_svc: {
-    titleZh: 'SoulX-Singer 原词换声',
-    titleEn: 'SoulX-Singer SVC Cover',
-    subZh: 'SVC 换声 + 伴奏分离',
-    subEn: 'SVC cover + stem separation',
+    titleZh: 'SoulX-Singer 保留原词翻唱',
+    titleEn: 'SoulX-Singer Original-Lyric Cover',
+    subZh: '保留原词换音色 + 伴奏分离',
+    subEn: 'Original-lyric cover + stem separation',
     variantZh: 'Q8_0 + BS-RoFormer',
     variantEn: 'Q8_0 + BS-RoFormer',
     sizeNotInstalledZh: '1.8 GB',
@@ -741,6 +744,7 @@ export function SettingsView({
   onNotify,
   confirmDialog,
   focusKeyNonce,
+  focusRequest,
   onResetDemoData,
   onOpenOnboarding,
   activeSubTab: controlledSubTab,
@@ -791,7 +795,9 @@ export function SettingsView({
   const [defaultCoverError, setDefaultCoverError] = useState('')
   const [coverLibraryTick, setCoverLibraryTick] = useState(0)
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
-  const [geminiKeyOpen, setGeminiKeyOpen] = useState(false)
+  const [geminiKeyOpen, setGeminiKeyOpen] = useState(true)
+  const [activeFocusTarget, setActiveFocusTarget] = useState<SettingsFocusTarget | null>(null)
+  const [highlightedTarget, setHighlightedTarget] = useState<SettingsFocusTarget | null>(null)
   const defaultSongMeta = state.defaultSongMetadata ?? {
     artist: '',
     album: '',
@@ -967,11 +973,51 @@ export function SettingsView({
       setActiveSubTab('engines')
       setGeminiKeyOpen(true)
       window.setTimeout(() => {
-        keyInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-        keyInputRef.current?.focus()
+        const el = document.getElementById('cfg-gemini-key') as HTMLInputElement | null
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        el?.focus()
       }, 220)
     }
-  }, [focusKeyNonce])
+  }, [focusKeyNonce, setActiveSubTab])
+
+  useEffect(() => {
+    const req = focusRequest
+    if (!req || req.nonce <= 0 || !req.target) return
+    const target = req.target
+    setActiveFocusTarget(target)
+    setHighlightedTarget(target)
+    if (target === 'remote' || target === 'storage') {
+      setActiveSubTab('prefs')
+    } else if (target === 'updates') {
+      setActiveSubTab('about')
+    } else {
+      setActiveSubTab('engines')
+    }
+    if (target === 'api') setGeminiKeyOpen(true)
+    if (target === 'llm') setLlmOpen(true)
+    if (target === 'sfx' || target === 'song' || target === 'cover' || target === 'asr') {
+      setExpandedFamilies((prev) => ({ ...prev, [target]: true }))
+    }
+
+    const scrollTimer = window.setTimeout(() => {
+      const container = scrollContainerRef.current
+      const el = container?.querySelector(`[data-settings-target="${target}"]`) as HTMLElement | null
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+      if (target === 'api') {
+        const input = document.getElementById('cfg-gemini-key') as HTMLInputElement | null
+        input?.focus()
+      }
+    }, 240)
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedTarget((cur) => (cur === target ? null : cur))
+    }, 2600)
+    return () => {
+      window.clearTimeout(scrollTimer)
+      window.clearTimeout(clearTimer)
+    }
+  }, [focusRequest, setActiveSubTab])
 
   const startBreezeInstallPoll = () => {
     if (breezePollRef.current) window.clearInterval(breezePollRef.current)
@@ -1193,13 +1239,17 @@ export function SettingsView({
     playUiSound('switch', soundEnabled)
     setState((prev) => ({ ...prev, model: next }))
     if (next === 'gemini-3.8-flash-tts' && !backend.has_gemini_key) {
+      setGeminiKeyOpen(true)
       onNotify(
         isZh
           ? '已切换为 Gemini 3.8 Flash 云端引擎，请在下方填入 API Key'
           : 'Switched to Gemini 3.8 Flash — enter your API Key below',
         'warning',
       )
-      window.setTimeout(() => keyInputRef.current?.focus(), 80)
+      window.setTimeout(() => {
+        const el = document.getElementById('cfg-gemini-key') as HTMLInputElement | null
+        el?.focus()
+      }, 80)
     } else if (next === 'cosyvoice3-tts') {
       const cosyReady = Boolean(backend.cosyvoice3_tts_ready ?? backend.vc_ready)
       onNotify(
@@ -1890,6 +1940,16 @@ export function SettingsView({
   }
 
   const handleClearLlmKey = async () => {
+    const ok = await confirmDialog({
+      title: isZh ? '清除第三方 API Key' : 'Clear 3rd-Party API Key',
+      message: isZh
+        ? '清除后将从本机 .env 移除该 Key，使用 OpenAI 兼容或第三方接口的 AI 写词与导演功能将暂停。确认清除？'
+        : 'Removes the key from local .env and disables 3rd-party OpenAI-compatible LLM calls until re-entered.',
+      okLabel: isZh ? '确认清除' : 'Clear Key',
+      cancelLabel: isZh ? '取消' : 'Cancel',
+      danger: true,
+    })
+    if (!ok) return
     setSavingLlmKey(true)
     try {
       await apiPost('/api/settings/llm-key', { api_key: '' })
@@ -1899,8 +1959,10 @@ export function SettingsView({
       playUiSound('tap', soundEnabled)
       onNotify(isZh ? '已清除第三方 API Key' : '3rd-party API Key cleared')
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `清除 Key 失败：${msg}` : `Failed to clear key: ${msg}`, 'error')
+      onNotify(
+        isZh ? `清除 Key 失败：${formatDesktopError(err, isZh)}` : `Failed to clear key: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     } finally {
       setSavingLlmKey(false)
     }
@@ -2155,8 +2217,10 @@ export function SettingsView({
     >
       <div className="max-w-5xl mx-auto space-y-4">
           {activeSubTab === 'engines' && (
-            <div key="settings-tab-engines" className="space-y-5">
-              {!backend.breeze_ready && (
+            <div key="settings-tab-engines" data-settings-target="engines" className="space-y-5">
+              {!backend.breeze_ready &&
+                !(backend.checked && !backend.ok) &&
+                (activeFocusTarget === 'breeze' || (!activeFocusTarget && engine === 'breeze-tts-2')) && (
                 <div className="rounded-2xl border border-amber-400/25 bg-status-amber-bg px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-[13.5px] font-semibold text-ink-primary">
@@ -2184,52 +2248,16 @@ export function SettingsView({
                   </PillButton>
                 </div>
               )}
-              {/* Merged 2-Row Utility Card: Hardware Summary + Download Channel + Starter Bundles */}
-              <SystemSetupPanel
-                locale={locale}
-                soundEnabled={soundEnabled}
-                downloadSource={backend.download_source || 'auto'}
-                onChangeDownloadSource={async (optId) => {
-                  playUiSound('switch', soundEnabled)
-                  try {
-                    await apiPost('/api/settings/download-source', { download_source: optId })
-                    await refreshHealth()
-                    const label =
-                      optId === 'cn'
-                        ? txt(COPY.downloadSources.cnShort, isZh)
-                        : optId === 'official'
-                          ? isZh ? '官方源' : 'Official'
-                          : isZh ? '自动' : 'Auto'
-                    onNotify(
-                      isZh ? `已切换下载通道：${label}` : `Download source: ${label}`,
-                      'success',
-                    )
-                  } catch (err) {
-                    onNotify(err instanceof Error ? err.message : String(err), 'error')
-                  }
-                }}
-                systemProfile={systemProfile}
-                storageStats={storageStats}
-                storageBusy={storageBusy}
-                bundleInstalling={bundleInstalling}
-                breezeStatus={breezeStatus}
-                sfxStatus={sfxStatus}
-                addonsStatus={addonsStatus}
-                localLlmStatus={localLlmStatus}
-                onRefreshStorage={refreshSystemAndStorage}
-                onCleanupStorage={handleCleanupStorage}
-                onInstallBundle={handleInstallBundle}
-              />
 
-              {/* Section: 默认引擎 */}
+              {/* Section: 默认引擎 & 云端 API Key（前置可见） */}
               <section className="space-y-2">
                 <div className="px-0.5 flex items-center justify-between gap-2">
                   <h2 className="font-display text-[13px] font-semibold text-ink-secondary">
-                    {isZh ? '默认引擎' : 'Default Engines'}
+                    {isZh ? '默认引擎与云端 API' : 'Default Engines & Cloud API'}
                   </h2>
                   <button
                     type="button"
-                    aria-expanded={geminiKeyOpen || engine === 'gemini-3.8-flash-tts'}
+                    aria-expanded={geminiKeyOpen}
                     onClick={() => {
                       playUiSound('switch', soundEnabled)
                       setGeminiKeyOpen((v) => !v)
@@ -2300,74 +2328,80 @@ export function SettingsView({
                     </Select>
                   </div>
 
-                  {/* Integrated Collapsible Gemini API Key Drawer (auto-expands for cloud engine or deep link) */}
-                  {(() => {
-                    const keyExpanded = geminiKeyOpen || engine === 'gemini-3.8-flash-tts'
-                    if (!keyExpanded) return null
-                    return (
-                      <div className="border-t border-white/[0.06] bg-surface-recessed/35 px-5 py-3 flex flex-wrap items-center gap-2">
-                        <div className="flex items-center gap-1.5 shrink-0 mr-1">
-                          <KeyRound className="w-3.5 h-3.5 text-ink-muted shrink-0" />
-                          <span className="text-[12px] font-medium text-ink-secondary">
-                            Gemini API Key
+                  {/* Integrated Collapsible Gemini API Key Drawer */}
+                  {geminiKeyOpen && (
+                    <div
+                      data-settings-target="api"
+                      className={`border-t border-white/[0.06] bg-surface-recessed/35 px-5 py-3 flex flex-wrap items-center gap-2 transition-all ${
+                        highlightedTarget === 'api' ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.08]' : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 shrink-0 mr-1">
+                        <KeyRound className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                        <span className="text-[12px] font-medium text-ink-secondary">
+                          Gemini API Key
+                        </span>
+                        {backend.has_gemini_key && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular text-ink-muted">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
+                            {backend.masked_gemini_key || (isZh ? '已配置' : 'Saved')}
                           </span>
-                          {backend.has_gemini_key && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular text-ink-muted">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
-                              {backend.masked_gemini_key || (isZh ? '已配置' : 'Saved')}
-                            </span>
-                          )}
-                        </div>
-                        <PasswordReveal
-                          id="cfg-gemini-key"
-                          value={keyDraft}
-                          onValueChange={setKeyDraft}
-                          visible={showKey}
-                          onVisibleChange={setShowKey}
-                          autoComplete="off"
-                          labels={{
-                            password: 'Gemini API Key',
-                            show: isZh ? '显示 Key' : 'Show API key',
-                            hide: isZh ? '隐藏 Key' : 'Hide API key',
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveGeminiKey()
-                          }}
-                          placeholder={
-                            backend.has_gemini_key
-                              ? isZh
-                                ? '输入新 Key 覆盖…'
-                                : 'Enter new key to replace…'
-                              : 'AIzaSy••••••••••••••••••••'
-                          }
-                          className="flex-1 min-w-[200px]"
-                          inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
-                        />
+                        )}
+                      </div>
+                      <PasswordReveal
+                        id="cfg-gemini-key"
+                        value={keyDraft}
+                        onValueChange={setKeyDraft}
+                        visible={showKey}
+                        onVisibleChange={setShowKey}
+                        autoComplete="off"
+                        labels={{
+                          password: 'Gemini API Key',
+                          show: isZh ? '显示 Key' : 'Show API key',
+                          hide: isZh ? '隐藏 Key' : 'Hide API key',
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleSaveGeminiKey()
+                        }}
+                        placeholder={
+                          backend.has_gemini_key
+                            ? isZh
+                              ? '输入新 Key 覆盖…'
+                              : 'Enter new key to replace…'
+                            : 'AIzaSy••••••••••••••••••••'
+                        }
+                        className="flex-1 min-w-[200px]"
+                        inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingKey}
+                        onClick={handleSaveGeminiKey}
+                        className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {savingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                        <span>{isZh ? '保存' : 'Save'}</span>
+                      </button>
+                      {backend.has_gemini_key && (
                         <button
                           type="button"
                           disabled={savingKey}
-                          onClick={handleSaveGeminiKey}
-                          className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
+                          onClick={handleClearGeminiKey}
+                          className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
                         >
-                          {savingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                          <span>{isZh ? '保存' : 'Save'}</span>
+                          {isZh ? '清除' : 'Clear'}
                         </button>
-                        {backend.has_gemini_key && (
-                          <button
-                            type="button"
-                            disabled={savingKey}
-                            onClick={handleClearGeminiKey}
-                            className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            {isZh ? '清除' : 'Clear'}
-                          </button>
-                        )}
-                      </div>
-                    )
-                  })()}
+                      )}
+                    </div>
+                  )}
 
                   {/* Row 2 — Integrated Collapsible AI Lyrics, Director & Prompt LLM */}
-                  <div className="border-t border-white/[0.06]">
+                  <div
+                    data-settings-target="llm"
+                    className={`border-t border-white/[0.06] transition-all ${
+                      highlightedTarget === 'llm' ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]' : ''
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => {
@@ -3020,6 +3054,49 @@ export function SettingsView({
               </ConcentricCard>
               </section>
 
+              {/* Merged 2-Row Utility Card: Hardware Summary + Download Channel + Starter Bundles (collapsed by default) */}
+              <SystemSetupPanel
+                locale={locale}
+                soundEnabled={soundEnabled}
+                downloadSource={backend.download_source || 'auto'}
+                onChangeDownloadSource={async (optId) => {
+                  playUiSound('switch', soundEnabled)
+                  try {
+                    await apiPost('/api/settings/download-source', { download_source: optId })
+                    await refreshHealth()
+                    const label =
+                      optId === 'cn'
+                        ? txt(COPY.downloadSources.cnShort, isZh)
+                        : optId === 'official'
+                          ? isZh ? '官方源' : 'Official'
+                          : isZh ? '自动' : 'Auto'
+                    onNotify(
+                      isZh ? `已切换下载通道：${label}` : `Download source: ${label}`,
+                      'success',
+                    )
+                  } catch (err) {
+                    onNotify(formatDesktopError(err, isZh), 'error')
+                  }
+                }}
+                systemProfile={systemProfile}
+                storageStats={storageStats}
+                storageBusy={storageBusy}
+                bundleInstalling={bundleInstalling}
+                breezeStatus={breezeStatus}
+                sfxStatus={sfxStatus}
+                addonsStatus={addonsStatus}
+                localLlmStatus={localLlmStatus}
+                statusAvailable={Boolean(
+                  backend.checked &&
+                    backend.ok &&
+                    (breezeStatus || sfxStatus || addonsStatus || localLlmStatus),
+                )}
+                onRetryConnect={() => void refreshHealth()}
+                onRefreshStorage={refreshSystemAndStorage}
+                onCleanupStorage={handleCleanupStorage}
+                onInstallBundle={handleInstallBundle}
+              />
+
               {(() => {
                 const renderLicenseLeading = (
                   tier: 'commercial' | 'community_commercial' | 'non_commercial',
@@ -3167,7 +3244,15 @@ export function SettingsView({
                       : 'text-ink-muted'
 
                   return (
-                    <div key={`family-${familyKey}`}>
+                    <div
+                      key={`family-${familyKey}`}
+                      data-settings-target={familyKey}
+                      className={`transition-all ${
+                        highlightedTarget === familyKey
+                          ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
+                          : ''
+                      }`}
+                    >
                       <div className="px-5 py-3 hover:bg-white/[0.018] transition-colors">
                         <div className={MODEL_ROW_GRID}>
                           <button
@@ -3602,6 +3687,43 @@ export function SettingsView({
 
                 const sfxInstalledCount = sfxModels.filter((m) => m.installed).length
                 const sfxExpanded = expandedFamilies.sfx
+                const backendOffline = Boolean(backend.checked && !backend.ok)
+
+                if (backendOffline) {
+                  return (
+                    <section className="space-y-2">
+                      <h2 className="px-0.5 font-display text-[13px] font-semibold text-ink-secondary">
+                        {isZh ? '本地核心引擎与模型' : 'Local Engines & Models'}
+                      </h2>
+                      <ConcentricCard
+                        level="outer"
+                        padding="md"
+                        data-testid="settings-models-offline"
+                        className="flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="text-[13.5px] font-semibold text-ink-primary">
+                            {isZh ? '本地引擎服务未连接，无法检查模型状态' : 'Local engine service offline — model status unavailable'}
+                          </div>
+                          <div className="text-[12px] text-ink-muted">
+                            {isZh
+                              ? '服务连接恢复后将自动显示已下载模型与磁盘占用，不会误判为未下载。'
+                              : 'Installed models and download controls appear once the local service reconnects.'}
+                          </div>
+                        </div>
+                        <PillButton
+                          size="xs"
+                          variant="secondary"
+                          soundEnabled={soundEnabled}
+                          onClick={() => void refreshHealth()}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>{isZh ? '重新连接' : 'Retry'}</span>
+                        </PillButton>
+                      </ConcentricCard>
+                    </section>
+                  )
+                }
 
                 return (
                   <>
@@ -3691,7 +3813,14 @@ export function SettingsView({
                       <ConcentricCard level="outer" padding="none">
                         <div className="divide-y divide-white/[0.06]">
                           {/* Breeze-TTS-2 */}
-                          <div className="px-5 py-3">
+                          <div
+                            data-settings-target="breeze"
+                            className={`px-5 py-3 transition-all ${
+                              highlightedTarget === 'breeze'
+                                ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
+                                : ''
+                            }`}
+                          >
                             <div className={MODEL_ROW_GRID}>
                               <div className="flex items-center gap-3 min-w-0">
                                 <div className="w-9 h-9 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-secondary shrink-0">
@@ -3805,7 +3934,14 @@ export function SettingsView({
                           </div>
 
                           {/* Stable Audio 3 (Expandable) */}
-                          <div>
+                          <div
+                            data-settings-target="sfx"
+                            className={`transition-all ${
+                              highlightedTarget === 'sfx'
+                                ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
+                                : ''
+                            }`}
+                          >
                             <div className="px-5 py-3 hover:bg-white/[0.018] transition-colors">
                               <div className={MODEL_ROW_GRID}>
                                 <button
@@ -4148,7 +4284,15 @@ export function SettingsView({
                               )
 
                             return (
-                              <div key={addon.id} className="px-5 py-3">
+                              <div
+                                key={addon.id}
+                                data-settings-target={addon.id === 'cosyvoice3_vc' ? 'cosyvoice3' : undefined}
+                                className={`px-5 py-3 transition-all ${
+                                  addon.id === 'cosyvoice3_vc' && highlightedTarget === 'cosyvoice3'
+                                    ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
+                                    : ''
+                                }`}
+                              >
                                 <div className={MODEL_ROW_GRID}>
                                   <div className="flex items-center gap-3 min-w-0">
                                     <div className="w-9 h-9 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-secondary shrink-0">
@@ -4374,8 +4518,8 @@ export function SettingsView({
                             icon: <Music2 className="w-4 h-4" />,
                             titleZh: 'AI 翻唱引擎',
                             titleEn: 'AI Cover Engine',
-                            subZh: '原词换声 · 改词填词翻唱',
-                            subEn: 'SVC voice swap & lyric cover',
+                            subZh: '保留原词翻唱 · 改词填词翻唱',
+                            subEn: 'Original-lyric & rewritten-lyric cover',
                             ids: ['soulx_singer_svc', 'yingmusic_singer_plus'],
                             activeId: activeCoverModelId,
                             activeAddon: activeCoverAddon,
@@ -4797,13 +4941,33 @@ export function SettingsView({
                 </div>
               </ConcentricCard>
 
-              <RemoteControlCard
-                locale={locale}
-                soundEnabled={soundEnabled}
-                onNotify={onNotify}
-                confirmDialog={confirmDialog}
-                onRemoteEnabledChange={onRemoteEnabledChange}
-              />
+              <div
+                data-settings-target="remote"
+                className={`rounded-2xl transition-all ${
+                  highlightedTarget === 'remote' ? 'ring-2 ring-amber-400/70 bg-amber-500/[0.04]' : ''
+                }`}
+              >
+                <RemoteControlCard
+                  locale={locale}
+                  soundEnabled={soundEnabled}
+                  onNotify={onNotify}
+                  confirmDialog={confirmDialog}
+                  onRemoteEnabledChange={onRemoteEnabledChange}
+                />
+              </div>
+
+              <div
+                data-settings-target="storage"
+                className={`rounded-2xl transition-all ${
+                  highlightedTarget === 'storage' ? 'ring-2 ring-amber-400/70 bg-amber-500/[0.04]' : ''
+                }`}
+              >
+                <StoragePathsCard
+                  locale={locale}
+                  soundEnabled={soundEnabled}
+                  onNotify={onNotify}
+                />
+              </div>
 
               <div className="px-0.5 pt-2 flex items-center justify-between gap-2">
                 <h2 className="font-display text-[13px] font-semibold text-ink-secondary">
@@ -5065,17 +5229,17 @@ export function SettingsView({
                     : 'Auto-written to WAV tags on generation; embedded cover on MP3 / FLAC export.'}
                 </p>
               </ConcentricCard>
-
-              <StoragePathsCard
-                locale={locale}
-                soundEnabled={soundEnabled}
-                onNotify={onNotify}
-              />
             </div>
           )}
 
           {activeSubTab === 'about' && (
-            <div key="settings-tab-about" className="space-y-4">
+            <div
+              key="settings-tab-about"
+              data-settings-target="updates"
+              className={`space-y-4 rounded-2xl transition-all ${
+                highlightedTarget === 'updates' ? 'ring-2 ring-amber-400/70 bg-amber-500/[0.04]' : ''
+              }`}
+            >
               <AppUpdateCard
                 locale={locale}
                 soundEnabled={soundEnabled}

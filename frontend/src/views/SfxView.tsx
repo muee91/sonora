@@ -16,6 +16,12 @@ import {
   Square,
   Trash2,
 } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu'
 import { InlineSlider } from '@/components/motion/range-slider-inline'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { Switch } from '@/components/motion/switch'
@@ -29,6 +35,7 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiPost, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { formatDesktopError } from '../lib/errors'
 import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
@@ -571,8 +578,10 @@ export function SfxView({
         'success',
       )
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `切换模型失败：${msg}` : `Switch model failed: ${msg}`, 'error')
+      onNotify(
+        isZh ? `切换模型失败：${formatDesktopError(err, isZh)}` : `Switch model failed: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     } finally {
       setSwitchingFallback(false)
     }
@@ -620,9 +629,13 @@ export function SfxView({
     if (backend.checked && !activeModelReady) {
       onNotify(
         isZh
-          ? '请先在「引擎与设置」下载当前选中的 Stable Audio 3 模型'
-          : 'Download the selected Stable Audio 3 model in Settings first',
+          ? '请先在「引擎与设置 → 引擎与模型」下载音效模型'
+          : 'Download the Stable Audio 3 model in Settings first',
         'warning',
+        {
+          label: isZh ? '去下载' : 'Download',
+          onClick: () => onOpenSettings('sfx'),
+        },
       )
       return
     }
@@ -756,8 +769,10 @@ export function SfxView({
       if (err instanceof DOMException && err.name === 'AbortError') {
         return
       }
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `生成失败：${msg}` : `Generation failed: ${msg}`, 'error')
+      onNotify(
+        isZh ? `生成失败：${formatDesktopError(err, isZh)}` : `Generation failed: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     } finally {
       if (timerRef.current) {
         window.clearInterval(timerRef.current)
@@ -781,10 +796,10 @@ export function SfxView({
       seed: take.seed != null ? String(take.seed) : '',
       loopCrossfade: Boolean(take.loopCrossfade),
     })
-    onNotify(isZh ? '已回填参数与种子到左侧控制台' : 'Restored parameters and seed into composer')
+    onNotify(isZh ? '已回填描述与生成参数到左侧控制台' : 'Restored prompt & settings into composer')
   }
 
-  const handleDownloadWav = async (take: SfxHistoryItem) => {
+  const handleExportTake = async (take: SfxHistoryItem, format: 'wav' | 'mp3' | 'flac') => {
     try {
       playUiSound('tap', soundEnabled)
       const prefix = take.trackType || 'sfx'
@@ -792,33 +807,36 @@ export function SfxView({
       const title = take.seed != null ? `${snippet}_${take.seed}` : `${snippet}_${take.id}`
       const res = await exportSongWithMetadata({
         audioUrl: take.audioUrl,
-        format: 'wav',
+        format,
         title,
         fallbackStem: title,
       })
+      playUiSound('success', soundEnabled)
       onNotify(
         res.savedPath
           ? isZh
-            ? `已保存至 ${res.filename || `${title}.wav`}`
-            : `Saved ${res.filename || `${title}.wav`}`
+            ? `已保存至 ${res.filename || `${title}.${format}`}`
+            : `Saved ${res.filename || `${title}.${format}`}`
           : isZh
-            ? `已导出 ${res.filename || `${title}.wav`}`
-            : `Downloaded ${res.filename || `${title}.wav`}`,
+            ? `已导出 ${res.filename || `${title}.${format}`}`
+            : `Exported ${res.filename || `${title}.${format}`}`,
         'success',
         res.savedPath
           ? {
               label: revealInFolderLabel(isZh),
               onClick: () => {
                 revealExportedPath(res.savedPath).catch((err) =>
-                  onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                  onNotify(formatDesktopError(err, isZh), 'error'),
                 )
               },
             }
           : undefined,
       )
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      onNotify(isZh ? `下载失败：${msg}` : `Download failed: ${msg}`, 'error')
+      onNotify(
+        isZh ? `导出失败：${formatDesktopError(err, isZh)}` : `Export failed: ${formatDesktopError(err, isZh)}`,
+        'error',
+      )
     }
   }
 
@@ -942,7 +960,7 @@ export function SfxView({
 
           <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 space-y-2.5">
             <InlineSlider
-              label={isZh ? '采样步数 (Steps)' : 'Steps'}
+              label={isZh ? '精细度（采样步数）' : 'Detail (Steps)'}
               min={4}
               max={32}
               step={1}
@@ -952,7 +970,7 @@ export function SfxView({
               showTicks={false}
             />
             <InlineSlider
-              label={isZh ? '引导强度 (CFG)' : 'CFG Scale'}
+              label={isZh ? '描述贴合度 (CFG)' : 'Prompt Fidelity (CFG)'}
               min={1}
               max={7}
               step={0.5}
@@ -965,7 +983,7 @@ export function SfxView({
 
           <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 space-y-2">
             <label className="text-[11.5px] text-[#8d95a7] block">
-              {isZh ? '负向提示词 (排除声素)' : 'Negative Prompt'}
+              {isZh ? '排除不希望出现的声音' : 'Exclude Sounds (Negative)'}
             </label>
             <div className="flex flex-wrap gap-1.5">
               {NEGATIVE_CHIPS.map((chip) => {
@@ -1000,7 +1018,12 @@ export function SfxView({
 
           <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-2.5">
             <div className="flex items-center gap-2">
-              <span className="text-[11.5px] text-[#8d95a7] shrink-0">Seed</span>
+              <span
+                className="text-[11.5px] text-[#8d95a7] shrink-0"
+                title={isZh ? '固定同一随机编号可复现完全一致的音效细节' : 'Lock a number to reproduce the exact sound'}
+              >
+                {isZh ? '随机号 (Seed)' : 'Seed'}
+              </span>
               <input
                 type="text"
                 inputMode="numeric"
@@ -1043,14 +1066,17 @@ export function SfxView({
               <Switch
                 size="sm"
                 checked={Boolean(sfxCfg.autoTranslate)}
-                ariaLabel={isZh ? 'LLM 英文润色' : 'LLM English Polish'}
+                ariaLabel={isZh ? '智能英文润色' : 'Smart English Polish'}
                 onCheckedChange={(v) => {
                   playUiSound('switch', soundEnabled)
                   updateSfx({ autoTranslate: v })
                 }}
               />
-              <span className="text-[12px] text-[#9aa1b2]">
-                {isZh ? 'LLM 英文润色' : 'LLM English Polish'}
+              <span
+                className="text-[12px] text-[#9aa1b2]"
+                title={isZh ? '将中文场景描述润色为英文后再推理，提升细节表现' : 'Translate & polish Chinese prompts for richer detail'}
+              >
+                {isZh ? '智能英文润色' : 'Smart English Polish'}
               </span>
             </div>
           </div>
@@ -1094,7 +1120,7 @@ export function SfxView({
                   variant="primary"
                   size="xs"
                   soundEnabled={soundEnabled}
-                  onClick={() => onOpenSettings(false)}
+                  onClick={() => onOpenSettings('sfx')}
                 >
                   <Settings className="w-3.5 h-3.5" />
                   <span>{isZh ? '前往引擎与设置下载' : 'Download in Settings'}</span>
@@ -1138,7 +1164,7 @@ export function SfxView({
                                 'success',
                               )
                             } catch (err) {
-                              onNotify(err instanceof Error ? err.message : String(err), 'error')
+                              onNotify(formatDesktopError(err, isZh), 'error')
                             } finally {
                               setSwitchingFallback(false)
                             }
@@ -1175,7 +1201,7 @@ export function SfxView({
                   </span>
                   <button
                     type="button"
-                    onClick={() => onOpenSettings(false)}
+                    onClick={() => onOpenSettings('sfx')}
                     className="shrink-0 font-medium text-amber-300 hover:text-amber-200 underline cursor-pointer"
                   >
                     {isZh ? '去切换' : 'Switch'}
@@ -1372,9 +1398,20 @@ export function SfxView({
                     <SlidersHorizontal className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
                     <span>{isZh ? '生成参数' : 'Generation Params'}</span>
                   </span>
-                  <span className="inline-flex items-center gap-2 font-mono-tabular text-[11px] text-[#6d7588] whitespace-nowrap shrink-0">
+                  <span
+                    className="inline-flex items-center gap-2 font-mono-tabular text-[11px] text-[#6d7588] whitespace-nowrap shrink-0"
+                    title={`${sfxCfg.steps} steps · CFG ${sfxCfg.cfgScale.toFixed(1)}`}
+                  >
                     <span>
-                      {sfxCfg.steps} steps · CFG {sfxCfg.cfgScale.toFixed(1)}
+                      {(() => {
+                        const matched = QUALITY_PRESETS.find(
+                          (qp) => sfxCfg.steps === qp.steps && Math.abs(sfxCfg.cfgScale - qp.cfgScale) < 0.05,
+                        )
+                        if (matched) return isZh ? matched.labelZh : matched.labelEn
+                        return isZh
+                          ? `${sfxCfg.steps} 步 · 贴合度 ${sfxCfg.cfgScale.toFixed(1)}`
+                          : `${sfxCfg.steps} steps · Fidelity ${sfxCfg.cfgScale.toFixed(1)}`
+                      })()}
                     </span>
                     <ChevronDown
                       className={`w-3.5 h-3.5 transition-transform duration-200 ${
@@ -1429,31 +1466,55 @@ export function SfxView({
                       </button>
                     ))}
                   </div>
-                  <PillButton
-                    variant="primary"
-                    size="lg"
-                    disabled={isGenerating || (backend.checked && !activeModelReady)}
-                    soundEnabled={soundEnabled}
-                    onClick={() => handleGenerate()}
-                    className="flex-1"
-                  >
-                    {isGenerating ? (
-                      <StatusIcon status="syncing" size={16} decorative className="text-[#0b0d12] shrink-0" />
-                    ) : (
+                  {isGenerating ? (
+                    <div className="flex-1 flex items-center justify-between gap-2.5 h-11 pl-4 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
+                        <span className="font-mono-tabular text-[12.5px] font-medium text-status-amber-ink inline-flex items-center gap-1.5 truncate">
+                          <TextShimmer className="text-[12.5px] text-status-amber-ink">
+                            {batchProgress
+                              ? isZh
+                                ? `变体 ${batchProgress.current}/${batchProgress.total} · ${elapsedSec.toFixed(1)}s…`
+                                : `Variant ${batchProgress.current}/${batchProgress.total} · ${elapsedSec.toFixed(1)}s…`
+                              : isZh
+                                ? `生成中 ${elapsedSec.toFixed(1)}s…`
+                                : `Generating ${elapsedSec.toFixed(1)}s…`}
+                          </TextShimmer>
+                        </span>
+                      </div>
+                      <PillButton
+                        variant="danger"
+                        size="xs"
+                        soundEnabled={soundEnabled}
+                        onClick={handleCancel}
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                        <span>{isZh ? '取消' : 'Cancel'}</span>
+                      </PillButton>
+                    </div>
+                  ) : backend.checked && !activeModelReady ? (
+                    <PillButton
+                      variant="primary"
+                      size="lg"
+                      sound="spark"
+                      soundEnabled={soundEnabled}
+                      onClick={() => onOpenSettings('sfx')}
+                      className="flex-1"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>{isZh ? '先下载音效模型' : 'Download SFX Model'}</span>
+                    </PillButton>
+                  ) : (
+                    <PillButton
+                      variant="primary"
+                      size="lg"
+                      soundEnabled={soundEnabled}
+                      onClick={() => handleGenerate()}
+                      className="flex-1"
+                    >
                       <Sparkles className="w-4 h-4" />
-                    )}
-                    <span>
-                      {isGenerating ? (
-                        <TextShimmer className="text-[#0b0d12]">
-                          {batchProgress
-                            ? isZh
-                              ? `变体 ${batchProgress.current}/${batchProgress.total} · ${elapsedSec.toFixed(1)}s…`
-                              : `Variant ${batchProgress.current}/${batchProgress.total} · ${elapsedSec.toFixed(1)}s…`
-                            : isZh
-                              ? `生成中 ${elapsedSec.toFixed(1)}s…`
-                              : `Generating ${elapsedSec.toFixed(1)}s…`}
-                        </TextShimmer>
-                      ) : trackType === 'music'
+                      <span>
+                        {trackType === 'music'
                           ? isZh
                             ? '生成配乐'
                             : 'Generate Music'
@@ -1464,23 +1525,10 @@ export function SfxView({
                             : isZh
                               ? '生成音效'
                               : 'Generate SFX'}
-                    </span>
-                    {!isGenerating && (
+                      </span>
                       <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         {modEnterShortcutLabel()}
                       </kbd>
-                    )}
-                  </PillButton>
-
-                  {isGenerating && (
-                    <PillButton
-                      variant="danger"
-                      size="lg"
-                      soundEnabled={soundEnabled}
-                      onClick={handleCancel}
-                    >
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                      <span>{isZh ? '取消' : 'Cancel'}</span>
                     </PillButton>
                   )}
                 </div>
@@ -1615,6 +1663,41 @@ export function SfxView({
                                     ? formatDurationMinutes(take.duration)
                                     : `${take.duration.toFixed(1)}s`}
                                 </span>
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
+                                >
+                                  <DropdownMenu sound={soundEnabled}>
+                                    <DropdownMenuTrigger>
+                                      <button
+                                        type="button"
+                                        aria-label={`${txt(COPY.actions.export, isZh)} ${take.prompt.slice(0, 16)}`}
+                                        title={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Quick Export WAV / MP3 / FLAC'}
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-300 hover:bg-white/[0.08] transition-colors cursor-pointer"
+                                      >
+                                        <Download className="w-3.5 h-3.5" />
+                                      </button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                                      {(
+                                        [
+                                          { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
+                                          { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
+                                          { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
+                                        ]
+                                      ).map((opt) => (
+                                        <DropdownMenuItem
+                                          key={opt.fmt}
+                                          onSelect={() => void handleExportTake(take, opt.fmt)}
+                                        >
+                                          <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                                          <span>{opt.label}</span>
+                                        </DropdownMenuItem>
+                                      ))}
+                                    </DropdownMenuContent>
+                                  </DropdownMenu>
+                                </div>
                               </div>
                             </motion.div>
                           )
@@ -1663,12 +1746,25 @@ export function SfxView({
 
                               {/* Per-Take Metadata (bare text, clearly distinct from action buttons) */}
                               <div className="space-y-2 pt-0.5">
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-tabular text-[11px] text-ink-muted">
-                                  {take.seed != null && <span>Seed {take.seed}</span>}
-                                  {take.seed != null && <span className="text-white/15">·</span>}
-                                  <span>{take.steps} steps</span>
+                                <div
+                                  className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-tabular text-[11px] text-ink-muted"
+                                  title={`${take.seed != null ? `Seed ${take.seed} · ` : ''}${take.steps ?? 8} steps · CFG ${(take.cfgScale ?? 7).toFixed(1)}`}
+                                >
+                                  <span>
+                                    {isZh ? `${take.steps ?? 8}步` : `${take.steps ?? 8} steps`}
+                                  </span>
                                   <span className="text-white/15">·</span>
-                                  <span>CFG {take.cfgScale.toFixed(1)}</span>
+                                  <span>
+                                    {isZh
+                                      ? `贴合度 ${(take.cfgScale ?? 7).toFixed(1)}`
+                                      : `Fidelity ${(take.cfgScale ?? 7).toFixed(1)}`}
+                                  </span>
+                                  {take.seed != null && (
+                                    <>
+                                      <span className="text-white/15">·</span>
+                                      <span>{isZh ? `随机号 #${take.seed}` : `Seed #${take.seed}`}</span>
+                                    </>
+                                  )}
                                   {take.loopCrossfade && (
                                     <>
                                       <span className="text-white/15">·</span>
@@ -1737,16 +1833,38 @@ export function SfxView({
                                       <RotateCcw className="w-3 h-3" />
                                       <span>{isZh ? '复用' : 'Reuse'}</span>
                                     </PillButton>
-                                    <PillButton
-                                      variant="secondary"
-                                      size="xs"
-                                      soundEnabled={soundEnabled}
-                                      className="px-2 text-[11px] whitespace-nowrap"
-                                      onClick={() => handleDownloadWav(take)}
-                                    >
-                                      <Download className="w-3 h-3 text-amber-300" />
-                                      <span>WAV</span>
-                                    </PillButton>
+                                    <DropdownMenu sound={soundEnabled}>
+                                      <DropdownMenuTrigger>
+                                        <PillButton
+                                          variant="secondary"
+                                          size="xs"
+                                          soundEnabled={soundEnabled}
+                                          aria-label={`${txt(COPY.actions.export, isZh)} ${take.prompt.slice(0, 16)}`}
+                                          title={isZh ? '导出 WAV / MP3 / FLAC' : 'Export WAV / MP3 / FLAC'}
+                                          className="px-2 text-[11px] whitespace-nowrap"
+                                        >
+                                          <Download className="w-3 h-3 text-amber-300" />
+                                          <span>{txt(COPY.actions.export, isZh)}</span>
+                                        </PillButton>
+                                      </DropdownMenuTrigger>
+                                      <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                                        {(
+                                          [
+                                            { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
+                                            { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
+                                            { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
+                                          ]
+                                        ).map((opt) => (
+                                          <DropdownMenuItem
+                                            key={opt.fmt}
+                                            onSelect={() => void handleExportTake(take, opt.fmt)}
+                                          >
+                                            <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                                            <span>{opt.label}</span>
+                                          </DropdownMenuItem>
+                                        ))}
+                                      </DropdownMenuContent>
+                                    </DropdownMenu>
                                   </div>
 
                                   <button
@@ -1767,21 +1885,21 @@ export function SfxView({
                   </div>
                 )}
 
-                {/* 3 Curated 1-Click Starter Cards tailored to current TrackType */}
+                {/* 3 Curated Starter Cards tailored to current TrackType (matches QuickStudioView fill-on-click) */}
                 <div className="space-y-2.5 pt-1">
                   <div className="flex items-center justify-between px-1">
                     <span className="text-[12px] font-medium text-[#8d95a7]">
                       {trackType === 'music'
                         ? isZh
-                          ? '精选配乐灵感 · 一键生成'
-                          : 'Music Starters · 1-Click'
+                          ? '精选配乐灵感 · 点选填入'
+                          : 'Music Starters · Click to Fill'
                         : trackType === 'instrument'
                           ? isZh
-                            ? '精选乐器分轨 · 一键生成'
-                            : 'Instrument Starters · 1-Click'
+                            ? '精选乐器分轨 · 点选填入'
+                            : 'Instrument Starters · Click to Fill'
                           : isZh
-                            ? '精选音效灵感 · 一键生成'
-                            : 'Foley Starters · 1-Click'}
+                            ? '精选音效灵感 · 点选填入'
+                            : 'Foley Starters · Click to Fill'}
                     </span>
                   </div>
                   <div className="@container">
@@ -1795,6 +1913,20 @@ export function SfxView({
                         transition={BEUI_SPRING_TACTILE}
                         disabled={isGenerating}
                         onClick={() => {
+                          if (backend.checked && !activeModelReady) {
+                            onNotify(
+                              isZh
+                                ? '请先下载 Stable Audio 3 音效模型，再使用灵感配方'
+                                : 'Download Stable Audio 3 in Settings first',
+                              'warning',
+                              {
+                                label: isZh ? '前往下载' : 'Download',
+                                onClick: () => onOpenSettings('sfx'),
+                              },
+                            )
+                            return
+                          }
+                          playUiSound('tick', soundEnabled)
                           const text = isZh ? scene.promptZh : scene.promptEn
                           setPrompt(text)
                           updateSfx({
@@ -1802,13 +1934,9 @@ export function SfxView({
                             steps: scene.steps,
                             cfgScale: scene.cfgScale,
                           })
-                          handleGenerate({
-                            prompt: text,
-                            duration: scene.duration,
-                            trackType,
-                            steps: scene.steps,
-                            cfgScale: scene.cfgScale,
-                          })
+                          onNotify(
+                            isZh ? `已填入「${scene.titleZh}」，点「生成」即可合成` : `Loaded "${scene.titleEn}" — click Generate`,
+                          )
                         }}
                         className="text-left rounded-2xl bg-[#12151e]/90 hover:bg-[#181c28] border border-white/[0.07] hover:border-amber-400/35 p-3.5 space-y-1.5 transition-colors cursor-pointer group disabled:opacity-50"
                       >
@@ -1820,7 +1948,15 @@ export function SfxView({
                           >
                             {isZh ? scene.tagZh : scene.tagEn}
                           </span>
-                          <Sparkles className="w-3.5 h-3.5 text-[#666e82] group-hover:text-amber-300 transition-colors" />
+                          <span className="text-[10.5px] text-ink-secondary group-hover:text-status-amber-ink transition-colors">
+                            {backend.checked && !activeModelReady
+                              ? isZh
+                                ? '需先下载'
+                                : 'Install'
+                              : isZh
+                                ? '填入'
+                                : 'Fill'}
+                          </span>
                         </div>
                         <h3 className="font-display text-[13px] font-semibold text-[#f0f2f7]">
                           {isZh ? scene.titleZh : scene.titleEn}

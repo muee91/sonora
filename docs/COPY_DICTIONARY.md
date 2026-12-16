@@ -53,7 +53,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 |---|---|---|
 | `studioModes.quick` | 文字转语音（页签；不再只叫「快速配音」） | Text to Speech |
 | `studioModes.longform` | 长篇剧本 | Longform Script |
-| `studioModes.vc` | 原声换声 | Voice Swap |
+| `studioModes.vc` | 口播换声（区分于翻唱的「保留原词翻唱」） | Speech Voice Swap |
 | `studioModes.adr` | 录音改词 | ADR Patch |
 | `songModes.song` | 歌词写歌 | Song Studio |
 | `songModes.cover` | AI 翻唱 | AI Cover |
@@ -81,7 +81,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 |---|---|---|
 | `actions.export` / `exportWav` / `exportMp3` / `exportFlac` | 导出 / WAV（无损 · 文字标签）/ MP3 320k（含封面）/ FLAC（无损 · 含封面） | 结果卡只放一个「导出」下拉入口（操作栏最右端），不再并排占位 MP3/WAV 按钮；删除按钮固定在卡片右上角；导出 Toast 走 `quick.exported` |
 | `quick.readyMissingBreeze` 等 | 缺模型/缺 Key 的可操作提示 | 必须包含「引擎与设置 → 引擎与模型」路径 |
-| `errors.installVcModel` | 请先在「{path}」下载 CosyVoice3 原声换声模型 | `path` 传 `paths.enginesModels` |
+| `errors.installVcModel` | 请先在「{path}」下载 CosyVoice3 口播换声模型 | `path` 传 `paths.enginesModels` |
 | `onboarding.*` / `settings.*` | 首次引导与设置页关键文案 | 含 `fmt` 变量的百分比/路径提示 |
 | `remote.*` | 局域网手机访问桌面设置卡片（一次性配对码倒计时、网卡区分、设备管理、安全与防火墙提示）及手机端 `/remote` 独立页面（配对与失效重连、手机本地 `<audio>` 播放器/队列范围/迷你播控条、任务队列与 `engine_busy`、能力门控快捷创作、成品库本地播放与下载、主题/语言切换与退出登录） | 严格区分为「仅限受信任私有网络 HTTP，不提供端到端加密」与「仅私有网络」防火墙提示；绝不写「已加密」；明确「电脑提供 AI 生成算力，音频在手机播放」，不再包含遥控电脑播放文案 |
 
@@ -108,9 +108,9 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 ## 守卫与校验
 
 - `frontend/src/lib/__tests__/copy.test.ts`（5 个用例）：
-  1. 每个词条中英文均非空、无首尾空白（当前 408 条）；
+  1. 每个词条中英文均非空、无首尾空白（当前 417 条）；
   2. 中英文占位符集合一致；
   3. `txt()` / `fmt()` 取词与填充行为；
   4. 扫描 `src/` 禁止出现废弃菜单/术语写法（`copy.ts` 自身除外）；
   5. 扫描 `.tsx` 禁止英文字面量 `aria-label`。
-- 运行：`cd frontend && npm test`（合计 122 个前端用例）。
+- 运行：`cd frontend && npm test`（合计 142 个前端用例）。

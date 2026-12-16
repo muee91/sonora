@@ -9,6 +9,19 @@ export type StudioMode = StudioSubMode
 export type SongSubMode = 'song' | 'cover' | 'lyric_fix'
 export type MusicSubMode = 'sfx' | 'song' | 'cover'
 export type SettingsTab = 'engines' | 'prefs' | 'about'
+export type SettingsFocusTarget =
+  | 'engines'
+  | 'breeze'
+  | 'cosyvoice3'
+  | 'sfx'
+  | 'song'
+  | 'cover'
+  | 'asr'
+  | 'llm'
+  | 'api'
+  | 'remote'
+  | 'storage'
+  | 'updates'
 export type SongModelId =
   | 'ace_step'
   | 'ace_step_q8'
@@ -846,7 +859,7 @@ export interface SharedViewProps {
     action?: NotifyAction,
   ) => void
   confirmDialog: (opts: ConfirmOptions) => Promise<boolean>
-  onOpenSettings: (focusKey?: boolean) => void
+  onOpenSettings: (target?: boolean | SettingsFocusTarget) => void
   onOpenReplicate: () => void
   incomingSong?: { audioUrl: string; title: string; duration?: number } | null
   onClearIncomingSong?: () => void
@@ -883,8 +896,14 @@ export interface AdrViewProps extends SharedViewProps {
   setAdrSession: React.Dispatch<React.SetStateAction<AdrSession | null>>
 }
 
+export interface SettingsFocusRequest {
+  target: SettingsFocusTarget | null
+  nonce: number
+}
+
 export interface SettingsViewProps extends SharedViewProps {
   focusKeyNonce: number
+  focusRequest?: SettingsFocusRequest | null
   onResetDemoData: () => void
   onOpenOnboarding?: () => void
   activeSubTab?: SettingsTab

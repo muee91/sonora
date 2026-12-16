@@ -91,7 +91,7 @@ function seededState(extra = {}) {
 const VIEWS = [
   { id: 'studio/quick', steps: [['button', '配音台']] },
   { id: 'studio/longform', steps: [['tab', '长篇剧本']] },
-  { id: 'studio/vc', steps: [['tab', '原声换声']] },
+  { id: 'studio/vc', steps: [['tab', '口播换声']] },
   { id: 'studio/adr', steps: [['tab', '录音改词']] },
   { id: 'song/song', steps: [['button', '歌曲工坊']] },
   { id: 'song/cover', steps: [['tab', 'AI 翻唱']] },

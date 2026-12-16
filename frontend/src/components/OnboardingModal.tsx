@@ -16,8 +16,10 @@ import {
 } from 'lucide-react'
 import { apiGet, apiPost } from '../lib/api'
 import { COPY, fmt, txt } from '../lib/copy'
+import { formatDesktopError } from '../lib/errors'
 import { useFocusTrap } from '../lib/hooks/use-focus-trap'
-import type { AppState, BackendHealth, Locale, StoragePathsInfo } from '../types'
+import { ONBOARDING_GOALS, type OnboardingGoalId } from '../lib/model-meta'
+import type { AppState, BackendHealth, Locale, SettingsFocusTarget, StoragePathsInfo } from '../types'
 import { BrandMark } from './BrandMark'
 import { PillButton, playUiSound } from './beui'
 
@@ -28,7 +30,7 @@ interface OnboardingModalProps {
   setState: React.Dispatch<React.SetStateAction<AppState>>
   backend: BackendHealth
   onNotify: (msg: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
-  onOpenEnginesSettings: () => void
+  onOpenEnginesSettings: (target?: SettingsFocusTarget) => void
   onFinish: () => void
 }
 
@@ -55,13 +57,25 @@ export function OnboardingModal({
   const [showWorkspace, setShowWorkspace] = useState(false)
   const [picking, setPicking] = useState<PathTarget | null>(null)
   const [savingPaths, setSavingPaths] = useState(false)
-  const [selectedGoal, setSelectedGoal] = useState<'voice' | 'song' | 'sfx'>('song')
+  const [selectedGoal, setSelectedGoal] = useState<OnboardingGoalId>('voice')
   const [dlSource, setDlSource] = useState<'auto' | 'cn' | 'official'>(
     (backend.download_source as 'auto' | 'cn' | 'official') || 'auto',
   )
   const [dlSaving, setDlSaving] = useState(false)
+  const [pendingClose, setPendingClose] = useState<{
+    openEngines: boolean
+    target?: SettingsFocusTarget
+    switchTab?: 'studio' | 'song' | 'sfx'
+  } | null>(null)
   const primaryRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
+
+  const hasDirtyPaths = Boolean(
+    paths &&
+      (modelsDraft.trim() !== paths.models_dir ||
+        workspaceDraft.trim() !== paths.workspace_dir ||
+        exportDraft.trim() !== paths.export_dir),
+  )
 
   const loadPaths = useCallback(async () => {
     try {
@@ -77,20 +91,46 @@ export function OnboardingModal({
     }
   }, [])
 
-  const finish = useCallback(
-    (openEngines: boolean) => {
+  const completeFinish = useCallback(
+    (
+      openEngines: boolean,
+      target?: SettingsFocusTarget,
+      switchTab?: 'studio' | 'song' | 'sfx',
+    ) => {
       playUiSound('pop', soundEnabled)
-      setState((prev) => ({ ...prev, onboardingCompleted: true }))
+      setPendingClose(null)
+      setState((prev) => ({
+        ...prev,
+        onboardingCompleted: true,
+        ...(switchTab && !openEngines ? { activeTab: switchTab } : {}),
+      }))
       onFinish()
-      if (openEngines) onOpenEnginesSettings()
+      if (openEngines) onOpenEnginesSettings(target)
     },
     [onFinish, onOpenEnginesSettings, setState, soundEnabled],
+  )
+
+  const finish = useCallback(
+    (
+      openEngines: boolean,
+      target?: SettingsFocusTarget,
+      switchTab?: 'studio' | 'song' | 'sfx',
+    ) => {
+      if (hasDirtyPaths) {
+        setPendingClose({ openEngines, target, switchTab })
+        setShowAdvanced(true)
+        return
+      }
+      completeFinish(openEngines, target, switchTab)
+    },
+    [completeFinish, hasDirtyPaths],
   )
 
   useEffect(() => {
     if (!open) return
     setShowAdvanced(false)
     setShowWorkspace(false)
+    setPendingClose(null)
     setDlSource((backend.download_source as 'auto' | 'cn' | 'official') || 'auto')
     void loadPaths()
     const t = window.setTimeout(() => primaryRef.current?.focus(), 60)
@@ -147,17 +187,17 @@ export function OnboardingModal({
     }
   }
 
-  const handleSavePaths = async () => {
+  const handleSavePaths = async (quietIfUnchanged = false): Promise<boolean> => {
     if (!paths) {
       onNotify(fmt(txt(COPY.onboarding.pathsUnavailable, isZh), { path: txt(COPY.paths.engines, isZh) }), 'warning')
-      return
+      return false
     }
     const modelsChanged = modelsDraft.trim() !== paths.models_dir
     const wsChanged = workspaceDraft.trim() !== paths.workspace_dir
     const expChanged = exportDraft.trim() !== paths.export_dir
     if (!modelsChanged && !wsChanged && !expChanged) {
-      onNotify(txt(COPY.onboarding.noFolderChanges, isZh), 'default')
-      return
+      if (!quietIfUnchanged) onNotify(txt(COPY.onboarding.noFolderChanges, isZh), 'default')
+      return true
     }
     setSavingPaths(true)
     try {
@@ -168,28 +208,37 @@ export function OnboardingModal({
       const res = await apiPost<StoragePathsInfo>('/api/storage/paths', payload)
       if (res?.ok) {
         setPaths(res)
+        setModelsDraft(res.models_dir)
+        setWorkspaceDraft(res.workspace_dir)
+        setExportDraft(res.export_dir)
         onNotify(
           res.restart_required
             ? txt(COPY.onboarding.foldersSavedRestart, isZh)
             : txt(COPY.onboarding.foldersSaved, isZh),
           'success',
         )
+        return true
       }
+      return false
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
+      return false
     } finally {
       setSavingPaths(false)
     }
   }
 
-  // Readiness checks for the 3 primary creator routes.
+  // Readiness checks for the 3 primary creator routes (aligned with App.tsx & QuickStudioView).
   const speechReady = Boolean(
-    backend.breeze_ready || backend.cosyvoice3_tts_ready || backend.has_gemini_key,
+    backend.breeze_ready || backend.cosyvoice3_tts_ready || backend.vc_ready || backend.has_gemini_key,
   )
   const songReady = Boolean(backend.song_ready || backend.ace_step_ready)
   const sfxReady = Boolean(backend.sfx_ready)
   const activeGoalReady =
     selectedGoal === 'voice' ? speechReady : selectedGoal === 'song' ? songReady : sfxReady
+  const activeGoalMeta = ONBOARDING_GOALS.find((g) => g.id === selectedGoal) || ONBOARDING_GOALS[0]
+  const activeGoalTab: 'studio' | 'song' | 'sfx' =
+    selectedGoal === 'song' ? 'song' : selectedGoal === 'sfx' ? 'sfx' : 'studio'
 
   const pathRow = (
     target: PathTarget,
@@ -303,42 +352,13 @@ export function OnboardingModal({
               </div>
 
               <div className="space-y-2">
-                {(
-                  [
-                    {
-                      id: 'song' as const,
-                      icon: Music2,
-                      title: isZh ? 'AI 写歌' : 'AI Songwriting',
-                      sub: isZh
-                        ? 'ACE Music V1 Flash Q8 · 可商用 · 推荐新手'
-                        : 'ACE Music V1 Flash Q8 · Community license',
-                      size: '6.3 GB',
-                      ready: songReady,
-                    },
-                    {
-                      id: 'voice' as const,
-                      icon: AudioLines,
-                      title: isZh ? '配音 / 克隆' : 'Voice & Cloning',
-                      sub: isZh
-                        ? 'Breeze-TTS-2 · 仅非商研究（或配 Gemini Key）'
-                        : 'Breeze-TTS-2 · Non-commercial (or Gemini key)',
-                      size: '5.1 GB',
-                      ready: speechReady,
-                    },
-                    {
-                      id: 'sfx' as const,
-                      icon: Waves,
-                      title: isZh ? '音效 / 配乐' : 'SFX & Scoring',
-                      sub: isZh
-                        ? 'Stable Audio 3 · 社区商用 · 拟音与 Loop'
-                        : 'Stable Audio 3 · Community license',
-                      size: '轻量',
-                      ready: sfxReady,
-                    },
-                  ] as const
-                ).map((opt) => {
-                  const Icon = opt.icon
+                {ONBOARDING_GOALS.map((opt) => {
+                  const Icon = opt.id === 'song' ? Music2 : opt.id === 'sfx' ? Waves : AudioLines
+                  const ready =
+                    opt.id === 'voice' ? speechReady : opt.id === 'song' ? songReady : sfxReady
                   const active = selectedGoal === opt.id
+                  const subText = isZh ? opt.subZh : opt.subEn
+                  const noteText = isZh ? opt.noteZh : opt.noteEn
                   return (
                     <button
                       key={opt.id}
@@ -348,7 +368,7 @@ export function OnboardingModal({
                         setSelectedGoal(opt.id)
                       }}
                       className={`w-full text-left rounded-2xl border px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                        opt.ready
+                        ready
                           ? active
                             ? 'bg-emerald-500/[0.08] border-emerald-400/45'
                             : 'bg-emerald-500/[0.04] border-emerald-400/20 hover:border-emerald-400/35'
@@ -360,14 +380,14 @@ export function OnboardingModal({
                       <div className="flex items-center gap-3 min-w-0">
                         <div
                           className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                            opt.ready
+                            ready
                               ? 'bg-emerald-500/12 text-emerald-500 dark:text-emerald-400'
                               : active
                                 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
                                 : 'bg-slate-900/[0.05] dark:bg-white/[0.05] text-ink-secondary'
                           }`}
                         >
-                          {opt.ready ? (
+                          {ready ? (
                             <Check className="w-4 h-4 stroke-[2.4]" />
                           ) : (
                             <Icon className="w-4 h-4" />
@@ -375,34 +395,103 @@ export function OnboardingModal({
                         </div>
                         <div className="min-w-0">
                           <div className="text-[13px] font-semibold text-ink-primary truncate">
-                            {opt.title}
+                            {isZh ? opt.titleZh : opt.titleEn}
                           </div>
-                          <div className="text-[11.5px] text-ink-muted truncate mt-0.5">
-                            {opt.sub}
+                          <div className="text-[11.5px] text-ink-secondary leading-snug mt-0.5">
+                            {subText}
                           </div>
+                          {noteText && (
+                            <div className="text-[11px] text-amber-600 dark:text-amber-300/90 leading-snug mt-0.5">
+                              {noteText}
+                            </div>
+                          )}
                         </div>
                       </div>
-                      <span className="font-mono-tabular text-[11.5px] text-ink-muted shrink-0">
-                        {opt.ready ? (isZh ? '已就绪' : 'Ready') : opt.size}
+                      <span className="font-mono-tabular text-[11.5px] text-ink-secondary shrink-0">
+                        {ready ? (isZh ? '已就绪' : 'Ready') : isZh ? opt.sizeZh : opt.sizeEn}
                       </span>
                     </button>
                   )
                 })}
               </div>
 
-              <div className="space-y-2.5 pt-0.5">
+              {pendingClose && (
+                <div
+                  role="alert"
+                  data-testid="onboarding-dirty-prompt"
+                  className="rounded-2xl border border-amber-400/40 bg-status-amber-bg p-3.5 space-y-2.5"
+                >
+                  <div className="text-[12.5px] font-semibold text-ink-primary">
+                    {txt(COPY.onboarding.dirtyPathsTitle, isZh)}
+                  </div>
+                  <p className="text-[11.5px] text-ink-secondary">
+                    {txt(COPY.onboarding.dirtyPathsDesc, isZh)}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <PillButton
+                      size="xs"
+                      variant="ghost"
+                      soundEnabled={soundEnabled}
+                      onClick={() => setPendingClose(null)}
+                    >
+                      {txt(COPY.actions.cancel, isZh)}
+                    </PillButton>
+                    <PillButton
+                      size="xs"
+                      variant="secondary"
+                      soundEnabled={soundEnabled}
+                      onClick={() =>
+                        completeFinish(
+                          pendingClose.openEngines,
+                          pendingClose.target,
+                          pendingClose.switchTab,
+                        )
+                      }
+                    >
+                      {txt(COPY.onboarding.dirtyPathsDiscard, isZh)}
+                    </PillButton>
+                    <PillButton
+                      size="xs"
+                      variant="primary"
+                      disabled={savingPaths}
+                      soundEnabled={soundEnabled}
+                      onClick={async () => {
+                        const savedOk = await handleSavePaths(true)
+                        if (savedOk) {
+                          completeFinish(
+                            pendingClose.openEngines,
+                            pendingClose.target,
+                            pendingClose.switchTab,
+                          )
+                        }
+                      }}
+                    >
+                      {savingPaths && <Loader2 className="w-3 h-3 animate-spin" />}
+                      <span>{txt(COPY.onboarding.dirtyPathsSaveContinue, isZh)}</span>
+                    </PillButton>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2 pt-0.5">
                 <PillButton
                   ref={primaryRef}
                   size="lg"
                   variant="primary"
                   soundEnabled={soundEnabled}
-                  onClick={() => finish(!activeGoalReady)}
+                  onClick={() =>
+                    finish(!activeGoalReady, activeGoalMeta.settingsTarget, activeGoalTab)
+                  }
                   className="w-full justify-center h-11 text-[13.5px]"
                 >
                   <ArrowRight className="w-4 h-4" />
                   <span>
                     {activeGoalReady
-                      ? txt(COPY.onboarding.primaryCta, isZh)
+                      ? selectedGoal === 'song'
+                        ? txt(COPY.onboarding.primaryCtaSong, isZh)
+                        : selectedGoal === 'sfx'
+                          ? txt(COPY.onboarding.primaryCtaSfx, isZh)
+                          : txt(COPY.onboarding.primaryCta, isZh)
                       : selectedGoal === 'song'
                         ? isZh
                           ? '前往下载写歌模型'
@@ -415,6 +504,16 @@ export function OnboardingModal({
                             ? '前往下载配音模型'
                             : 'Download Speech Model'}
                   </span>
+                </PillButton>
+
+                <PillButton
+                  size="md"
+                  variant="secondary"
+                  soundEnabled={soundEnabled}
+                  onClick={() => finish(false)}
+                  className="w-full justify-center h-9.5 text-[12.5px]"
+                >
+                  <span>{txt(COPY.onboarding.exploreWorkspace, isZh)}</span>
                 </PillButton>
 
                 <div className="flex justify-center">
