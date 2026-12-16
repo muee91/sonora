@@ -1182,8 +1182,9 @@ export function normalizeAppState(savedInput: unknown): AppState {
     coverHistory,
     uiSound: saved.uiSound !== undefined ? Boolean(saved.uiSound) : true,
     playbackVolume: (() => {
+      // Clamp to unity (0–1) on load/migration so legacy 0–3 boost values cannot drive GainNode above 100%
       const n = Number(saved.playbackVolume)
-      return Number.isFinite(n) ? Math.max(0, Math.min(3, n)) : 1.0
+      return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1.0
     })(),
     projects,
     customStylePresets: Array.isArray(saved.customStylePresets)

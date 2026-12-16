@@ -100,6 +100,14 @@ describe('normalizeAppState', () => {
     expect(Array.isArray(normalized.quickHistory)).toBe(true)
   })
 
+  it('clamps legacy playbackVolume above unity into 0-1 on load/migration', () => {
+    expect(normalizeAppState({ playbackVolume: 2.4 }).playbackVolume).toBe(1)
+    expect(normalizeAppState({ playbackVolume: 1.5 }).playbackVolume).toBe(1)
+    expect(normalizeAppState({ playbackVolume: 0.4 }).playbackVolume).toBe(0.4)
+    expect(normalizeAppState({ playbackVolume: -2 }).playbackVolume).toBe(0)
+    expect(normalizeAppState({ playbackVolume: Number.NaN }).playbackVolume).toBe(1)
+  })
+
   it('never resurrects a plaintext llm.api_key from legacy blobs', () => {
     const normalized = normalizeAppState({
       llm: { provider: 'openai_compat', base_url: 'https://api.deepseek.com/v1', api_key: 'sk-legacy' },

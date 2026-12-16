@@ -362,8 +362,14 @@ export function App() {
   }>({ sections: [] })
   const [mixerTransport, setMixerTransport] = useState<ExternalTransportState | null>(null)
   const [separatingPlayerSongIds, setSeparatingPlayerSongIds] = useState<Record<string, boolean>>({})
-  const lastNonZeroVolumeRef = useRef<number>(state.playbackVolume > 0 ? state.playbackVolume : 1.0)
-  const effectiveGainRef = useRef<number>(state.playbackVolume)
+  const clampPlaybackVolume = (v: number): number => {
+    if (!Number.isFinite(v)) return 1
+    return Math.max(0, Math.min(1, Math.round(v * 100) / 100))
+  }
+  const lastNonZeroVolumeRef = useRef<number>(
+    state.playbackVolume > 0 ? clampPlaybackVolume(state.playbackVolume) : 1.0,
+  )
+  const effectiveGainRef = useRef<number>(clampPlaybackVolume(state.playbackVolume))
   const lastAudioActiveAtRef = useRef<number>(0)
 
   const ensureAudioGraph = useCallback((audio: HTMLAudioElement) => {
@@ -849,12 +855,13 @@ export function App() {
     }
   }, [state.theme, commitThemeToDom, resolveTheme])
 
-  // Sync real GainNode (0%–300%) or HTML5 volume fallback smoothly
+  // Sync real GainNode (0%–100% unity) or HTML5 volume fallback smoothly
   useEffect(() => {
-    const eff = isMuted ? 0 : Math.max(0, Math.min(3, state.playbackVolume))
+    const clampedVol = clampPlaybackVolume(state.playbackVolume)
+    const eff = isMuted ? 0 : clampedVol
     effectiveGainRef.current = eff
-    if (!isMuted && state.playbackVolume > 0.001) {
-      lastNonZeroVolumeRef.current = state.playbackVolume
+    if (!isMuted && clampedVol > 0.001) {
+      lastNonZeroVolumeRef.current = clampedVol
     }
     const bufGraph = bufferAudioRef.current
     if (bufGraph) {
@@ -878,25 +885,23 @@ export function App() {
 
   const handleVolumeChange = useCallback(
     (nextVolume: number) => {
-      const clamped = Math.max(0, Math.min(3, Number(nextVolume.toFixed(2))))
+      const clamped = clampPlaybackVolume(nextVolume)
       if (clamped > 0.001) {
         lastNonZeroVolumeRef.current = clamped
         setIsMuted(false)
       } else {
         setIsMuted(true)
       }
-      if (clamped > 1.001 && audioElRef.current && !audioGraphRef.current) {
-        ensureAudioGraph(audioElRef.current)
-      }
       setState((prev) => ({ ...prev, playbackVolume: clamped }))
     },
-    [ensureAudioGraph],
+    [],
   )
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prevMuted) => {
       if (prevMuted || state.playbackVolume <= 0.001) {
-        const restore = lastNonZeroVolumeRef.current > 0.001 ? lastNonZeroVolumeRef.current : 1.0
+        const restoreRaw = lastNonZeroVolumeRef.current > 0.001 ? lastNonZeroVolumeRef.current : 1.0
+        const restore = Math.max(0, Math.min(1, restoreRaw))
         setState((s) => ({ ...s, playbackVolume: restore }))
         return false
       }
