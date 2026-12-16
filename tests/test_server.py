@@ -4554,6 +4554,7 @@ class ServerUnitTests(unittest.TestCase):
         self.assertIn("~28 concise lines", captured["sys_prompt"])
         self.assertIn("brief 2-4 line [outro]", captured["sys_prompt"])
         self.assertIn("FM/DJ/VIP", captured["sys_prompt"])
+        self.assertIn("Never put stage", captured["sys_prompt"])
 
         # Explicit goal='full' must never be silently downgraded to 2-4 line outro even if added_sec <= 36
         with patch.object(server, "call_llm_json", side_effect=fake_llm):
@@ -5195,13 +5196,15 @@ class BlindReviewFixTests(unittest.TestCase):
                     style_prompt="pop",
                     addon_id="ace_step_base_q8",
                 )
-                # XL SFT honors explicit 50 steps / CFG 8.5
+                # XL SFT honors explicit 50 steps / CFG 8.5 + lm_top_k / retake_seed
                 mgr.generate_song_ace_step(
                     lyrics="[verse]\ntest",
                     style_prompt="pop",
                     addon_id="ace_step_xl_sft_q8dit",
                     num_inference_steps=50,
                     guidance_scale=8.5,
+                    lm_top_k=40,
+                    retake_seed=12345,
                 )
 
             self.assertEqual(
@@ -5220,6 +5223,8 @@ class BlindReviewFixTests(unittest.TestCase):
             self.assertEqual(xl_opts["num_inference_steps"], 50)
             self.assertEqual(xl_opts["guidance_scale"], 8.5)
             self.assertEqual(xl_opts["shift"], 3.0)
+            self.assertEqual(xl_opts["lm_top_k"], 40)
+            self.assertEqual(xl_opts["retake_seed"], 12345)
 
     def test_ai_compose_infers_cantonese_and_explicit_languages(self):
         client = TestClient(server.app)
@@ -5233,6 +5238,7 @@ class BlindReviewFixTests(unittest.TestCase):
 
         def fake_llm(user_prompt, sys_prompt, llm_config=None, json_schema=None):
             captured["user_prompt"] = user_prompt
+            captured["sys_prompt"] = sys_prompt
             return {
                 "title": "霓虹旧梦",
                 "style_prompt": "90s Hong Kong ballad",
@@ -5258,7 +5264,39 @@ class BlindReviewFixTests(unittest.TestCase):
             )
         self.assertEqual(res.status_code, 200, res.text)
         self.assertEqual(res.json()["language"], "yue")
+        self.assertTrue(res.json()["style_prompt"].startswith("Cantopop, "))
         self.assertIn("粤语", captured["user_prompt"])
+        self.assertIn("5-12 concise", captured["sys_prompt"])
+        self.assertIn("NEVER put stage", captured["sys_prompt"])
+
+        # Instrumental mode deterministically guarantees instrumental tag
+        with patch.object(
+            server,
+            "call_llm_json",
+            return_value={
+                "title": "雨夜钢琴",
+                "style_prompt": "solo upright piano, warm lo-fi reverb",
+                "lyrics": "[Instrumental]",
+                "bpm": 76,
+                "keyscale": "C major",
+                "timesignature": "4",
+                "duration_sec": 120,
+            },
+        ):
+            res_inst = client.post(
+                "/api/music/song/ai-compose",
+                json={
+                    "idea": "安静雨夜钢琴纯音乐",
+                    "instrumental": True,
+                    "model_id": "ace_step_xl_sft_q8dit",
+                    "llm_provider": "openai_compat",
+                    "llm_base_url": "https://api.deepseek.com/v1",
+                    "llm_model": "deepseek-chat",
+                    "llm_api_key": "sk-test",
+                },
+            )
+        self.assertEqual(res_inst.status_code, 200, res_inst.text)
+        self.assertIn("instrumental", res_inst.json()["style_prompt"].lower())
 
 
 

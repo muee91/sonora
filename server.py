@@ -6032,11 +6032,15 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         f"You are an award-winning music producer and lyricist for local AI song generation ({engine_desc}). "
         "Return strict JSON matching the schema with: "
         "0) `title`: a concise, evocative song title (2-8 Chinese characters or 2-4 English words, no quotes or brackets). "
-        "1) `style_prompt`: concise comma-separated English musical style tags covering genre, mood, instruments, vocal texture & production (e.g. 'warm indie folk ballad, acoustic guitar, soft piano, intimate gentle female vocal, rainy night atmosphere'). "
-        "2) `lyrics`: if instrumental=true, return exactly '[Instrumental]'; otherwise write vivid, singable full-length structured lyrics with section tags `[verse]`, `[pre-chorus]`, `[chorus]`, `[bridge]`, `[outro]` in the requested language. "
-        "Unless the user explicitly asks for a short clip/demo/jingle, default to a complete mainstream 3:15-4:00 song structure (about 30-36 short lines total): `[verse]` (4 lines) + `[pre-chorus]` (2-4 lines) + `[chorus]` (4-6 lines) + `[verse]` (4 lines) + `[pre-chorus]` (2-4 lines) + `[chorus]` (identical lyrics) + `[bridge]` (4 lines) + final `[chorus]` (identical lyrics) + `[outro]` (2-4 lines). "
+        "1) `style_prompt`: 5-12 concise comma-separated English musical descriptor tags (never exceed 15 tags, which dilutes conditioning). "
+        "Always put the primary genre FIRST (for Cantonese/`yue`, start with `Cantopop`; e.g. 'Cantopop, 90s Hong Kong pop ballad, fingerpicked acoustic guitar, lush strings, warm analog synth, emotive male vocal, polished retro production'). "
+        "Use concrete instruments and textures (e.g. 'fingerpicked acoustic guitar', '80s gated snare', 'upright bass') instead of vague terms like 'guitar, drums'. "
+        "If instrumental=true, omit ALL vocal descriptors (no vocal/singer/choir words) and include 'instrumental, no vocals'. "
+        "2) `lyrics`: if instrumental=true, return exactly '[Instrumental]'; otherwise write vivid, singable full-length structured lyrics with lowercase section tags `[verse]`, `[pre-chorus]`, `[chorus]`, `[bridge]`, `[outro]` in the requested language. "
+        "NEVER put stage, production, or instrument directions in parentheses inside the lyrics (e.g. '(guitar swells)', '(soft piano)', '(instrumental break)', '(fade out)') — models literally sing or speak them. "
+        "Unless the user explicitly asks for a short clip/demo/jingle, default to a complete mainstream 3:15-4:00 song structure (about 30-36 short lines total): `[verse]` (4 lines) + `[pre-chorus]` (2-4 lines) + `[chorus]` (4-6 lines) + `[verse]` (4 lines) + `[pre-chorus]` (2-4 lines) + `[chorus]` (identical lyrics) + `[bridge]` (4 lines) + final `[chorus]` (identical lyrics) + `[outro]` (2-4 short lines). "
         "For Chinese (`zh` / `yue`) lyrics: keep each line short and balanced (6-11 Chinese characters, easy to breathe and match beats), write NO spaces between Chinese characters inside a line (e.g. '把今天的疲惫放进路旁', never '把今天的疲惫 放进路旁'), avoid overly dense prose, and keep every repeated `[chorus]` section identical so melody locks in cleanly without dropped lines. "
-        "3) `bpm`: integer between 64 and 168 (for gentle Mandarin ballads, prefer 78-94 BPM unless the user explicitly asks for very slow or fast). "
+        "3) `bpm`: integer between 64 and 168 (for gentle Mandarin/Cantonese ballads, prefer 78-94 BPM unless the user explicitly asks for very slow or fast). "
         "4) `keyscale`: standard musical key like 'C major', 'G major', 'A minor', 'D minor', 'F major', 'E minor'. "
         "5) `timesignature`: one of '4', '3', '6', '2'. "
         f"6) `duration_sec`: realistic integer duration in seconds between 30 and {max_dur_sec} estimated naturally from the lyric line count, intro/outro phrasing, and BPM (avoid defaulting lazily to round 180 unless the lyrics truly fit ~3 minutes)."
@@ -6056,6 +6060,12 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
 
     title_out = str(parsed.get("title") or "").strip().strip("《》「」\"' ")[:32]
     style_out = str(parsed.get("style_prompt") or "").strip() or idea
+    if lang_code == "yue" and not inst_mode:
+        lo_style = style_out.lower()
+        if "cantopop" not in lo_style and "cantonese" not in lo_style:
+            style_out = f"Cantopop, {style_out}"
+    if inst_mode and "instrumental" not in style_out.lower():
+        style_out = f"{style_out}, instrumental, no vocals"
     lyrics_out = "[Instrumental]" if inst_mode else (str(parsed.get("lyrics") or "").strip() or f"[verse]\n{idea}")
     try:
         bpm_out = max(50, min(200, int(parsed.get("bpm") or 96)))
@@ -6645,6 +6655,7 @@ class MusicSongReq(BaseModel):
     timesignature: Optional[str] = Field(default=None, max_length=16)
     negative_prompt: Optional[str] = Field(default=None, max_length=600)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
+    retake_seed: Optional[int] = Field(default=None, ge=-1, le=2147483647)
     retake_variance: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     num_inference_steps: Optional[int] = Field(default=None, ge=1, le=60)
     sampler_mode: Optional[Literal["euler", "heun", "ab3"]] = None
@@ -6654,6 +6665,7 @@ class MusicSongReq(BaseModel):
     enable_thinking: Optional[bool] = None
     lm_temperature: Optional[float] = Field(default=None, ge=0.3, le=1.5)
     lm_guidance_scale: Optional[float] = Field(default=None, ge=1.0, le=4.0)
+    lm_top_k: Optional[int] = Field(default=None, ge=0, le=500)
     lm_top_p: Optional[float] = Field(default=None, ge=0.1, le=1.0)
     lm_repetition_penalty: Optional[float] = Field(default=None, ge=0.8, le=1.5)
     reference_voice_audio_url: Optional[str] = Field(default=None, max_length=512)
@@ -6737,10 +6749,20 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
             detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」配置 DeepSeek / OpenAI 兼容接口、Gemini API Key 或下载离线 Qwen3.5-4B。",
         )
     target_new_lines = max(3, min(28, round(added_sec / 3.6)))
+    req_lang_low = str(req.language or "").strip().lower()
     zh_rule = (
-        " For Chinese lyrics, avoid mixing English acronyms (like FM/DJ/VIP) unless they already appear in the original lyrics."
-        if str(req.language or "").lower().startswith("zh")
+        " For Chinese/Cantonese lyrics, avoid mixing English acronyms (like FM/DJ/VIP) unless they already appear in the original lyrics."
+        + (
+            " Keep authentic Cantonese phrasing and rhymes matching the original lyrics."
+            if req_lang_low == "yue"
+            else ""
+        )
+        if req_lang_low.startswith("zh") or req_lang_low == "yue"
         else ""
+    )
+    stage_rule = (
+        " Never put stage, production, or instrument directions in parentheses inside the lyrics "
+        "(e.g. '(guitar solo)', '(soft piano)', '(fade out)') — models literally sing or speak them."
     )
     if req.goal == "outro" or (req.goal == "auto" and added_sec <= 36):
         sys_prompt = (
@@ -6749,7 +6771,7 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
             "is only ONE [outro] at the very end). Use lowercase bracketed section tags ([verse], [pre-chorus], "
             "[chorus], [bridge], [outro]). Append ONLY one concise [outro] closing section "
             f"(2-4 short lines, ~{added_sec} seconds). Do NOT add a new verse, bridge, or chorus, and do NOT "
-            f"repeat the exact last lines verbatim. Keep lines concise (4-10 syllables).{zh_rule} "
+            f"repeat the exact last lines verbatim. Keep lines concise (4-10 syllables).{zh_rule}{stage_rule} "
             f"Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
         )
@@ -6761,7 +6783,7 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
             "[chorus], [bridge], [outro]). Append ONE cohesive continuation section (e.g. [bridge] or "
             "[chorus], 4-5 concise lines) followed by ONE concise [outro] (2-3 short lines) — total ~6-8 new lines, "
             f"well paced for adding ~{added_sec} seconds without rushing or looping. Do NOT repeat the "
-            f"original closing lines verbatim.{zh_rule} Match the language ({req.language}) and style ({req.style_prompt}). "
+            f"original closing lines verbatim.{zh_rule}{stage_rule} Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
         )
     else:
@@ -6773,7 +6795,7 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
             f"[chorus], [bridge], [chorus], [outro]) totaling ~{target_new_lines} concise lines (4-10 syllables each) "
             f"to fill ~{added_sec} seconds naturally without looping or repeating filler lines "
             "(write the middle verse/chorus/bridge sections first, then finish with a brief 2-4 line [outro]). "
-            f"Repeating an established [chorus] once is encouraged for melodic continuity.{zh_rule} "
+            f"Repeating an established [chorus] once is encouraged for melodic continuity.{zh_rule}{stage_rule} "
             f"Match the language ({req.language}) and style ({req.style_prompt}). "
             'Return JSON with key "extended_lyrics" (string).'
         )
@@ -7633,6 +7655,7 @@ async def api_music_song(req: MusicSongReq):
                     repaint_mode=eff_rp_mode,
                     repaint_strength=eff_rp_strength,
                     instrumental=req.instrumental,
+                    retake_seed=req.retake_seed,
                     retake_variance=req.retake_variance,
                     num_inference_steps=req.num_inference_steps,
                     guidance_scale=req.guidance_scale,
@@ -7642,6 +7665,7 @@ async def api_music_song(req: MusicSongReq):
                     enable_thinking=req.enable_thinking,
                     lm_temperature=req.lm_temperature,
                     lm_guidance_scale=req.lm_guidance_scale,
+                    lm_top_k=req.lm_top_k,
                     lm_top_p=req.lm_top_p,
                     lm_repetition_penalty=req.lm_repetition_penalty,
                     cover_noise_strength=req.cover_noise_strength,

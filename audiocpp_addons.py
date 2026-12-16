@@ -2314,6 +2314,7 @@ class AudioCppAddonManager:
         repaint_mode: Optional[str] = None,
         repaint_strength: Optional[float] = None,
         instrumental: bool = False,
+        retake_seed: Optional[int] = None,
         retake_variance: Optional[float] = None,
         num_inference_steps: Optional[int] = None,
         guidance_scale: Optional[float] = None,
@@ -2322,6 +2323,7 @@ class AudioCppAddonManager:
         enable_thinking: Optional[bool] = None,
         lm_temperature: Optional[float] = None,
         lm_guidance_scale: Optional[float] = None,
+        lm_top_k: Optional[int] = None,
         lm_top_p: Optional[float] = None,
         lm_repetition_penalty: Optional[float] = None,
         cover_noise_strength: Optional[float] = None,
@@ -2399,6 +2401,8 @@ class AudioCppAddonManager:
                     options["lm_temperature"] = round(max(0.3, min(1.5, float(lm_temperature))), 2)
                 if lm_guidance_scale is not None:
                     options["lm_guidance_scale"] = round(max(1.0, min(4.0, float(lm_guidance_scale))), 2)
+                if lm_top_k is not None:
+                    options["lm_top_k"] = max(0, min(500, int(lm_top_k)))
                 if lm_top_p is not None:
                     options["lm_top_p"] = round(max(0.1, min(1.0, float(lm_top_p))), 2)
                 if lm_repetition_penalty is not None:
@@ -2421,6 +2425,8 @@ class AudioCppAddonManager:
                     options["negative_prompt"] = neg_val
                 if seed is not None:
                     options["seed"] = int(seed)
+                if retake_seed is not None and int(retake_seed) >= 0:
+                    options["retake_seed"] = int(retake_seed)
                 if retake_variance is not None:
                     options["retake_variance"] = round(max(0.0, min(1.0, float(retake_variance))), 3)
                 if eff_route == "cover":
