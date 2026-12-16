@@ -2029,8 +2029,14 @@ export function App() {
       remoteBridgeRef.current = null
       return
     }
+    const desktopWsUrl = buildDesktopWsUrl(window.location)
+    if (!desktopWsUrl) {
+      remoteBridgeRef.current?.destroy()
+      remoteBridgeRef.current = null
+      return
+    }
     const bridge = new DesktopRemoteBridge({
-      url: buildDesktopWsUrl(window.location),
+      url: desktopWsUrl,
       isZh: () => isZhRef.current,
       handlers: {
         getMixerTransport: () => remoteHandlersRef.current.getMixerTransport(),

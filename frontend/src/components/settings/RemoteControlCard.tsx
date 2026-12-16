@@ -41,15 +41,77 @@ export interface RemoteControlCardProps {
   pollIntervalMs?: number
 }
 
-const PAIRING_URL_RE = /^http:\/\/[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[0-9]{1,5}\/remote#pair=[A-Za-z0-9_-]{8,128}$/
+const PAIRING_CTRL_OR_WS_RE = /[\x00-\x1f\x7f\s]/
+const RAW_PAIRING_AUTHORITY_RE = /^http:\/\/([0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{1,5})\/remote#pair=([A-Za-z0-9_-]{12,128})$/
+const PAIRING_HASH_RE = /^#pair=[A-Za-z0-9_-]{12,128}$/
 const FORBIDDEN_CREDENTIAL_PARAM_RE = /(?:[?&#](?:token|session|csrf|secret|key|password)=)/i
 
-/** Verify that a QR payload is strictly a one-time `#pair=<code>` LAN URL with zero long-lived credentials. */
+/**
+ * Strictly validate an IPv4 address against the exact private-network policy enforced by
+ * `remote_control.py:classify_private_ipv4` (RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
+ * `192.168.0.0/16` plus CGNAT `100.64.0.0/10` for explicit VPN interface switching).
+ * Rejects malformed/leading-zero octets, `0.0.0.0`, loopback `127.0.0.0/8`, link-local
+ * `169.254.0.0/16`, benchmarking/TUN `198.18.0.0/15`, multicast/reserved, and public IPs.
+ */
+export function isAllowedPrivateIpv4(rawIp: string): boolean {
+  const parts = rawIp.split('.')
+  if (parts.length !== 4) return false
+  const octets: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false
+    if (part.length > 1 && part.startsWith('0')) return false
+    const n = Number(part)
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false
+    octets.push(n)
+  }
+  const [a, b] = octets
+  if (a === 0 || a === 127 || a >= 224) return false
+  if (a === 169 && b === 254) return false
+  if (a === 198 && (b === 18 || b === 19)) return false
+  // RFC1918 private LAN ranges
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  // CGNAT (100.64.0.0/10): aligned with remote_control.py:classify_private_ipv4 for explicit VPN NIC binding
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
+
+/**
+ * Verify that a QR payload is strictly a one-time `http://<private_ipv4>:<port>/remote#pair=<code...>`
+ * LAN URL with valid private IPv4, explicit port `1..65535`, high-entropy URL-safe pairing code,
+ * and zero query/credential/userinfo parameters.
+ */
 export function isValidOneTimePairingUrl(rawUrl: string | null | undefined): rawUrl is string {
-  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : ''
-  if (!trimmed) return false
+  if (typeof rawUrl !== 'string') return false
+  if (PAIRING_CTRL_OR_WS_RE.test(rawUrl)) return false
+  const trimmed = rawUrl.trim()
+  if (!trimmed || trimmed !== rawUrl || trimmed.length > 512) return false
+  if (trimmed.includes('?') || trimmed.includes('@') || trimmed.includes('\\')) return false
   if (FORBIDDEN_CREDENTIAL_PARAM_RE.test(trimmed)) return false
-  return PAIRING_URL_RE.test(trimmed)
+
+  const rawMatch = RAW_PAIRING_AUTHORITY_RE.exec(trimmed)
+  if (!rawMatch) return false
+  const [, rawIp, rawPort] = rawMatch
+  if (!rawIp || !rawPort) return false
+  if (rawPort.startsWith('0')) return false
+  const portNum = Number(rawPort)
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false
+  if (!isAllowedPrivateIpv4(rawIp)) return false
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:') return false
+  if (parsed.username !== '' || parsed.password !== '') return false
+  if (parsed.hostname !== rawIp) return false
+  if (parsed.pathname !== '/remote') return false
+  if (parsed.search !== '') return false
+  if (!PAIRING_HASH_RE.test(parsed.hash)) return false
+  return true
 }
 
 /** Encode text into a compact single-path SVG QR model with ISO-standard 4-module quiet zone. */

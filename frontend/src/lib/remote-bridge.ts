@@ -168,7 +168,7 @@ export interface WebSocketLike {
 }
 
 export interface DesktopRemoteBridgeOptions {
-  url: string
+  url: string | null
   isZh: () => boolean
   handlers: RemotePlaybackHandlers
   onGenerationCompleted: (event: RemoteGenerationCompletedMessage) => void
@@ -193,23 +193,103 @@ export const DEFAULT_RECONNECT_MAX_MS = 15000
 const ABS_LOCAL_PATH_RE =
   /(?:file:\/\/[^\s"'<>|]+|[A-Za-z]:\\[^\s"'<>|]+|\/(?:Users|home|var|tmp|private|opt|etc|Volumes|mnt|srv|root|Library|Applications)(?:\/[^\s"'<>|,;]*)?)/g
 
-const SAFE_RELATIVE_URL_PREFIXES = [
+const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/
+const ENCODED_FORBIDDEN_RE = /%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i
+const EXPLICIT_PORT_RE = /^(?:(\[[0-9a-fA-F:]+\]|[^:\s/]+)(?::([^/\s]*))?)$/
+const STRICT_PORT_DIGITS_RE = /^[1-9]\d{0,4}$/
+const REMOTE_ITEM_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/
+const MAX_APP_RELATIVE_URL_LEN = 512
+
+/** Verified against server.py (`resolve_local_audio`, `api_synthesize`, `api_sfx_generate`, `api_music_song`). */
+export const SAFE_AUDIO_URL_PREFIXES = ['/workspace_audio/', '/demo_audio/'] as const
+/** Verified against server.py (`_resolve_artwork_file`, `ARTWORK_DIR`, `/covers/{file_name}`). */
+export const SAFE_COVER_URL_PREFIXES = ['/workspace_audio/', '/covers/', '/demo_audio/'] as const
+const SAFE_SNAPSHOT_URL_PREFIXES = [
   '/workspace_audio/',
   '/demo_audio/',
   '/covers/',
   '/api/remote/media/',
-]
+] as const
 
-/** Build the desktop-only loopback WebSocket URL (never targets the LAN sub-service port). */
-export function buildDesktopWsUrl(loc?: { protocol: string; host: string }): string {
-  const source =
-    loc ??
-    (typeof window !== 'undefined'
-      ? { protocol: window.location.protocol, host: window.location.host }
-      : { protocol: 'http:', host: '127.0.0.1:8788' })
-  const proto = source.protocol === 'https:' ? 'wss:' : 'ws:'
-  const host = (source.host || '127.0.0.1:8788').trim()
-  return `${proto}//${host}/api/remote/desktop-ws`
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+
+function isValidPortString(portStr: string): boolean {
+  if (!STRICT_PORT_DIGITS_RE.test(portStr)) return false
+  const port = Number(portStr)
+  return Number.isInteger(port) && port >= 1 && port <= 65535
+}
+
+function parseStrictOrigin(rawOrigin: string): { protocol: 'http:' | 'https:' | 'ws:' | 'wss:'; host: string; pathname: string } | null {
+  const trimmed = rawOrigin.trim()
+  if (!trimmed || CTRL_CHAR_RE.test(trimmed) || /\s/.test(trimmed)) return null
+
+  // Validate explicit authority port string before URL normalization hides default ports or malformed values
+  const schemeSep = trimmed.indexOf('://')
+  if (schemeSep <= 0) return null
+  const afterScheme = trimmed.slice(schemeSep + 3)
+  const authorityEnd = afterScheme.search(/[/?#]/)
+  const authority = authorityEnd >= 0 ? afterScheme.slice(0, authorityEnd) : afterScheme
+  if (!authority || authority.includes('@')) return null
+  const authMatch = EXPLICIT_PORT_RE.exec(authority)
+  if (!authMatch) return null
+  const explicitPort = authMatch[2]
+  if (explicitPort !== undefined && !isValidPortString(explicitPort)) return null
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (parsed.username !== '' || parsed.password !== '') return null
+  const proto = parsed.protocol
+  if (proto !== 'http:' && proto !== 'https:' && proto !== 'ws:' && proto !== 'wss:') {
+    return null
+  }
+  const hostname = parsed.hostname.toLowerCase()
+  if (!LOOPBACK_HOSTNAMES.has(hostname)) return null
+  if (parsed.port && !isValidPortString(parsed.port)) return null
+  return { protocol: proto, host: parsed.host, pathname: parsed.pathname }
+}
+
+/**
+ * Build the desktop-only loopback WebSocket URL (`ws(s)://<loopback>/api/remote/desktop-ws`).
+ * Strictly rejects LAN IPs (e.g. `192.168.x.x`), external domains, non-http(s) protocols,
+ * userinfo, and out-of-range/malformed ports — returning `null` so the bridge refuses to connect.
+ */
+export function buildDesktopWsUrl(
+  loc?: string | { protocol: string; host: string; origin?: string },
+): string | null {
+  let rawOrigin = ''
+  if (typeof loc === 'string') {
+    rawOrigin = loc
+  } else if (loc && typeof loc === 'object') {
+    const proto = typeof loc.protocol === 'string' ? loc.protocol.trim() : ''
+    const host = typeof loc.host === 'string' ? loc.host.trim() : ''
+    if ((proto !== 'http:' && proto !== 'https:') || !host) return null
+    rawOrigin = `${proto}//${host}`
+  } else if (typeof window !== 'undefined' && window.location) {
+    const proto = window.location.protocol
+    const host = window.location.host
+    if ((proto !== 'http:' && proto !== 'https:') || !host) return null
+    rawOrigin = `${proto}//${host}`
+  } else {
+    return null
+  }
+
+  const parsed = parseStrictOrigin(rawOrigin)
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return null
+  const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${wsProto}//${parsed.host}/api/remote/desktop-ws`
+}
+
+/** Validate that a target desktop WS URL strictly points to a local loopback `/api/remote/desktop-ws` endpoint. */
+export function isLoopbackDesktopWsUrl(rawUrl: string | null | undefined): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false
+  const parsed = parseStrictOrigin(rawUrl)
+  if (!parsed) return false
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return false
+  return parsed.pathname === '/api/remote/desktop-ws'
 }
 
 /** Check whether a string looks like a local filesystem path that must never leave the desktop. */
@@ -219,29 +299,87 @@ export function containsLocalFilesystemPath(raw: string | undefined | null): boo
   return ABS_LOCAL_PATH_RE.test(raw)
 }
 
+/**
+ * Strictly validate an app-relative audio/cover path against an allowed prefix whitelist.
+ * Rejects absolute schemes (`http:`, `https:`, `javascript:`, `data:`, `blob:`, `file:`),
+ * protocol-relative (`//...`), backslashes, control characters, query/fragment pollution,
+ * raw & percent-encoded path traversal (`..`, `%2e%2e`, `%2f`, `%5c`), and oversized strings.
+ */
+export function validateAppRelativeUrl(
+  raw: unknown,
+  allowedPrefixes: readonly string[],
+): string | null {
+  if (typeof raw !== 'string') return null
+  if (CTRL_CHAR_RE.test(raw)) return null
+  const val = raw.trim()
+  if (!val || val.length > MAX_APP_RELATIVE_URL_LEN) return null
+  if (val !== raw) return null
+  if (!val.startsWith('/') || val.startsWith('//')) return null
+  if (/[\\?#\s]/.test(val)) return null
+  if (val.includes('..') || val.includes('//')) return null
+  if (ENCODED_FORBIDDEN_RE.test(val)) return null
+  if (containsLocalFilesystemPath(val)) return null
+
+  const matchedPrefix = allowedPrefixes.find((prefix) => val.startsWith(prefix))
+  if (!matchedPrefix) return null
+  if (val.length <= matchedPrefix.length || val.endsWith('/')) return null
+
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(val)
+  } catch {
+    return null
+  }
+  if (
+    CTRL_CHAR_RE.test(decoded) ||
+    /[\\?#]/.test(decoded) ||
+    decoded.includes('//') ||
+    !decoded.startsWith(matchedPrefix) ||
+    containsLocalFilesystemPath(decoded)
+  ) {
+    return null
+  }
+  const segments = decoded.split('/')
+  if (segments.some((seg) => seg === '.' || seg === '..')) return null
+  return val
+}
+
 /** Strip local filesystem absolute paths and control characters from text sent in remote DTOs. */
 export function sanitizePublicText(raw: string | undefined | null, maxLen = 200): string {
   const str = typeof raw === 'string' ? raw : ''
   if (!str.trim()) return ''
   const cleaned = str
     .replace(ABS_LOCAL_PATH_RE, '')
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]+/g, ' ')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   if (cleaned.length <= maxLen) return cleaned
   return `${cleaned.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`
 }
 
-/** Allow only safe app-relative media/cover URLs (reject local absolute filesystem paths & file://). */
+function sanitizeMultilineText(raw: unknown, maxLen: number): string {
+  const str = typeof raw === 'string' ? raw : ''
+  if (!str.trim()) return ''
+  const cleaned = str
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, '')
+    .replace(ABS_LOCAL_PATH_RE, '')
+    .trim()
+  if (cleaned.length <= maxLen) return cleaned
+  return `${cleaned.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`
+}
+
+function sanitizeRemoteId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  if (CTRL_CHAR_RE.test(raw)) return null
+  const id = raw.trim()
+  if (!id || !REMOTE_ITEM_ID_RE.test(id)) return null
+  return id
+}
+
+/** Allow only safe app-relative media/cover URLs (reject local absolute filesystem paths, schemes & traversal). */
 export function sanitizePublicUrl(raw: string | undefined | null): string | undefined {
-  const val = typeof raw === 'string' ? raw.trim() : ''
-  if (!val) return undefined
-  if (containsLocalFilesystemPath(val)) return undefined
-  if (val.includes('..') || val.includes('\\')) return undefined
-  for (const prefix of SAFE_RELATIVE_URL_PREFIXES) {
-    if (val.startsWith(prefix)) return val
-  }
-  return undefined
+  return validateAppRelativeUrl(raw, SAFE_SNAPSHOT_URL_PREFIXES) ?? undefined
 }
 
 /** Build a strict, absolute-path-free desktop state snapshot for `WS /api/remote/desktop-ws`. */
@@ -603,31 +741,31 @@ export function mergeRemoteGenerationIntoState(
   if (!item || typeof item !== 'object') {
     return { nextState: prev, added: false, title: '' }
   }
-  const id = readStr(item, 'id').trim()
-  const audioUrl = readStr(item, 'audioUrl').trim()
+  const id = sanitizeRemoteId(item.id)
+  const audioUrl = validateAppRelativeUrl(item.audioUrl, SAFE_AUDIO_URL_PREFIXES)
   if (!id || !audioUrl) {
     return { nextState: prev, added: false, title: '' }
   }
-  const createdAt = readStr(item, 'createdAt').trim() || new Date().toISOString()
+  const createdAt = sanitizePublicText(readStr(item, 'createdAt'), 64) || new Date().toISOString()
 
   if (event.kind === 'tts') {
     if (prev.quickHistory.some((entry) => entry.id === id)) {
       return { nextState: prev, added: false, title: '' }
     }
-    const text = readStr(item, 'text').trim()
-    const voiceName = readStr(item, 'voiceName', 'Sonora').trim() || 'Sonora'
+    const text = sanitizeMultilineText(item.text, 2000)
+    const voiceName = sanitizePublicText(readStr(item, 'voiceName', 'Sonora'), 80) || 'Sonora'
     const take: QuickTake = {
       id,
       text,
-      style: readStr(item, 'style').trim() || undefined,
-      voiceId: readStr(item, 'voiceId', 'breeze_preset_06').trim() || 'breeze_preset_06',
+      style: sanitizePublicText(readStr(item, 'style'), 400) || undefined,
+      voiceId: sanitizePublicText(readStr(item, 'voiceId', 'breeze_preset_06'), 128) || 'breeze_preset_06',
       voiceName,
-      model: readStr(item, 'model', 'breeze-tts-2').trim() || 'breeze-tts-2',
+      model: sanitizePublicText(readStr(item, 'model', 'breeze-tts-2'), 64) || 'breeze-tts-2',
       audioUrl,
       duration: Math.max(0, readNum(item, 'duration', 0)),
       createdAt,
     }
-    const label = text.slice(0, 36) || voiceName
+    const label = sanitizePublicText(text, 36) || voiceName
     return {
       added: true,
       title: label,
@@ -650,12 +788,12 @@ export function mergeRemoteGenerationIntoState(
     const rawType = readStr(item, 'trackType', 'sfx')
     const trackType: SfxTrackType =
       rawType === 'music' || rawType === 'instrument' ? rawType : 'sfx'
-    const prompt = readStr(item, 'prompt').trim()
+    const prompt = sanitizePublicText(readStr(item, 'prompt'), 600)
     const sfxEntry: SfxHistoryItem = {
       id,
       prompt,
-      effectivePrompt: readStr(item, 'effectivePrompt', prompt) || prompt,
-      negativePrompt: readStr(item, 'negativePrompt'),
+      effectivePrompt: sanitizePublicText(readStr(item, 'effectivePrompt', prompt), 600) || prompt,
+      negativePrompt: sanitizePublicText(readStr(item, 'negativePrompt'), 400),
       audioUrl,
       duration: Math.max(0, readNum(item, 'duration', 8)),
       sampleRate: readNum(item, 'sampleRate', 44100) || 44100,
@@ -665,11 +803,11 @@ export function mergeRemoteGenerationIntoState(
       elapsedSec: readNum(item, 'elapsedSec', 0),
       createdAt,
       trackType,
-      modelId: readStr(item, 'modelId'),
+      modelId: sanitizePublicText(readStr(item, 'modelId'), 64),
       normalized: Boolean(item.normalized ?? true),
       loopCrossfade: Boolean(item.loopCrossfade ?? false),
     }
-    const label = prompt.slice(0, 36) || 'SFX'
+    const label = sanitizePublicText(prompt, 36) || 'SFX'
     return {
       added: true,
       title: label,
@@ -690,8 +828,11 @@ export function mergeRemoteGenerationIntoState(
     if (prev.songHistory.some((entry) => entry.id === id)) {
       return { nextState: prev, added: false, title: '' }
     }
-    const stylePrompt = readStr(item, 'stylePrompt').trim()
-    const title = readStr(item, 'title').trim() || stylePrompt.slice(0, 36) || 'AI Song'
+    const stylePrompt = sanitizePublicText(readStr(item, 'stylePrompt'), 600)
+    const title =
+      sanitizePublicText(readStr(item, 'title'), 160) ||
+      sanitizePublicText(stylePrompt, 36) ||
+      'AI Song'
     const rawRoute = readStr(item, 'route', 'text2music')
     const route: SongHistoryItem['route'] =
       rawRoute === 'cover' ||
@@ -700,14 +841,23 @@ export function mergeRemoteGenerationIntoState(
       rawRoute === 'complete'
         ? rawRoute
         : 'text2music'
+    const hasExplicitCover = typeof item.coverUrl === 'string' && item.coverUrl.trim().length > 0
+    const validatedIncomingCover = hasExplicitCover
+      ? validateAppRelativeUrl(item.coverUrl, SAFE_COVER_URL_PREFIXES)
+      : null
+    const defaultSafeCover = !hasExplicitCover
+      ? validateAppRelativeUrl(prev.defaultSongMetadata?.coverUrl, SAFE_COVER_URL_PREFIXES)
+      : null
+    const safeCoverUrl = validatedIncomingCover ?? defaultSafeCover ?? undefined
+
     const songEntry: SongHistoryItem = {
       id,
       title,
       audioUrl,
       stylePrompt,
-      lyrics: readStr(item, 'lyrics'),
-      modelId: readStr(item, 'modelId', 'ace_step') || 'ace_step',
-      language: readStr(item, 'language', 'zh') || 'zh',
+      lyrics: sanitizeMultilineText(item.lyrics, 6000),
+      modelId: sanitizePublicText(readStr(item, 'modelId', 'ace_step'), 64) || 'ace_step',
+      language: sanitizePublicText(readStr(item, 'language', 'zh'), 24) || 'zh',
       duration: Math.max(0, readNum(item, 'duration', 60)),
       route,
       instrumental: Boolean(item.instrumental ?? false),
@@ -720,7 +870,7 @@ export function mergeRemoteGenerationIntoState(
       year: prev.defaultSongMetadata?.year?.trim() || undefined,
       genre: prev.defaultSongMetadata?.genre?.trim() || undefined,
       comment: prev.defaultSongMetadata?.comment?.trim() || undefined,
-      coverUrl: readStr(item, 'coverUrl').trim() || prev.defaultSongMetadata?.coverUrl || undefined,
+      coverUrl: safeCoverUrl,
     }
     return {
       added: true,
@@ -774,7 +924,7 @@ function createNativeWebSocketAdapter(url: string): WebSocketLike {
  * - Relays `generation_completed` events into desktop `AppState`
  */
 export class DesktopRemoteBridge {
-  private readonly url: string
+  private readonly url: string | null
   private readonly isZh: () => boolean
   private handlers: RemotePlaybackHandlers
   private readonly onGenerationCompleted: (event: RemoteGenerationCompletedMessage) => void
@@ -803,7 +953,7 @@ export class DesktopRemoteBridge {
   private lastSentAt = 0
 
   constructor(opts: DesktopRemoteBridgeOptions) {
-    this.url = opts.url
+    this.url = isLoopbackDesktopWsUrl(opts.url) ? opts.url : null
     this.isZh = opts.isZh
     this.handlers = opts.handlers
     this.onGenerationCompleted = opts.onGenerationCompleted
@@ -832,7 +982,7 @@ export class DesktopRemoteBridge {
   }
 
   start(): void {
-    if (this.active) return
+    if (this.active || !this.url) return
     this.active = true
     this.reconnectAttempt = 0
     this.connect()
@@ -896,7 +1046,7 @@ export class DesktopRemoteBridge {
   }
 
   private connect(): void {
-    if (!this.active) return
+    if (!this.active || !this.url) return
     this.clearReconnectTimer()
     this.teardownSocket(false)
 

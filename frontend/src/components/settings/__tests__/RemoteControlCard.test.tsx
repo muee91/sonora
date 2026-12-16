@@ -9,6 +9,7 @@ import {
   buildQrSvgModel,
   formatCountdownMmSs,
   formatInterfaceOptionLabel,
+  isAllowedPrivateIpv4,
   isValidOneTimePairingUrl,
 } from '../RemoteControlCard'
 
@@ -96,12 +97,45 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('RemoteControlCard pure helpers', () => {
-  it('validates strict #pair=<code> one-time URLs and rejects long-lived credential params', () => {
+  it('strictly validates private IPv4, explicit ports, and high-entropy #pair= one-time URLs (P2-2)', () => {
+    // Valid RFC1918 & CGNAT (aligned with remote_control.py:classify_private_ipv4)
+    expect(isAllowedPrivateIpv4('192.168.1.24')).toBe(true)
+    expect(isAllowedPrivateIpv4('10.0.0.5')).toBe(true)
+    expect(isAllowedPrivateIpv4('172.16.0.1')).toBe(true)
+    expect(isAllowedPrivateIpv4('172.31.255.254')).toBe(true)
+    expect(isAllowedPrivateIpv4('100.64.0.9')).toBe(true)
+    expect(isAllowedPrivateIpv4('100.127.255.1')).toBe(true)
+
     expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote#pair=AbCdEfGh123456')).toBe(true)
-    expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote')).toBe(false)
-    expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote?token=secret#pair=AbCdEfGh123456')).toBe(false)
-    expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote#pair=AbCdEfGh&session=xyz')).toBe(false)
-    expect(isValidOneTimePairingUrl('http://192.168.1.24:8799/remote#pair=short')).toBe(false)
+    expect(isValidOneTimePairingUrl('http://10.0.0.5:8799/remote#pair=AbCdEfGh123456')).toBe(true)
+    expect(isValidOneTimePairingUrl('http://172.16.10.2:8799/remote#pair=AbCdEfGh123456')).toBe(true)
+    expect(isValidOneTimePairingUrl('http://100.64.0.9:8799/remote#pair=AbCdEfGh123456')).toBe(true)
+
+    // Strictly rejected malformed, public, loopback, link-local, proxy-TUN, domain, bad-port, and polluted URLs
+    const rejectedUrls = [
+      'http://999.999.999.999:99999/remote#pair=AbCdEfGh123456',
+      'http://8.8.8.8:8799/remote#pair=AbCdEfGh123456',
+      'http://127.0.0.1:8799/remote#pair=AbCdEfGh123456',
+      'http://0.0.0.0:8799/remote#pair=AbCdEfGh123456',
+      'http://169.254.1.1:8799/remote#pair=AbCdEfGh123456',
+      'http://198.18.0.1:8799/remote#pair=AbCdEfGh123456',
+      'http://172.32.0.1:8799/remote#pair=AbCdEfGh123456',
+      'http://evil.example:8799/remote#pair=abc',
+      'http://evil.example:8799/remote#pair=AbCdEfGh123456',
+      'http://192.168.01.24:8799/remote#pair=AbCdEfGh123456',
+      'http://192.168.1.24:0/remote#pair=AbCdEfGh123456',
+      'http://192.168.1.24:65536/remote#pair=AbCdEfGh123456',
+      'http://192.168.1.24/remote#pair=AbCdEfGh123456',
+      'https://192.168.1.24:8799/remote#pair=AbCdEfGh123456',
+      'http://user:pass@192.168.1.24:8799/remote#pair=AbCdEfGh123456',
+      'http://192.168.1.24:8799/remote',
+      'http://192.168.1.24:8799/remote?token=secret#pair=AbCdEfGh123456',
+      'http://192.168.1.24:8799/remote#pair=AbCdEfGh123456&session=xyz',
+      'http://192.168.1.24:8799/remote#pair=short',
+    ]
+    for (const bad of rejectedUrls) {
+      expect(isValidOneTimePairingUrl(bad), bad).toBe(false)
+    }
   })
 
   it('builds a valid SVG QR model with ISO 4-module quiet zone', () => {
@@ -423,5 +457,50 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     const notice = container.querySelector('[data-testid="remote-security-notice"]')?.textContent || ''
     expect(notice).toContain('trusted private networks')
     expect(notice).toContain('Private networks')
+  })
+
+  it('refuses to render QR SVG for public IP, loopback, out-of-range IP/port, and external domain URLs (P2-2)', async () => {
+    const badPairingUrls = [
+      'http://999.999.999.999:99999/remote#pair=AbCdEfGh123456',
+      'http://8.8.8.8:8799/remote#pair=AbCdEfGh123456',
+      'http://127.0.0.1:8799/remote#pair=AbCdEfGh123456',
+      'http://0.0.0.0:8799/remote#pair=AbCdEfGh123456',
+      'http://169.254.1.1:8799/remote#pair=AbCdEfGh123456',
+      'http://198.18.0.1:8799/remote#pair=AbCdEfGh123456',
+      'http://evil.example:8799/remote#pair=abc',
+    ]
+
+    for (const badUrl of badPairingUrls) {
+      globalThis.fetch = vi.fn(async () =>
+        jsonResp(
+          makeStatus({
+            enabled: true,
+            bind_ip: PHYSICAL_NIC.ip,
+            port: 8799,
+            url: 'http://192.168.1.24:8799/remote',
+            pairing_url: badUrl,
+            pairing_expires_in: 300,
+          }),
+        ),
+      ) as unknown as typeof fetch
+
+      await act(async () => {
+        root.render(
+          <RemoteControlCard
+            key={badUrl}
+            locale="zh"
+            soundEnabled={false}
+            onNotify={vi.fn()}
+            pollIntervalMs={0}
+          />,
+        )
+      })
+      await flushMicrotasks()
+
+      expect(container.querySelector('[data-testid="remote-pairing-qr-svg"]'), badUrl).toBeNull()
+      expect(container.querySelector('[data-testid="remote-pairing-expired-box"]')?.textContent).toContain(
+        txt(COPY.remote.qrInvalidUrl, true),
+      )
+    }
   })
 })

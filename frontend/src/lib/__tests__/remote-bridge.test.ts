@@ -3,12 +3,16 @@ import type { ExternalTransportState } from '../../components/beui/FloatingAudio
 import type { AppState, PlayerState, SongHistoryItem } from '../../types'
 import {
   DesktopRemoteBridge,
+  SAFE_AUDIO_URL_PREFIXES,
+  SAFE_COVER_URL_PREFIXES,
   WS_READY_STATE_OPEN,
   buildDesktopSnapshotPayload,
   buildDesktopWsUrl,
   containsLocalFilesystemPath,
   executeRemotePlayerCommand,
+  isLoopbackDesktopWsUrl,
   mergeRemoteGenerationIntoState,
+  validateAppRelativeUrl,
   type DesktopSnapshotInput,
   type RemoteGenerationCompletedMessage,
   type RemotePlaybackHandlers,
@@ -124,14 +128,64 @@ function makeHandlers(overrides: Partial<RemotePlaybackHandlers> = {}) {
   return spies
 }
 
-describe('buildDesktopWsUrl', () => {
-  it('always builds loopback desktop-ws path matching current host and protocol', () => {
+describe('buildDesktopWsUrl & loopback enforcement (P2-1)', () => {
+  it('builds loopback desktop-ws URL for valid local loopback origins', () => {
     expect(buildDesktopWsUrl({ protocol: 'http:', host: '127.0.0.1:8788' })).toBe(
       'ws://127.0.0.1:8788/api/remote/desktop-ws',
     )
     expect(buildDesktopWsUrl({ protocol: 'https:', host: 'localhost:8788' })).toBe(
       'wss://localhost:8788/api/remote/desktop-ws',
     )
+    expect(buildDesktopWsUrl('http://[::1]:8788')).toBe('ws://[::1]:8788/api/remote/desktop-ws')
+    expect(buildDesktopWsUrl('http://localhost')).toBe('ws://localhost/api/remote/desktop-ws')
+    expect(isLoopbackDesktopWsUrl('ws://127.0.0.1:8788/api/remote/desktop-ws')).toBe(true)
+  })
+
+  it('rejects LAN IPs, external domains, non-http(s) schemes, userinfo, and invalid ports', () => {
+    const rejectedOrigins = [
+      'http://192.168.1.24:8799',
+      'http://10.0.0.5:8788',
+      'https://evil.example',
+      'http://localhost.evil.com:8788',
+      'http://127.0.0.2:8788',
+      'file:///Users/alice/index.html',
+      'ftp://127.0.0.1:8788',
+      'http://127.0.0.1:0',
+      'http://127.0.0.1:99999',
+      'http://127.0.0.1:abc',
+      'http://user:pass@127.0.0.1:8788',
+      { protocol: 'http:', host: '192.168.1.24:8799' },
+      { protocol: 'https:', host: 'evil.example' },
+      { protocol: 'http:', host: '127.0.0.1:65536' },
+      { protocol: 'javascript:', host: 'localhost:8788' },
+    ] as const
+
+    for (const origin of rejectedOrigins) {
+      expect(buildDesktopWsUrl(origin), String(origin)).toBeNull()
+    }
+
+    // DesktopRemoteBridge refuses to open any WS when url is null or non-loopback
+    const createWs = vi.fn((u: string) => new MockWebSocket(u))
+    for (const badUrl of [
+      null,
+      'ws://192.168.1.24:8799/api/remote/desktop-ws',
+      'wss://evil.example/api/remote/desktop-ws',
+      'ws://127.0.0.1:99999/api/remote/desktop-ws',
+      'ws://127.0.0.1:8788/api/other',
+    ]) {
+      const bridge = new DesktopRemoteBridge({
+        url: badUrl,
+        isZh: () => true,
+        handlers: makeHandlers(),
+        onGenerationCompleted: vi.fn(),
+        createWebSocket: createWs,
+      })
+      bridge.start()
+      bridge.pushSnapshot(makeSnapshotInput())
+      expect(bridge.getState()).toEqual({ active: false, connected: false, reconnectAttempt: 0 })
+      bridge.destroy()
+    }
+    expect(createWs).not.toHaveBeenCalled()
   })
 })
 
@@ -521,5 +575,127 @@ describe('mergeRemoteGenerationIntoState', () => {
     expect(r3.nextState.songHistory[0]?.id).toBe('song_remote_1')
     expect(r3.nextState.recentItems?.[0]?.kind).toBe('song')
     expect(mergeRemoteGenerationIntoState(r3.nextState, songEvent).added).toBe(false)
+  })
+
+  it('rejects malicious audioUrl / id and strips malicious coverUrl before writing AppState (P1)', () => {
+    const st = baseState()
+    const maliciousAudioUrls = [
+      'https://evil.test/payload.wav',
+      'http://evil.test/payload.wav',
+      '//evil.test/payload.wav',
+      'javascript:alert(1)',
+      'data:audio/wav;base64,UklGRg==',
+      'blob:http://127.0.0.1:8788/abc',
+      '/workspace_audio/../secret.wav',
+      '/workspace_audio/%2e%2e/secret.wav',
+      '/workspace_audio/%2E%2E/secret.wav',
+      '/workspace_audio/takes/%2f..%2fsecret.wav',
+      '/workspace_audio/takes/%5csecret.wav',
+      '/workspace_audio/takes\\secret.wav',
+      '/workspace_audio/takes/a.wav\r\nX-Test: 1',
+      '/workspace_audio/takes/a.wav\x00.mp3',
+      '/workspace_audio/takes/a.wav?next=https://evil.test',
+      '/workspace_audio/takes/a.wav#frag',
+      '/covers/preset_01.jpg',
+      `/workspace_audio/takes/${'a'.repeat(520)}.wav`,
+    ]
+
+    for (const badUrl of maliciousAudioUrls) {
+      expect(validateAppRelativeUrl(badUrl, SAFE_AUDIO_URL_PREFIXES), badUrl).toBeNull()
+      for (const kind of ['tts', 'sfx', 'song'] as const) {
+        const res = mergeRemoteGenerationIntoState(st, {
+          type: 'generation_completed',
+          kind,
+          item: {
+            id: `${kind}_bad_1`,
+            audioUrl: badUrl,
+            text: 'hello',
+            prompt: 'rain',
+            title: 'song',
+            stylePrompt: 'pop',
+          },
+        })
+        expect(res.added, `${kind}:${badUrl}`).toBe(false)
+        expect(res.nextState).toBe(st)
+      }
+    }
+
+    // Rejects invalid / control-char IDs
+    expect(
+      mergeRemoteGenerationIntoState(st, {
+        type: 'generation_completed',
+        kind: 'tts',
+        item: {
+          id: '../evil\nid',
+          audioUrl: '/workspace_audio/takes/ok.wav',
+          text: 'hello',
+        },
+      }).added,
+    ).toBe(false)
+
+    // Malicious coverUrl on valid song is stripped to undefined (never persisted), while text is sanitized
+    const maliciousCoverUrls = [
+      'https://evil.test/cover.png',
+      '//evil.test/cover.png',
+      'javascript:alert(1)',
+      'data:image/svg+xml,<svg/>',
+      '/covers/../secret.png',
+      '/covers/%2e%2e/secret.png',
+      '/workspace_audio/artwork/%5csecret.png',
+      '/workspace_audio/artwork/a\\b.png',
+      '/covers/c.png\nInjected',
+      '/covers/c.png?x=1',
+    ]
+
+    let curr: AppState = {
+      ...st,
+      defaultSongMetadata: {
+        artist: 'Sonora',
+        album: '',
+        year: '',
+        genre: '',
+        comment: '',
+        coverUrl: '/covers/default.png',
+      },
+    }
+    maliciousCoverUrls.forEach((badCover, idx) => {
+      expect(validateAppRelativeUrl(badCover, SAFE_COVER_URL_PREFIXES), badCover).toBeNull()
+      const res = mergeRemoteGenerationIntoState(curr, {
+        type: 'generation_completed',
+        kind: 'song',
+        item: {
+          id: `song_cover_test_${idx}`,
+          title: `Bad\x00Title\u0007 ${'x'.repeat(200)}`,
+          stylePrompt: 'ambient\x1f synth',
+          lyrics: 'line1\nline2\x00hidden',
+          audioUrl: `/workspace_audio/songs/song_${idx}.wav`,
+          coverUrl: badCover,
+        },
+      })
+      expect(res.added).toBe(true)
+      const inserted = res.nextState.songHistory[0]!
+      const insertedTitle = inserted.title ?? ''
+      expect(inserted.coverUrl).toBeUndefined()
+      expect(insertedTitle.length).toBeLessThanOrEqual(160)
+      expect(insertedTitle).not.toMatch(/[\x00-\x1f\x7f]/)
+      expect(inserted.stylePrompt).not.toMatch(/[\x00-\x1f\x7f]/)
+      expect(inserted.lyrics).toBe('line1\nline2hidden')
+      curr = res.nextState
+    })
+
+    // Valid artwork coverUrl is kept
+    const validCoverRes = mergeRemoteGenerationIntoState(curr, {
+      type: 'generation_completed',
+      kind: 'song',
+      item: {
+        id: 'song_valid_cover',
+        title: 'Clean Cover',
+        stylePrompt: 'folk',
+        audioUrl: '/workspace_audio/songs/clean.wav',
+        coverUrl: '/workspace_audio/artwork/cover_01.png',
+      },
+    })
+    expect(validCoverRes.added).toBe(true)
+    expect(validCoverRes.nextState.songHistory[0]?.coverUrl).toBe('/workspace_audio/artwork/cover_01.png')
   })
 })
