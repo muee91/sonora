@@ -110,6 +110,9 @@ export interface RemoteTaskDto {
 }
 
 export interface RemoteAddonTaskDto {
+  /** Optional owner task id (when backend includes it); used to scope terminal task_update clearing. */
+  id?: string
+  task_id?: string
   active: boolean
   task_type: string
   model_id: string

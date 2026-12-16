@@ -136,6 +136,15 @@ export function RemoteCreateTab({
     }
   }, [onDraftChange, presets?.sfx_defaults, sfxDuration])
 
+  // Align default song duration with backend song_defaults (safe fallback 60s when missing)
+  useEffect(() => {
+    const backendDefault = presets?.song_defaults?.duration_sec
+    if (typeof backendDefault !== 'number' || !Number.isFinite(backendDefault) || backendDefault <= 0) return
+    const safeDefault = Math.round(backendDefault)
+    if (![30, 60, 90, 120].includes(safeDefault)) return
+    onDraftChange((prev) => (prev.songDuration === safeDefault ? prev : { ...prev, songDuration: safeDefault }))
+  }, [onDraftChange, presets?.song_defaults?.duration_sec])
+
   const sfxMaxDur = Math.max(4, Math.min(60, Math.round(presets?.sfx_defaults?.max_duration || 30)))
 
   const handleTtsSubmit = async (e: React.FormEvent) => {
@@ -221,11 +230,31 @@ export function RemoteCreateTab({
     return txt(COPY.sfxTrackTypes.sfx, isZh)
   }
 
+  const etaHint =
+    mode === 'tts'
+      ? txt(COPY.remote.createEtaTts, isZh)
+      : mode === 'sfx'
+        ? txt(COPY.remote.createEtaSfx, isZh)
+        : txt(COPY.remote.createEtaSong, isZh)
+
   return (
     <div className="space-y-4">
-      <h1 className="font-display text-lg font-semibold text-[var(--ink-primary)]">
-        {txt(COPY.remote.createHeading, isZh)}
-      </h1>
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="font-display text-lg font-semibold text-[var(--ink-primary)]">
+          {txt(COPY.remote.createHeading, isZh)}
+        </h1>
+        <span className="text-[11px] text-[var(--ink-secondary)]">
+          {txt(COPY.remote.createRequiredHint, isZh)}
+        </span>
+      </div>
+
+      <div
+        data-testid="remote-create-eta-hint"
+        className="rounded-2xl bg-[var(--surface-inner)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)] leading-relaxed space-y-1"
+      >
+        <p>{etaHint}</p>
+        <p className="text-[var(--ink-secondary)]">{txt(COPY.remote.createQueueBusyHint, isZh)}</p>
+      </div>
 
       {/* Mode selector tabs */}
       <div
@@ -326,7 +355,7 @@ export function RemoteCreateTab({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label htmlFor="remote-tts-text" className="text-xs font-medium text-[var(--ink-primary)]">
-                      {txt(COPY.remote.ttsTextLabel, isZh)}
+                      {txt(COPY.remote.ttsTextLabel, isZh)} <span aria-hidden="true" className="text-[var(--status-rose-ink)]">*</span>
                     </label>
                     <span className="text-xs font-mono-tabular text-[var(--ink-secondary)]">
                       {ttsText.length}/900
@@ -428,9 +457,14 @@ export function RemoteCreateTab({
                 )}
 
                 <div className="space-y-1.5">
-                  <label htmlFor="remote-sfx-prompt" className="block text-xs font-medium text-[var(--ink-primary)]">
-                    {txt(COPY.remote.sfxPromptLabel, isZh)}
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="remote-sfx-prompt" className="text-xs font-medium text-[var(--ink-primary)]">
+                      {txt(COPY.remote.sfxPromptLabel, isZh)} <span aria-hidden="true" className="text-[var(--status-rose-ink)]">*</span>
+                    </label>
+                    <span data-testid="remote-sfx-prompt-count" className="text-xs font-mono-tabular text-[var(--ink-secondary)]">
+                      {sfxPrompt.length}/600
+                    </span>
+                  </div>
                   <textarea
                     id="remote-sfx-prompt"
                     rows={3}
@@ -553,9 +587,14 @@ export function RemoteCreateTab({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label htmlFor="remote-song-style" className="block text-xs font-medium text-[var(--ink-primary)]">
-                    {txt(COPY.remote.songStyleLabel, isZh)}
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="remote-song-style" className="text-xs font-medium text-[var(--ink-primary)]">
+                      {txt(COPY.remote.songStyleLabel, isZh)} <span aria-hidden="true" className="text-[var(--status-rose-ink)]">*</span>
+                    </label>
+                    <span data-testid="remote-song-style-count" className="text-xs font-mono-tabular text-[var(--ink-secondary)]">
+                      {songStyle.length}/600
+                    </span>
+                  </div>
                   <textarea
                     id="remote-song-style"
                     rows={2}
@@ -595,9 +634,14 @@ export function RemoteCreateTab({
 
                 {!songInstrumental && (
                   <div className="space-y-1.5">
-                    <label htmlFor="remote-song-lyrics" className="block text-xs font-medium text-[var(--ink-primary)]">
-                      {txt(COPY.remote.songLyricsLabel, isZh)}
-                    </label>
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="remote-song-lyrics" className="text-xs font-medium text-[var(--ink-primary)]">
+                        {txt(COPY.remote.songLyricsLabel, isZh)} <span aria-hidden="true" className="text-[var(--status-rose-ink)]">*</span>
+                      </label>
+                      <span data-testid="remote-song-lyrics-count" className="text-xs font-mono-tabular text-[var(--ink-secondary)]">
+                        {songLyrics.length}/4000
+                      </span>
+                    </div>
                     <textarea
                       id="remote-song-lyrics"
                       rows={4}

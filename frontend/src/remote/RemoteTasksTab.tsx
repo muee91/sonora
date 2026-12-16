@@ -13,9 +13,56 @@ import { COPY, fmt, txt } from '../lib/copy'
 import {
   buildSafeRemoteDownloadUrl,
   buildSafeRemoteMediaUrl,
+  formatDurationMmSs,
   type RemoteAddonTaskDto,
   type RemoteTaskDto,
 } from './remote-client'
+
+/** Friendly bilingual stage labels for known backend English keys; Chinese sentences pass through. */
+export function formatTaskStage(stage: string, isZh: boolean): string {
+  const raw = (stage || '').trim()
+  if (!raw) return ''
+  const key = raw.toLowerCase()
+  const map: Record<string, Parameters<typeof txt>[0]> = {
+    queued: COPY.remote.tasksStageQueued,
+    pending: COPY.remote.tasksStageQueued,
+    waiting: COPY.remote.tasksStageQueued,
+    loading: COPY.remote.tasksStageLoading,
+    loading_model: COPY.remote.tasksStageLoading,
+    model_loading: COPY.remote.tasksStageLoading,
+    running: COPY.remote.tasksStageRunning,
+    generating: COPY.remote.tasksStageRunning,
+    diffusion: COPY.remote.tasksStageDiffusion,
+    sampling: COPY.remote.tasksStageDiffusion,
+    encoding: COPY.remote.tasksStageEncoding,
+    preprocess: COPY.remote.tasksStageEncoding,
+    preprocessing: COPY.remote.tasksStageEncoding,
+    decoding: COPY.remote.tasksStageDecoding,
+    postprocess: COPY.remote.tasksStageDecoding,
+    postprocessing: COPY.remote.tasksStageDecoding,
+    synthesizing: COPY.remote.tasksStageSynthesizing,
+    synthesis: COPY.remote.tasksStageSynthesizing,
+    mixing: COPY.remote.tasksStageMixing,
+    mastering: COPY.remote.tasksStageMixing,
+    exporting: COPY.remote.tasksStageExporting,
+    saving: COPY.remote.tasksStageExporting,
+    completed: COPY.remote.tasksStageCompleted,
+    done: COPY.remote.tasksStageCompleted,
+    cancelling: COPY.remote.tasksStageCancelling,
+    cancelled: COPY.remote.tasksStageCancelled,
+    failed: COPY.remote.tasksStageFailed,
+    error: COPY.remote.tasksStageFailed,
+  }
+  const entry = map[key]
+  if (entry) return txt(entry, isZh)
+  return raw
+}
+
+/** Unified mm:ss duration/elapsed formatting; unknown or non-positive values show `--:--`. */
+export function formatTaskTime(seconds: number | null | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '--:--'
+  return formatDurationMmSs(seconds)
+}
 
 interface RemoteTasksTabProps {
   isZh: boolean
@@ -113,7 +160,7 @@ export function RemoteTasksTab({
       </div>
 
       {/* Non-sensitive engine_busy notice (when another session or desktop is using inference engine) */}
-      {engineBusy && !addonTask && !hasOwnRunning && (
+      {engineBusy && !addonTask?.active && !hasOwnRunning && (
         <div
           role="status"
           data-testid="remote-engine-busy-notice"
@@ -151,8 +198,8 @@ export function RemoteTasksTab({
             />
           </div>
           <div className="flex items-center justify-between text-xs text-[var(--ink-secondary)]">
-            <span>
-              {addonTask.stage || addonTask.task_type}
+            <span data-testid="remote-addon-stage">
+              {formatTaskStage(addonTask.stage, isZh) || addonTask.task_type}
               {addonTask.total_steps > 0
                 ? ` · ${fmt(txt(COPY.remote.tasksStepCount, isZh), {
                     step: addonTask.step,
@@ -160,7 +207,9 @@ export function RemoteTasksTab({
                   })}`
                 : ''}
             </span>
-            <span className="font-mono-tabular">{Math.round(addonTask.elapsed_sec)}s</span>
+            <span data-testid="remote-addon-elapsed" className="font-mono-tabular">
+              {formatTaskTime(addonTask.elapsed_sec)}
+            </span>
           </div>
         </section>
       )}
@@ -251,8 +300,18 @@ export function RemoteTasksTab({
                       </p>
                     )}
                   </div>
-                  <span className="text-xs font-mono-tabular text-[var(--ink-secondary)] shrink-0">
-                    {task.elapsed_sec > 0 ? `${task.elapsed_sec.toFixed(1)}s` : ''}
+                  <span className="text-xs font-mono-tabular text-[var(--ink-secondary)] shrink-0 text-right space-y-0.5">
+                    {task.status === 'running' && (
+                      <span
+                        data-testid={`remote-task-percent-${task.task_id}`}
+                        className="block font-semibold text-[var(--status-amber-ink)]"
+                      >
+                        {Math.round(Math.max(0, Math.min(100, task.progress)))}%
+                      </span>
+                    )}
+                    <span data-testid={`remote-task-elapsed-${task.task_id}`} className="block">
+                      {formatTaskTime(task.elapsed_sec)}
+                    </span>
                   </span>
                 </div>
 

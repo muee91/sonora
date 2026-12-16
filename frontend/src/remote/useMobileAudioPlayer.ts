@@ -12,7 +12,7 @@ import {
   type RemoteTaskDto,
 } from './remote-client'
 
-export type MobilePlaylistScope = 'song' | 'take' | 'sfx' | 'all'
+export type MobilePlaylistScope = 'song' | 'take' | 'sfx' | 'cover' | 'all'
 
 export interface MobileAudioTrack {
   id: string
@@ -216,6 +216,7 @@ export function useMobileAudioPlayer({
   const retryInFlightRef = useRef(false)
   const wantsPlayRef = useRef(false)
   const playSeqRef = useRef(0)
+  const historyRef = useRef<MobileAudioTrack[]>([])
 
   // Re-probe volume writability once the actual <audio> element is mounted
   useEffect(() => {
@@ -320,9 +321,14 @@ export function useMobileAudioPlayer({
   }, [onAlert])
 
   const playTrack = useCallback(
-    async (track: MobileAudioTrack): Promise<void> => {
+    async (track: MobileAudioTrack, opts?: { skipHistory?: boolean }): Promise<void> => {
       // Explicit play always clears prior retry exhaustion for this track
       retriedCountRef.current.delete(track.id)
+      const prevActive = currentTrackRef.current
+      if (!opts?.skipHistory && prevActive && prevActive.id !== track.id) {
+        historyRef.current.push(prevActive)
+        if (historyRef.current.length > 50) historyRef.current.shift()
+      }
       setCurrentTrack(track)
       currentTrackRef.current = track
       setDuration(track.duration)
@@ -579,6 +585,18 @@ export function useMobileAudioPlayer({
   )
 
   const prevTrack = useCallback(async (): Promise<void> => {
+    if (playOrderRef.current === 'shuffle') {
+      const stack = historyRef.current
+      let target: MobileAudioTrack | null = null
+      while (stack.length > 0 && !target) {
+        const candidate = stack.pop() || null
+        if (candidate && candidate.id !== currentTrackRef.current?.id) target = candidate
+      }
+      if (target) {
+        await playTrack(target, { skipHistory: true })
+        return
+      }
+    }
     const prev = pickNextTrack(-1, false)
     if (prev) {
       await playTrack(prev)
@@ -590,6 +608,7 @@ export function useMobileAudioPlayer({
     wantsPlayRef.current = false
     retryInFlightRef.current = false
     retriedCountRef.current.clear()
+    historyRef.current = []
     const audio = audioRef.current
     if (audio) {
       audio.pause()
@@ -710,11 +729,25 @@ export function useMobileAudioPlayer({
     const ms = navigator.mediaSession
     try {
       if (currentTrack && typeof MediaMetadata !== 'undefined') {
+        let absoluteCover: string | null = null
+        if (currentTrack.coverUrl) {
+          try {
+            const origin = window.location.origin
+            const base = origin && origin !== 'null' ? origin : window.location.href
+            const resolved = new URL(currentTrack.coverUrl, base)
+            absoluteCover =
+              resolved.protocol === 'http:' || resolved.protocol === 'https:'
+                ? resolved.href
+                : currentTrack.coverUrl
+          } catch {
+            absoluteCover = currentTrack.coverUrl
+          }
+        }
         ms.metadata = new MediaMetadata({
           title: currentTrack.title,
           artist: currentTrack.artist || 'Sonora',
           album: currentTrack.subtitle || 'Sonora',
-          artwork: currentTrack.coverUrl ? [{ src: currentTrack.coverUrl }] : [],
+          artwork: absoluteCover ? [{ src: absoluteCover }] : [],
         })
       } else {
         ms.metadata = null
@@ -724,6 +757,35 @@ export function useMobileAudioPlayer({
       // Ignore MediaMetadata errors in headless/stub environments
     }
   }, [currentTrack, enabled, isPlaying])
+
+  // Keep native audio.loop consistent with single-track repeat order
+  useEffect(() => {
+    const audio = audioRef.current
+    if (audio) {
+      audio.loop = playOrder === 'single'
+    }
+  }, [playOrder, enabled, currentTrack?.id])
+
+  // Lock-screen / notification scrubber position state (guarded against NaN / Infinity / duration <= 0)
+  useEffect(() => {
+    if (!enabled) return
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !navigator.mediaSession) {
+      return
+    }
+    const ms = navigator.mediaSession as MediaSession & {
+      setPositionState?: (state?: { duration: number; playbackRate: number; position: number }) => void
+    }
+    if (typeof ms.setPositionState !== 'function') return
+    const rawDuration = Number.isFinite(duration) && duration > 0 ? duration : 0
+    if (rawDuration <= 0) return
+    const rawPos = Number.isFinite(currentTime) ? currentTime : 0
+    const position = Math.min(Math.max(0, rawPos), rawDuration)
+    try {
+      ms.setPositionState({ duration: rawDuration, playbackRate: 1, position })
+    } catch {
+      // Ignore unsupported / out-of-range position state
+    }
+  }, [currentTime, duration, enabled, currentTrack?.id])
 
   useEffect(() => {
     if (!enabled) {
@@ -761,7 +823,10 @@ export function useMobileAudioPlayer({
     })
 
     return () => {
-      clearNavigatorMediaSession()
+      // Only unbind action handlers here so metadata/playbackState set by the metadata effect is not wiped
+      for (const action of MEDIA_SESSION_ACTIONS) {
+        bindAction(action, null)
+      }
     }
   }, [enabled, nextTrack, pause, prevTrack, seek, togglePlay])
 

@@ -14,6 +14,7 @@ import {
   Play,
   RefreshCw,
   ShieldAlert,
+  SkipForward,
   Sparkles,
   Sun,
   WifiOff,
@@ -198,6 +199,7 @@ function RemoteAppInner({
   const libraryAbortRef = useRef<AbortController | null>(null)
   const tasksAbortRef = useRef<AbortController | null>(null)
   const sessionProbeInFlightRef = useRef(false)
+  const addonOwnerTaskIdRef = useRef<string | null>(null)
   const playerResetRef = useRef<() => void>(() => {})
   const presetsRef = useRef<RemotePresetsDto | null>(presets)
   presetsRef.current = presets
@@ -293,6 +295,7 @@ function RemoteAppInner({
     setTasksInitialLoading(true)
     setTasksError(null)
     setAddonTask(null)
+    addonOwnerTaskIdRef.current = null
     setEngineBusy(false)
     setAllLibraryItems([])
     setLibraryInitialLoading(true)
@@ -697,6 +700,12 @@ function RemoteAppInner({
         }
         setTasks(msg.tasks)
         setAddonTask(msg.addon_task)
+        if (msg.addon_task?.active) {
+          const runningSong = msg.tasks.find((t) => t.kind === 'song' && t.status === 'running')
+          addonOwnerTaskIdRef.current = msg.addon_task.id || msg.addon_task.task_id || runningSong?.task_id || null
+        } else {
+          addonOwnerTaskIdRef.current = null
+        }
         setEngineBusy(msg.engine_busy)
         setTasksInitialLoading(false)
         setTasksError(null)
@@ -730,12 +739,34 @@ function RemoteAppInner({
         }
         case 'task_update': {
           setTasks((prev) => upsertTask(prev, msg.task))
+          if (msg.task.kind === 'song' && msg.task.status === 'running') {
+            addonOwnerTaskIdRef.current = msg.task.task_id
+          }
           if (
             msg.task.status === 'completed' ||
             msg.task.status === 'cancelled' ||
             msg.task.status === 'failed'
           ) {
-            setAddonTask(null)
+            setAddonTask((prev) => {
+              if (!prev) return prev
+              const addonId = prev.id || prev.task_id || null
+              const ownerId = addonOwnerTaskIdRef.current
+              // Only clear the progress card when the finished/cancelled task is the one that owns it
+              if (addonId) {
+                return addonId === msg.task.task_id ? null : prev
+              }
+              if (ownerId) {
+                if (ownerId !== msg.task.task_id) return prev
+                addonOwnerTaskIdRef.current = null
+                return null
+              }
+              // Backend omitted owner id: only a song task can own an addon progress card
+              if (msg.task.kind === 'song' && prev.task_type === 'song') {
+                addonOwnerTaskIdRef.current = null
+                return null
+              }
+              return prev
+            })
           }
           break
         }
@@ -1654,9 +1685,26 @@ function RemoteAppInner({
       {showMiniPlayer && player.currentTrack && (
         <div
           data-testid="remote-mini-player"
-          className="shrink-0 bg-[var(--surface-card)] border-t border-[var(--border-strong)] px-3 py-1.5"
+          className="relative shrink-0 bg-[var(--surface-card)] border-t border-[var(--border-strong)] px-3 py-1.5"
         >
-          <div className="max-w-md mx-auto flex items-center gap-2">
+          {/* Top hairline playback progress indicator */}
+          <div
+            aria-hidden="true"
+            data-testid="remote-mini-player-progress"
+            className="pointer-events-none absolute left-0 right-0 top-0 h-[3px] bg-[var(--surface-recessed)] overflow-hidden"
+          >
+            <div
+              className="h-full bg-amber-400 transition-[width] duration-150"
+              style={{
+                width: `${
+                  player.duration > 0 && Number.isFinite(player.duration)
+                    ? Math.min(100, Math.max(0, (player.currentTime / player.duration) * 100))
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+          <div className="max-w-md mx-auto flex items-center gap-1.5">
             <button
               type="button"
               data-testid="remote-mini-player-open"
@@ -1691,6 +1739,16 @@ function RemoteAppInner({
                     : txt(COPY.remote.miniPlayerPaused, isZh)}
                 </p>
               </div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="remote-mini-player-next"
+              aria-label={txt(COPY.a11y.remoteNextTrack, isZh)}
+              onClick={() => void player.nextTrack(false)}
+              className="min-w-[44px] min-h-[44px] rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-primary)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <SkipForward className="w-4 h-4" aria-hidden="true" />
             </button>
 
             <button

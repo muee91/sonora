@@ -84,6 +84,10 @@ export function RemotePlayerTab({
     draftSeek !== null
       ? draftSeek
       : Math.min(Math.max(0, currentTime), effectiveDuration || Math.max(0, currentTime))
+  const playedPercent =
+    effectiveDuration > 0
+      ? Math.min(100, Math.max(0, (displayedTime / effectiveDuration) * 100))
+      : 0
   const displayedVolume = draftVolume !== null ? clampAudioVolume(draftVolume) : safeVolume
   const effectiveMuted = isMuted || (isVolumeWritable && displayedVolume === 0)
 
@@ -100,6 +104,7 @@ export function RemotePlayerTab({
     { id: 'song', label: txt(COPY.remote.scopeSong, isZh) },
     { id: 'take', label: txt(COPY.remote.scopeTake, isZh) },
     { id: 'sfx', label: txt(COPY.remote.scopeSfx, isZh) },
+    { id: 'cover', label: txt(COPY.remote.scopeCover, isZh) },
     { id: 'all', label: txt(COPY.remote.scopeAll, isZh) },
   ]
 
@@ -112,7 +117,16 @@ export function RemotePlayerTab({
   const hasAnyTrack = Boolean(currentTrack) || queue.length > 0
 
   const commitSeekValue = (val: number) => {
+    // Deduplicate duplicate seek commits (pointerup + mouseup + touchend can all fire for one drag)
+    if (!isSeekingRef.current) return
     isSeekingRef.current = false
+    setDraftSeek(null)
+    if (Number.isFinite(val)) {
+      onSeek(val)
+    }
+  }
+
+  const handleRangeKeyCommit = (val: number) => {
     setDraftSeek(null)
     if (Number.isFinite(val)) {
       onSeek(val)
@@ -179,59 +193,71 @@ export function RemotePlayerTab({
                 data-testid="remote-play-status-text"
                 className="text-xs text-[var(--status-amber-ink)] font-medium mt-1"
               >
-                {isPlaying ? txt(COPY.remote.nowPlayingTag, isZh) : txt(COPY.a11y.pause, isZh)}
+                {isPlaying ? txt(COPY.remote.nowPlayingTag, isZh) : txt(COPY.remote.pausedLabel, isZh)}
                 {` · ${orderLabel}`}
               </p>
             )}
           </div>
         </div>
 
-        {/* Seek scrubber */}
+        {/* Seek scrubber with played-progress highlight track */}
         <div className="space-y-1">
-          <input
-            type="range"
-            min={0}
-            max={effectiveDuration > 0 ? effectiveDuration : 100}
-            step={0.1}
-            value={Math.min(displayedTime, effectiveDuration > 0 ? effectiveDuration : 100)}
-            disabled={!currentTrack || effectiveDuration <= 0}
-            aria-label={txt(COPY.a11y.remoteSeekSlider, isZh)}
-            data-testid="remote-seek-slider"
-            onPointerDown={() => {
-              isSeekingRef.current = true
-            }}
-            onMouseDown={() => {
-              isSeekingRef.current = true
-            }}
-            onTouchStart={() => {
-              isSeekingRef.current = true
-            }}
-            onChange={(e) => {
-              const targetVal = Number(e.target.value)
-              if (isSeekingRef.current) {
-                setDraftSeek(targetVal)
-              } else {
-                commitSeekValue(targetVal)
-              }
-            }}
-            onMouseUp={(e) => {
-              commitSeekValue(Number((e.target as HTMLInputElement).value))
-            }}
-            onTouchEnd={(e) => {
-              commitSeekValue(Number((e.target as HTMLInputElement).value))
-            }}
-            onPointerUp={(e) => {
-              commitSeekValue(Number((e.target as HTMLInputElement).value))
-            }}
-            onTouchCancel={cancelSeekDrag}
-            onPointerCancel={cancelSeekDrag}
-            onKeyUp={(e) => {
-              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+          <div className="relative w-full">
+            <div
+              aria-hidden="true"
+              data-testid="remote-seek-fill-track"
+              className="pointer-events-none absolute left-0 right-0 top-1/2 -translate-y-1/2 h-[5px] rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] overflow-hidden"
+            >
+              <div
+                className="h-full rounded-full bg-amber-400 transition-[width] duration-150"
+                style={{ width: `${playedPercent}%` }}
+              />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={effectiveDuration > 0 ? effectiveDuration : 100}
+              step={0.1}
+              value={Math.min(displayedTime, effectiveDuration > 0 ? effectiveDuration : 100)}
+              disabled={!currentTrack || effectiveDuration <= 0}
+              aria-label={txt(COPY.a11y.remoteSeekSlider, isZh)}
+              data-testid="remote-seek-slider"
+              onPointerDown={() => {
+                isSeekingRef.current = true
+              }}
+              onMouseDown={() => {
+                isSeekingRef.current = true
+              }}
+              onTouchStart={() => {
+                isSeekingRef.current = true
+              }}
+              onChange={(e) => {
+                const targetVal = Number(e.target.value)
+                if (isSeekingRef.current) {
+                  setDraftSeek(targetVal)
+                } else {
+                  commitSeekValue(targetVal)
+                }
+              }}
+              onMouseUp={(e) => {
                 commitSeekValue(Number((e.target as HTMLInputElement).value))
-              }
-            }}
-            className="beui-slider w-full min-h-[44px] disabled:opacity-45"
-          />
+              }}
+              onTouchEnd={(e) => {
+                commitSeekValue(Number((e.target as HTMLInputElement).value))
+              }}
+              onPointerUp={(e) => {
+                commitSeekValue(Number((e.target as HTMLInputElement).value))
+              }}
+              onTouchCancel={cancelSeekDrag}
+              onPointerCancel={cancelSeekDrag}
+              onKeyUp={(e) => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+                  handleRangeKeyCommit(Number((e.target as HTMLInputElement).value))
+                }
+              }}
+              className="beui-slider relative z-10 w-full min-h-[44px] bg-transparent disabled:opacity-45"
+            />
+          </div>
           <div className="flex items-center justify-between text-xs font-mono-tabular text-[var(--ink-secondary)]">
             <span data-testid="remote-current-time">{formatDurationMmSs(displayedTime)}</span>
             <span data-testid="remote-total-duration">{formatDurationMmSs(effectiveDuration)}</span>
@@ -367,7 +393,7 @@ export function RemotePlayerTab({
         <div
           role="group"
           aria-label={txt(COPY.a11y.remotePlaylistScope, isZh)}
-          className="grid grid-cols-4 gap-1.5"
+          className="grid grid-cols-5 gap-1.5"
         >
           {scopes.map((sc) => {
             const active = playlistScope === sc.id
@@ -437,7 +463,7 @@ export function RemotePlayerTab({
                       </span>
                       {isCurrent && (
                         <span className="text-[11px] font-medium text-[var(--status-amber-ink)]">
-                          {isPlaying ? txt(COPY.remote.nowPlayingTag, isZh) : txt(COPY.a11y.pause, isZh)}
+                          {isPlaying ? txt(COPY.remote.nowPlayingTag, isZh) : txt(COPY.remote.pausedLabel, isZh)}
                         </span>
                       )}
                     </div>
