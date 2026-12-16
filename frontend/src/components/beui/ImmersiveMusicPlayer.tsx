@@ -436,37 +436,6 @@ export function ImmersiveMusicPlayer({
     return buildLocalEstimatedTimings(singableLines, effectiveDuration)
   }, [hasLyrics, localTimings, singableLines, effectiveDuration])
 
-  const hasPartialMatchedFilter = useMemo(() => {
-    if (timingMode !== 'asr' || !localTimings || localTimings.length !== singableLines.length) {
-      return false
-    }
-    const hasTrue = localTimings.some((t) => t.matched === true)
-    const hasFalse = localTimings.some((t) => t.matched === false)
-    return hasTrue && hasFalse
-  }, [timingMode, localTimings, singableLines.length])
-
-  const visibleParsedLyrics = useMemo(() => {
-    if (!hasPartialMatchedFilter || !localTimings) return parsedLyrics
-    const keptLines = parsedLyrics.filter(
-      (entry) => entry.kind === 'tag' || localTimings[entry.lineIdx ?? -1]?.matched !== false,
-    )
-    return keptLines.filter((entry, idx) => {
-      if (entry.kind !== 'tag') return true
-      for (let j = idx + 1; j < keptLines.length; j += 1) {
-        if (keptLines[j].kind === 'line') return true
-        if (keptLines[j].kind === 'tag') return false
-      }
-      return false
-    })
-  }, [parsedLyrics, hasPartialMatchedFilter, localTimings])
-
-  const visibleCopyLyrics = useMemo(() => {
-    if (!hasPartialMatchedFilter) return rawLyrics
-    return visibleParsedLyrics
-      .map((entry) => (entry.kind === 'tag' ? `[${entry.text}]` : entry.text))
-      .join('\n')
-  }, [hasPartialMatchedFilter, visibleParsedLyrics, rawLyrics])
-
   const songSections = useMemo(
     () => parseSongSections(rawLyrics, effectiveTimings, effectiveDuration, isZh),
     [rawLyrics, effectiveTimings, effectiveDuration, isZh],
@@ -486,29 +455,22 @@ export function ImmersiveMusicPlayer({
     if (!effectiveTimings.length) return -1
     if (isAligning && timingMode !== 'asr') return -1
     const t = displayCurrentTime + 0.15
-    const sungIndices = effectiveTimings
-      .map((tm, idx) => ({ tm, idx }))
-      .filter(({ tm }) => !hasPartialMatchedFilter || tm.matched !== false)
-    if (!sungIndices.length || t < sungIndices[0].tm.start) return -1
-    let active = sungIndices[0].idx
-    for (const { tm, idx } of sungIndices) {
-      if (t >= tm.start) {
+    if (t < effectiveTimings[0].start) return -1
+    let active = 0
+    for (let idx = 0; idx < effectiveTimings.length; idx += 1) {
+      if (t >= effectiveTimings[idx].start) {
         active = idx
       } else {
         break
       }
     }
     return active
-  }, [effectiveTimings, displayCurrentTime, isAligning, timingMode, hasPartialMatchedFilter])
+  }, [effectiveTimings, displayCurrentTime, isAligning, timingMode])
 
   const isInIntro = useMemo(() => {
     if (!effectiveTimings.length) return false
-    const firstSung = effectiveTimings.find(
-      (tm) => !hasPartialMatchedFilter || tm.matched !== false,
-    )
-    if (!firstSung) return false
-    return displayCurrentTime + 0.15 < firstSung.start
-  }, [effectiveTimings, displayCurrentTime, hasPartialMatchedFilter])
+    return displayCurrentTime + 0.15 < effectiveTimings[0].start
+  }, [effectiveTimings, displayCurrentTime])
 
   // Stem mixer lifecycle:
   // 1) Gently pre-decode stems 1-by-1 in background after entering the player (for tracks <= 6 min),
@@ -1003,7 +965,7 @@ export function ImmersiveMusicPlayer({
 
   const handleCopyLyrics = async () => {
     try {
-      await navigator.clipboard.writeText(visibleCopyLyrics)
+      await navigator.clipboard.writeText(rawLyrics)
       setCopiedFlash(true)
       playUiSound('success', soundEnabled)
       window.setTimeout(() => setCopiedFlash(false), 1600)
@@ -1648,7 +1610,7 @@ export function ImmersiveMusicPlayer({
                   </div>
                 )}
 
-                {visibleParsedLyrics.map((entry, idx) => {
+                {parsedLyrics.map((entry, idx) => {
                   if (entry.kind === 'tag') {
                     return (
                       <div
@@ -1661,6 +1623,7 @@ export function ImmersiveMusicPlayer({
                   }
                   const li = entry.lineIdx ?? 0
                   const timing = effectiveTimings[li]
+                  const isEstimatedAsrLine = timingMode === 'asr' && timing?.matched === false
                   const isActive = li === activeLineIdx
                   const dist = activeLineIdx >= 0 ? Math.abs(li - activeLineIdx) : 1
                   const opacityCls = isActive
@@ -1693,8 +1656,8 @@ export function ImmersiveMusicPlayer({
                         title={
                           timing
                             ? isZh
-                              ? `跳转到 ${formatTimecode(timing.start)}`
-                              : `Jump to ${formatTimecode(timing.start)}`
+                              ? `跳转到 ${formatTimecode(timing.start)}${isEstimatedAsrLine ? '（估算时间）' : ''}`
+                              : `Jump to ${formatTimecode(timing.start)}${isEstimatedAsrLine ? ' (estimated)' : ''}`
                             : undefined
                         }
                         onClick={() => {
@@ -1760,11 +1723,18 @@ export function ImmersiveMusicPlayer({
                         </div>
                         {timing && (
                           <span
+                            title={
+                              isEstimatedAsrLine
+                                ? isZh
+                                  ? '估算时间（ASR 未精确对齐）'
+                                  : 'Estimated timing (ASR unmatched)'
+                                : undefined
+                            }
                             className={`font-mono-tabular text-[11px] w-11 text-right select-none transition-opacity duration-300 ${
                               isActive
                                 ? 'text-amber-500/85 dark:text-amber-300/85 opacity-100'
                                 : 'text-ink-muted opacity-25 group-hover:opacity-85'
-                            }`}
+                            } ${isEstimatedAsrLine ? 'border-b border-dotted border-current/45' : ''}`}
                           >
                             {formatTimecode(timing.start)}
                           </span>
