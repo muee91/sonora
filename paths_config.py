@@ -301,7 +301,12 @@ def pick_directory_dialog(prompt: str = "选择文件夹") -> Optional[str]:
     import subprocess
 
     if sys.platform == "darwin":
-        safe_prompt = prompt.replace('"', '\\"')
+        safe_prompt = (
+            prompt.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\r", " ")
+            .replace("\n", " ")
+        )
         script = f'POSIX path of (choose folder with prompt "{safe_prompt}")'
         proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=180)
         if proc.returncode != 0:

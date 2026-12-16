@@ -43,6 +43,7 @@ interface LoadedStemNode {
 export class StemMixerEngine {
   private ctx: AudioContext | null = null
   private masterGain: GainNode | null = null
+  private limiter: DynamicsCompressorNode | null = null
   private spaceChain: AudioSpaceChain | null = null
   private spaceMode: AudioSpaceMode = 'studio'
   private masterAnalyser: AnalyserNode | null = null
@@ -51,6 +52,8 @@ export class StemMixerEngine {
   private unregisterShutdown: (() => void) | null = null
   private duration = 0
   private isPlaying = false
+  private playToken = 0
+  private endTimer: number | null = null
   private startedAtCtx = 0
   private offsetAtStart = 0
   private pausedAt = 0
@@ -61,7 +64,9 @@ export class StemMixerEngine {
   private endFiredForRun = false
   private disposed = false
   private loaded = false
+  private loadedSignature = ''
   private loadPromise: Promise<number> | null = null
+  private loadingSignature = ''
   private progressCb: ((loaded: number, total: number) => void) | null = null
   private progressState = { loaded: 0, total: 0 }
 
@@ -88,17 +93,30 @@ export class StemMixerEngine {
     return this.isPlaying
   }
 
-  getCurrentTime(): number {
-    if (!this.isPlaying || !this.ctx) return this.pausedAt
-    const elapsed = Math.max(0, this.ctx.currentTime - this.startedAtCtx) * this.rate
-    const pos = Math.min(this.duration, this.offsetAtStart + elapsed)
-    if (this.duration > 0 && pos >= this.duration - 0.02 && !this.endFiredForRun) {
+  private clearEndTimer() {
+    if (this.endTimer !== null) {
+      window.clearTimeout(this.endTimer)
+      this.endTimer = null
+    }
+  }
+
+  private scheduleEndTimer(fromOffsetSec: number, runToken: number) {
+    this.clearEndTimer()
+    if (this.duration <= 0) return
+    const remainMs = Math.max(20, ((this.duration - fromOffsetSec) / Math.max(0.25, this.rate)) * 1000 + 40)
+    this.endTimer = window.setTimeout(() => {
+      if (this.playToken !== runToken || !this.isPlaying || this.endFiredForRun) return
       this.endFiredForRun = true
       this.pause()
       this.pausedAt = this.duration
       this.endCallback?.()
-    }
-    return pos
+    }, remainMs)
+  }
+
+  getCurrentTime(): number {
+    if (!this.isPlaying || !this.ctx) return this.pausedAt
+    const elapsed = Math.max(0, this.ctx.currentTime - this.startedAtCtx) * this.rate
+    return Math.min(this.duration, this.offsetAtStart + elapsed)
   }
 
   async load(
@@ -107,24 +125,32 @@ export class StemMixerEngine {
     onProgress?: (loaded: number, total: number) => void,
   ): Promise<number> {
     if (onProgress) this.setProgressListener(onProgress)
-    if (this.loaded) return this.duration
-    if (this.loadPromise) return this.loadPromise
-    this.loadPromise = this._loadInternal(stems, signal)
+    const sig = stems.map((s) => `${s.id}:${normalizeAudioUrl(s.url)}`).join('|')
+    if (this.loaded && this.loadedSignature === sig) return this.duration
+    if (this.loadPromise && this.loadingSignature === sig) return this.loadPromise
+    this.loadingSignature = sig
+    const p = this._loadInternal(stems, sig, signal)
+    this.loadPromise = p
     try {
-      return await this.loadPromise
+      return await p
     } finally {
-      this.loadPromise = null
+      if (this.loadPromise === p) {
+        this.loadPromise = null
+        this.loadingSignature = ''
+      }
     }
   }
 
   private async _loadInternal(
     stems: MixerStemSpec[],
+    signature: string,
     signal: AbortSignal,
   ): Promise<number> {
     this.stopSources()
     this.nodes.clear()
     this.duration = 0
     this.loaded = false
+    this.loadedSignature = ''
 
     const Ctx =
       window.AudioContext ||
@@ -136,12 +162,19 @@ export class StemMixerEngine {
       this.masterGain.gain.value = this.masterVolume
       this.spaceChain = createAudioSpaceChain(this.ctx)
       this.spaceChain.setMode(this.spaceMode)
+      this.limiter = this.ctx.createDynamicsCompressor()
+      this.limiter.threshold.value = -1.5
+      this.limiter.knee.value = 6
+      this.limiter.ratio.value = 12
+      this.limiter.attack.value = 0.003
+      this.limiter.release.value = 0.12
       this.masterAnalyser = this.ctx.createAnalyser()
       this.masterAnalyser.fftSize = 256
       this.masterAnalyser.smoothingTimeConstant = 0.72
       this.masterFreqData = new Uint8Array(new ArrayBuffer(this.masterAnalyser.frequencyBinCount))
       this.masterGain.connect(this.spaceChain.input)
-      this.spaceChain.output.connect(this.masterAnalyser)
+      this.spaceChain.output.connect(this.limiter)
+      this.limiter.connect(this.masterAnalyser)
       this.masterAnalyser.connect(this.ctx.destination)
       if (!this.unregisterShutdown) {
         this.unregisterShutdown = registerAudioShutdownHook(() => {
@@ -197,6 +230,7 @@ export class StemMixerEngine {
     }
     this.duration = maxDur
     this.loaded = true
+    this.loadedSignature = signature
     this.applyStates(this.stateMap)
     return maxDur
   }
@@ -235,6 +269,7 @@ export class StemMixerEngine {
       for (const node of this.nodes.values()) {
         if (node.source) node.source.playbackRate.value = nextRate
       }
+      this.scheduleEndTimer(cur, this.playToken)
     } else {
       this.rate = nextRate
     }
@@ -242,20 +277,27 @@ export class StemMixerEngine {
 
   async play(offsetSec?: number) {
     if (!this.ctx || this.nodes.size === 0 || this.disposed) return
+    const token = ++this.playToken
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume()
     }
+    if (token !== this.playToken || this.disposed || !this.ctx) return
     this.stopSources()
     const rawOffset = offsetSec !== undefined ? offsetSec : this.pausedAt
     const startOffset =
       rawOffset >= this.duration - 0.05 ? 0 : Math.max(0, Math.min(this.duration, rawOffset))
     const t0 = this.ctx.currentTime + 0.02
     for (const node of this.nodes.values()) {
+      // Skip stems that already ended before startOffset to avoid clamping and replaying their last 10ms tail.
+      if (startOffset >= node.buffer.duration - 0.02) {
+        node.source = null
+        continue
+      }
       const src = this.ctx.createBufferSource()
       src.buffer = node.buffer
       src.playbackRate.value = this.rate
       src.connect(node.gain)
-      src.start(t0, Math.min(startOffset, Math.max(0, node.buffer.duration - 0.01)))
+      src.start(t0, Math.max(0, startOffset))
       node.source = src
     }
     this.offsetAtStart = startOffset
@@ -263,9 +305,12 @@ export class StemMixerEngine {
     this.pausedAt = startOffset
     this.isPlaying = true
     this.endFiredForRun = false
+    this.scheduleEndTimer(startOffset, token)
   }
 
   pause() {
+    this.playToken += 1
+    this.clearEndTimer()
     if (this.isPlaying && this.ctx) {
       const elapsed = Math.max(0, this.ctx.currentTime - this.startedAtCtx) * this.rate
       this.pausedAt = Math.max(0, Math.min(this.duration, this.offsetAtStart + elapsed))
@@ -328,6 +373,9 @@ export class StemMixerEngine {
   }
 
   private silenceForExit() {
+    this.playToken += 1
+    this.clearEndTimer()
+    this.isPlaying = false
     const ctx = this.ctx
     if (!ctx || ctx.state !== 'running') return
     fadeOutGainNode(ctx, this.masterGain, 0.03)
@@ -341,10 +389,13 @@ export class StemMixerEngine {
 
   dispose() {
     this.disposed = true
+    this.playToken += 1
+    this.clearEndTimer()
     this.unregisterShutdown?.()
     this.unregisterShutdown = null
     const ctxToClose = this.ctx
     const masterToDrain = this.masterGain
+    const limiterToDisconnect = this.limiter
     const spaceToDispose = this.spaceChain
     const analyserToDisconnect = this.masterAnalyser
     const nodesToClean = Array.from(this.nodes.values())
@@ -352,11 +403,14 @@ export class StemMixerEngine {
     this.nodes.clear()
     this.ctx = null
     this.masterGain = null
+    this.limiter = null
     this.spaceChain = null
     this.masterAnalyser = null
     this.isPlaying = false
     this.loaded = false
+    this.loadedSignature = ''
     this.loadPromise = null
+    this.loadingSignature = ''
     this.progressCb = null
 
     const finalize = () => {
@@ -379,6 +433,7 @@ export class StemMixerEngine {
       }
       try {
         masterToDrain?.disconnect()
+        limiterToDisconnect?.disconnect()
         spaceToDispose?.dispose()
         analyserToDisconnect?.disconnect()
       } catch {

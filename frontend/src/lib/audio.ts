@@ -1,3 +1,5 @@
+import type { LyricTimingLine } from '../types'
+
 const MAX_WAVEFORM_CACHE = 80
 const MAX_ENVELOPE_CACHE = 12
 const ENVELOPE_BINS_PER_SEC = 20
@@ -254,6 +256,33 @@ export function formatTimecode(sec: number): string {
   const s = Math.floor(safe % 60)
   const tenths = Math.floor((safe - Math.floor(safe)) * 10)
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${tenths}`
+}
+
+/**
+ * Character-weighted fallback timing estimator shared by card ticker, immersive player, and lyric fixer.
+ */
+export function estimateLyricTimings(
+  lines: string[],
+  duration: number,
+): LyricTimingLine[] {
+  const n = lines.length
+  if (n === 0) return []
+  const dur = Math.max(duration || 0, n * 2.5)
+  const intro = Math.min(8, dur * 0.08)
+  const outro = Math.max(intro + 1, dur * 0.94)
+  const span = Math.max(1, outro - intro)
+  const weights = lines.map((l) => Math.max(4, l.replace(/\s+/g, '').length))
+  const totalW = weights.reduce((a, b) => a + b, 0) || n
+  const out: LyricTimingLine[] = []
+  let acc = intro
+  for (let i = 0; i < n; i += 1) {
+    const seg = span * (weights[i] / totalW)
+    const start = Number(acc.toFixed(2))
+    const end = Number(Math.min(dur, acc + seg).toFixed(2))
+    out.push({ index: i, start, end: Math.max(start + 0.3, end) })
+    acc += seg
+  }
+  return out
 }
 
 /** Strip inline {同音字} pronunciation hints so UI displays clean Chinese lyrics. */

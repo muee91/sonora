@@ -34,7 +34,7 @@ import {
 import { downloadBlob, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../../lib/api'
 import { revealInFolderLabel } from '../../lib/platform'
 import { AUDIO_SPACE_PRESETS, type AudioSpaceMode } from '../../lib/audio-space'
-import { deriveSongTitle, formatTimecode, normalizeAudioUrl, stripLyricPronunciationHints } from '../../lib/audio'
+import { deriveSongTitle, estimateLyricTimings, formatTimecode, normalizeAudioUrl, stripLyricPronunciationHints } from '../../lib/audio'
 import {
   DEFAULT_COVER_PALETTE,
   extractCoverPalette,
@@ -126,27 +126,6 @@ const SECTION_TAG_ZH_MAP: Record<string, string> = {
   INST: '间奏',
   OUTRO: '尾声',
   'FADE OUT': '渐弱',
-}
-
-function buildLocalEstimatedTimings(lines: string[], duration: number): LyricTimingLine[] {
-  const n = lines.length
-  if (n === 0) return []
-  const dur = Math.max(duration || 0, n * 2.5)
-  const intro = Math.min(8, dur * 0.08)
-  const outro = Math.max(intro + 1, dur * 0.94)
-  const span = Math.max(1, outro - intro)
-  const weights = lines.map((l) => Math.max(4, l.replace(/\s+/g, '').length))
-  const totalW = weights.reduce((a, b) => a + b, 0) || n
-  const out: LyricTimingLine[] = []
-  let acc = intro
-  for (let i = 0; i < n; i += 1) {
-    const seg = span * (weights[i] / totalW)
-    const start = Number(acc.toFixed(2))
-    const end = Number(Math.min(dur, acc + seg).toFixed(2))
-    out.push({ index: i, start, end: Math.max(start + 0.3, end) })
-    acc += seg
-  }
-  return out
 }
 
 export function ImmersiveMusicPlayer({
@@ -420,7 +399,7 @@ export function ImmersiveMusicPlayer({
     if (localTimings && localTimings.length === singableLines.length) {
       return localTimings
     }
-    return buildLocalEstimatedTimings(singableLines, effectiveDuration)
+    return estimateLyricTimings(singableLines, effectiveDuration)
   }, [hasLyrics, localTimings, singableLines, effectiveDuration])
 
   const songSections = useMemo(
@@ -832,7 +811,7 @@ export function ImmersiveMusicPlayer({
     const timings =
       effectiveTimings.length > 0
         ? effectiveTimings
-        : buildLocalEstimatedTimings(singableLines, player.duration || track.duration || 120)
+        : estimateLyricTimings(singableLines, player.duration || track.duration || 120)
     const lrcLines = singableLines.map((line, i) => {
       const sec = Math.max(0, timings[i]?.start ?? i * 3)
       const mm = String(Math.floor(sec / 60)).padStart(2, '0')

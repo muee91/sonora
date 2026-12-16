@@ -1,6 +1,8 @@
 type ShutdownHook = () => void
 
 const hooks = new Set<ShutdownHook>()
+const activeFadeTimers = new WeakMap<HTMLMediaElement, number>()
+const savedMediaVolumes = new WeakMap<HTMLMediaElement, number>()
 let installed = false
 
 /**
@@ -26,14 +28,23 @@ export function fadeOutGainNode(
 
 /**
  * Smoothly fades a bare HTMLMediaElement (not routed via Web Audio) and pauses it.
+ * Cancels any prior in-flight fade on the same element and restores volume on next play.
  */
 export function fadeOutMediaElement(
   el: HTMLMediaElement | null | undefined,
   durationMs = 36,
 ): void {
   if (!el || el.paused) return
-  const startVol = el.volume
-  if (el.muted || startVol <= 0.001) {
+  const prevTimer = activeFadeTimers.get(el)
+  if (prevTimer !== undefined) {
+    window.clearTimeout(prevTimer)
+    activeFadeTimers.delete(el)
+  }
+  const baseVol = savedMediaVolumes.has(el) ? savedMediaVolumes.get(el)! : el.volume
+  if (!savedMediaVolumes.has(el)) {
+    savedMediaVolumes.set(el, el.volume)
+  }
+  if (el.muted || el.volume <= 0.001) {
     try {
       el.pause()
     } catch {
@@ -41,15 +52,32 @@ export function fadeOutMediaElement(
     }
     return
   }
+  const startVol = el.volume
   const steps = 4
   const stepMs = Math.max(4, Math.round(durationMs / steps))
   let i = 0
+  const restoreOnNextPlay = () => {
+    const orig = savedMediaVolumes.get(el)
+    if (orig !== undefined) {
+      try {
+        el.volume = orig
+      } catch {
+        // ignore
+      }
+      savedMediaVolumes.delete(el)
+    }
+  }
   const tick = () => {
     i += 1
     if (i >= steps) {
+      activeFadeTimers.delete(el)
       try {
         el.volume = 0
         el.pause()
+        // If quit is cancelled or element is reused later, restore its original volume on next play.
+        el.addEventListener('play', restoreOnNextPlay, { once: true })
+        // Keep baseVol tracked cleanly in WeakMap until restored.
+        savedMediaVolumes.set(el, baseVol)
       } catch {
         // ignore
       }
@@ -60,7 +88,8 @@ export function fadeOutMediaElement(
     } catch {
       // ignore
     }
-    window.setTimeout(tick, stepMs)
+    const id = window.setTimeout(tick, stepMs)
+    activeFadeTimers.set(el, id)
   }
   tick()
 }
@@ -89,6 +118,10 @@ function ensureInstalled(): void {
     silenceAllAudioForExit
   window.addEventListener('pagehide', silenceAllAudioForExit)
   window.addEventListener('beforeunload', silenceAllAudioForExit)
+}
+
+if (typeof window !== 'undefined') {
+  ensureInstalled()
 }
 
 export function registerAudioShutdownHook(fn: ShutdownHook): () => void {

@@ -3902,7 +3902,9 @@ export function App() {
                     }}
                     className="inline-flex items-center gap-1 h-6 px-2 rounded-lg text-[11.5px] font-medium whitespace-nowrap shrink-0 bg-white/[0.1] hover:bg-white/[0.18] border border-white/[0.14] text-current transition-colors cursor-pointer"
                   >
-                    <FolderOpen className="w-3 h-3 shrink-0" />
+                    {/访达|资源管理器|文件夹|Finder|Explorer|Folder/i.test(item.action.label) && (
+                      <FolderOpen className="w-3 h-3 shrink-0" />
+                    )}
                     <span>{item.action.label}</span>
                   </button>
                 )}

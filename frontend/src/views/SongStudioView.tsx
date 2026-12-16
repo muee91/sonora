@@ -1712,6 +1712,36 @@ export function SongStudioView({
           llm_base_url: state.llm.base_url,
           llm_api_key: state.llm.api_key || '',
         })
+        const prevDraft = {
+          composerMode,
+          route,
+          stylePrompt,
+          lyrics,
+          language,
+          instrumental,
+          durationSec,
+          bpm,
+          keyscale,
+          timesignature,
+          negativePrompt,
+          seed,
+          aiDraftTitle,
+        }
+        const restorePrevDraft = () => {
+          setComposerMode(prevDraft.composerMode)
+          setRoute(prevDraft.route)
+          setStylePrompt(prevDraft.stylePrompt)
+          setLyrics(prevDraft.lyrics)
+          setLanguage(prevDraft.language)
+          setInstrumental(prevDraft.instrumental)
+          setDurationSec(prevDraft.durationSec)
+          setBpm(prevDraft.bpm)
+          setKeyscale(prevDraft.keyscale)
+          setTimesignature(prevDraft.timesignature)
+          setNegativePrompt(prevDraft.negativePrompt)
+          setSeed(prevDraft.seed)
+          setAiDraftTitle(prevDraft.aiDraftTitle)
+        }
         const validLang = (
           res.language && ['zh', 'yue', 'en', 'ja', 'ko', 'auto'].includes(res.language)
             ? res.language
@@ -1729,13 +1759,14 @@ export function SongStudioView({
           if (res.timesignature) setTimesignature(String(res.timesignature))
         }
         if (switchToCustom) {
-        userPickedModeRef.current = true
-        setComposerMode('custom')
-      }
+          userPickedModeRef.current = true
+          setComposerMode('custom')
+        }
         playUiSound('success', soundEnabled)
         onNotify(
           isZh ? 'AI 已生成歌词与编曲参数，可直接生成或微调' : 'AI drafted lyrics & arrangement',
           'success',
+          { label: isZh ? '撤销' : 'Undo', onClick: restorePrevDraft },
         )
         return res
       } catch (err) {
@@ -1751,6 +1782,17 @@ export function SongStudioView({
       isAceStep,
       isAceMusic,
       maxDurationSec,
+      composerMode,
+      route,
+      stylePrompt,
+      lyrics,
+      durationSec,
+      bpm,
+      keyscale,
+      timesignature,
+      negativePrompt,
+      seed,
+      aiDraftTitle,
       language,
       instrumental,
       effectiveSongModel,
@@ -5761,6 +5803,91 @@ export function SongStudioView({
                                       <span>{isZh ? opt.zh : opt.en}</span>
                                     </DropdownMenuItem>
                                   ))}
+                                  {(() => {
+                                    if (item.instrumental) return null
+                                    const gaps = analyzeSongVocalGaps(item.lyricTimings, item.duration)
+                                    if (
+                                      gaps.lastMatchedEnd == null ||
+                                      gaps.tailGapSec == null ||
+                                      gaps.tailGapSec < 8
+                                    ) {
+                                      return null
+                                    }
+                                    const trimEnd = Math.min(item.duration, gaps.lastMatchedEnd + 3.0)
+                                    const expKey = `song:${item.id}`
+                                    return (
+                                      <>
+                                        <DropdownMenuSeparator />
+                                        <DropdownMenuItem
+                                          disabled={Boolean(exportingKeys[expKey])}
+                                          onSelect={() => {
+                                            if (exportingKeys[expKey]) return
+                                            setExportingKeys((p) => ({ ...p, [expKey]: true }))
+                                            playUiSound('tap', soundEnabled)
+                                            exportSongWithMetadata({
+                                              audioUrl: item.audioUrl,
+                                              format: 'mp3',
+                                              title: `${displayTitle}${isZh ? ' (精剪)' : ' (Trim)'}`,
+                                              artist: item.artist,
+                                              album: item.album,
+                                              year: item.year,
+                                              genre: item.genre,
+                                              comment: item.comment,
+                                              coverUrl: coverThumb,
+                                              fallbackStem: `sonora_song_${item.id}_trim`,
+                                              trimEndSec: trimEnd,
+                                              fadeOutSec: 2.5,
+                                            })
+                                              .then((res) =>
+                                                onNotify(
+                                                  res.savedPath
+                                                    ? isZh
+                                                      ? `已裁剪导出 ${res.filename || res.savedPath}`
+                                                      : `Saved trimmed ${res.filename || res.savedPath}`
+                                                    : isZh
+                                                      ? `已裁剪尾奏至 ${formatTimecode(trimEnd)}`
+                                                      : `Trimmed tail to ${formatTimecode(trimEnd)}`,
+                                                  'success',
+                                                  res.savedPath
+                                                    ? {
+                                                        label: revealInFolderLabel(isZh),
+                                                        onClick: () => {
+                                                          revealExportedPath(res.savedPath).catch((err) =>
+                                                            onNotify(
+                                                              err instanceof Error ? err.message : String(err),
+                                                              'error',
+                                                            ),
+                                                          )
+                                                        },
+                                                      }
+                                                    : undefined,
+                                                ),
+                                              )
+                                              .catch((err) =>
+                                                onNotify(
+                                                  err instanceof Error ? err.message : String(err),
+                                                  'error',
+                                                ),
+                                              )
+                                              .finally(() =>
+                                                setExportingKeys((p) => {
+                                                  const next = { ...p }
+                                                  delete next[expKey]
+                                                  return next
+                                                }),
+                                              )
+                                          }}
+                                        >
+                                          <Download className="w-3.5 h-3.5 mr-2 text-amber-400" />
+                                          <span>
+                                            {isZh
+                                              ? `裁剪尾奏导出 MP3（留 ${formatTimecode(trimEnd)}）`
+                                              : `Trim Tail MP3 (${formatTimecode(trimEnd)})`}
+                                          </span>
+                                        </DropdownMenuItem>
+                                      </>
+                                    )
+                                  })()}
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem
                                     onSelect={() => {
@@ -5921,6 +6048,21 @@ export function SongStudioView({
                                   })()}
                                   <DropdownMenuItem
                                     onSelect={() => {
+                                      const prevDraft = {
+                                        composerMode,
+                                        route,
+                                        stylePrompt,
+                                        lyrics,
+                                        language,
+                                        instrumental,
+                                        durationSec,
+                                        bpm,
+                                        keyscale,
+                                        timesignature,
+                                        negativePrompt,
+                                        seed,
+                                        aiDraftTitle,
+                                      }
                                       userPickedModeRef.current = true
                                       setComposerMode('custom')
                                       setRoute('text2music')
@@ -5944,7 +6086,28 @@ export function SongStudioView({
                                       setTimesignature(item.timesignature || '')
                                       setNegativePrompt(item.negativePrompt || '')
                                       setSeed(item.seed != null ? String(item.seed) : '')
-                                      onNotify(isZh ? '已复用本首歌曲的风格与歌词' : 'Reused style & lyrics')
+                                      onNotify(
+                                        isZh ? '已复用本首歌曲的风格与歌词' : 'Reused style & lyrics',
+                                        'success',
+                                        {
+                                          label: isZh ? '撤销' : 'Undo',
+                                          onClick: () => {
+                                            setComposerMode(prevDraft.composerMode)
+                                            setRoute(prevDraft.route)
+                                            setStylePrompt(prevDraft.stylePrompt)
+                                            setLyrics(prevDraft.lyrics)
+                                            setLanguage(prevDraft.language)
+                                            setInstrumental(prevDraft.instrumental)
+                                            setDurationSec(prevDraft.durationSec)
+                                            setBpm(prevDraft.bpm)
+                                            setKeyscale(prevDraft.keyscale)
+                                            setTimesignature(prevDraft.timesignature)
+                                            setNegativePrompt(prevDraft.negativePrompt)
+                                            setSeed(prevDraft.seed)
+                                            setAiDraftTitle(prevDraft.aiDraftTitle)
+                                          },
+                                        },
+                                      )
                                     }}
                                   >
                                     <RefreshCw className="w-3.5 h-3.5 mr-2" />

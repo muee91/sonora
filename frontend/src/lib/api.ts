@@ -244,6 +244,8 @@ export async function exportSongWithMetadata(params: {
   coverUrl?: string
   fallbackStem?: string
   saveToExportDir?: boolean
+  trimEndSec?: number
+  fadeOutSec?: number
 }): Promise<{ savedPath?: string; filename?: string }> {
   const res = await fetch('/api/music/song/export', {
     method: 'POST',
@@ -259,6 +261,8 @@ export async function exportSongWithMetadata(params: {
       comment: params.comment?.trim() || '',
       cover_url: params.coverUrl?.trim() || '',
       save_to_export_dir: params.saveToExportDir,
+      trim_end_sec: params.trimEndSec,
+      fade_out_sec: params.fadeOutSec ?? 0,
     }),
   })
   if (!res.ok) {

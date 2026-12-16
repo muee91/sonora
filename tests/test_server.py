@@ -5608,3 +5608,81 @@ class BatchTwoHardeningTests(unittest.TestCase):
                     self.assertEqual(written.get("OPENAI_COMPAT_API_HOSTS"), "new-host.example")
                     self.assertEqual(os.environ.get("OPENAI_COMPAT_API_HOSTS"), "new-host.example")
 
+
+class BatchFourHardeningTests(unittest.TestCase):
+    """Regression coverage for Batch 4 trimmed tail export & focused security hardening."""
+
+    def test_write_dotenv_key_blocks_injection_and_roundtrips_escapes(self):
+        with tempfile.TemporaryDirectory() as td:
+            env_file = pathlib.Path(td) / ".env"
+            with self.assertRaises(ValueError):
+                server._write_dotenv_key("GOOD_KEY", "abc\nINJECTED=1", env_path=env_file)
+            with self.assertRaises(ValueError):
+                server._write_dotenv_key("BAD KEY", "value", env_path=env_file)
+            server._write_dotenv_key("ESCAPED_KEY", 'a"b\\c', env_path=env_file)
+            raw_line = env_file.read_text(encoding="utf-8").strip()
+            self.assertEqual(raw_line, 'ESCAPED_KEY="a\\"b\\\\c"')
+            val = raw_line.split("=", 1)[1]
+            self.assertEqual(server._unescape_dotenv_value(val), 'a"b\\c')
+
+    def test_voice_import_pack_requires_sha256(self):
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("manifest.json", json.dumps({"format": "sonora-voice", "version": 1, "audio_file": "ref.wav"}))
+            zf.writestr("ref.wav", b"RIFF" + b"\x00" * 64)
+        client = TestClient(server.app)
+        r = client.post(
+            "/api/voices/import-pack",
+            files={"file": ("no_sha.sonora-voice", buf.getvalue(), "application/octet-stream")},
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("audio_sha256", r.json()["detail"])
+
+    def test_static_audio_blocks_dotfiles_and_sets_nosniff(self):
+        client = TestClient(server.app)
+        r_dot = client.get("/workspace_audio/songs/.stem_cache/abc/vocals.wav")
+        self.assertEqual(r_dot.status_code, 403)
+        r_missing = client.get("/workspace_audio/songs/does_not_exist.wav")
+        self.assertEqual(r_missing.headers.get("x-content-type-options"), "nosniff")
+
+    def test_song_export_trim_and_fade_builds_ffmpeg_args(self):
+        src = server.SONGS_DIR / "trim_fade_src.wav"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_bytes(b"RIFF" + b"\x00" * 64)
+        captured: list[list[str]] = []
+
+        def fake_ff(cmd, err_prefix="", **kw):
+            captured.append(list(cmd))
+            pathlib.Path(cmd[-1]).write_bytes(b"RIFF" + b"\x00" * 64)
+
+        try:
+            with (
+                patch.object(server, "probe_duration", return_value=120.0),
+                patch.object(server, "run_ffmpeg", side_effect=fake_ff),
+            ):
+                client = TestClient(server.app)
+                r = client.post(
+                    "/api/music/song/export",
+                    json={
+                        "audio_url": "/workspace_audio/songs/trim_fade_src.wav",
+                        "format": "wav",
+                        "title": "Trimmed",
+                        "trim_end_sec": 95.0,
+                        "fade_out_sec": 2.5,
+                        "save_to_export_dir": False,
+                    },
+                )
+            self.assertEqual(r.status_code, 200, r.text)
+            cmd = captured[0]
+            self.assertIn("-t", cmd)
+            self.assertEqual(cmd[cmd.index("-t") + 1], "95.000")
+            self.assertIn("-af", cmd)
+            self.assertIn("afade=t=out:st=92.500:d=2.500", cmd[cmd.index("-af") + 1])
+            # Must re-encode to pcm_s16le when trimming/fading WAV (never -c:a copy)
+            self.assertEqual(cmd[cmd.index("-c:a") + 1], "pcm_s16le")
+        finally:
+            src.unlink(missing_ok=True)
+

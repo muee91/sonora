@@ -237,7 +237,7 @@ def _load_dotenv_file(env_path: Optional[Path] = None) -> None:
                 continue
             k, v = line.split("=", 1)
             k = k.strip()
-            v = v.strip().strip('"').strip("'")
+            v = _unescape_dotenv_value(v)
             if k and not os.environ.get(k):
                 os.environ[k] = v
     except OSError as exc:
@@ -253,8 +253,23 @@ def _mask_secret(val: str) -> str:
     return f"••••••••{s[-4:]}"
 
 
+def _unescape_dotenv_value(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        inner = s[1:-1]
+        return inner.replace('\\"', '"').replace("\\\\", "\\")
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1]
+    return s
+
+
 def _write_dotenv_key(key_name: str, value: str, env_path: Optional[Path] = None) -> None:
     """Atomically persist or remove a single key in local .env with 0600 permissions."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_name or ""):
+        raise ValueError(f"Invalid .env key name: {key_name!r}")
+    if any(ch in value for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Environment value must not contain CR/LF/NUL characters.")
+    escaped_val = value.replace("\\", "\\\\").replace('"', '\\"')
     target = env_path or ENV_FILE
     with _ENV_LOCK:
         lines: List[str] = []
@@ -269,12 +284,12 @@ def _write_dotenv_key(key_name: str, value: str, env_path: Optional[Path] = None
             stripped = line.strip()
             if stripped and not stripped.startswith("#") and "=" in stripped and stripped.split("=", 1)[0].strip() == key_name:
                 if value:
-                    out_lines.append(f'{key_name}="{value}"')
+                    out_lines.append(f'{key_name}="{escaped_val}"')
                 replaced = True
             else:
                 out_lines.append(line)
         if value and not replaced:
-            out_lines.append(f'{key_name}="{value}"')
+            out_lines.append(f'{key_name}="{escaped_val}"')
         content = ("\n".join(out_lines).strip() + "\n") if out_lines else ""
         tmp_path = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
         fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -4499,8 +4514,10 @@ async def api_voices_import_pack(file: UploadFile = File(...)):
                 raise HTTPException(status_code=400, detail="音色包缺少有效的参考音频。")
             audio_bytes = zf.read(audio_entry)
             expected_sha = str(manifest.get("audio_sha256") or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+                raise HTTPException(status_code=400, detail="音色包缺少有效的 audio_sha256 校验值。")
             actual_sha = hashlib.sha256(audio_bytes).hexdigest()
-            if expected_sha and actual_sha != expected_sha:
+            if actual_sha != expected_sha:
                 raise HTTPException(status_code=400, detail="音色包音频 SHA-256 校验失败，文件可能已损坏或被篡改。")
 
             raw_audio = tmp_dir / f"raw{Path(audio_entry).suffix.lower()}"
@@ -7083,6 +7100,8 @@ class SongExportReq(BaseModel):
     comment: str = Field(default="", max_length=600)
     cover_url: str = Field(default="", max_length=512)
     save_to_export_dir: Optional[bool] = None
+    trim_end_sec: Optional[float] = Field(default=None, gt=0.5, le=1200.0)
+    fade_out_sec: float = Field(default=0.0, ge=0.0, le=15.0)
 
 
 class SongSeparateReq(BaseModel):
@@ -7289,8 +7308,13 @@ def api_music_song_separate(req: SongSeparateReq):
 
         v_out = SONGS_DIR / f"song_vocals_{sid}.wav"
         i_out = SONGS_DIR / f"song_inst_{sid}.wav"
-        shutil.move(str(vocals_tmp), str(v_out))
-        shutil.move(str(inst_tmp), str(i_out))
+        try:
+            shutil.move(str(vocals_tmp), str(v_out))
+            shutil.move(str(inst_tmp), str(i_out))
+        except Exception:
+            v_out.unlink(missing_ok=True)
+            i_out.unlink(missing_ok=True)
+            raise
         v_url = f"/workspace_audio/songs/{v_out.name}"
         i_url = f"/workspace_audio/songs/{i_out.name}"
         return {
@@ -8702,7 +8726,7 @@ async def api_music_cover(
     src_url_clean = (source_audio_url or "").strip()
     existing_src_path: Optional[Path] = None
     if source_audio is not None:
-        uploaded_bytes = _read_upload_limited(source_audio)
+        uploaded_bytes = await asyncio.to_thread(_read_upload_limited, source_audio)
     elif src_url_clean:
         existing_src_path = resolve_local_audio(src_url_clean)
     else:
@@ -8716,6 +8740,7 @@ async def api_music_cover(
         COVERS_DIR.mkdir(parents=True, exist_ok=True)
         out_mix_wav = COVERS_DIR / f"cover_{uid}.wav"
         out_vocals_wav = COVERS_DIR / f"cover_vocals_{uid}.wav"
+        inst_wav: Optional[Path] = None
         try:
             if uploaded_bytes is not None:
                 raw_tmp = COVERS_DIR / f".cover_raw_{uid}.bin"
@@ -8813,6 +8838,8 @@ async def api_music_cover(
         except Exception:
             out_mix_wav.unlink(missing_ok=True)
             out_vocals_wav.unlink(missing_ok=True)
+            if inst_wav is not None:
+                inst_wav.unlink(missing_ok=True)
             if sliced_clip is not None:
                 sliced_clip.unlink(missing_ok=True)
             if uploaded_bytes is not None:
@@ -9673,6 +9700,8 @@ async def _local_request_guard_middleware(request, call_next):
                 limit = 9 * 1024 * 1024
             elif path in ("/api/adr/import", "/api/vc/convert"):
                 limit = 520 * 1024 * 1024
+            elif path == "/api/voices/replicate":
+                limit = 105 * 1024 * 1024
             else:
                 limit = 64 * 1024 * 1024
             if int(raw_len) > limit:
@@ -9681,6 +9710,15 @@ async def _local_request_guard_middleware(request, call_next):
                     status_code=413,
                     media_type="application/json",
                 )
+    req_path = request.url.path or "/"
+    if req_path.startswith(("/workspace_audio/", "/demo_audio/")):
+        parts = [seg for seg in req_path.split("/") if seg]
+        if any(seg.startswith(".") for seg in parts):
+            return Response(
+                content='{"detail":"Forbidden: dotfile access denied."}',
+                status_code=403,
+                media_type="application/json",
+            )
     return await call_next(request)
 
 
@@ -9695,8 +9733,9 @@ async def _no_cache_ui_assets(request, call_next):
         response.headers["Content-Security-Policy"] = _UI_CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-    elif path.startswith("/assets/"):
-        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path.startswith(("/assets/", "/workspace_audio/", "/demo_audio/")):
+        if path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
@@ -10692,6 +10731,23 @@ def api_music_song_export(req: SongExportReq):
         cmd: List[str] = ["ffmpeg", "-y", "-i", str(src)]
         if cover_embed is not None:
             cmd.extend(["-i", str(cover_embed)])
+        trim_end: Optional[float] = None
+        if req.trim_end_sec is not None and math.isfinite(float(req.trim_end_sec)):
+            src_dur = probe_duration(src) or 0.0
+            trim_end = float(req.trim_end_sec)
+            if src_dur > 0.5:
+                trim_end = min(src_dur, trim_end)
+            trim_end = max(0.5, trim_end)
+            cmd.extend(["-t", f"{trim_end:.3f}"])
+        fade_sec = max(0.0, min(15.0, float(req.fade_out_sec or 0.0)))
+        if fade_sec > 0.05:
+            eff_end = trim_end if trim_end is not None else (probe_duration(src) or 0.0)
+            if eff_end > 0.5:
+                eff_fade = min(fade_sec, eff_end * 0.5)
+                fade_start = max(0.0, eff_end - eff_fade)
+                cmd.extend(["-af", f"afade=t=out:st={fade_start:.3f}:d={eff_fade:.3f}"])
+            else:
+                fade_sec = 0.0
         cmd.extend(["-map", "0:a:0"])
         if cover_embed is not None:
             cmd.extend(
@@ -10711,7 +10767,8 @@ def api_music_song_export(req: SongExportReq):
         cmd.extend(["-map_metadata", "-1", *meta_args])
         if fmt == "wav":
             is_wav_pcm = src.suffix.lower() == ".wav"
-            cmd.extend(["-c:a", "copy" if is_wav_pcm else "pcm_s16le"])
+            can_copy = is_wav_pcm and trim_end is None and fade_sec <= 0.05
+            cmd.extend(["-c:a", "copy" if can_copy else "pcm_s16le"])
             media_type = "audio/wav"
         elif fmt == "mp3":
             cmd.extend(["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3"])

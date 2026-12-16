@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { formatTimecode, stripLyricPronunciationHints } from '../../lib/audio'
+import { estimateLyricTimings, formatTimecode, stripLyricPronunciationHints } from '../../lib/audio'
 import type { LyricTimingLine } from '../../types'
 
 export interface SongCardLyricTickerProps {
@@ -12,27 +12,6 @@ export interface SongCardLyricTickerProps {
   isPlaying: boolean
   isZh: boolean
   onSeek: (timeSec: number) => void
-}
-
-function estimateTimings(lines: string[], duration: number): LyricTimingLine[] {
-  const n = lines.length
-  if (n === 0) return []
-  const dur = Math.max(duration || 0, n * 2.5)
-  const intro = Math.min(8, dur * 0.08)
-  const outro = Math.max(intro + 1, dur * 0.94)
-  const span = Math.max(1, outro - intro)
-  const weights = lines.map((l) => Math.max(4, l.replace(/\s+/g, '').length))
-  const totalW = weights.reduce((a, b) => a + b, 0) || n
-  const out: LyricTimingLine[] = []
-  let acc = intro
-  for (let i = 0; i < n; i += 1) {
-    const seg = span * (weights[i] / totalW)
-    const start = Number(acc.toFixed(2))
-    const end = Number(Math.min(dur, acc + seg).toFixed(2))
-    out.push({ index: i, start, end: Math.max(start + 0.3, end) })
-    acc += seg
-  }
-  return out
 }
 
 export function SongCardLyricTicker({
@@ -57,7 +36,7 @@ export function SongCardLyricTicker({
   const effectiveTimings = useMemo(() => {
     if (!singableLines.length) return [] as LyricTimingLine[]
     if (timings && timings.length === singableLines.length) return timings
-    return estimateTimings(singableLines, duration)
+    return estimateLyricTimings(singableLines, duration)
   }, [singableLines, timings, duration])
 
   if (!singableLines.length || !effectiveTimings.length) return null
