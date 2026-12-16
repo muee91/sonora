@@ -50,14 +50,23 @@ import {
 import { BrandMark } from './components/BrandMark'
 import { LaunchTransition } from './components/LaunchTransition'
 import { OnboardingModal } from './components/OnboardingModal'
-import { apiGet, apiPost, apiPut } from './lib/api'
+import {
+  apiGet,
+  apiPost,
+  apiPut,
+  exportSongWithMetadata,
+  revealExportedPath,
+  safeFileStem,
+} from './lib/api'
+import { formatDesktopError } from './lib/errors'
+import { revealInFolderLabel } from './lib/platform'
 import {
   fadeOutGainNode,
   fadeOutMediaElement,
   registerAudioShutdownHook,
 } from './lib/audio-shutdown'
 import { createAudioSpaceChain, type AudioSpaceChain, type AudioSpaceMode } from './lib/audio-space'
-import { isPlayerTrackStillPresent } from './lib/playback'
+import { computeArrowSeekTarget, isPlayerTrackStillPresent } from './lib/playback'
 import { pushRecentItem } from './lib/recent'
 import {
   DesktopRemoteBridge,
@@ -108,6 +117,8 @@ import type {
   Project,
   QuickVoiceMode,
   RemoteStatusResponse,
+  SettingsFocusRequest,
+  SettingsFocusTarget,
   SettingsTab,
   SfxTrackType,
   SongHistoryItem,
@@ -217,6 +228,8 @@ export function App() {
   const [newProjOpen, setNewProjOpen] = useState(false)
   const [replicateOpen, setReplicateOpen] = useState(false)
   const [focusKeyNonce, setFocusKeyNonce] = useState(0)
+  const focusSeqRef = useRef(0)
+  const [settingsFocusRequest, setSettingsFocusRequest] = useState<SettingsFocusRequest | null>(null)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('engines')
   const [remoteEnabled, setRemoteEnabled] = useState(false)
   const remoteBridgeRef = useRef<DesktopRemoteBridge | null>(null)
@@ -2062,15 +2075,15 @@ export function App() {
     return () => window.clearTimeout(updateTimer)
   }, []) // run once on boot
 
-  // Global Keyboard Shortcuts: ⌘K Command Palette, ⌘1-6 Tabs, Space play/pause, ←/→ seek
+  // Global Keyboard Shortcuts: ⌘K Command Palette, ⌘1-5 Sidebar Tabs, ⌘6 ADR, Space play/pause, ←/→ seek
   useEffect(() => {
     const TAB_KEYS: Record<string, WorkspaceTab> = {
       '1': 'studio',
       '2': 'song',
       '3': 'sfx',
-      '4': 'adr',
-      '5': 'voices',
-      '6': 'settings',
+      '4': 'voices',
+      '5': 'settings',
+      '6': 'adr',
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -2115,9 +2128,23 @@ export function App() {
           e.preventDefault()
           const delta = (e.shiftKey ? 1 : 5) * (e.key === 'ArrowLeft' ? -1 : 1)
           const audio = audioElRef.current
-          if (audio) {
-            const dur = Number.isFinite(audio.duration) ? audio.duration : activeTrackRef.current.duration || 0
-            const nextT = Math.max(0, dur > 0 ? Math.min(dur, audio.currentTime + delta) : audio.currentTime + delta)
+          const active = activeTrackRef.current
+          const wp = webPlayRef.current
+          const isWebAudio = Boolean(wp.buffer && wp.url === normalizeAudioUrl(active.url))
+          if (audio || isWebAudio) {
+            const nextT = computeArrowSeekTarget({
+              delta,
+              isWebAudio,
+              webActive: wp.active,
+              webBufferDuration: wp.buffer?.duration,
+              webOffsetAtStart: wp.offsetAtStart,
+              webStartedAtCtx: wp.startedAtCtx,
+              webPausedAt: wp.pausedAt,
+              ctxCurrentTime: bufferAudioRef.current?.ctx.currentTime,
+              htmlCurrentTime: audio?.currentTime ?? 0,
+              htmlDuration: audio?.duration ?? 0,
+              trackDuration: active.duration,
+            })
             onSeek(nextT)
           }
         }
@@ -2125,7 +2152,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [soundEnabled, onTogglePlay, onSeek])
+  }, [soundEnabled, paletteOpen, onTogglePlay, onSeek])
 
   const activeProject = useMemo(
     () => state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0],
@@ -2337,14 +2364,74 @@ export function App() {
     [activeProject, handleUpdateProject, isZh, onNotify],
   )
 
-  const handleOpenSettings = useCallback((focusKey = false) => {
+  const handleOpenSettings = useCallback((targetOrFocusKey?: boolean | SettingsFocusTarget) => {
     setPlayerViewOpen(false)
     setState((prev) => ({ ...prev, activeTab: 'settings' }))
-    if (focusKey) {
+    const target: SettingsFocusTarget | null =
+      targetOrFocusKey === true
+        ? 'api'
+        : typeof targetOrFocusKey === 'string'
+          ? targetOrFocusKey
+          : null
+    if (target === 'remote' || target === 'storage') {
+      setSettingsTab('prefs')
+    } else if (target === 'updates') {
+      setSettingsTab('about')
+    } else if (target !== null) {
       setSettingsTab('engines')
-      setFocusKeyNonce((n) => n + 1)
+    }
+    if (target) {
+      focusSeqRef.current += 1
+      setSettingsFocusRequest({ target, nonce: focusSeqRef.current })
+      if (target === 'api') {
+        setFocusKeyNonce((n) => n + 1)
+      }
     }
   }, [])
+
+  const handleExportDockTrack = useCallback(
+    async (track: AudioTrack, format: 'wav' | 'mp3' | 'flac') => {
+      try {
+        const stem = safeFileStem(track.title, track.id || 'sonora_audio')
+        const res = await exportSongWithMetadata({
+          audioUrl: track.url,
+          format,
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          year: track.year,
+          genre: track.genre,
+          comment: track.comment,
+          coverUrl: track.coverUrl,
+          fallbackStem: stem,
+        })
+        playUiSound('success', soundEnabled)
+        onNotify(
+          res.savedPath
+            ? isZh
+              ? `已保存至 ${res.filename || res.savedPath}`
+              : `Saved ${res.filename || res.savedPath}`
+            : isZh
+              ? `已导出 ${format.toUpperCase()}`
+              : `Exported ${format.toUpperCase()}`,
+          'success',
+          res.savedPath
+            ? {
+                label: revealInFolderLabel(isZh),
+                onClick: () => {
+                  revealExportedPath(res.savedPath).catch((err) =>
+                    onNotify(formatDesktopError(err, isZh), 'error'),
+                  )
+                },
+              }
+            : undefined,
+        )
+      } catch (err) {
+        onNotify(formatDesktopError(err, isZh), 'error')
+      }
+    },
+    [isZh, onNotify, soundEnabled],
+  )
 
   const handleResetDemoData = useCallback(() => {
     const fresh = getDefaultState()
@@ -2867,7 +2954,7 @@ export function App() {
               } else if (entry.kind === 'vc') {
                 const v = state.vcHistory.find((it) => it.id === entry.id)
                 if (!v) continue
-                const vcLabel = v.sourceName || v.targetVoiceName || (isZh ? '原声换声' : 'Voice Convert')
+                const vcLabel = v.sourceName || v.targetVoiceName || txt(COPY.studioModes.vc, isZh)
                 resolvedMru.push({
                   key: `rec-vc-${v.id}`,
                   label: vcLabel,
@@ -3120,7 +3207,7 @@ export function App() {
                     <span>{engineShortLabel}</span>
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
-                        engineReady ? 'bg-amber-400' : 'bg-white/30'
+                        engineReady ? 'bg-emerald-400' : 'bg-amber-400'
                       }`}
                     />
                   </button>
@@ -3640,6 +3727,7 @@ export function App() {
                 <SettingsView
                   {...sharedProps}
                   focusKeyNonce={focusKeyNonce}
+                  focusRequest={settingsFocusRequest}
                   onResetDemoData={handleResetDemoData}
                   onOpenOnboarding={() => setOnboardingForceOpen(true)}
                   activeSubTab={settingsTab}
@@ -3792,6 +3880,7 @@ export function App() {
           onTogglePlay={onTogglePlay}
           onSeek={onSeek}
           onCycleRate={onCycleRate}
+          onExportTrack={handleExportDockTrack}
           onDismiss={onStopPlayback}
         />
       </div>
@@ -3815,6 +3904,7 @@ export function App() {
             songSubMode: songMode ?? prev.songSubMode,
           }))
         }}
+        onOpenSettings={handleOpenSettings}
         onSelectVoice={handleUseInQuickStudio}
         onApplyRecipe={handleApplyRecipe}
         onToggleLocale={() =>
@@ -3985,10 +4075,7 @@ export function App() {
         setState={setState}
         backend={backend}
         onNotify={onNotify}
-        onOpenEnginesSettings={() => {
-          setSettingsTab('engines')
-          setState((prev) => ({ ...prev, activeTab: 'settings' }))
-        }}
+        onOpenEnginesSettings={(target) => handleOpenSettings(target ?? 'engines')}
         onFinish={() => setOnboardingForceOpen(false)}
       />
     </div>

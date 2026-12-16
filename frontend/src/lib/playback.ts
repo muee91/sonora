@@ -51,3 +51,62 @@ export function isPlayerTrackStillPresent(
   }
   return true
 }
+
+export interface ArrowSeekParams {
+  delta: number
+  isWebAudio: boolean
+  webActive: boolean
+  webBufferDuration?: number
+  webOffsetAtStart: number
+  webStartedAtCtx: number
+  webPausedAt: number
+  ctxCurrentTime?: number
+  htmlCurrentTime: number
+  htmlDuration: number
+  trackDuration?: number
+}
+
+/**
+ * Computes the target seek position for keyboard ArrowLeft / ArrowRight nudges.
+ * When playing or paused in the Web Audio BufferSource fast-path (1.0x short audio),
+ * `HTMLAudioElement.currentTime` stays at 0, so we must read the live Web Audio offset
+ * (or `webPausedAt` when paused) instead of resetting from 0s.
+ */
+export function computeArrowSeekTarget(params: ArrowSeekParams): number {
+  const {
+    delta,
+    isWebAudio,
+    webActive,
+    webBufferDuration,
+    webOffsetAtStart,
+    webStartedAtCtx,
+    webPausedAt,
+    ctxCurrentTime,
+    htmlCurrentTime,
+    htmlDuration,
+    trackDuration,
+  } = params
+
+  let dur = 0
+  let cur = 0
+  if (isWebAudio && typeof webBufferDuration === 'number' && webBufferDuration > 0) {
+    dur = webBufferDuration
+    if (webActive && typeof ctxCurrentTime === 'number' && Number.isFinite(ctxCurrentTime)) {
+      const elapsed = Math.max(0, ctxCurrentTime - webStartedAtCtx)
+      cur = Math.min(dur, webOffsetAtStart + elapsed)
+    } else {
+      cur = Math.max(0, Math.min(dur, webPausedAt))
+    }
+  } else {
+    dur =
+      Number.isFinite(htmlDuration) && htmlDuration > 0
+        ? htmlDuration
+        : typeof trackDuration === 'number' && Number.isFinite(trackDuration)
+          ? trackDuration
+          : 0
+    cur = Number.isFinite(htmlCurrentTime) ? htmlCurrentTime : 0
+  }
+
+  const rawNext = cur + delta
+  return Math.max(0, dur > 0 ? Math.min(dur, rawNext) : rawNext)
+}

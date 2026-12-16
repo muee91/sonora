@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { COPY } from '../../lib/copy'
+import { CANONICAL_MODEL_META } from '../../lib/model-meta'
 import {
   CheckCircle2,
   ChevronDown,
@@ -51,18 +52,18 @@ export interface SystemSetupPanelProps {
 
 const FALLBACK_GB: Record<string, number> = {
   breeze: 4.7,
-  'sfx:small-sfx': 3.49,
-  'sfx:small-music': 3.49,
-  'sfx:medium': 5.83,
+  'sfx:small-sfx': CANONICAL_MODEL_META.sfx_small.sizeGb,
+  'sfx:small-music': CANONICAL_MODEL_META.sfx_small.sizeGb,
+  'sfx:medium': CANONICAL_MODEL_META.sfx_medium.sizeGb,
   'addon:qwen3_asr': 2.14,
   'addon:voice_isolator': 0.24,
-  'addon:cosyvoice3_vc': 2.1,
+  'addon:cosyvoice3_vc': CANONICAL_MODEL_META.cosyvoice3.sizeGb,
   'addon:ace_step': 10.09,
-  'addon:ace_step_q8': 5.76,
+  'addon:ace_step_q8': CANONICAL_MODEL_META.ace_step_q8.sizeGb,
   'addon:ace_step_base_q8': 5.76,
   'addon:ace_step_xl_sft_q8dit': 9.97,
   'addon:soulx_singer_svc': 1.77,
-  local_llm: 2.55,
+  local_llm: CANONICAL_MODEL_META.local_llm.sizeGb,
 }
 
 function targetKey(t: BundleTarget): string {
@@ -111,22 +112,8 @@ export function SystemSetupPanel({
     return a?.size_gb || FALLBACK_GB[targetKey(t)] || 2.0
   }
 
-  const anyLocalModelInstalled = useMemo(() => {
-    if (breezeStatus?.ready || breezeStatus?.model_ready) return true
-    if (localLlmStatus?.installed || localLlmStatus?.ready) return true
-    if (sfxStatus?.any_model_installed || sfxStatus?.models?.some((m) => m.installed)) return true
-    if (addonsStatus?.addons?.some((a) => a.installed)) return true
-    return false
-  }, [breezeStatus, localLlmStatus, sfxStatus, addonsStatus])
-
-  const [bundlesExpanded, setBundlesExpanded] = useState<boolean>(() => !anyLocalModelInstalled)
-  const [userToggledBundles, setUserToggledBundles] = useState(false)
-
-  useEffect(() => {
-    if (!userToggledBundles) {
-      setBundlesExpanded(!anyLocalModelInstalled)
-    }
-  }, [anyLocalModelInstalled, userToggledBundles])
+  // Default collapsed as a compact summary so API Key & Core Engines stay visible above the fold.
+  const [bundlesExpanded, setBundlesExpanded] = useState<boolean>(false)
 
   const bundles = useMemo(() => {
     const preferCompactSong =
@@ -156,7 +143,7 @@ export function SystemSetupPanel({
         icon: Film,
         titleZh: '影视 / 剧本全能包',
         titleEn: 'Cinema & Script Suite',
-        descZh: '多角色剧本、原声换声、AI 导演、拟音与字级字幕',
+        descZh: '多角色剧本、口播换声、AI 导演、拟音与字级字幕',
         descEn: 'Multi-role scripts, voice swap, AI director, foley & SRT',
         licenseZh: '含非商配音模型',
         licenseEn: 'Includes non-commercial TTS',
@@ -311,8 +298,8 @@ export function SystemSetupPanel({
 
         <button
           type="button"
+          aria-expanded={bundlesExpanded}
           onClick={() => {
-            setUserToggledBundles(true)
             setBundlesExpanded((v) => !v)
           }}
           className="inline-flex items-center gap-2 h-7 px-2 rounded-lg text-[12px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"

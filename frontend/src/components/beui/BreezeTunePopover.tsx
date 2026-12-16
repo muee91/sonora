@@ -115,11 +115,11 @@ export function BreezeTunePopover({
   const triggerLabel =
     tuning.mode === 'auto'
       ? isZh
-        ? 'Breeze 微调 · 自动'
-        : 'Breeze Tune · Auto'
+        ? '语气微调 · 自动'
+        : 'Delivery Tune · Auto'
       : isZh
-        ? `Breeze 微调 · CFG ${tuning.cfg.toFixed(1)}`
-        : `Breeze Tune · CFG ${tuning.cfg.toFixed(1)}`
+        ? `语气微调 · 表现力 ${tuning.cfg.toFixed(1)}`
+        : `Delivery Tune · Expr. ${tuning.cfg.toFixed(1)}`
 
   const popoverNode = (
     <AnimatePresence>
@@ -144,14 +144,14 @@ export function BreezeTunePopover({
           <div className="flex items-center justify-between mb-3">
             <div>
               <div className="text-[13px] font-semibold text-[#f4f5f8]">
-                {isZh ? 'Breeze-TTS-2 引导微调' : 'Breeze-TTS-2 Guidance'}
+                {isZh ? '语气表现力与复现微调' : 'Delivery & Seed Fine-Tuning'}
               </div>
               <div className="text-[11px] text-[#7f8798] mt-0.5">
-                {isZh ? '控制语气服从度与随机复现种子' : 'Control guidance strength & deterministic seed'}
+                {isZh ? '调节语气贴合程度（CFG）与固定复现编号（Seed）' : 'Control expression strength (CFG) & repeatable seed'}
               </div>
             </div>
             <span className="font-mono-tabular text-[11px] px-2 py-0.5 rounded-full bg-amber-400/12 text-amber-300 border border-amber-400/25">
-              {tuning.mode === 'auto' ? 'AUTO' : `CFG ${tuning.cfg.toFixed(1)}`}
+              {tuning.mode === 'auto' ? (isZh ? '自动' : 'AUTO') : `CFG ${tuning.cfg.toFixed(1)}`}
             </span>
           </div>
 
@@ -189,7 +189,7 @@ export function BreezeTunePopover({
           {/* Continuous CFG Slider */}
           <div className="rounded-2xl bg-[#0b0d12]/90 border border-white/[0.06] p-3 mb-3">
             <InlineSlider
-              label={isZh ? '引导强度 (CFG)' : 'CFG Scale'}
+              label={isZh ? '语气表现力（CFG 引导）' : 'Expression Strength (CFG)'}
               aria-label={isZh ? '表现力引导 (CFG)' : 'CFG Guidance Scale'}
               min={0.5}
               max={6.0}
@@ -222,7 +222,9 @@ export function BreezeTunePopover({
           {/* Seed Control */}
           <div className="rounded-2xl bg-[#0b0d12]/90 border border-white/[0.06] p-3 mb-3">
             <div className="flex items-center justify-between text-[11.5px] mb-2">
-              <span className="text-[#9ea5b6]">{isZh ? '随机种子 (Seed)' : 'Random Seed'}</span>
+              <span className="text-[#9ea5b6]" title={isZh ? '填同一数字可复现完全一致的语气发挥' : 'Same number reproduces the same delivery'}>
+                {isZh ? '随机编号 (Seed · 复现发挥)' : 'Random Seed (Reproducible)'}
+              </span>
               {tuning.seed !== null && (
                 <button
                   type="button"

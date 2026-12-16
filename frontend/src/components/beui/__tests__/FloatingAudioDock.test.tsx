@@ -1,0 +1,122 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FloatingAudioDock } from '../FloatingAudioDock'
+import type { AudioTrack, PlayerState } from '../../../types'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+if (typeof Element !== 'undefined') {
+  Object.defineProperty(Element.prototype, 'animate', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  })
+}
+
+function makePlayer(track: AudioTrack): PlayerState {
+  return {
+    track,
+    isPlaying: false,
+    currentTime: 1,
+    duration: 5,
+    playbackRate: 1,
+    error: null,
+  }
+}
+
+describe('FloatingAudioDock (#9, #24)', () => {
+  let container: HTMLDivElement
+  let root: Root
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+    vi.restoreAllMocks()
+  })
+
+  it('does not allow SFX/voice thumbnail to open fullscreen vinyl player and labels close button accurately', async () => {
+    const onTogglePlayerView = vi.fn()
+    const sfxTrack: AudioTrack = {
+      id: 'sfx-1',
+      url: '/demo_audio/sfx.wav',
+      title: 'Rain Thunder',
+      subtitle: 'SFX',
+      duration: 5,
+      source: 'sfx',
+    }
+
+    await act(async () => {
+      root.render(
+        <FloatingAudioDock
+          player={makePlayer(sfxTrack)}
+          locale="zh"
+          soundEnabled={false}
+          volume={1}
+          muted={false}
+          onVolumeChange={vi.fn()}
+          onToggleMute={vi.fn()}
+          onTogglePlay={vi.fn()}
+          onSeek={vi.fn()}
+          onCycleRate={vi.fn()}
+          onTogglePlayerView={onTogglePlayerView}
+          onExportTrack={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      )
+    })
+
+    expect(container.querySelector('button[aria-label*="展开全屏播放器"]')).toBeNull()
+    expect(container.querySelector('button[aria-label="停止播放并关闭"]')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="导出 Rain Thunder"]')).not.toBeNull()
+    expect(onTogglePlayerView).not.toHaveBeenCalled()
+  })
+
+  it('allows song thumbnail to open fullscreen player', async () => {
+    const onTogglePlayerView = vi.fn()
+    const songTrack: AudioTrack = {
+      id: 'song-1',
+      url: '/demo_audio/song.wav',
+      title: 'Midnight Rain',
+      subtitle: 'Ballad',
+      duration: 120,
+      source: 'song',
+      lyrics: '[verse]\nHello',
+    }
+
+    await act(async () => {
+      root.render(
+        <FloatingAudioDock
+          player={makePlayer(songTrack)}
+          locale="zh"
+          soundEnabled={false}
+          volume={1}
+          muted={false}
+          onVolumeChange={vi.fn()}
+          onToggleMute={vi.fn()}
+          onTogglePlay={vi.fn()}
+          onSeek={vi.fn()}
+          onCycleRate={vi.fn()}
+          onTogglePlayerView={onTogglePlayerView}
+          onDismiss={vi.fn()}
+        />,
+      )
+    })
+
+    const expandBtn = container.querySelector('button[aria-label="展开全屏播放器"]') as HTMLButtonElement | null
+    expect(expandBtn).not.toBeNull()
+    await act(async () => {
+      expandBtn?.click()
+    })
+    expect(onTogglePlayerView).toHaveBeenCalledTimes(1)
+  })
+})

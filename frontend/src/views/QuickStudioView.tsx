@@ -62,6 +62,7 @@ import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, fmt, txt } from '../lib/copy'
+import { formatDesktopError } from '../lib/errors'
 import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import {
@@ -137,7 +138,8 @@ export function QuickStudioView({
   const isZh = locale === 'zh'
   const [cosySpeed, setCosySpeed] = useState<number>(1.0)
   const isCosyVoice3 = state.model === 'cosyvoice3-tts'
-  const isBreeze = state.model === 'breeze-tts-2' || isCosyVoice3
+  const isPureBreeze = state.model === 'breeze-tts-2'
+  const isBreeze = isPureBreeze || isCosyVoice3
   const speechEngineReady = isCosyVoice3
     ? Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
     : state.model === 'breeze-tts-2'
@@ -418,7 +420,7 @@ export function QuickStudioView({
         })
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     }
   }
 
@@ -460,7 +462,7 @@ export function QuickStudioView({
         )
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setCloneUploading(false)
     }
@@ -512,8 +514,8 @@ export function QuickStudioView({
       cleanupCloneMicStream()
       onNotify(
         isZh
-          ? `麦克风权限或录制失败：${err instanceof Error ? err.message : String(err)}`
-          : `Mic error: ${err instanceof Error ? err.message : String(err)}`,
+          ? `麦克风权限或录制失败：${formatDesktopError(err, isZh)}`
+          : `Mic error: ${formatDesktopError(err, isZh)}`,
         'error',
       )
     }
@@ -552,15 +554,15 @@ export function QuickStudioView({
       else if (res.engine === 'voice_isolator') {
         onNotify(
           isZh
-            ? '人声隔离完成 (Voice Isolator 48kHz)'
-            : 'Voice isolation complete (Voice Isolator 48kHz)',
+            ? '已开启棚录人声隔离（去除背景音）'
+            : 'Studio vocal isolation complete',
           'success',
         )
       } else {
         onNotify(isZh ? '人声降噪完成，可点试听对比原音' : 'Denoise complete', 'success')
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setCloneDenoising(false)
     }
@@ -582,7 +584,7 @@ export function QuickStudioView({
       if (res.asr_warning) onNotify(res.asr_warning, 'warning')
       else onNotify(isZh ? '已重新识别参考音频台词' : 'Re-transcribed reference audio', 'success')
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setCloneRetranscribing(false)
     }
@@ -658,26 +660,30 @@ export function QuickStudioView({
         format,
         title: readableTitle,
         fallbackStem: safeFileStem(readableTitle, take.id),
-        saveToExportDir: true,
       })
-      if (res.savedPath) {
-        onNotify(
-          fmt(txt(COPY.quick.exported, isZh), { format: format.toUpperCase(), path: res.savedPath }),
-          'success',
-          {
-            label: revealInFolderLabel(isZh),
-            onClick: () => {
-              revealExportedPath(res.savedPath).catch((err) =>
-                onNotify(err instanceof Error ? err.message : String(err), 'error'),
-              )
-            },
-          },
-        )
-      }
+      playUiSound('success', soundEnabled)
+      onNotify(
+        res.savedPath
+          ? fmt(txt(COPY.quick.exported, isZh), { format: format.toUpperCase(), path: res.savedPath })
+          : isZh
+            ? `已导出 ${format.toUpperCase()}`
+            : `Exported ${format.toUpperCase()}`,
+        'success',
+        res.savedPath
+          ? {
+              label: revealInFolderLabel(isZh),
+              onClick: () => {
+                revealExportedPath(res.savedPath).catch((err) =>
+                  onNotify(formatDesktopError(err, isZh), 'error'),
+                )
+              },
+            }
+          : undefined,
+      )
     } catch (err) {
       onNotify(
         fmt(txt(COPY.quick.exportFailed, isZh), {
-          msg: err instanceof Error ? err.message : String(err),
+          msg: formatDesktopError(err, isZh),
         }),
         'error',
       )
@@ -882,7 +888,7 @@ export function QuickStudioView({
       if ((err as Error)?.name === 'AbortError') {
         onNotify(isZh ? '已取消本次合成' : 'Synthesis cancelled')
       } else {
-        onNotify(err instanceof Error ? err.message : String(err), 'error')
+        onNotify(formatDesktopError(err, isZh), 'error')
       }
     } finally {
       stopTimer()
@@ -925,7 +931,7 @@ export function QuickStudioView({
         'success',
       )
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setArenaLoading(false)
     }
@@ -971,7 +977,7 @@ export function QuickStudioView({
       playUiSound('success', soundEnabled)
       onNotify(isZh ? `已保留「${winner.slot} · ${winner.angle}」并清理其余候选` : `Kept ${winner.slot} and cleaned up rejected takes`, 'success')
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setArenaPicking(false)
     }
@@ -1074,7 +1080,7 @@ export function QuickStudioView({
 
   const handleClearHistory = async () => {
     const ok = await confirmDialog({
-      title: isZh ? '清空快速配音记录？' : 'Clear Quick Studio history?',
+      title: isZh ? '清空文字转语音记录？' : 'Clear Text to Speech history?',
       message: isZh
         ? '仅清空本页列表记录，已保存到声优库的音色不受影响。'
         : 'Clears the recent take list; voices saved to your library stay intact.',
@@ -1229,7 +1235,7 @@ export function QuickStudioView({
                         size="xs"
                         variant="primary"
                         soundEnabled={soundEnabled}
-                        onClick={() => onOpenSettings(true)}
+                        onClick={() => onOpenSettings('api')}
                       >
                         {isZh ? '配置 Key' : 'Configure Key'}
                       </PillButton>
@@ -1343,17 +1349,17 @@ export function QuickStudioView({
                             ? cloneDenoised
                               ? cloneDenoiseEngine === 'voice_isolator'
                                 ? isZh
-                                  ? '已开启 Voice Isolator 48kHz 人声隔离'
-                                  : 'Voice Isolator 48kHz active'
+                                  ? '已开启棚录人声隔离（去除背景音）'
+                                  : 'Studio vocal isolation active'
                                 : isZh
-                                  ? `已开启 ${cloneDenoiseStrength === 'strong' ? '强力双阶' : '标准 FFT'} 降噪`
-                                  : `Denoised (${cloneDenoiseStrength})`
+                                  ? `已开启${cloneDenoiseStrength === 'strong' ? '深度人声' : '标准人声'}降噪`
+                                  : `Denoised (${cloneDenoiseStrength === 'strong' ? 'Deep' : 'Standard'})`
                               : isZh
-                                ? '24kHz 单声道参考音就绪'
-                                : '24kHz mono reference ready'
+                                ? '人声参考音已就绪'
+                                : 'Reference vocal ready'
                             : isZh
-                              ? '自动转码 24kHz · 自动语音识别校对台词'
-                              : 'Auto-transcode 24kHz · Auto ASR verification'}
+                              ? '自动整理音质 · 自动识别台词方便校对'
+                              : 'Auto-normalized · Auto-transcribed for review'}
                         </div>
                       </div>
                     </div>
@@ -1917,7 +1923,9 @@ export function QuickStudioView({
                 {backend.checked && !speechEngineReady && (
                   <button
                     type="button"
-                    onClick={() => onOpenSettings(!isBreeze)}
+                    onClick={() =>
+                      onOpenSettings(isCosyVoice3 ? 'cosyvoice3' : isPureBreeze ? 'breeze' : 'api')
+                    }
                     className="inline-flex items-center gap-2 text-[12.5px] text-amber-300 hover:text-amber-200 transition-colors cursor-pointer"
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
@@ -2008,13 +2016,19 @@ export function QuickStudioView({
                     size="lg"
                     sound="spark"
                     soundEnabled={soundEnabled}
-                    onClick={() => onOpenSettings(!isBreeze)}
+                    onClick={() =>
+                      onOpenSettings(isCosyVoice3 ? 'cosyvoice3' : isPureBreeze ? 'breeze' : 'api')
+                    }
                     className="min-w-[168px]"
                   >
                     <Download className="w-4 h-4" />
                     <span>
                       {txt(
-                        isBreeze ? COPY.quick.primaryCtaDownloadBreeze : COPY.quick.primaryCtaConfigureGemini,
+                        isCosyVoice3
+                          ? COPY.quick.primaryCtaDownloadCosy
+                          : isPureBreeze
+                            ? COPY.quick.primaryCtaDownloadBreeze
+                            : COPY.quick.primaryCtaConfigureGemini,
                         isZh,
                       )}
                     </span>
@@ -2163,6 +2177,44 @@ export function QuickStudioView({
                                 ? `${take.duration.toFixed(take.duration < 10 ? 1 : 0)}s`
                                 : ''}
                             </span>
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
+                            >
+                              <DropdownMenu sound={soundEnabled}>
+                                <DropdownMenuTrigger>
+                                  <button
+                                    type="button"
+                                    aria-label={`${txt(COPY.actions.export, isZh)} ${take.voiceName}`}
+                                    title={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Quick Export WAV / MP3 / FLAC'}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-300 hover:bg-white/[0.08] transition-colors cursor-pointer"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                                  {(
+                                    [
+                                      { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
+                                      { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
+                                      { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
+                                    ]
+                                  ).map((opt) => (
+                                    <DropdownMenuItem
+                                      key={opt.fmt}
+                                      onSelect={() => {
+                                        playUiSound('tap', soundEnabled)
+                                        void handleExportTake(take, opt.fmt)
+                                      }}
+                                    >
+                                      <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                                      <span>{opt.label}</span>
+                                    </DropdownMenuItem>
+                                  ))}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </div>
                           </motion.div>
                         )
                       }
@@ -2201,14 +2253,18 @@ export function QuickStudioView({
                                       : 'Gemini 3.8',
                                   take.model === 'breeze-tts-2'
                                     ? take.guidanceScale == null
-                                      ? 'Auto'
-                                      : `CFG ${take.guidanceScale.toFixed(1)}`
+                                      ? isZh
+                                        ? '自动语气'
+                                        : 'Auto'
+                                      : isZh
+                                        ? `表现力 ${take.guidanceScale.toFixed(1)}`
+                                        : `Expr. ${take.guidanceScale.toFixed(1)}`
                                     : '',
                                   take.model === 'cosyvoice3-tts' ? 'Apache-2.0' : '',
                                   Number.isFinite(take.duration)
                                     ? `${take.duration.toFixed(take.duration < 10 ? 1 : 0)}s`
                                     : '',
-                                  take.seed != null ? `#${take.seed}` : '',
+                                  take.seed != null ? (isZh ? `随机号 #${take.seed}` : `Seed #${take.seed}`) : '',
                                 ]
                                   .filter(Boolean)
                                   .map((seg, segIdx, arr) => (

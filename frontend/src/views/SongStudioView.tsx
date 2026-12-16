@@ -2322,6 +2322,19 @@ export function SongStudioView({
 
   const handleSimpleDirectGenerate = useCallback(async () => {
     const idea = simpleIdea.trim()
+    if (backend.checked && !songReady) {
+      onNotify(
+        isZh
+          ? '请先在「引擎与设置 → 引擎与模型」下载 AI 写歌模型'
+          : 'Download an AI Song model in Settings first',
+        'warning',
+        {
+          label: isZh ? '去下载写歌模型' : 'Download Model',
+          onClick: () => onOpenSettings('song'),
+        },
+      )
+      return
+    }
     if (!idea) {
       onNotify(isZh ? '请先输入一句话歌曲灵感' : 'Please describe your song idea first', 'warning')
       return
@@ -2339,7 +2352,7 @@ export function SongStudioView({
         'warning',
         {
           label: isZh ? '去配置写词引擎' : 'Configure LLM',
-          onClick: () => onOpenSettings(false),
+          onClick: () => onOpenSettings('llm'),
         },
       )
       return
@@ -2373,6 +2386,8 @@ export function SongStudioView({
     }
   }, [
     simpleIdea,
+    backend.checked,
+    songReady,
     hasLlm,
     isAceStep,
     supportsInstrumental,
@@ -3214,7 +3229,7 @@ export function SongStudioView({
               size="xs"
               variant="primary"
               soundEnabled={soundEnabled}
-              onClick={() => onOpenSettings(false)}
+              onClick={() => onOpenSettings('song')}
             >
               {isZh ? '前往引擎与设置下载' : 'Download in Settings'}
             </PillButton>
@@ -3564,7 +3579,7 @@ export function SongStudioView({
                             type="button"
                             onClick={() => {
                               setAgentPlan(null)
-                              onOpenSettings(false)
+                              onOpenSettings('song')
                             }}
                             className="h-7 px-3 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] text-[11.5px] font-semibold cursor-pointer transition-colors"
                           >
@@ -3639,7 +3654,7 @@ export function SongStudioView({
                         size="xs"
                         variant="primary"
                         soundEnabled={soundEnabled}
-                        onClick={() => onOpenSettings(false)}
+                        onClick={() => onOpenSettings('llm')}
                       >
                         {isZh ? '去配置 / 下载' : 'Configure'}
                       </PillButton>
@@ -3840,6 +3855,18 @@ export function SongStudioView({
                       <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         {modEnterShortcutLabel()}
                       </kbd>
+                    </PillButton>
+                  ) : backend.checked && !songReady ? (
+                    <PillButton
+                      variant="primary"
+                      size="md"
+                      sound="spark"
+                      soundEnabled={soundEnabled}
+                      onClick={() => onOpenSettings('song')}
+                      className="h-9 px-4 text-[12.5px]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{isZh ? '先下载写歌模型' : 'Download Song Model'}</span>
                     </PillButton>
                   ) : (
                     <PillButton
@@ -5213,6 +5240,18 @@ export function SongStudioView({
                       {isZh ? '取消' : 'Cancel'}
                     </PillButton>
                   </div>
+                ) : backend.checked && !songReady ? (
+                  <PillButton
+                    variant="primary"
+                    size="md"
+                    sound="spark"
+                    soundEnabled={soundEnabled}
+                    onClick={() => onOpenSettings('song')}
+                    className="h-9 px-4 text-[12.5px]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{isZh ? '先下载写歌模型' : 'Download Song Model'}</span>
+                  </PillButton>
                 ) : (
                   <PillButton
                     variant="primary"
@@ -5440,6 +5479,99 @@ export function SongStudioView({
                               <div className="font-mono-tabular text-[11px] text-ink-muted truncate mt-0.5">
                                 {metaLine}
                               </div>
+                            </div>
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
+                            >
+                              <DropdownMenu sound={soundEnabled}>
+                                <DropdownMenuTrigger>
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(exportingKeys[`song:${item.id}`])}
+                                    aria-label={isZh ? `导出 ${displayTitle}` : `Export ${displayTitle}`}
+                                    title={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Quick Export WAV / MP3 / FLAC'}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-300 hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-50"
+                                  >
+                                    {exportingKeys[`song:${item.id}`] ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                                  {(
+                                    [
+                                      { fmt: 'wav' as const, zh: 'WAV（无损 · 文字标签）', en: 'WAV (lossless · tags)' },
+                                      { fmt: 'mp3' as const, zh: 'MP3 320k（含封面）', en: 'MP3 320k (cover)' },
+                                      { fmt: 'flac' as const, zh: 'FLAC（无损 · 含封面）', en: 'FLAC (lossless · cover)' },
+                                    ]
+                                  ).map((opt) => (
+                                    <DropdownMenuItem
+                                      key={opt.fmt}
+                                      disabled={Boolean(exportingKeys[`song:${item.id}`])}
+                                      onSelect={() => {
+                                        const expKey = `song:${item.id}`
+                                        if (exportingKeys[expKey]) return
+                                        setExportingKeys((p) => ({ ...p, [expKey]: true }))
+                                        playUiSound('tap', soundEnabled)
+                                        exportSongWithMetadata({
+                                          audioUrl: item.audioUrl,
+                                          format: opt.fmt,
+                                          title: displayTitle,
+                                          artist: item.artist,
+                                          album: item.album,
+                                          year: item.year,
+                                          genre: item.genre,
+                                          comment: item.comment,
+                                          coverUrl: coverThumb,
+                                          fallbackStem: `sonora_song_${item.id}`,
+                                        })
+                                          .then((res) =>
+                                            onNotify(
+                                              res.savedPath
+                                                ? isZh
+                                                  ? `已保存至 ${res.filename || res.savedPath}`
+                                                  : `Saved ${res.filename || res.savedPath}`
+                                                : isZh
+                                                  ? `已导出 ${opt.fmt.toUpperCase()}`
+                                                  : `Exported ${opt.fmt.toUpperCase()}`,
+                                              'success',
+                                              res.savedPath
+                                                ? {
+                                                    label: revealInFolderLabel(isZh),
+                                                    onClick: () => {
+                                                      revealExportedPath(res.savedPath).catch((err) =>
+                                                        onNotify(
+                                                          err instanceof Error ? err.message : String(err),
+                                                          'error',
+                                                        ),
+                                                      )
+                                                    },
+                                                  }
+                                                : undefined,
+                                            ),
+                                          )
+                                          .catch((err) =>
+                                            onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                          )
+                                          .finally(() =>
+                                            setExportingKeys((p) => {
+                                              const next = { ...p }
+                                              delete next[expKey]
+                                              return next
+                                            }),
+                                          )
+                                      }}
+                                    >
+                                      <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                                      <span>{isZh ? opt.zh : opt.en}</span>
+                                    </DropdownMenuItem>
+                                  ))}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             </div>
                             <button
                               type="button"
@@ -5790,14 +5922,14 @@ export function SongStudioView({
                                     soundEnabled={soundEnabled}
                                     aria-label={isZh ? '导出音频' : 'Export audio'}
                                     title={isZh ? '导出 WAV / MP3 / FLAC' : 'Export WAV / MP3 / FLAC'}
-                                    className="w-7 px-0 xl:w-auto xl:px-2 text-[11px] whitespace-nowrap"
+                                    className="px-2 text-[11px] gap-1 whitespace-nowrap shrink-0"
                                   >
                                     {exportingKeys[`song:${item.id}`] ? (
                                       <Loader2 className="w-3 h-3 shrink-0 animate-spin" />
                                     ) : (
                                       <Download className="w-3 h-3 shrink-0" />
                                     )}
-                                    <span className="hidden xl:inline">
+                                    <span>
                                       {exportingKeys[`song:${item.id}`]
                                         ? isZh
                                           ? '导出中…'

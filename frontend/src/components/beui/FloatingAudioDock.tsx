@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Disc3, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react'
+import { Disc3, Download, Loader2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu'
 import { MuteToggle } from '@/components/motion/mute-toggle'
 import {
   decodeWaveformPeaks,
@@ -9,7 +15,7 @@ import {
 } from '../../lib/audio'
 import { COPY, txt } from '../../lib/copy'
 import { resolveReadableProgressRgb, type SongSectionBand } from '../../lib/player-visuals'
-import type { Locale, PlayerState } from '../../types'
+import type { AudioTrack, Locale, PlayerState } from '../../types'
 import { BEUI_SPRING_SHEET, BEUI_SPRING_TACTILE } from './springs'
 import { playUiSound } from './uiSound'
 
@@ -42,6 +48,7 @@ export interface FloatingAudioDockProps {
   onTogglePlay: () => void
   onSeek: (time: number) => void
   onCycleRate: () => void
+  onExportTrack?: (track: AudioTrack, format: 'wav' | 'mp3' | 'flac') => Promise<void> | void
   onDismiss: () => void
   onPrevSong?: () => void
   onNextSong?: () => void
@@ -91,6 +98,7 @@ export function FloatingAudioDock({
   onTogglePlay,
   onSeek,
   onCycleRate,
+  onExportTrack,
   onDismiss,
   onPrevSong,
   onNextSong,
@@ -110,6 +118,7 @@ export function FloatingAudioDock({
   const [hoverRatio, setHoverRatio] = useState<number | null>(null)
   const [volDragging, setVolDragging] = useState(false)
   const [volHover, setVolHover] = useState(false)
+  const [exportingDock, setExportingDock] = useState(false)
   const scrubRef = useRef<HTMLDivElement>(null)
   const volTrackRef = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
@@ -274,13 +283,13 @@ export function FloatingAudioDock({
                         <Disc3 className={`w-4 h-4 ${effectivePlaying ? 'text-amber-400 animate-spin' : ''}`} style={{ animationDuration: '6s' }} />
                       </div>
                     )
-                    if (!onTogglePlayerView) return thumbNode
+                    if (!canOpenPlayer) return thumbNode
                     return (
                       <button
                         type="button"
                         onClick={() => {
                           playUiSound('switch', soundEnabled)
-                          onTogglePlayerView()
+                          onTogglePlayerView?.()
                         }}
                         aria-label={
                           playerViewOpen
@@ -701,13 +710,59 @@ export function FloatingAudioDock({
                 </div>
               </div>
 
+              {!minimalMode && onExportTrack && track && (
+                <DropdownMenu sound={soundEnabled}>
+                  <DropdownMenuTrigger>
+                    <button
+                      type="button"
+                      disabled={exportingDock}
+                      aria-label={`${txt(COPY.actions.export, isZh)} ${track.title}`}
+                      title={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Quick Export WAV / MP3 / FLAC'}
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      {exportingDock ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                    {(
+                      [
+                        { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
+                        { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
+                        { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
+                      ]
+                    ).map((opt) => (
+                      <DropdownMenuItem
+                        key={opt.fmt}
+                        disabled={exportingDock}
+                        onSelect={() => {
+                          if (!track || exportingDock) return
+                          playUiSound('tap', soundEnabled)
+                          setExportingDock(true)
+                          void Promise.resolve(onExportTrack(track, opt.fmt)).finally(() =>
+                            setExportingDock(false),
+                          )
+                        }}
+                      >
+                        <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                        <span>{opt.label}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
                   playUiSound('tap', soundEnabled)
                   onDismiss()
                 }}
-                aria-label={isZh ? '收起播放器' : 'Dismiss player'}
+                aria-label={txt(COPY.a11y.stopAndClosePlayer, isZh)}
+                title={txt(COPY.a11y.stopAndClosePlayer, isZh)}
                 className="w-8 h-8 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />

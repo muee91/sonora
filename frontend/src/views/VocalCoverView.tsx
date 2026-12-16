@@ -621,7 +621,7 @@ export function VocalCoverView({
             ? '请先在「引擎与模型」下载 YingMusic-Singer+ 改词翻唱模型'
             : 'Install YingMusic-Singer+ Lyric Cover in Settings first'
           : isZh
-            ? '请先在「引擎与模型」下载 SoulX-Singer 原词换声模型'
+            ? '请先在「引擎与模型」下载 SoulX-Singer 保留原词翻唱模型'
             : 'Install SoulX-Singer SVC Cover in Settings first',
         'warning',
       )
@@ -1116,14 +1116,14 @@ export function VocalCoverView({
                   ? '需要安装 YingMusic-Singer+ 改词翻唱模型（44.1kHz 立体声，含 BS-RoFormer，1.90 GB）'
                   : 'YingMusic-Singer+ Lyric Cover model required (44.1kHz stereo + BS-RoFormer, 1.90 GB)'
                 : isZh
-                  ? '需要安装 SoulX-Singer 原词换声模型（含 BS-RoFormer 伴奏分离，1.8 GB）'
-                  : 'SoulX-Singer SVC Cover model required (includes BS-RoFormer separation, 1.8 GB)'}
+                  ? '需要安装 SoulX-Singer 保留原词翻唱模型（含 BS-RoFormer 伴奏分离，1.8 GB）'
+                  : 'SoulX-Singer Original-Lyric Cover model required (includes BS-RoFormer separation, 1.8 GB)'}
             </span>
             <PillButton
               size="xs"
               variant="primary"
               soundEnabled={soundEnabled}
-              onClick={() => onOpenSettings(false)}
+              onClick={() => onOpenSettings('cover')}
             >
               {isZh ? '前往引擎与设置下载' : 'Download in Settings'}
             </PillButton>
@@ -1147,7 +1147,7 @@ export function VocalCoverView({
                   onChange={setMode}
                   soundEnabled={soundEnabled}
                   options={[
-                    { value: 'svc', label: isZh ? '原词换声' : 'Voice Swap' },
+                    { value: 'svc', label: isZh ? '保留原词翻唱' : 'Original-Lyric Cover' },
                     { value: 'lyric_cover', label: isZh ? '改词填词' : 'Lyric Cover' },
                   ]}
                 />
@@ -2102,7 +2102,7 @@ export function VocalCoverView({
                     </p>
                     <p className="text-[12px] text-[#6d7588] max-w-xs mx-auto leading-relaxed">
                       {isZh
-                        ? '支持原词换声与改词填词翻唱，完成后支持完整翻唱 / 纯人声 / 原曲即时切换对比'
+                        ? '支持保留原词翻唱与改词填词翻唱，完成后支持完整翻唱 / 纯人声 / 原曲即时切换对比'
                         : 'Supports SVC voice swap and lyric cover — compare full mix, vocals, and original in-place'}
                     </p>
                   </ConcentricCard>
@@ -2161,7 +2161,7 @@ export function VocalCoverView({
                                         ? '改词翻唱'
                                         : 'Lyric Cover'
                                       : isZh
-                                        ? '原词换声'
+                                        ? '保留原词翻唱'
                                         : 'SVC'}
                                   </span>
                                   <span className="px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#9aa1b2]">

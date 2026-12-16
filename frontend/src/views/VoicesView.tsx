@@ -1005,7 +1005,7 @@ export function VoicesView({
               variant="primary"
               size="xs"
               soundEnabled={soundEnabled}
-              onClick={() => onOpenSettings(true)}
+              onClick={() => onOpenSettings('api')}
             >
               <span>{isZh ? '去设置配置 Key' : 'Configure Key'}</span>
             </PillButton>
@@ -1031,8 +1031,8 @@ export function VoicesView({
           <p className="text-[12.5px] text-[#757d90] mt-1">
             {category === 'mine'
               ? isZh
-                ? '在「快速配音」中完成克隆或文字造音后点击保存，或对内置声优进行微调即可出现在这里。'
-                : 'Save cloned or designed voices in Quick Studio, or remix any built-in voice to see it here.'
+                ? `在「${txt(COPY.nav.studio, true)} → ${txt(COPY.studioModes.quick, true)}」中完成克隆或文字造音后点击保存，或对内置声优进行微调即可出现在这里。`
+                : `Save cloned or designed voices in "${txt(COPY.nav.studio, false)} → ${txt(COPY.studioModes.quick, false)}", or remix any built-in voice to see it here.`
               : isZh
                 ? '关闭「仅当前引擎可用」或切换声优分类即可查看全部音色。'
                 : 'Disable "Current engine only" or switch category to inspect all voices.'}

@@ -353,8 +353,8 @@ export function VoiceConvertView({
       if (!vcReady) {
         onNotify(
           isZh
-            ? '请先在「引擎与模型」下载 CosyVoice3 原声换声模型'
-            : 'Install CosyVoice3 Voice Swap in Settings first',
+            ? '请先在「引擎与模型」下载 CosyVoice3 口播换声模型'
+            : 'Install CosyVoice3 Speech Voice Swap in Settings first',
           'warning',
         )
         return
@@ -452,7 +452,7 @@ export function VoiceConvertView({
           id: `${newItem.id}-converted`,
           url: newItem.audioUrl,
           title: `${useTarget.name} · ${isZh ? '换声成品' : 'Swapped'}`,
-          subtitle: useName || (isZh ? '原声换声' : 'Voice Swap'),
+          subtitle: useName || (isZh ? '口播换声' : 'Speech Voice Swap'),
           duration: newItem.duration,
           source: 'vc',
         })
@@ -561,7 +561,7 @@ export function VoiceConvertView({
       refText: '',
       previewAudio: item.audioUrl,
       dur: item.duration,
-      desc: isZh ? '由原声换声保存的音色样本' : 'Saved from Voice Swap take',
+      desc: isZh ? '由口播换声保存的音色样本' : 'Saved from Speech Voice Swap take',
       source: 'saved_take',
     }
     setState((prev) => ({
@@ -737,14 +737,14 @@ export function VoiceConvertView({
           <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
             <span>
               {isZh
-                ? '需要安装 CosyVoice3 原声换声模型 (2.1 GB)'
-                : 'CosyVoice3 Voice Swap model required (2.1 GB)'}
+                ? '需要安装 CosyVoice3 口播换声模型 (2.1 GB)'
+                : 'CosyVoice3 Speech Voice Swap model required (2.1 GB)'}
             </span>
             <PillButton
               size="xs"
               variant="primary"
               soundEnabled={soundEnabled}
-              onClick={() => onOpenSettings(false)}
+              onClick={() => onOpenSettings('cosyvoice3')}
             >
               {isZh ? '前往引擎与设置下载' : 'Download in Settings'}
             </PillButton>
@@ -1385,7 +1385,7 @@ export function VoiceConvertView({
                                         ? '换声 B'
                                         : 'Swap B'
                                   }`,
-                                  subtitle: isZh ? '原声换声' : 'Voice Swap',
+                                  subtitle: isZh ? '口播换声' : 'Speech Voice Swap',
                                   duration: item.duration,
                                   source: 'vc',
                                 })
@@ -1398,7 +1398,7 @@ export function VoiceConvertView({
                                     id: playTrackId,
                                     url: playUrl,
                                     title: item.targetVoiceName,
-                                    subtitle: isZh ? '原声换声' : 'Voice Swap',
+                                    subtitle: isZh ? '口播换声' : 'Speech Voice Swap',
                                     duration: item.duration,
                                     source: 'vc',
                                   },

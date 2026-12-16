@@ -5,14 +5,19 @@ import {
   AudioLines,
   BookOpenText,
   CornerDownLeft,
+  Download,
+  FolderOpen,
   Globe,
+  KeyRound,
   Mic2,
   Monitor,
   Moon,
   Music2,
   PenLine,
+  RefreshCw,
   Search,
   Settings2,
+  Smartphone,
   Sparkles,
   Sun,
   Users,
@@ -20,11 +25,13 @@ import {
   VolumeX,
   Wand2,
 } from 'lucide-react'
+import { COPY, txt } from '../../lib/copy'
 import type {
   CastingPreset,
   CloudVoice,
   LocalVoice,
   Locale,
+  SettingsFocusTarget,
   SongSubMode,
   StarterRecipe,
   StudioSubMode,
@@ -44,6 +51,7 @@ export interface CommandPaletteProps {
   cloudVoices: CloudVoice[]
   recipes: StarterRecipe[]
   onNavigate: (tab: WorkspaceTab, studioMode?: StudioSubMode, songSubMode?: SongSubMode) => void
+  onOpenSettings?: (target?: SettingsFocusTarget) => void
   onSelectVoice: (voiceId: string) => void
   onApplyRecipe: (recipe: StarterRecipe) => void
   onToggleLocale: () => void
@@ -71,6 +79,7 @@ export function CommandPalette({
   cloudVoices,
   recipes,
   onNavigate,
+  onOpenSettings,
   onSelectVoice,
   onApplyRecipe,
   onToggleLocale,
@@ -84,6 +93,7 @@ export function CommandPalette({
 
   const items = useMemo<PaletteItem[]>(() => {
     const navGroup = isZh ? '工作区切换' : 'Navigation'
+    const settingsGroup = isZh ? '设置与快捷直达' : 'Settings & Shortcuts'
     const recipeGroup = isZh ? '灵感配方 · 一键载入' : 'Starter Recipes'
     const voiceGroup = isZh ? '快速切换声优' : 'Voices'
     const prefGroup = isZh ? '界面与偏好' : 'Preferences'
@@ -128,18 +138,18 @@ export function CommandPalette({
       {
         id: 'nav-quick',
         group: navGroup,
-        label: isZh ? '快速配音台' : 'Quick Studio',
+        label: isZh ? '配音台 · 文字转语音' : 'Studio · Text to Speech',
         hint: isZh ? '配音台 · 选声优 / 克隆 / 造音' : 'Studio · Select / Clone / Design',
-        keywords: 'studio quick dubbing tts 配音 快速',
+        keywords: 'studio quick dubbing tts 配音 快速 文字转语音',
         icon: <AudioLines className="w-4 h-4 text-amber-400" />,
         run: () => onNavigate('studio', 'quick'),
       },
       {
         id: 'nav-vc',
         group: navGroup,
-        label: isZh ? '原声换声 (Voice Swap)' : 'Voice Swap (S2S VC)',
-        hint: isZh ? 'CosyVoice3 · 保留情绪与节奏无缝换音色' : 'CosyVoice3 · Preserve cadence & swap voice',
-        keywords: 'vc voice swap convert cosyvoice3 原声 换声 换音色 念词',
+        label: isZh ? `${txt(COPY.studioModes.vc, true)} (${txt(COPY.studioModes.vc, false)})` : txt(COPY.studioModes.vc, false),
+        hint: isZh ? 'CosyVoice3 · 保留口播语气与节奏换音色' : 'CosyVoice3 · Preserve speech cadence & swap voice',
+        keywords: 'vc voice swap convert cosyvoice3 口播 换声 原声 换音色 念词',
         icon: <ArrowLeftRight className="w-4 h-4 text-emerald-400" />,
         run: () => onNavigate('studio', 'vc'),
       },
@@ -165,8 +175,8 @@ export function CommandPalette({
         id: 'nav-cover',
         group: navGroup,
         label: isZh ? '歌曲工坊 · AI 翻唱' : 'Song Studio · AI Vocal Cover',
-        hint: isZh ? 'SoulX-Singer / YingMusic-Singer+ · 原词换声与改词翻唱' : 'SoulX-Singer / YingMusic-Singer+ · Singing cover',
-        keywords: 'cover svc singing vocal soulx yingmusic roformer 翻唱 唱歌 换声 改词',
+        hint: isZh ? 'SoulX-Singer / YingMusic-Singer+ · 保留原词翻唱与改词翻唱' : 'SoulX-Singer / YingMusic-Singer+ · Singing cover',
+        keywords: 'cover svc singing vocal soulx yingmusic roformer 翻唱 唱歌 原词 改词',
         icon: <Mic2 className="w-4 h-4 text-purple-400" />,
         run: () => onNavigate('song', undefined, 'cover'),
       },
@@ -210,10 +220,64 @@ export function CommandPalette({
         id: 'nav-settings',
         group: navGroup,
         label: isZh ? '引擎与设置' : 'Engines & Settings',
-        hint: isZh ? '切换 Breeze-TTS-2 / Gemini 3.8 Flash' : 'Switch Breeze-TTS-2 / Gemini 3.8 Flash',
-        keywords: 'settings engine breeze gemini 设置 引擎',
+        hint: isZh ? '切换 Breeze-TTS-2 / CosyVoice3 / Gemini 3.8 Flash' : 'Switch Breeze-TTS-2 / CosyVoice3 / Gemini 3.8 Flash',
+        keywords: 'settings engine breeze cosyvoice3 gemini 设置 引擎',
         icon: <Settings2 className="w-4 h-4 text-[#a1a7b5]" />,
         run: () => onNavigate('settings'),
+      },
+      {
+        id: 'settings-remote',
+        group: settingsGroup,
+        label: isZh ? '局域网手机访问 · 扫码配对' : 'LAN Mobile Access · QR Pairing',
+        hint: isZh ? '引擎与设置 → 偏好 · 手机扫码播歌与快捷创作' : 'Settings → Preferences · Phone QR pairing',
+        keywords: 'remote mobile phone qr lan wifi scan pairing 手机 扫码 局域网 配对 手机访问 远程',
+        icon: <Smartphone className="w-4 h-4 text-amber-400" />,
+        run: () => (onOpenSettings ? onOpenSettings('remote') : onNavigate('settings')),
+      },
+      {
+        id: 'settings-api',
+        group: settingsGroup,
+        label: isZh ? '配置 Gemini API Key' : 'Configure Gemini API Key',
+        hint: isZh ? '引擎与设置 → 引擎与模型 · 云端语音密钥' : 'Settings → Engines & Models · Cloud TTS key',
+        keywords: 'api key gemini cloud token 密钥 云端 配置',
+        icon: <KeyRound className="w-4 h-4 text-sky-400" />,
+        run: () => (onOpenSettings ? onOpenSettings('api') : onNavigate('settings')),
+      },
+      {
+        id: 'settings-llm',
+        group: settingsGroup,
+        label: isZh ? '配置 AI 写词与大模型 (Qwen / DeepSeek / Ollama)' : 'Configure AI Lyrics & LLM (Qwen / DeepSeek / Ollama)',
+        hint: isZh ? '引擎与设置 → 引擎与模型 · 离线写词或第三方接口' : 'Settings → Engines & Models · Offline LLM or API',
+        keywords: 'llm qwen deepseek ollama openai api key 写词 大模型 导演',
+        icon: <Sparkles className="w-4 h-4 text-amber-300" />,
+        run: () => (onOpenSettings ? onOpenSettings('llm') : onNavigate('settings')),
+      },
+      {
+        id: 'settings-storage',
+        group: settingsGroup,
+        label: isZh ? '存储路径与默认导出目录' : 'Storage Paths & Export Folder',
+        hint: isZh ? '引擎与设置 → 偏好 · 模型目录 / 导出目录 / 自动保存' : 'Settings → Preferences · Models / Exports folder',
+        keywords: 'storage folder path export directory dir 存储 目录 路径 导出 文件夹 模型目录',
+        icon: <FolderOpen className="w-4 h-4 text-emerald-400" />,
+        run: () => (onOpenSettings ? onOpenSettings('storage') : onNavigate('settings')),
+      },
+      {
+        id: 'settings-models',
+        group: settingsGroup,
+        label: isZh ? '模型下载与管理' : 'Download & Manage Models',
+        hint: isZh ? '引擎与设置 → 引擎与模型 · Breeze / CosyVoice3 / 写歌 / 音效' : 'Settings → Engines & Models · Local model downloads',
+        keywords: 'model download install breeze cosyvoice3 ace sfx song 模型 下载 安装 引擎',
+        icon: <Download className="w-4 h-4 text-amber-400" />,
+        run: () => (onOpenSettings ? onOpenSettings('engines') : onNavigate('settings')),
+      },
+      {
+        id: 'settings-updates',
+        group: settingsGroup,
+        label: isZh ? '检查 Sonora 更新' : 'Check for Updates',
+        hint: isZh ? '引擎与设置 → 关于 · 版本与一键更新' : 'Settings → About · Version & updates',
+        keywords: 'update version upgrade about check 更新 版本 关于 升级',
+        icon: <RefreshCw className="w-4 h-4 text-sky-400" />,
+        run: () => (onOpenSettings ? onOpenSettings('updates') : onNavigate('settings')),
       },
       ...recipes.map((r) => ({
         id: `recipe-${r.id}`,
@@ -293,6 +357,7 @@ export function CommandPalette({
     recipes,
     soundEnabled,
     onNavigate,
+    onOpenSettings,
     onApplyRecipe,
     onSelectVoice,
     onToggleLocale,
@@ -493,8 +558,8 @@ export function CommandPalette({
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 border-t border-border-subtle bg-surface-recessed/70 text-[11px] text-ink-muted">
               <span>
                 {isZh
-                  ? `${modKey}1-6 切工作区 · Space 播放 · ←/→ 快退进`
-                  : `${modKey}1-6 Tabs · Space Play · ←/→ Seek`}
+                  ? `${modKey}1-5 切主导航 · ${modKey}6 录音改词 · Space 播放 · ←/→ 快退进`
+                  : `${modKey}1-5 Tabs · ${modKey}6 ADR · Space Play · ←/→ Seek`}
               </span>
               <div className="flex items-center gap-3 font-mono-tabular">
                 <span>↑↓ {isZh ? '选择' : 'Navigate'}</span>

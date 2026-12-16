@@ -1060,7 +1060,7 @@ export function SongLyricFixView({
             {!aceReady && !lockReady && (
               <button
                 type="button"
-                onClick={() => onOpenSettings()}
+                onClick={() => onOpenSettings('cover')}
                 className="text-[11.5px] text-amber-400 hover:underline cursor-pointer"
               >
                 {isZh ? '前往「引擎与模型」安装模型 →' : 'Install models in Settings →'}
