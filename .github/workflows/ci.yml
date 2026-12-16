@@ -51,8 +51,8 @@ jobs:
       - name: Backend lint, syntax & unit tests
         shell: bash
         run: |
-          ruff check --select E4,E7,E9,F server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
-          python -m py_compile server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
+          ruff check --select E4,E7,E9,F server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py remote_control.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py tests/test_remote_control.py tests/test_build_sidecar.py
+          python -m py_compile server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py remote_control.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py tests/test_remote_control.py tests/test_build_sidecar.py
           python -m unittest discover -s tests -v
 
   tauri-check:

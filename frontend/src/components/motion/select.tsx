@@ -330,10 +330,25 @@ export function Select({
 export interface SelectTriggerProps {
   /** Classes merged onto the trigger button. */
   className?: string;
+  /** Optional accessible label for the trigger button. */
+  "aria-label"?: string;
+  /** Optional accessible description ID(s) for the trigger button. */
+  "aria-describedby"?: string;
+  /** Optional tooltip title for the trigger button. */
+  title?: string;
+  /** Optional test identifier. */
+  "data-testid"?: string;
   children: ReactNode;
 }
 
-export function SelectTrigger({ className, children }: SelectTriggerProps) {
+export function SelectTrigger({
+  className,
+  "aria-label": ariaLabel,
+  "aria-describedby": ariaDescribedBy,
+  title,
+  "data-testid": dataTestId,
+  children,
+}: SelectTriggerProps) {
   const ctx = useSelectContext("SelectTrigger");
   const isTop = ctx.placement === "top";
   const triggerRadius = ctx.rounded === "lg" ? 10 : TRIGGER_RADIUS;
@@ -353,6 +368,10 @@ export function SelectTrigger({ className, children }: SelectTriggerProps) {
       type="button"
       id={ctx.triggerId}
       disabled={ctx.disabled}
+      aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
+      title={title}
+      data-testid={dataTestId}
       aria-haspopup="listbox"
       aria-expanded={ctx.open}
       aria-controls={ctx.listId}

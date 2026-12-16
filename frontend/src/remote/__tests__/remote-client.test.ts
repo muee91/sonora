@@ -1,0 +1,411 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  MobileRemoteWsClient,
+  REMOTE_WS_OPEN,
+  RemoteApiClient,
+  RemoteApiError,
+  buildMobileWsUrl,
+  buildSafeRemoteDownloadUrl,
+  buildSafeRemoteMediaUrl,
+  extractAndScrubPairingCode,
+  isSameOriginMobileWsUrl,
+  isValidOpaqueHandle,
+  type RemoteWebSocketLike,
+} from '../remote-client'
+
+function jsonResp(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', ...extraHeaders },
+  })
+}
+
+class FakeWebSocket implements RemoteWebSocketLike {
+  readonly url: string
+  readyState = 0
+  onopen: ((ev: unknown) => void) | null = null
+  onmessage: ((ev: { data: unknown }) => void) | null = null
+  onerror: ((ev: unknown) => void) | null = null
+  onclose: ((ev: { code?: number; reason?: string }) => void) | null = null
+  sent: string[] = []
+  closedWith: { code?: number; reason?: string } | null = null
+
+  constructor(url: string) {
+    this.url = url
+  }
+
+  send(data: string): void {
+    this.sent.push(data)
+  }
+
+  close(code?: number, reason?: string): void {
+    this.readyState = 3
+    this.closedWith = { code, reason }
+  }
+
+  emitOpen(): void {
+    this.readyState = REMOTE_WS_OPEN
+    this.onopen?.({})
+  }
+
+  emitMessage(payload: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(payload) })
+  }
+
+  emitClose(code: number, reason = ''): void {
+    this.readyState = 3
+    this.onclose?.({ code, reason })
+  }
+}
+
+describe('remote-client security validators', () => {
+  it('extracts #pair= code and IMMEDIATELY scrubs URL via history.replaceState, failing closed on scrub errors (P1-1)', () => {
+    const calls: Array<{ data: unknown; unused: string; url?: string | URL | null }> = []
+    const locOk = { hash: '#pair=OneTimeCode_AbCd1234', pathname: '/remote', search: '' }
+    const histOk = {
+      replaceState(data: unknown, unused: string, url?: string | URL | null) {
+        calls.push({ data, unused, url })
+        locOk.hash = ''
+      },
+    }
+
+    const resOk = extractAndScrubPairingCode(locOk, histOk)
+    expect(resOk).toEqual({ status: 'ok', code: 'OneTimeCode_AbCd1234' })
+    expect(calls).toEqual([{ data: null, unused: '', url: '/remote' }])
+
+    // Malformed pair hash is still scrubbed and returns invalid
+    const locBad = { hash: '#pair=../../evil', pathname: '/remote', search: '' }
+    const histBad = {
+      replaceState() {
+        locBad.hash = ''
+      },
+    }
+    expect(extractAndScrubPairingCode(locBad, histBad)).toEqual({ status: 'invalid' })
+    expect(locBad.hash).toBe('')
+
+    // Fail-closed 1: replaceState throws -> scrub_failed
+    const locThrow = { hash: '#pair=OneTimeCode_AbCd1234', pathname: '/remote', search: '' }
+    const histThrow = {
+      replaceState() {
+        throw new Error('SecurityError: History API blocked')
+      },
+    }
+    expect(extractAndScrubPairingCode(locThrow, histThrow)).toEqual({ status: 'scrub_failed' })
+
+    // Fail-closed 2: replaceState returns but location.hash is still non-empty -> scrub_failed
+    const locSticky = { hash: '#pair=OneTimeCode_AbCd1234', pathname: '/remote', search: '' }
+    const histNoop = {
+      replaceState() {
+        // does not clear locSticky.hash
+      },
+    }
+    expect(extractAndScrubPairingCode(locSticky, histNoop)).toEqual({ status: 'scrub_failed' })
+
+    // Fail-closed 3: missing History API -> scrub_failed
+    expect(
+      extractAndScrubPairingCode(
+        { hash: '#pair=OneTimeCode_AbCd1234', pathname: '/remote', search: '' },
+        null,
+      ),
+    ).toEqual({ status: 'scrub_failed' })
+
+    // Empty hash does not call replaceState
+    calls.length = 0
+    expect(extractAndScrubPairingCode({ hash: '', pathname: '/remote', search: '' }, histOk)).toEqual({
+      status: 'none',
+    })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('strictly validates opaque handles and blocks path traversal / injection / external URLs', () => {
+    expect(isValidOpaqueHandle('AbCdEfGh_1234-5678')).toBe(true)
+    expect(buildSafeRemoteMediaUrl('AbCdEfGh_1234-5678')).toBe('/api/remote/media/AbCdEfGh_1234-5678')
+    expect(buildSafeRemoteDownloadUrl('AbCdEfGh_1234-5678')).toBe('/api/remote/download/AbCdEfGh_1234-5678')
+
+    const malicious: unknown[] = [
+      null,
+      undefined,
+      12345678,
+      '',
+      'short7',
+      'a'.repeat(161),
+      '../etc/passwd',
+      'abc..defgh12',
+      'abc/defgh1234',
+      'abc\\defgh1234',
+      'abc?token=12345',
+      'abc#fragment123',
+      'http://evil.example/a.wav',
+      'javascript:alert(1)',
+      'data:audio/wav;base64,AAAA',
+      'abc%2fdefgh1234',
+      'abc defgh1234',
+      'abcdefgh\n1234',
+    ]
+
+    for (const bad of malicious) {
+      expect(isValidOpaqueHandle(bad), String(bad)).toBe(false)
+      expect(buildSafeRemoteMediaUrl(bad), String(bad)).toBeNull()
+      expect(buildSafeRemoteDownloadUrl(bad), String(bad)).toBeNull()
+    }
+  })
+
+  it('constructs and validates strictly same-origin mobile WebSocket URLs', () => {
+    expect(buildMobileWsUrl({ protocol: 'http:', host: '192.168.1.24:8799' })).toBe(
+      'ws://192.168.1.24:8799/api/remote/ws',
+    )
+    expect(buildMobileWsUrl({ protocol: 'https:', host: '192.168.1.24:8799' })).toBe(
+      'wss://192.168.1.24:8799/api/remote/ws',
+    )
+
+    expect(
+      isSameOriginMobileWsUrl('ws://192.168.1.24:8799/api/remote/ws', {
+        protocol: 'http:',
+        host: '192.168.1.24:8799',
+      }),
+    ).toBe(true)
+
+    // Reject cross-origin, wrong path, bad protocol, userinfo, malformed port
+    expect(
+      isSameOriginMobileWsUrl('ws://192.168.1.99:8799/api/remote/ws', {
+        protocol: 'http:',
+        host: '192.168.1.24:8799',
+      }),
+    ).toBe(false)
+    expect(
+      isSameOriginMobileWsUrl('ws://evil.example/api/remote/ws', {
+        protocol: 'http:',
+        host: '192.168.1.24:8799',
+      }),
+    ).toBe(false)
+    expect(buildMobileWsUrl({ protocol: 'javascript:', host: '192.168.1.24:8799' })).toBeNull()
+    expect(buildMobileWsUrl({ protocol: 'http:', host: 'user:pass@192.168.1.24:8799' })).toBeNull()
+    expect(buildMobileWsUrl({ protocol: 'http:', host: '192.168.1.24:99999' })).toBeNull()
+    expect(buildMobileWsUrl({ protocol: 'http:', host: '192.168.1.24:8799/evil' })).toBeNull()
+  })
+})
+
+describe('RemoteApiClient', () => {
+  it('stores csrf_token strictly in memory, attaches credentials & X-Sonora-CSRF, and clears on 401', async () => {
+    const seenInits: Array<{ url: string; init?: RequestInit }> = []
+    let revokedDetail = ''
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      seenInits.push({ url, init })
+      if (url === '/api/remote/pair') {
+        return jsonResp({
+          ok: true,
+          session: { session_id: 'rem_1', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'mem_csrf_secret_xyz',
+        })
+      }
+      if (url === '/api/remote/player/command') {
+        return jsonResp({ ok: true, command_id: 'cmd_1', dispatched: true })
+      }
+      if (url === '/api/remote/tasks') {
+        return jsonResp({ detail: '未登录或会话已失效' }, 401)
+      }
+      return jsonResp({ ok: true })
+    })
+
+    const client = new RemoteApiClient({
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      onUnauthorized: (detail) => {
+        revokedDetail = detail
+      },
+    })
+
+    await client.pair('PairCode_123456')
+    expect(client.getCsrfToken()).toBe('mem_csrf_secret_xyz')
+
+    await client.sendPlayerCommand('toggle_play', {})
+    const cmdReq = seenInits.find((r) => r.url === '/api/remote/player/command')
+    expect(cmdReq?.init?.credentials).toBe('same-origin')
+    expect((cmdReq?.init?.headers as Record<string, string>)['X-Sonora-CSRF']).toBe(
+      'mem_csrf_secret_xyz',
+    )
+
+    // 401 clears in-memory CSRF token and fires onUnauthorized
+    await expect(client.getTasks()).rejects.toBeInstanceOf(RemoteApiError)
+    expect(client.getCsrfToken()).toBeNull()
+    expect(revokedDetail).toContain('未登录')
+  })
+})
+
+describe('MobileRemoteWsClient', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('refuses cross-origin WS URLs, halts immediately on 4001/4401, reconnects on transient close, and cleans up on destroy', () => {
+    vi.useFakeTimers()
+
+    // Cross-origin override is refused
+    const refused = new MobileRemoteWsClient({
+      location: { protocol: 'http:', host: '192.168.1.24:8799' },
+      urlOverride: 'ws://evil.example:8799/api/remote/ws',
+      onMessage: vi.fn(),
+      onRevoked: vi.fn(),
+    })
+    expect(refused.getUrl()).toBeNull()
+    expect(refused.start()).toBe(false)
+
+    // Valid same-origin WS lifecycle
+    const sockets: FakeWebSocket[] = []
+    const onMessage = vi.fn()
+    const onRevoked = vi.fn()
+    const statuses: string[] = []
+
+    const wsClient = new MobileRemoteWsClient({
+      location: { protocol: 'http:', host: '192.168.1.24:8799' },
+      createWebSocket: (url) => {
+        const s = new FakeWebSocket(url)
+        sockets.push(s)
+        return s
+      },
+      onMessage,
+      onRevoked,
+      onStatusChange: (st) => statuses.push(st),
+      heartbeatMs: 1000,
+      reconnectBaseMs: 500,
+      reconnectMaxMs: 2000,
+    })
+
+    expect(wsClient.start()).toBe(true)
+    expect(sockets).toHaveLength(1)
+    expect(sockets[0].url).toBe('ws://192.168.1.24:8799/api/remote/ws')
+
+    sockets[0].emitOpen()
+    expect(wsClient.getStatus()).toBe('connected')
+
+    // Heartbeat ping fires after 1000ms
+    vi.advanceTimersByTime(1000)
+    expect(sockets[0].sent).toContain(JSON.stringify({ type: 'ping' }))
+
+    // Transient disconnect triggers backoff reconnect
+    sockets[0].emitClose(1006, 'network drop')
+    expect(wsClient.getStatus()).toBe('reconnecting')
+    vi.advanceTimersByTime(500)
+    expect(sockets).toHaveLength(2)
+
+    sockets[1].emitOpen()
+    sockets[1].emitMessage({ type: 'desktop_status', desktop_connected: true })
+    expect(onMessage).toHaveBeenCalledWith({ type: 'desktop_status', desktop_connected: true })
+
+    // Revocation close code 4001 immediately stops reconnecting
+    sockets[1].emitClose(4001, 'Session revoked')
+    expect(onRevoked).toHaveBeenCalledWith(4001, 'Session revoked')
+    expect(wsClient.getStatus()).toBe('disconnected')
+    vi.advanceTimersByTime(10000)
+    expect(sockets).toHaveLength(2)
+
+    // Starting again and calling destroy() cleans up socket & timers
+    expect(wsClient.start()).toBe(true)
+    expect(sockets).toHaveLength(3)
+    sockets[2].emitOpen()
+    wsClient.destroy()
+    expect(sockets[2].closedWith?.code).toBe(1000)
+    expect(wsClient.getStatus()).toBe('disconnected')
+    vi.advanceTimersByTime(10000)
+    expect(sockets).toHaveLength(3)
+  })
+
+  it('triggers automatic teardown & reconnect on missing pong and handshake timeout (P1-3)', () => {
+    vi.useFakeTimers()
+    const sockets: FakeWebSocket[] = []
+    const onUnexpectedClose = vi.fn()
+
+    const wsClient = new MobileRemoteWsClient({
+      location: { protocol: 'http:', host: '192.168.1.24:8799' },
+      createWebSocket: (url) => {
+        const s = new FakeWebSocket(url)
+        sockets.push(s)
+        return s
+      },
+      onMessage: vi.fn(),
+      onRevoked: vi.fn(),
+      onUnexpectedClose,
+      handshakeTimeoutMs: 4000,
+      heartbeatMs: 2000,
+      pongTimeoutMs: 1000,
+      reconnectBaseMs: 500,
+      reconnectMaxMs: 2000,
+    })
+
+    // 1) Hung handshake times out at 4000ms and reconnects after 500ms
+    wsClient.start()
+    expect(sockets).toHaveLength(1)
+    vi.advanceTimersByTime(4000)
+    expect(sockets[0].closedWith?.code).toBe(1000)
+    expect(onUnexpectedClose).toHaveBeenCalledWith(1006, 'Handshake timeout')
+    vi.advanceTimersByTime(500)
+    expect(sockets).toHaveLength(2)
+
+    // 2) Open socket receives pong on first ping -> stays connected
+    sockets[1].emitOpen()
+    expect(wsClient.getStatus()).toBe('connected')
+    vi.advanceTimersByTime(2000)
+    expect(sockets[1].sent).toContain(JSON.stringify({ type: 'ping' }))
+    sockets[1].emitMessage({ type: 'pong', ts: 123 })
+    vi.advanceTimersByTime(1200)
+    expect(wsClient.getStatus()).toBe('connected')
+    expect(sockets).toHaveLength(2)
+
+    // 3) Next ping receives NO pong -> tears down after pongTimeoutMs (1000ms) and reconnects
+    vi.advanceTimersByTime(800) // triggers second ping at +4000ms from open
+    expect(sockets[1].sent.filter((m) => m.includes('"ping"')).length).toBe(2)
+    vi.advanceTimersByTime(1000)
+    expect(sockets[1].closedWith?.code).toBe(1000)
+    expect(onUnexpectedClose).toHaveBeenCalledWith(1006, 'Pong timeout')
+    vi.advanceTimersByTime(500)
+    expect(sockets).toHaveLength(3)
+
+    // 4) ensureConnected wakes immediately if currently waiting in reconnect backoff
+    sockets[2].emitClose(1006, 'sleep')
+    expect(wsClient.getStatus()).toBe('reconnecting')
+    wsClient.ensureConnected()
+    expect(sockets).toHaveLength(4)
+
+    wsClient.destroy()
+  })
+
+  it('ensureConnected() probes nominally OPEN half-open socket with immediate ping and reconnects after 4s without pong (P2-3)', () => {
+    vi.useFakeTimers()
+    const sockets: FakeWebSocket[] = []
+
+    const wsClient = new MobileRemoteWsClient({
+      location: { protocol: 'http:', host: '192.168.1.24:8799' },
+      createWebSocket: (url) => {
+        const s = new FakeWebSocket(url)
+        sockets.push(s)
+        return s
+      },
+      onMessage: vi.fn(),
+      onRevoked: vi.fn(),
+      heartbeatMs: 20000,
+      pongTimeoutMs: 10000,
+      wakePongTimeoutMs: 4000,
+      reconnectBaseMs: 500,
+    })
+
+    wsClient.start()
+    sockets[0].emitOpen()
+    expect(sockets[0].sent).toHaveLength(0)
+
+    // Wake while nominally OPEN -> sends immediate ping
+    wsClient.ensureConnected()
+    expect(sockets[0].sent).toEqual([JSON.stringify({ type: 'ping' })])
+
+    // Still open at 3999ms; at 4000ms without pong, tears down and schedules reconnect
+    vi.advanceTimersByTime(3999)
+    expect(sockets[0].closedWith).toBeNull()
+    expect(sockets).toHaveLength(1)
+
+    vi.advanceTimersByTime(1)
+    expect(sockets[0].closedWith?.code).toBe(1000)
+    vi.advanceTimersByTime(500)
+    expect(sockets).toHaveLength(2)
+
+    wsClient.destroy()
+  })
+})

@@ -83,6 +83,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 | `quick.readyMissingBreeze` 等 | 缺模型/缺 Key 的可操作提示 | 必须包含「引擎与设置 → 引擎与模型」路径 |
 | `errors.installVcModel` | 请先在「{path}」下载 CosyVoice3 原声换声模型 | `path` 传 `paths.enginesModels` |
 | `onboarding.*` / `settings.*` | 首次引导与设置页关键文案 | 含 `fmt` 变量的百分比/路径提示 |
+| `remote.*` | 局域网手机控制桌面设置卡片（一次性配对码倒计时、网卡区分、设备管理、安全与防火墙提示、手势限制提示）及手机端 `/remote` 轻量化页面（配对与失效重连、极光播控/播放模式/歌单、任务队列与 `engine_busy`、能力门控快捷生成、成品库试听下载、主题/语言切换与退出登录） | 严格区分为「仅限受信任私有网络 HTTP，不提供端到端加密」与「仅私有网络」防火墙提示；绝不写「已加密」 |
 
 ### 文案书写规则
 
@@ -96,6 +97,7 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 
 - 所有图标按钮、无可见文字的输入框必须提供本地化 `aria-label`（来自 `COPY.a11y`），不再写英文硬编码。
   测试禁止 `aria-label="[A-Za-z ...]"` 形式的字面量（品牌缩写 BPM/WAV/MP3/FLAC 除外）。
+- 局域网手机控制控件使用 `COPY.a11y.remoteToggle`、`remoteInterfaceSelect`、`remoteQrImage`、`remoteRefreshQr`、`remoteCopyLink`、`remoteKickDevice`、`remoteKickAll`，以及手机端 `/remote` 专用标签 `remoteBottomNav`、`remoteMainTabs`、`remoteCreateTabs`、`remoteLibraryFilters`、`remotePrevTrack`、`remoteNextTrack`、`remoteTogglePlay`、`remoteCycleOrder`、`remoteSeekSlider`、`remoteVolumeSlider`、`remoteToggleMute`、`remoteSwitchTheme`、`remoteSwitchLang`、`remoteLogout`、`remoteDismissAlert`、`remoteAuditionAudio`、`remoteCloseAudition`、`remoteDownloadItem`、`remoteAuditionItem`、`remoteAuditionPlayingItem`、`remotePlayDesktopItem`、`remoteCancelTask`、`remoteSongInstrumentalToggle`、`remoteSfxTrackTypes`。
 - 每个 `role="tablist"` 必须带名称（`SlidingTabs` 的 `ariaLabel` prop），如 `studioModeTabs`、
   `quickVoiceModeTabs`、`settingsTabs`、`adrLangTabs` 等。
 - Toast 屏幕阅读器播报使用常驻 `role="status" aria-live="polite"` 区域（错误时为 `role="alert"`），
@@ -106,9 +108,9 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 ## 守卫与校验
 
 - `frontend/src/lib/__tests__/copy.test.ts`（5 个用例）：
-  1. 每个词条中英文均非空、无首尾空白（当前 146 条）；
+  1. 每个词条中英文均非空、无首尾空白（当前 351 条）；
   2. 中英文占位符集合一致；
   3. `txt()` / `fmt()` 取词与填充行为；
   4. 扫描 `src/` 禁止出现废弃菜单/术语写法（`copy.ts` 自身除外）；
   5. 扫描 `.tsx` 禁止英文字面量 `aria-label`。
-- 运行：`cd frontend && npm test`（合计 30 个前端用例）。
+- 运行：`cd frontend && npm test`（合计 88 个前端用例）。

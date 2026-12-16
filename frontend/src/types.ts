@@ -885,4 +885,57 @@ export interface SettingsViewProps extends SharedViewProps {
   onOpenOnboarding?: () => void
   activeSubTab?: SettingsTab
   onChangeSubTab?: (tab: SettingsTab) => void
+  remoteEnabled?: boolean
+  onRemoteEnabledChange?: (enabled: boolean) => void
+}
+
+export interface RemoteNetworkInterface {
+  ip: string
+  interface: string
+  label: string
+  is_virtual: boolean
+  is_vpn: boolean
+  is_cgnat: boolean
+  is_default_route: boolean
+  recommended: boolean
+  priority: number
+}
+
+export interface RemoteSessionInfo {
+  session_id: string
+  device_name: string
+  client_ip: string
+  created_at: number
+  last_seen_at: number
+  ws_connected: boolean
+}
+
+export interface RemoteStatusResponse {
+  ok: boolean
+  enabled: boolean
+  bind_ip: string | null
+  port: number | null
+  url: string | null
+  pairing_url: string | null
+  pairing_code: string | null
+  pairing_expires_in: number
+  desktop_connected: boolean
+  active_sessions: number
+  sessions: RemoteSessionInfo[]
+  interfaces: RemoteNetworkInterface[]
+  preferred_ip: string | null
+  default_port: number
+  last_error: string | null
+}
+
+export interface RemoteRevokeSessionsResponse {
+  ok: boolean
+  revoked_count: number
+  active_sessions: number
+}
+
+export interface RemoteRevokeSessionResponse {
+  ok: boolean
+  revoked_session_id: string
+  active_sessions: number
 }

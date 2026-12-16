@@ -717,7 +717,7 @@ export function ImmersiveMusicPlayer({
     }
   }, [mixerReady])
 
-  const handleMixerTogglePlay = useCallback(() => {
+  const handleMixerTogglePlay = useCallback(async (): Promise<void> => {
     const eng = mixerEngineRef.current
     if (!eng || !mixerReady) return
     if (eng.getIsPlaying()) {
@@ -725,8 +725,13 @@ export function ImmersiveMusicPlayer({
       setMixerPlaying(false)
       setMixerTime(eng.getCurrentTime())
     } else {
-      void eng.play()
-      setMixerPlaying(true)
+      try {
+        await eng.play()
+        setMixerPlaying(true)
+      } catch (err) {
+        setMixerPlaying(false)
+        throw err
+      }
     }
   }, [mixerReady])
 
@@ -740,8 +745,19 @@ export function ImmersiveMusicPlayer({
     [mixerReady],
   )
 
+  const handleChangeMixerChannel = useCallback(
+    (stemId: string, patch: Partial<Omit<MixerStemState, 'id'>>) => {
+      setMixerChannels((prev) => {
+        const next = prev.map((c) => (c.id === stemId ? { ...c, ...patch } : c))
+        mixerEngineRef.current?.applyStates(next)
+        return next
+      })
+    },
+    [],
+  )
+
   const handleUnifiedTogglePlay = useCallback(() => {
-    if (mixerReady) handleMixerTogglePlay()
+    if (mixerReady) void handleMixerTogglePlay().catch(() => {})
     else onTogglePlay?.()
   }, [mixerReady, handleMixerTogglePlay, onTogglePlay])
 
@@ -754,7 +770,7 @@ export function ImmersiveMusicPlayer({
     [mixerReady, handleMixerSeek, onSeek],
   )
 
-  // Publish live mixer transport up to App.tsx so bottom dock scrubs the 6-stem engine seamlessly
+  // Publish live mixer transport up to App.tsx so bottom dock & LAN remote control the 6-stem engine seamlessly
   useEffect(() => {
     if (!mixerReady) {
       onExternalTransportChange?.(null)
@@ -766,27 +782,30 @@ export function ImmersiveMusicPlayer({
       duration: mixerDuration,
       onTogglePlay: handleMixerTogglePlay,
       onSeek: handleMixerSeek,
+      stems: mixerChannels.map((c) => {
+        const meta = channelMeta.find((m) => m.id === c.id)
+        return {
+          id: c.id,
+          label: meta?.label || c.id,
+          gain: c.volume,
+          muted: c.muted,
+          solo: c.solo,
+        }
+      }),
+      onChangeStem: handleChangeMixerChannel,
     })
   }, [
     mixerReady,
     mixerPlaying,
     mixerTime,
     mixerDuration,
+    mixerChannels,
+    channelMeta,
     handleMixerTogglePlay,
     handleMixerSeek,
+    handleChangeMixerChannel,
     onExternalTransportChange,
   ])
-
-  const handleChangeMixerChannel = useCallback(
-    (stemId: string, patch: Partial<Omit<MixerStemState, 'id'>>) => {
-      setMixerChannels((prev) => {
-        const next = prev.map((c) => (c.id === stemId ? { ...c, ...patch } : c))
-        mixerEngineRef.current?.applyStates(next)
-        return next
-      })
-    },
-    [],
-  )
 
   const handleApplyMixerPreset = useCallback((preset: 'all' | 'karaoke' | 'vocals' | 'rhythm') => {
     setMixerChannels((prev) => {
