@@ -780,9 +780,61 @@ export function SongStudioView({
   const songListRef = useRef<HTMLDivElement>(null)
   const [expandedSongId, setExpandedSongId] = useState<string | null>(null)
   const newestSongId = state.songHistory[0]?.id ?? null
+  const activeHistorySongId = useMemo(
+    () =>
+      player.track?.id && state.songHistory.some((s) => s.id === player.track?.id)
+        ? player.track.id
+        : null,
+    [player.track?.id, state.songHistory],
+  )
+  const effectiveExpandedSongId = useMemo(() => {
+    if (expandedSongId && state.songHistory.some((s) => s.id === expandedSongId)) {
+      return expandedSongId
+    }
+    return activeHistorySongId ?? newestSongId
+  }, [expandedSongId, state.songHistory, activeHistorySongId, newestSongId])
+
   useEffect(() => {
     setExpandedSongId(null)
   }, [newestSongId])
+
+  // Follow sequential playback: keep only the active song card expanded and smoothly scroll it into view.
+  const prevActiveHistorySongIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!activeHistorySongId) {
+      prevActiveHistorySongIdRef.current = null
+      return
+    }
+    if (prevActiveHistorySongIdRef.current === activeHistorySongId) return
+    prevActiveHistorySongIdRef.current = activeHistorySongId
+    setExpandedSongId(activeHistorySongId)
+    if (!isActiveViewRef.current) return
+    const timer = window.setTimeout(() => {
+      const container = songListRef.current
+      if (!container || !isActiveViewRef.current) return
+      const card = Array.from(container.querySelectorAll<HTMLElement>('[data-song-card-id]')).find(
+        (el) => el.dataset.songCardId === activeHistorySongId,
+      )
+      if (!card) return
+      const cRect = container.getBoundingClientRect()
+      const kRect = card.getBoundingClientRect()
+      const pad = 12
+      if (kRect.top < cRect.top + pad) {
+        container.scrollTo({
+          top: Math.max(0, container.scrollTop - (cRect.top + pad - kRect.top)),
+          behavior: 'smooth',
+        })
+      } else if (kRect.bottom > cRect.bottom - pad) {
+        const overflowBottom = kRect.bottom - (cRect.bottom - pad)
+        const maxTopShift = Math.max(0, kRect.top - (cRect.top + pad))
+        container.scrollTo({
+          top: container.scrollTop + Math.min(overflowBottom, maxTopShift),
+          behavior: 'smooth',
+        })
+      }
+    }, 220)
+    return () => window.clearTimeout(timer)
+  }, [activeHistorySongId])
   const [importingSong, setImportingSong] = useState(false)
   const [attachedSongId, setAttachedSongId] = useState<string | null>(null)
   const [draggingComposer, setDraggingComposer] = useState(false)
@@ -5312,10 +5364,10 @@ export function SongStudioView({
                   </div>
                 ) : (
                   <AnimatePresence initial={false}>
-                    {state.songHistory.map((item, idx) => {
+                    {state.songHistory.map((item) => {
                       const isThisActive = player.track?.id === item.id
-                      const isExpanded =
-                        isThisActive || (expandedSongId ? expandedSongId === item.id : idx === 0)
+                      const isThisPlaying = isThisActive && player.isPlaying
+                      const isExpanded = item.id === effectiveExpandedSongId
                       const displayTitle =
                         (item.title || '').trim() ||
                         deriveSongTitle(item.lyrics, item.stylePrompt, isZh)
@@ -5336,7 +5388,8 @@ export function SongStudioView({
                         return (
                           <motion.div
                             key={item.id}
-                            layout
+                            data-song-card-id={item.id}
+                            layout="position"
                             initial={{ opacity: 0, y: -8 }}
                             animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, scale: 0.98 }}
@@ -5359,7 +5412,11 @@ export function SongStudioView({
                                 setExpandedSongId(item.id)
                               }
                             }}
-                            className="group flex items-center gap-3 px-2.5 py-2 rounded-xl bg-white/[0.025] hover:bg-white/[0.05] border border-transparent hover:border-white/[0.08] transition-colors cursor-pointer"
+                            className={`group flex items-center gap-3 px-2.5 py-2 rounded-xl border transition-colors cursor-pointer ${
+                              isThisActive
+                                ? 'bg-amber-500/[0.08] border-amber-400/35 hover:bg-amber-500/[0.12]'
+                                : 'bg-white/[0.025] hover:bg-white/[0.05] border-transparent hover:border-white/[0.08]'
+                            }`}
                           >
                             {coverThumb ? (
                               <img
@@ -5373,7 +5430,11 @@ export function SongStudioView({
                               </div>
                             )}
                             <div className="min-w-0 flex-1">
-                              <div className="text-[13px] font-medium text-ink-primary truncate">
+                              <div
+                                className={`text-[13px] font-medium truncate ${
+                                  isThisActive ? 'text-amber-600 dark:text-amber-300' : 'text-ink-primary'
+                                }`}
+                              >
                                 {displayTitle}
                               </div>
                               <div className="font-mono-tabular text-[11px] text-ink-muted truncate mt-0.5">
@@ -5382,9 +5443,13 @@ export function SongStudioView({
                             </div>
                             <button
                               type="button"
-                              aria-label={isZh ? '播放' : 'Play'}
+                              aria-label={isThisPlaying ? (isZh ? '暂停' : 'Pause') : isZh ? '播放' : 'Play'}
                               onClick={(e) => {
                                 e.stopPropagation()
+                                if (isThisActive) {
+                                  onTogglePlay()
+                                  return
+                                }
                                 onPlayTrack({
                                   id: item.id,
                                   url: item.audioUrl,
@@ -5400,9 +5465,17 @@ export function SongStudioView({
                                   lyricTimingMode: item.lyricTimingMode,
                                 })
                               }}
-                              className="w-8 h-8 shrink-0 rounded-full bg-white/[0.06] hover:bg-amber-500 text-ink-secondary hover:text-[#090b10] flex items-center justify-center transition-colors cursor-pointer"
+                              className={`w-8 h-8 shrink-0 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                                isThisActive
+                                  ? 'bg-amber-500 text-[#090b10]'
+                                  : 'bg-white/[0.06] hover:bg-amber-500 text-ink-secondary hover:text-[#090b10]'
+                              }`}
                             >
-                              <Play className="w-3.5 h-3.5 fill-current translate-x-[0.5px]" />
+                              {isThisPlaying ? (
+                                <Pause className="w-3.5 h-3.5 fill-current" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5 fill-current translate-x-[0.5px]" />
+                              )}
                             </button>
                           </motion.div>
                         )
@@ -5410,7 +5483,8 @@ export function SongStudioView({
                       return (
                         <motion.div
                           key={item.id}
-                          layout
+                          data-song-card-id={item.id}
+                          layout="position"
                           initial={{ opacity: 0, y: -12, scale: 0.98 }}
                           animate={{ opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, scale: 0.96 }}
