@@ -12,6 +12,8 @@
  *      naming which control drifted and on which axis. A second injection (hint line placed
  *      INSIDE the button with height:auto, inline wrap + row overhang) must also be caught.
  *
+ *   3. USAGE — `--only <unknown>` must exit non-zero with a clear error (no silent zero-shot pass).
+ *
  * No source files are modified; the injected DOM lives only for the lifetime of the page.
  * The test drives scripts/deslop-audit.mjs through its exported helper API so it can never
  * drift from what the audit actually runs.
@@ -111,6 +113,22 @@ async function main() {
   } finally {
     await browser.close()
   }
+
+  // --only with an unknown shot name must exit non-zero with a clear error and do no work.
+  {
+    const { spawnSync } = await import('node:child_process')
+    const res = spawnSync(
+      process.execPath,
+      [path.join(__dirname, 'deslop-audit.mjs'), '--url', BASE_URL, '--only', 'nonexistent-shot'],
+      { encoding: 'utf8', env: process.env },
+    )
+    const stderr = res.stderr || ''
+    console.log(`ONLY-UNKNOWN exit=${res.status} stderr=${stderr.trim().split('\n')[0]}`)
+    if (res.status === 0) fail('--only nonexistent-shot unexpectedly exited 0')
+    if (!/unknown --only shot "nonexistent-shot"/.test(stderr)) fail(`--only nonexistent-shot error unclear: ${stderr}`)
+    if (/AUDIT PASSED/.test(res.stdout || '')) fail('--only nonexistent-shot printed AUDIT PASSED')
+  }
+
   console.log(
     `\nBASELINE ASSERTION TEST PASSED: ${positiveRows} clean rows within ${BASELINE_TOLERANCE_PX}px; negative controls detected.`,
   )

@@ -175,6 +175,9 @@ cd frontend && npm run preview
 npm run audit:desktop -- --url http://127.0.0.1:4173 --out /tmp/audit-report.json --shots /tmp/deslop-shots
 npm run audit:desktop -- --url http://127.0.0.1:4173 --only 08-voice-convert-dark.png --inject-baseline-regression --out /tmp/neg.json --shots /tmp/neg-shots
 
-# 独立回归守卫（正例 4 页 PASS + 两路 DOM 注入必须 FAIL）
+# 独立回归守卫（正例 4 页 PASS + 两路 DOM 注入必须 FAIL + `--only` 未知 shot 名必须非零退出）
 npm run audit:baseline -- --url http://127.0.0.1:4173
+
+# 未知 shot 名必须非零退出并列出已知 shot，不会静默跑 0 张通过
+npm run audit:desktop -- --only nonexistent-shot
 ```

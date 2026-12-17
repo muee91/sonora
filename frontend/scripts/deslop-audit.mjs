@@ -449,9 +449,9 @@ async function newContext(browser, { theme = 'dark', activeTab, studioMode, song
       return route.fulfill(
         json({
           ok: true,
-          models_dir: '/Users/muee/Sonora/models',
-          workspace_dir: '/Users/muee/Sonora/workspace',
-          export_dir: '/Users/muee/Sonora/exports',
+          models_dir: '/mock/sonora/models',
+          workspace_dir: '/mock/sonora/workspace',
+          export_dir: '/mock/sonora/exports',
           models_source: 'default',
           workspace_source: 'default',
           export_source: 'default',
@@ -744,10 +744,13 @@ async function geometryAudit(page, { tolerance = BASELINE_TOLERANCE_PX } = {}) {
         if (el.closest('[role="tablist"]') && el.closest('[role="tablist"]') !== el) {
           // Count each tab individually; tablists are legitimate multi-control rows.
         }
+        // Visible button text first (e.g. 「生成歌曲」), then aria-label, then title: a
+        // descriptive `title` tooltip (「首次加载与生成整首歌曲约需 1–3 分钟…」) must not
+        // shadow the actual label shown in the report.
         const name = (
+          summarizeText(el, 20) ||
           el.getAttribute('aria-label') ||
           el.getAttribute('title') ||
-          summarizeText(el, 20) ||
           el.tagName.toLowerCase()
         ).slice(0, 24)
         out.push({ el, kind: el.tagName.toLowerCase() === 'button' ? 'button' : el.getAttribute('role') || el.tagName.toLowerCase(), name })
@@ -1189,7 +1192,18 @@ function baselineFailures(shotFile, geo) {
   return fails
 }
 
+const SHOT_FILES = SHOTS.map((s) => s.file)
+
 async function main() {
+  // Fail fast on an unknown --only target: silently skipping every shot would otherwise
+  // produce a zero-shot report. Never treat zero audited shots as a pass.
+  if (ONLY_SHOT && !SHOT_FILES.includes(ONLY_SHOT)) {
+    console.error(
+      `AUDIT FAILED: unknown --only shot "${ONLY_SHOT}". Known shots:\n${SHOT_FILES.map((f) => `  - ${f}`).join('\n')}`,
+    )
+    process.exitCode = 2
+    return
+  }
   if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true })
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   const report = {
@@ -1281,6 +1295,9 @@ async function main() {
 
   await browser.close()
 
+  if (report.summary.shots === 0) {
+    failures.push('no shots were audited (shotsRun=0) — refusing to pass an empty audit run')
+  }
   report.summary.failures = failures
   report.summary.passed = failures.length === 0
   if (OUT_PATH) {
@@ -1465,4 +1482,5 @@ export {
   newContext,
   waitForApp,
   BASELINE_TOLERANCE_PX,
+  SHOT_FILES,
 }
