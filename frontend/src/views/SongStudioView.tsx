@@ -2138,6 +2138,8 @@ export function SongStudioView({
           sample_rate?: number
           elapsed_sec?: number
           seed?: number
+          tail_truncated?: boolean
+          tail_rms_db?: number
         }>('/api/music/song', payload, { signal: ctrl.signal })
 
         const usedModelId = res.model_id || effectiveSongModel
@@ -2215,22 +2217,31 @@ export function SongStudioView({
           })
         }
         setAiDraftTitle('')
-        onNotify(
-          isZh
-            ? `${
-                runRoute === 'cover'
-                  ? '换风翻唱'
-                  : runRoute === 'extend'
-                    ? '续写加长'
-                    : runRoute === 'repaint'
-                      ? '局部重绘'
-                      : useInstrumental
-                      ? '纯音乐'
-                      : '完整歌曲'
-              }生成完成（${(res.elapsed_sec ?? (performance.now() - t0) / 1000).toFixed(1)}s）`
-            : 'Song generated successfully',
-          'success',
-        )
+        if (res.tail_truncated) {
+          onNotify(
+            isZh
+              ? '检测到歌曲末尾能量较高，已自动施加 0.8s 平滑淡出（建议在曲风中加入 gentle fade out ending 或使用自动时长 / 续写补完尾奏）'
+              : 'High ending energy detected — applied a smooth 0.8s fade-out automatically.',
+            'warning',
+          )
+        } else {
+          onNotify(
+            isZh
+              ? `${
+                  runRoute === 'cover'
+                    ? '换风翻唱'
+                    : runRoute === 'extend'
+                      ? '续写加长'
+                      : runRoute === 'repaint'
+                        ? '局部重绘'
+                        : useInstrumental
+                        ? '纯音乐'
+                        : '完整歌曲'
+                }生成完成（${(res.elapsed_sec ?? (performance.now() - t0) / 1000).toFixed(1)}s）`
+              : 'Song generated successfully',
+            'success',
+          )
+        }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') {
           onNotify(isZh ? '已取消歌曲生成' : 'Song generation cancelled')

@@ -6178,6 +6178,7 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         "If instrumental=true, omit ALL vocal descriptors (no vocal/singer/choir words) and include 'instrumental, no vocals'. "
         "2) `lyrics`: if instrumental=true, return exactly '[Instrumental]'; otherwise write vivid, singable full-length structured lyrics with lowercase section tags `[verse]`, `[pre-chorus]`, `[chorus]`, `[bridge]`, `[outro]` in the requested language. "
         "NEVER put stage, production, or instrument directions in parentheses inside the lyrics (e.g. '(guitar swells)', '(soft piano)', '(instrumental break)', '(fade out)') — models literally sing or speak them. "
+        "To avoid abrupt mid-word cutoffs, always end vocal songs with a resolving `[outro]` section (2-4 gentle closing lines or soft vocal resolution) and, when fitting the mood, include `gentle fade out ending` or `soft acoustic outro` in `style_prompt`. "
         "Unless the user explicitly asks for a short clip/demo/jingle, default to a complete mainstream 3:15-4:00 song structure (about 30-36 short lines total): `[verse]` (4 lines) + `[pre-chorus]` (2-4 lines) + `[chorus]` (4-6 lines) + `[verse]` (4 lines) + `[pre-chorus]` (2-4 lines) + `[chorus]` (identical lyrics) + `[bridge]` (4 lines) + final `[chorus]` (identical lyrics) + `[outro]` (2-4 short lines). "
         "For Chinese (`zh` / `yue`) lyrics: keep each line short and balanced (6-11 Chinese characters, easy to breathe and match beats), write NO spaces between Chinese characters inside a line (e.g. '把今天的疲惫放进路旁', never '把今天的疲惫 放进路旁'), avoid overly dense prose, and keep every repeated `[chorus]` section identical so melody locks in cleanly without dropped lines. "
         "3) `bpm`: integer between 64 and 168 (for gentle Mandarin/Cantonese ballads, prefer 78-94 BPM unless the user explicitly asks for very slow or fast). "
@@ -7905,8 +7906,37 @@ def api_music_agent_plan(req: MusicAgentPlanReq):
 @app.post("/api/music/song")
 async def api_music_song(req: MusicSongReq):
     """Full vocal song generation powered by audio.cpp (ACE-Step 1.5, ACE Music V1 Flash, YuE2 3B, MuLaCover, HeartMuLa 3B)."""
-    lyrics = req.lyrics.strip()
-    style_prompt = req.style_prompt.strip()
+    from audio_mastering import sanitize_song_text_input
+
+    try:
+        style_prompt = sanitize_song_text_input(
+            req.style_prompt,
+            field_label="曲风描述",
+            reject_markers=True,
+            single_line=True,
+        )
+        lyrics = sanitize_song_text_input(
+            req.lyrics,
+            field_label="歌词",
+            reject_markers=False,
+            single_line=False,
+        )
+        if req.keyscale:
+            req.keyscale = sanitize_song_text_input(
+                req.keyscale,
+                field_label="调性",
+                reject_markers=True,
+                single_line=True,
+            ) or None
+        if req.timesignature:
+            req.timesignature = sanitize_song_text_input(
+                req.timesignature,
+                field_label="拍号",
+                reject_markers=True,
+                single_line=True,
+            ) or None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not style_prompt:
         raise HTTPException(status_code=400, detail="请填写曲风描述。")
 
@@ -8181,7 +8211,17 @@ async def api_music_song(req: MusicSongReq):
                     timeout=900,
                 )
             out_wav.write_bytes(wav_bytes)
-            normalize_wav_loudness(out_wav, target_lufs=-14.0)
+            from audio_mastering import detect_and_guard_song_tail, master_wav_soft_clip
+
+            master_applied = None
+            song_metrics = _measure_wav_loudness_metrics(out_wav, target_lufs=-14.0)
+            if song_metrics is not None:
+                inp_i, _inp_tp = song_metrics
+                song_gain_db = min(16.0, max(-12.0, -14.0 - inp_i))
+                master_applied = master_wav_soft_clip(out_wav, gain_db=song_gain_db)
+            if master_applied is None:
+                normalize_wav_loudness(out_wav, target_lufs=-14.0)
+            tail_truncated, tail_rms_db = detect_and_guard_song_tail(out_wav)
             _write_wav_metadata_inplace(
                 out_wav,
                 title=req.title,
@@ -8202,7 +8242,10 @@ async def api_music_song(req: MusicSongReq):
                 "sample_rate": int(sr or 48000),
                 "elapsed_sec": round(time.monotonic() - t0, 2),
                 "seed": used_seed,
+                "tail_truncated": bool(tail_truncated),
             }
+            if tail_rms_db is not None:
+                payload_out["tail_rms_db"] = tail_rms_db
             if (is_yue2 or is_ace_music) and abc_score_out:
                 payload_out["abc_score"] = abc_score_out
             if extend_seam_out is not None and extend_target_out is not None:

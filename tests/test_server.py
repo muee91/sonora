@@ -5762,3 +5762,69 @@ class BatchFourHardeningTests(unittest.TestCase):
             self.assertIn("decoder_implicit_gemm", sess_names)
             self.assertIsNone(mgr._build_ace_music_spec_override(ov_data, "v0.9.9-97ec890"))
 
+    def test_audio_mastering_tail_guard_and_sanitization(self):
+        import math
+        import tempfile
+        import wave
+        from pathlib import Path
+        import numpy as np
+        import audio_mastering
+
+        # 1. Bidi/control char stripping & model marker guard
+        self.assertEqual(
+            audio_mastering.sanitize_song_text_input("C\u202e major\u200b", field_label="调性", reject_markers=True, single_line=True),
+            "C major",
+        )
+        with self.assertRaises(ValueError):
+            audio_mastering.sanitize_song_text_input("pop </think> hack", field_label="曲风描述", reject_markers=True, single_line=True)
+        with self.assertRaises(ValueError):
+            audio_mastering.sanitize_song_text_input("C major\nEVIL", field_label="调性", reject_markers=True, single_line=True)
+        self.assertEqual(
+            audio_mastering.sanitize_song_text_input("[verse]\nhello <|endoftext|> world", reject_markers=False),
+            "[verse]\nhello  world",
+        )
+
+        # 2. 4x oversampled exponential-knee soft-clip bounds peaks smoothly without hard flat-tops
+        t = np.linspace(0, 0.1, 4800, dtype=np.float32)
+        hot = np.stack([np.sin(2 * math.pi * 440 * t) * 2.0, np.sin(2 * math.pi * 880 * t) * 1.5], axis=1)
+        clipped = audio_mastering.oversampled_soft_clip(hot)
+        self.assertEqual(clipped.shape, hot.shape)
+        self.assertLessEqual(float(np.max(np.abs(clipped))), 1.0)
+        self.assertGreater(float(np.max(np.abs(clipped))), 0.85)
+        # Below-knee signal passes through with ~unit gain
+        mid = np.stack([np.sin(2 * math.pi * 440 * t) * 0.4, np.sin(2 * math.pi * 440 * t) * 0.4], axis=1)
+        mid_out = audio_mastering.oversampled_soft_clip(mid)
+        self.assertAlmostEqual(float(np.max(np.abs(mid_out[200:-200]))), 0.4, delta=0.02)
+
+        # 3. Tail hard-cut detection applies smooth 0.8s half-cosine fade-out
+        with tempfile.TemporaryDirectory() as td:
+            wav_p = Path(td) / "loud_end.wav"
+            sr = 48000
+            n = sr * 4
+            sig = (np.sin(2 * math.pi * 220 * np.arange(n) / sr) * 0.5).astype(np.float32)
+            pcm = np.rint(np.stack([sig, sig], axis=1) * 32767.0).astype("<i2")
+            with wave.open(str(wav_p), "wb") as wf:
+                wf.setparams((2, 2, sr, 0, "NONE", "not compressed"))
+                wf.writeframes(pcm.tobytes())
+
+            truncated, rms_db = audio_mastering.detect_and_guard_song_tail(wav_p)
+            self.assertTrue(truncated)
+            self.assertIsNotNone(rms_db)
+            self.assertGreater(rms_db, -26.0)
+
+            # Re-checking after fade-out should show the very end attenuated cleanly
+            with wave.open(str(wav_p), "rb") as wf:
+                faded = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").reshape(-1, 2)
+            self.assertLess(int(np.max(np.abs(faded[-200:]))), 200)
+
+            # Quiet ending should NOT trigger tail_truncated
+            wav_quiet = Path(td) / "quiet_end.wav"
+            qsig = sig.copy()
+            qsig[-sr:] = 0.0
+            qpcm = np.rint(np.stack([qsig, qsig], axis=1) * 32767.0).astype("<i2")
+            with wave.open(str(wav_quiet), "wb") as wf:
+                wf.setparams((2, 2, sr, 0, "NONE", "not compressed"))
+                wf.writeframes(qpcm.tobytes())
+            tr2, _ = audio_mastering.detect_and_guard_song_tail(wav_quiet)
+            self.assertFalse(tr2)
+
