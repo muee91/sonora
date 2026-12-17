@@ -8,19 +8,34 @@ const waveformPending = new Map<string, Promise<number[]>>()
 const envelopeCache = new Map<string, { duration: number; binsPerSec: number; peaks: Float32Array }>()
 const envelopePending = new Map<string, Promise<{ duration: number; binsPerSec: number; peaks: Float32Array } | null>>()
 
-let decodeCtx: AudioContext | null = null
+let decodeCtx: BaseAudioContext | null = null
 
-function getDecodeContext(): AudioContext | null {
+function getDecodeContext(): BaseAudioContext | null {
   if (typeof window === 'undefined') return null
-  const Ctx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-  if (!Ctx) return null
   if (!decodeCtx) {
-    try {
-      decodeCtx = new Ctx()
-    } catch {
-      return null
+    // Prefer OfflineAudioContext so waveform decoding never opens a hardware
+    // CoreAudio stream or leaks a permanent "WebAudio, Playing" session in WKWebView.
+    const OfflineCtx =
+      window.OfflineAudioContext ||
+      (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })
+        .webkitOfflineAudioContext
+    if (OfflineCtx) {
+      try {
+        decodeCtx = new OfflineCtx(1, 1, 44100)
+      } catch {
+        // fall through to AudioContext fallback
+      }
+    }
+    if (!decodeCtx) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      if (!Ctx) return null
+      try {
+        decodeCtx = new Ctx()
+      } catch {
+        return null
+      }
     }
   }
   return decodeCtx

@@ -265,32 +265,6 @@ export function App() {
   } | null>(null)
   const audioGraphFailedRef = useRef(false)
   const hasUserGestureRef = useRef(false)
-  const bufferAudioRef = useRef<{
-    ctx: AudioContext
-    gain: GainNode
-    limiter: DynamicsCompressorNode
-    space: AudioSpaceChain
-  } | null>(null)
-  const decodedCacheRef = useRef<Map<string, AudioBuffer>>(new Map())
-  const webPlayRef = useRef<{
-    active: boolean
-    url: string
-    buffer: AudioBuffer | null
-    source: AudioBufferSourceNode | null
-    startedAtCtx: number
-    offsetAtStart: number
-    pausedAt: number
-    rafId: number | null
-  }>({
-    active: false,
-    url: '',
-    buffer: null,
-    source: null,
-    startedAtCtx: 0,
-    offsetAtStart: 0,
-    pausedAt: 0,
-    rafId: null,
-  })
   const [isMuted, setIsMuted] = useState(false)
   const [generatingCoverKeys, setGeneratingCoverKeys] = useState<Record<string, boolean>>({})
   const generatingCoverKeysRef = useRef<Record<string, boolean>>({})
@@ -408,13 +382,6 @@ export function App() {
       audio.muted = false
       audio.volume = Math.min(1, effectiveGainRef.current)
     }
-    const bg = bufferAudioRef.current
-    if (bg && (bg.ctx.state as string) !== 'closed') {
-      restoreGainNode(bg.ctx, bg.gain, effectiveGainRef.current)
-      if ((bg.ctx.state as string) !== 'running') {
-        bg.ctx.resume().catch(() => {})
-      }
-    }
   }, [clearPendingShutdownSuspend])
 
   const ensureAudioGraph = useCallback((audio: HTMLAudioElement) => {
@@ -478,73 +445,6 @@ export function App() {
       return null
     }
   }, [clearPendingShutdownSuspend])
-
-  const ensureBufferAudioCtx = useCallback(() => {
-    clearPendingShutdownSuspend()
-    if (bufferAudioRef.current) {
-      const bg = bufferAudioRef.current
-      if ((bg.ctx.state as string) !== 'closed') {
-        restoreGainNode(bg.ctx, bg.gain, effectiveGainRef.current)
-        if ((bg.ctx.state as string) !== 'running') {
-          bg.ctx.resume().catch(() => {})
-        }
-      }
-      return bg
-    }
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!AudioCtx) return null
-    try {
-      const ctx = new AudioCtx()
-      const gain = ctx.createGain()
-      const space = createAudioSpaceChain(ctx)
-      space.setMode(audioSpaceRef.current)
-      const limiter = ctx.createDynamicsCompressor()
-      limiter.threshold.value = -2
-      limiter.knee.value = 6
-      limiter.ratio.value = 12
-      limiter.attack.value = 0.003
-      limiter.release.value = 0.1
-
-      gain.gain.value = effectiveGainRef.current
-      gain.connect(space.input)
-      space.output.connect(limiter)
-      limiter.connect(ctx.destination)
-      ctx.addEventListener('statechange', () => {
-        const st = ctx.state as string
-        if ((st === 'suspended' || st === 'interrupted') && webPlayRef.current.active) {
-          ctx.resume().catch(() => {})
-        }
-      })
-      bufferAudioRef.current = { ctx, gain, limiter, space }
-      if ((ctx.state as string) !== 'running') {
-        ctx.resume().catch(() => {})
-      }
-      return bufferAudioRef.current
-    } catch {
-      return null
-    }
-  }, [clearPendingShutdownSuspend])
-
-  const stopWebAudioPlayback = useCallback(() => {
-    const wp = webPlayRef.current
-    if (wp.rafId != null) {
-      cancelAnimationFrame(wp.rafId)
-      wp.rafId = null
-    }
-    if (wp.source) {
-      try {
-        wp.source.onended = null
-        wp.source.stop()
-        wp.source.disconnect()
-      } catch {
-        // ignore
-      }
-      wp.source = null
-    }
-    wp.active = false
-  }, [])
 
   const [player, setPlayer] = useState<PlayerState>({
     track: null,
@@ -932,14 +832,6 @@ export function App() {
     if (!isMuted && clampedVol > 0.001) {
       lastNonZeroVolumeRef.current = clampedVol
     }
-    const bufGraph = bufferAudioRef.current
-    if (bufGraph) {
-      try {
-        bufGraph.gain.gain.setTargetAtTime(eff, bufGraph.ctx.currentTime, 0.015)
-      } catch {
-        bufGraph.gain.gain.value = eff
-      }
-    }
     const graph = audioGraphRef.current
     if (graph) {
       try {
@@ -1290,12 +1182,8 @@ export function App() {
 
     const unregisterAudioShutdown = registerAudioShutdownHook(() => {
       const ag = audioGraphRef.current
-      const bg = bufferAudioRef.current
       if (ag && ag.ctx.state === 'running') {
         fadeOutGainNode(ag.ctx, ag.gain, 0.03)
-      }
-      if (bg && bg.ctx.state === 'running') {
-        fadeOutGainNode(bg.ctx, bg.gain, 0.03)
       }
       if (!ag) {
         fadeOutMediaElement(audio, 36)
@@ -1303,7 +1191,6 @@ export function App() {
       clearPendingShutdownSuspend()
       shutdownSuspendTimerRef.current = window.setTimeout(() => {
         shutdownSuspendTimerRef.current = null
-        stopWebAudioPlayback()
         try {
           audio.pause()
         } catch {
@@ -1312,9 +1199,6 @@ export function App() {
         if (ag && ag.ctx.state === 'running') {
           ag.ctx.suspend().catch(() => {})
         }
-        if (bg && bg.ctx.state === 'running') {
-          bg.ctx.suspend().catch(() => {})
-        }
       }, 50)
     })
 
@@ -1322,16 +1206,11 @@ export function App() {
       unregisterAudioShutdown()
       clearPendingShutdownSuspend()
       seekAbortRef.current?.abort()
-      stopWebAudioPlayback()
       audio.pause()
       audio.src = ''
       if (audioGraphRef.current) {
         audioGraphRef.current.ctx.close().catch(() => {})
         audioGraphRef.current = null
-      }
-      if (bufferAudioRef.current) {
-        bufferAudioRef.current.ctx.close().catch(() => {})
-        bufferAudioRef.current = null
       }
       window.removeEventListener('pointerdown', onUserGesture, { capture: true })
       window.removeEventListener('keydown', onUserGesture, { capture: true })
@@ -1345,113 +1224,7 @@ export function App() {
       audio.removeEventListener('pause', onPause)
       audio.removeEventListener('error', onError)
     }
-  }, [clearPendingShutdownSuspend, healAudioOutputs, stopWebAudioPlayback])
-
-  const startWebAudioNode = useCallback(
-    async (
-      buffer: AudioBuffer,
-      startAt: number,
-      signal?: AbortSignal,
-    ): Promise<void> => {
-      const g = ensureBufferAudioCtx()
-      if (!g) throw new Error('Web Audio unavailable')
-      stopWebAudioPlayback()
-
-      const nowMs = Date.now()
-      const wasIdle = g.ctx.state !== 'running' || nowMs - lastAudioActiveAtRef.current > 1500
-      if (!(await ensureAudioContextRunning(g.ctx, 600))) {
-        throw new Error('AudioContext suspended')
-      }
-      if (signal?.aborted) return
-
-      restoreGainNode(g.ctx, g.gain, effectiveGainRef.current)
-
-      const safeOffset = Math.max(0, Math.min(startAt, Math.max(0, buffer.duration - 0.02)))
-      let startDelay = 0.015
-      if (wasIdle && safeOffset < 0.08) {
-        // Play a 90ms sub-audible (-78dB) non-zero dither burst to wake CoreAudio & Bluetooth DACs
-        startDelay = 0.09
-        try {
-          const wakeLen = Math.max(1, Math.ceil(g.ctx.sampleRate * 0.095))
-          const wakeBuf = g.ctx.createBuffer(1, wakeLen, g.ctx.sampleRate)
-          const ch = wakeBuf.getChannelData(0)
-          for (let i = 0; i < wakeLen; i += 1) {
-            ch[i] = (i & 1 ? 1 : -1) * 1.2e-4
-          }
-          const wakeSrc = g.ctx.createBufferSource()
-          wakeSrc.buffer = wakeBuf
-          wakeSrc.connect(g.ctx.destination)
-          wakeSrc.start(g.ctx.currentTime)
-        } catch {
-          // ignore
-        }
-      }
-
-      const src = g.ctx.createBufferSource()
-      src.buffer = buffer
-      src.connect(g.gain)
-      const scheduledAt = g.ctx.currentTime + startDelay
-      const wp = webPlayRef.current
-      wp.active = true
-      wp.buffer = buffer
-      wp.source = src
-      wp.startedAtCtx = scheduledAt
-      wp.offsetAtStart = safeOffset
-      wp.pausedAt = safeOffset
-
-      src.onended = () => {
-        if (webPlayRef.current.source !== src) return
-        if (webPlayRef.current.rafId != null) {
-          cancelAnimationFrame(webPlayRef.current.rafId)
-          webPlayRef.current.rafId = null
-        }
-        webPlayRef.current.source = null
-        webPlayRef.current.active = false
-        webPlayRef.current.pausedAt = 0
-        lastAudioActiveAtRef.current = Date.now()
-        const tr = activeTrackRef.current
-        if (tr?.loop) {
-          void startWebAudioNode(buffer, tr.startTime ?? 0)
-          return
-        }
-        setPlayer((p) => ({ ...p, isPlaying: false, currentTime: 0 }))
-        if (tr?.onEnded) tr.onEnded()
-      }
-
-      src.start(scheduledAt, safeOffset)
-      lastAudioActiveAtRef.current = Date.now()
-      setPlayer((p) => ({
-        ...p,
-        isPlaying: true,
-        currentTime: safeOffset,
-        duration: buffer.duration > 0 ? buffer.duration : p.duration,
-        error: null,
-      }))
-
-      const tick = () => {
-        const curWp = webPlayRef.current
-        if (!curWp.active || curWp.source !== src) return
-        if ((g.ctx.state as string) !== 'running' && (g.ctx.state as string) !== 'closed') {
-          g.ctx.resume().catch(() => {})
-        }
-        const elapsed = Math.max(0, g.ctx.currentTime - curWp.startedAtCtx)
-        const pos = Math.min(buffer.duration, curWp.offsetAtStart + elapsed)
-        lastAudioActiveAtRef.current = Date.now()
-
-        const tr = activeTrackRef.current
-        if (tr?.stopAt != null && pos >= tr.stopAt) {
-          stopWebAudioPlayback()
-          curWp.pausedAt = tr.stopAt
-          setPlayer((p) => ({ ...p, isPlaying: false, currentTime: tr.stopAt ?? pos }))
-          return
-        }
-        setPlayer((p) => ({ ...p, currentTime: pos }))
-        curWp.rafId = requestAnimationFrame(tick)
-      }
-      wp.rafId = requestAnimationFrame(tick)
-    },
-    [ensureBufferAudioCtx, stopWebAudioPlayback],
-  )
+  }, [clearPendingShutdownSuspend, healAudioOutputs])
 
   const playTrackWithResult = useCallback(
     (track: AudioTrack, seekTime?: number): Promise<void> => {
@@ -1466,7 +1239,6 @@ export function App() {
       seekAbortRef.current?.abort()
       const seekCtrl = new AbortController()
       seekAbortRef.current = seekCtrl
-      stopWebAudioPlayback()
       audio.pause()
 
       const startAt = seekTime ?? track.startTime ?? 0
@@ -1597,54 +1369,11 @@ export function App() {
         return startPlayback()
       }
 
-      // Speech & short-audio fast-path via Web Audio AudioBufferSourceNode:
-      // bypasses macOS WebKit MTAudioProcessingTap completely so sample 0 never drops.
-      if (resolvedTrack.source !== 'song' && player.playbackRate === 1.0 && hasUserGestureRef.current) {
-        const bufCtx = ensureBufferAudioCtx()
-        if (bufCtx) {
-          webPlayRef.current.url = url
-          webPlayRef.current.buffer = null
-          setPlayer((prev) => ({
-            ...prev,
-            track: resolvedTrack,
-            isPlaying: true,
-            currentTime: startAt,
-            duration: resolvedTrack.duration || prev.duration,
-            error: null,
-          }))
-
-          const cached = decodedCacheRef.current.get(url)
-          if (cached) {
-            return startWebAudioNode(cached, startAt, seekCtrl.signal).catch(() => {
-              if (!seekCtrl.signal.aborted) return startHtmlAudio()
-            })
-          }
-
-          return fetch(url, { signal: seekCtrl.signal })
-            .then((r) => {
-              if (!r.ok) throw new Error(`HTTP ${r.status}`)
-              return r.arrayBuffer()
-            })
-            .then((ab) => bufCtx.ctx.decodeAudioData(ab))
-            .then((decoded) => {
-              if (seekCtrl.signal.aborted) return
-              const cache = decodedCacheRef.current
-              cache.set(url, decoded)
-              if (cache.size > 12) {
-                const oldest = cache.keys().next().value
-                if (oldest) cache.delete(oldest)
-              }
-              return startWebAudioNode(decoded, startAt, seekCtrl.signal)
-            })
-            .catch((err) => {
-              if (seekCtrl.signal.aborted || err?.name === 'AbortError') return
-              return startHtmlAudio()
-            })
-        }
-      }
-
-      webPlayRef.current.url = ''
-      webPlayRef.current.buffer = null
+      // Route ALL playback (songs, voiceovers, SFX, covers, VC) through the single native
+      // HTMLAudioElement (CoreAudio AudioQueue on macOS WKWebView). At default studio mode &
+      // <=100% volume, ensureAudioGraph returns null so zero MTAudioProcessingTap or WebAudio
+      // session is opened — avoiding WKWebView's silent wedged WebAudio output path.
+      // Speech files already carry a >=150ms silent lead-in from the backend.
       return startHtmlAudio()
     },
     [
@@ -1653,9 +1382,6 @@ export function App() {
       player.playbackRate,
       clearPendingShutdownSuspend,
       ensureAudioGraph,
-      ensureBufferAudioCtx,
-      stopWebAudioPlayback,
-      startWebAudioNode,
     ],
   )
 
@@ -1738,35 +1464,21 @@ export function App() {
       ensureAudioGraph(audioElRef.current)
     }
     audioGraphRef.current?.space.setMode(audioSpace)
-    bufferAudioRef.current?.space.setMode(audioSpace)
   }, [audioSpace, ensureAudioGraph])
 
   const handlePauseMainAudio = useCallback(() => {
     const audio = audioElRef.current
-    stopWebAudioPlayback()
     if (audio && !audio.paused) {
       audio.pause()
     }
     setPlayer((p) => ({ ...p, isPlaying: false }))
-  }, [stopWebAudioPlayback])
+  }, [])
 
   const handleResumeMainAudioAt = useCallback(
     (timeSec: number, shouldPlay: boolean) => {
       const audio = audioElRef.current
       const active = activeTrackRef.current
       if (!audio || !active) return
-      const wp = webPlayRef.current
-      const isWeb = Boolean(wp.buffer && wp.url === normalizeAudioUrl(active.url))
-      if (isWeb && wp.buffer) {
-        const clamped = Math.max(0, Math.min(wp.buffer.duration, timeSec))
-        wp.pausedAt = clamped
-        if (shouldPlay) {
-          void startWebAudioNode(wp.buffer, clamped)
-        } else {
-          setPlayer((p) => ({ ...p, isPlaying: false, currentTime: clamped }))
-        }
-        return
-      }
       if (audio.readyState >= 1) {
         try {
           audio.currentTime = Math.max(0, Math.min(audio.duration || timeSec, timeSec))
@@ -1792,7 +1504,7 @@ export function App() {
         audio.play().catch(() => {})
       }
     },
-    [clearPendingShutdownSuspend, ensureAudioGraph, startWebAudioNode],
+    [clearPendingShutdownSuspend, ensureAudioGraph],
   )
 
   const handleSeparateSongFromPlayer = useCallback(
@@ -2002,29 +1714,6 @@ export function App() {
     const audio = audioElRef.current
     const track = activeTrackRef.current
     if (!audio || !track) return
-    const wp = webPlayRef.current
-    if (wp.buffer && wp.url === normalizeAudioUrl(track.url) && player.playbackRate === 1.0) {
-      if (wp.active && bufferAudioRef.current) {
-        const elapsed = Math.max(0, bufferAudioRef.current.ctx.currentTime - wp.startedAtCtx)
-        const pos = Math.min(wp.buffer.duration, wp.offsetAtStart + elapsed)
-        stopWebAudioPlayback()
-        wp.pausedAt = pos
-        setPlayer((p) => ({ ...p, isPlaying: false, currentTime: pos }))
-      } else {
-        let resumeAt = wp.pausedAt
-        if (track.stopAt != null && resumeAt >= track.stopAt - 0.05) {
-          resumeAt = track.startTime ?? 0
-        } else if (resumeAt >= wp.buffer.duration - 0.05) {
-          resumeAt = track.startTime ?? 0
-        }
-        startWebAudioNode(wp.buffer, resumeAt).catch(() => {
-          wp.buffer = null
-          wp.url = ''
-          onPlayTrackRef.current?.(track, resumeAt)
-        })
-      }
-      return
-    }
     if (audio.paused) {
       clearPendingShutdownSuspend()
       cancelFadeOutForElement(audio)
@@ -2052,34 +1741,21 @@ export function App() {
     } else {
       audio.pause()
     }
-  }, [onNotify, clearPendingShutdownSuspend, ensureAudioGraph, player.playbackRate, stopWebAudioPlayback, startWebAudioNode])
+  }, [onNotify, clearPendingShutdownSuspend, ensureAudioGraph])
 
   const onSeek = useCallback(
     (time: number) => {
       const audio = audioElRef.current
       const active = activeTrackRef.current
       if (!audio || !active) return
-      const wp = webPlayRef.current
-      const isWeb = Boolean(wp.buffer && wp.url === normalizeAudioUrl(active.url))
       const dur =
-        isWeb && wp.buffer
-          ? wp.buffer.duration
-          : Number.isFinite(audio.duration) && audio.duration > 0
-            ? audio.duration
-            : active.duration
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : active.duration
       const clamped = Math.max(0, Math.min(dur || time, time))
       // If user manually scrubs past a segment stopAt boundary, lift the segment cap so full-track scrubbing works
       if (active.stopAt != null && (clamped >= active.stopAt - 0.02 || (active.startTime != null && clamped < active.startTime))) {
         activeTrackRef.current = { ...active, stopAt: undefined, startTime: undefined }
-      }
-      if (isWeb && wp.buffer) {
-        wp.pausedAt = clamped
-        if (wp.active) {
-          startWebAudioNode(wp.buffer, clamped).catch(() => {})
-        } else {
-          setPlayer((p) => ({ ...p, currentTime: clamped }))
-        }
-        return
       }
       if (audio.readyState >= 1) {
         try {
@@ -2090,15 +1766,12 @@ export function App() {
       }
       setPlayer((p) => ({ ...p, currentTime: clamped }))
     },
-    [startWebAudioNode],
+    [],
   )
 
   const onStopPlayback = useCallback(() => {
     const audio = audioElRef.current
     seekAbortRef.current?.abort()
-    stopWebAudioPlayback()
-    webPlayRef.current.url = ''
-    webPlayRef.current.buffer = null
     if (audio) {
       audio.pause()
       audio.loop = false
@@ -2106,7 +1779,7 @@ export function App() {
     }
     activeTrackRef.current = null
     setPlayer((prev) => ({ ...prev, track: null, isPlaying: false, currentTime: 0, error: null }))
-  }, [stopWebAudioPlayback])
+  }, [])
 
   // Deleting a history entry must also stop playback if that entry is currently in the dock;
   // otherwise the already-loaded audio element/WebAudio graph keeps playing a "deleted" track.
@@ -2128,28 +1801,13 @@ export function App() {
   const handleSetPlaybackRate = useCallback(
     (rawRate: number) => {
       const nextRate = Math.max(0.5, Math.min(2.0, Number(rawRate.toFixed(2))))
-      const wp = webPlayRef.current
-      const active = activeTrackRef.current
-      if (wp.active && wp.buffer && active && nextRate !== 1.0 && bufferAudioRef.current && audioElRef.current) {
-        const elapsed = Math.max(0, bufferAudioRef.current.ctx.currentTime - wp.startedAtCtx)
-        const pos = Math.min(wp.buffer.duration, wp.offsetAtStart + elapsed)
-        stopWebAudioPlayback()
-        wp.url = ''
-        wp.buffer = null
-        const audio = audioElRef.current
-        const url = normalizeAudioUrl(active.url)
-        audio.src = url
-        audio.defaultPlaybackRate = nextRate
-        audio.playbackRate = nextRate
-        audio.currentTime = pos
-        audio.play().catch(() => {})
-      } else if (audioElRef.current) {
+      if (audioElRef.current) {
         audioElRef.current.defaultPlaybackRate = nextRate
         audioElRef.current.playbackRate = nextRate
       }
       setPlayer((prev) => ({ ...prev, playbackRate: nextRate }))
     },
-    [stopWebAudioPlayback],
+    [],
   )
 
   const onCycleRate = useCallback(() => {
@@ -2316,20 +1974,16 @@ export function App() {
           const delta = (e.shiftKey ? 1 : 5) * (e.key === 'ArrowLeft' ? -1 : 1)
           const audio = audioElRef.current
           const active = activeTrackRef.current
-          const wp = webPlayRef.current
-          const isWebAudio = Boolean(wp.buffer && wp.url === normalizeAudioUrl(active.url))
-          if (audio || isWebAudio) {
+          if (audio) {
             const nextT = computeArrowSeekTarget({
               delta,
-              isWebAudio,
-              webActive: wp.active,
-              webBufferDuration: wp.buffer?.duration,
-              webOffsetAtStart: wp.offsetAtStart,
-              webStartedAtCtx: wp.startedAtCtx,
-              webPausedAt: wp.pausedAt,
-              ctxCurrentTime: bufferAudioRef.current?.ctx.currentTime,
-              htmlCurrentTime: audio?.currentTime ?? 0,
-              htmlDuration: audio?.duration ?? 0,
+              isWebAudio: false,
+              webActive: false,
+              webOffsetAtStart: 0,
+              webStartedAtCtx: 0,
+              webPausedAt: 0,
+              htmlCurrentTime: audio.currentTime ?? 0,
+              htmlDuration: audio.duration ?? 0,
               trackDuration: active.duration,
             })
             onSeek(nextT)

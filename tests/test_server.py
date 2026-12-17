@@ -465,6 +465,49 @@ class ServerUnitTests(unittest.TestCase):
                 server.breeze_tts_call("你好世界", style="语速稍缓", ref_audio_url="/demo_audio/casting/v06.wav", ref_text="参考", guidance_scale=None)
                 self.assertEqual(mock_syn3.call_args.kwargs["guidance_scale"], 1.3)
 
+    def test_breeze_tts_retries_on_premature_eos(self):
+        import io
+        import wave
+
+        def make_wav_bytes(duration_sec: float, sr: int = 24000) -> bytes:
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(b"\x00\x00" * int(round(sr * duration_sec)))
+            return buf.getvalue()
+
+        sentence = "今年，也非常，隆重的正式的推出给大家，这是我们的四个版型。"
+        short_wav = make_wav_bytes(2.064)
+        good_wav = make_wav_bytes(4.865)
+        mid_wav = make_wav_bytes(2.6)
+
+        with patch.object(server, "_breeze_ready_or_raise"), \
+             patch.object(server, "prepare_breeze_ref", return_value=(server.Path("/tmp/r.wav"), "参考台词")):
+            # 1) Retries with a new seed and returns the full healthy take
+            with patch.object(server.breeze_manager, "synthesize", side_effect=[short_wav, good_wav]) as mock_syn:
+                out = server.breeze_tts_call(sentence, ref_audio_url="/tmp/r.wav", ref_text="参考台词", seed=1234)
+                self.assertEqual(mock_syn.call_count, 2)
+                seeds = [c.kwargs["seed"] for c in mock_syn.call_args_list]
+                self.assertEqual(seeds[0], 1234)
+                self.assertNotEqual(seeds[1], 1234)
+                self.assertAlmostEqual(server._wav_duration_from_bytes(out), 4.865, places=2)
+
+            # 2) If all attempts stay short, keeps the longest WAV candidate
+            with patch.object(server.breeze_manager, "synthesize", side_effect=[short_wav, mid_wav, short_wav]) as mock_syn2:
+                out2 = server.breeze_tts_call(sentence, ref_audio_url="/tmp/r.wav", ref_text="参考台词")
+                self.assertEqual(mock_syn2.call_count, 3)
+                self.assertAlmostEqual(server._wav_duration_from_bytes(out2), 2.6, places=2)
+
+            # 3) Normal-length takes and very short lines never trigger unnecessary retries
+            with patch.object(server.breeze_manager, "synthesize", return_value=good_wav) as mock_syn3:
+                server.breeze_tts_call(sentence, ref_audio_url="/tmp/r.wav", ref_text="参考台词")
+                self.assertEqual(mock_syn3.call_count, 1)
+            with patch.object(server.breeze_manager, "synthesize", return_value=make_wav_bytes(0.8)) as mock_syn4:
+                server.breeze_tts_call("你好", ref_audio_url="/tmp/r.wav", ref_text="参考台词")
+                self.assertEqual(mock_syn4.call_count, 1)
+
     def test_denoise_filter_and_endpoint(self):
         af_std, lbl_std = server.build_denoise_filter("standard")
         self.assertIn("afftdn=", af_std)

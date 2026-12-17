@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import difflib
 import hashlib
 import importlib.util
+import io
 import ipaddress
 import json
 import logging
@@ -2384,6 +2385,27 @@ def _parse_finite_nonneg_float(value: Any, default: float, field_name: str = "ti
     return max(0.0, num)
 
 
+def _wav_duration_from_bytes(wav_bytes: bytes) -> float:
+    """Return WAV duration in seconds from in-memory bytes, or 0.0 if unreadable."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            sr = wf.getframerate()
+            if sr <= 0:
+                return 0.0
+            return wf.getnframes() / float(sr)
+    except Exception:
+        return 0.0
+
+
+def _estimate_min_breeze_speech_sec(text: str) -> float:
+    """Conservative minimum expected 1.0x speech duration for premature-EOS detection."""
+    stripped = re.sub(r"\[[^\]]*\]|\([^)]*\)|<[^>]*>", " ", text or "")
+    cjk_chars = len(re.findall(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", stripped))
+    en_words = len(re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", stripped))
+    digits = len(re.findall(r"\d", stripped))
+    return cjk_chars * 0.13 + en_words * 0.22 + digits * 0.10
+
+
 def breeze_tts_call(
     text: str,
     style: str = "",
@@ -2419,15 +2441,43 @@ def breeze_tts_call(
         default_design = "声音清晰自然、沉稳温和的普通话配音" if re.search(r"[\u4e00-\u9fff]", clean_text) else "Warm, clear, natural studio voice"
         instructions = ", ".join(parts) if parts else default_design
     effective_guidance = guidance_scale if guidance_scale is not None else (2.4 if ref_wav is None else (1.3 if instructions.strip() else 1.2))
+    min_expected_sec = _estimate_min_breeze_speech_sec(clean_text)
+    max_retries = 2 if min_expected_sec >= 1.8 else 0
+    best_wav: Optional[bytes] = None
+    best_dur = -1.0
     try:
-        return breeze_manager.synthesize(
-            clean_text,
-            instructions=instructions,
-            ref_audio_path=ref_wav,
-            ref_text=resolved_ref_text,
-            guidance_scale=effective_guidance,
-            seed=seed,
-        )
+        for attempt in range(max_retries + 1):
+            if attempt == 0:
+                attempt_seed = seed
+            elif seed is not None:
+                attempt_seed = ((int(seed) + attempt * 7919) & 0x7FFFFFFF) or 1
+            else:
+                attempt_seed = random.randint(1, 2147483647)
+            wav_bytes = breeze_manager.synthesize(
+                clean_text,
+                instructions=instructions,
+                ref_audio_path=ref_wav,
+                ref_text=resolved_ref_text,
+                guidance_scale=effective_guidance,
+                seed=attempt_seed,
+            )
+            dur = _wav_duration_from_bytes(wav_bytes)
+            if dur > best_dur or best_wav is None:
+                best_wav = wav_bytes
+                best_dur = dur
+            if max_retries == 0 or dur <= 0.0 or dur >= min_expected_sec:
+                break
+            if attempt < max_retries:
+                logger.warning(
+                    "Breeze-TTS-2 premature EOS suspected (attempt %d/%d seed=%s got %.2fs < min %.2fs for %d chars); retrying",
+                    attempt + 1,
+                    max_retries + 1,
+                    attempt_seed,
+                    dur,
+                    min_expected_sec,
+                    len(clean_text),
+                )
+        return best_wav if best_wav is not None else b""
     except RuntimeError as exc:
         if "TASK_CANCELLED" in str(exc):
             raise HTTPException(status_code=499, detail="任务已取消") from exc
