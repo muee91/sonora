@@ -64,6 +64,7 @@ const FALLBACK_GB: Record<string, number> = {
   'addon:ace_step': 10.09,
   'addon:ace_step_q8': CANONICAL_MODEL_META.ace_step_q8.sizeGb,
   'addon:ace_step_base_q8': 5.76,
+  'addon:ace_step_xl_turbo_q8dit': 9.97,
   'addon:ace_step_xl_sft_q8dit': 9.97,
   'addon:soulx_singer_svc': 1.77,
   local_llm: CANONICAL_MODEL_META.local_llm.sizeGb,

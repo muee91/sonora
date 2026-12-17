@@ -178,6 +178,8 @@ function formatSongModelBadge(modelId: string | undefined, isZh: boolean): strin
       return isZh ? '已导入' : 'Imported'
     case 'heartmula':
       return 'HeartMuLa'
+    case 'ace_step_xl_turbo_q8dit':
+      return 'ACE-Step XL Turbo'
     case 'ace_step_xl_sft_q8dit':
       return 'ACE-Step XL SFT'
     case 'ace_step_base_q8':
@@ -640,6 +642,7 @@ type SongEngineId =
   | 'ace_step'
   | 'ace_step_q8'
   | 'ace_step_base_q8'
+  | 'ace_step_xl_turbo_q8dit'
   | 'ace_step_xl_sft_q8dit'
   | 'ace_music'
   | 'ace_music_q4'
@@ -648,6 +651,7 @@ const ACE_STEP_ENGINE_IDS: readonly SongEngineId[] = [
   'ace_step',
   'ace_step_q8',
   'ace_step_base_q8',
+  'ace_step_xl_turbo_q8dit',
   'ace_step_xl_sft_q8dit',
 ]
 const ACE_STEP_NON_TURBO_ENGINE_IDS: readonly SongEngineId[] = [
@@ -658,6 +662,7 @@ const ALL_SONG_ENGINE_IDS: readonly SongEngineId[] = [
   'ace_step',
   'ace_step_q8',
   'ace_step_base_q8',
+  'ace_step_xl_turbo_q8dit',
   'ace_step_xl_sft_q8dit',
   'ace_music',
   'ace_music_q4',
@@ -666,6 +671,7 @@ const SONG_ENGINE_FULL_LABELS: Record<SongEngineId, string> = {
   ace_step: 'ACE-Step 1.5 Turbo',
   ace_step_q8: 'ACE-Step 1.5 · Q8',
   ace_step_base_q8: 'ACE-Step 1.5 · Base Q8',
+  ace_step_xl_turbo_q8dit: 'ACE-Step 1.5 · XL Turbo',
   ace_step_xl_sft_q8dit: 'ACE-Step 1.5 · XL SFT',
   ace_music: 'ACE Music V1 Flash · Q8',
   ace_music_q4: 'ACE Music V1 Flash · Q4',
@@ -674,6 +680,7 @@ const SONG_ENGINE_TAB_LABELS: Record<SongEngineId, string> = {
   ace_step: 'ACE-Step 1.5',
   ace_step_q8: 'ACE-Step Q8',
   ace_step_base_q8: 'Base Q8',
+  ace_step_xl_turbo_q8dit: 'XL Turbo',
   ace_step_xl_sft_q8dit: 'XL SFT',
   ace_music: 'ACE Music Q8',
   ace_music_q4: 'ACE Music Q4',
@@ -682,6 +689,7 @@ const SONG_ENGINE_COMPACT_LABELS: Record<SongEngineId, string> = {
   ace_step: 'Turbo',
   ace_step_q8: 'Turbo Q8',
   ace_step_base_q8: 'Base Q8',
+  ace_step_xl_turbo_q8dit: 'XL Turbo',
   ace_step_xl_sft_q8dit: 'XL SFT',
   ace_music: 'Music Q8',
   ace_music_q4: 'Music Q4',
@@ -1040,6 +1048,10 @@ export function SongStudioView({
   const [aceShift, setAceShift] = useState<number>(3.0)
   const [retakeVariance, setRetakeVariance] = useState<number>(0.0)
   const [coverNoiseStrength, setCoverNoiseStrength] = useState<number>(0.0)
+  const [loraPath, setLoraPath] = useState<string>('')
+  const [loraScale, setLoraScale] = useState<number>(1.0)
+  const [loraOpen, setLoraOpen] = useState<boolean>(false)
+  const [loraStatus, setLoraStatus] = useState<{ ok: boolean; msg: string } | null>(null)
   const [seed, setSeed] = useState<string>('')
   const [tuneOpen, setTuneOpen] = useState(false)
   const tuneBtnRef = useRef<HTMLButtonElement>(null)
@@ -1081,6 +1093,9 @@ export function SongStudioView({
   const aceBaseQ8Ready = Boolean(
     backend.addons?.addons?.find((a) => a.id === 'ace_step_base_q8')?.ready,
   )
+  const aceXlTurboReady = Boolean(
+    backend.addons?.addons?.find((a) => a.id === 'ace_step_xl_turbo_q8dit')?.ready,
+  )
   const aceXlSftReady = Boolean(
     backend.addons?.addons?.find((a) => a.id === 'ace_step_xl_sft_q8dit')?.ready,
   )
@@ -1095,11 +1110,20 @@ export function SongStudioView({
       ace_step: aceReady,
       ace_step_q8: aceQ8Ready,
       ace_step_base_q8: aceBaseQ8Ready,
+      ace_step_xl_turbo_q8dit: aceXlTurboReady,
       ace_step_xl_sft_q8dit: aceXlSftReady,
       ace_music: aceMusicReady,
       ace_music_q4: aceMusicQ4Ready,
     }),
-    [aceReady, aceQ8Ready, aceBaseQ8Ready, aceXlSftReady, aceMusicReady, aceMusicQ4Ready],
+    [
+      aceReady,
+      aceQ8Ready,
+      aceBaseQ8Ready,
+      aceXlTurboReady,
+      aceXlSftReady,
+      aceMusicReady,
+      aceMusicQ4Ready,
+    ],
   )
   const effectiveSongModel: SongEngineId =
     songModelReadyMap[preferredSongModel as SongEngineId]
@@ -1135,9 +1159,11 @@ export function SongStudioView({
       ? 'ace_step_q8'
       : aceBaseQ8Ready
         ? 'ace_step_base_q8'
-        : aceXlSftReady
-          ? 'ace_step_xl_sft_q8dit'
-          : null
+        : aceXlTurboReady
+          ? 'ace_step_xl_turbo_q8dit'
+          : aceXlSftReady
+            ? 'ace_step_xl_sft_q8dit'
+            : null
   const handleSwitchSongEngine = useCallback(
     async (target: SongEngineId): Promise<boolean> => {
       if (target === effectiveSongModel) return true
@@ -2099,6 +2125,10 @@ export function SongStudioView({
           if (retakeVariance > 0.001) {
             payload.retake_variance = retakeVariance
           }
+          if (loraPath.trim()) {
+            payload.lora_path = loraPath.trim()
+            payload.lora_scale = loraScale
+          }
           if (
             (runRoute === 'cover' || runRoute === 'repaint' || runRoute === 'extend') &&
             sourceSongUrl
@@ -2290,6 +2320,8 @@ export function SongStudioView({
       aceShift,
       retakeVariance,
       coverNoiseStrength,
+      loraPath,
+      loraScale,
       seed,
       refVoiceId,
       localRefVoices,
@@ -2507,7 +2539,8 @@ export function SongStudioView({
             : aceSteps !== 8) ||
           Math.abs(aceShift - 3.0) > 0.05 ||
           retakeVariance > 0.001 ||
-          coverNoiseStrength > 0.001,
+          coverNoiseStrength > 0.001 ||
+          Boolean(loraPath.trim()),
       )
     : Boolean(
         generateScore ||
@@ -2867,6 +2900,85 @@ export function SongStudioView({
                       format={(v) => v.toFixed(2)}
                       showTicks={false}
                     />
+                  )}
+                </div>
+                {/* Collapsed optional LoRA adapter mounting (ACE-Step 1.5) */}
+                <div className="pt-2 border-t border-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => setLoraOpen((v) => !v)}
+                    className="w-full flex items-center justify-between text-[11px] font-medium text-[#b5bcc9] hover:text-[#f4f5f8] transition-colors"
+                  >
+                    <span>{isZh ? 'LoRA 风格适配器（高级）' : 'LoRA Adapter (Advanced)'}</span>
+                    <span className="text-[10.5px] text-[#7f8798]">
+                      {loraPath.trim()
+                        ? `${loraScale.toFixed(2)}×`
+                        : loraOpen
+                          ? isZh ? '收起' : 'Hide'
+                          : isZh ? '展开' : 'Expand'}
+                    </span>
+                  </button>
+                  {loraOpen && (
+                    <div className="mt-2 space-y-2">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={loraPath}
+                          onChange={(e) => {
+                            setLoraPath(e.target.value)
+                            setLoraStatus(null)
+                          }}
+                          placeholder={isZh ? '本地 .safetensors 或适配器目录路径' : 'Local .safetensors or adapter dir'}
+                          className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#14171f] border border-white/[0.08] text-[11.5px] text-[#f4f5f8] placeholder:text-[#5c6475] focus:outline-none focus:border-amber-400/50"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const p = loraPath.trim()
+                            if (!p) return
+                            try {
+                              const r = await apiPost<{ ok: boolean; name: string; tensor_count: number }>(
+                                '/api/music/lora/validate',
+                                { lora_path: p, lora_scale: loraScale, model_id: effectiveSongModel },
+                              )
+                              setLoraStatus({
+                                ok: true,
+                                msg: isZh
+                                  ? `校验通过：${r.name}（${r.tensor_count} 个张量）`
+                                  : `Valid: ${r.name} (${r.tensor_count} tensors)`,
+                              })
+                            } catch (err) {
+                              setLoraStatus({
+                                ok: false,
+                                msg: err instanceof Error ? err.message : String(err),
+                              })
+                            }
+                          }}
+                          className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] font-medium text-[#e6e9f0] shrink-0 transition-colors"
+                        >
+                          {isZh ? '校验' : 'Check'}
+                        </button>
+                      </div>
+                      <InlineSlider
+                        label={isZh ? 'LoRA 强度' : 'LoRA Scale'}
+                        min={0.1}
+                        max={2.0}
+                        step={0.05}
+                        value={loraScale}
+                        onValueChange={setLoraScale}
+                        format={(v) => `${v.toFixed(2)}×`}
+                        showTicks={false}
+                      />
+                      {loraStatus && (
+                        <div
+                          className={`text-[10.5px] leading-snug ${
+                            loraStatus.ok ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {loraStatus.msg}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

@@ -665,6 +665,8 @@ export function SongLyricFixView({
     playUiSound('pop', soundEnabled)
     const resolvedModelId = result.engineUsed.includes('yingmusic')
       ? 'yingmusic_singer_plus'
+      : result.engineUsed.includes('xl_turbo')
+        ? 'ace_step_xl_turbo_q8dit'
       : result.engineUsed.includes('xl_sft')
         ? 'ace_step_xl_sft_q8dit'
         : result.engineUsed.includes('base_q8')

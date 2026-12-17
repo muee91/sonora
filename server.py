@@ -5564,6 +5564,7 @@ class SongModelSelectReq(BaseModel):
         "ace_step",
         "ace_step_q8",
         "ace_step_base_q8",
+        "ace_step_xl_turbo_q8dit",
         "ace_step_xl_sft_q8dit",
         "ace_music",
         "ace_music_q4",
@@ -7036,6 +7037,7 @@ class MusicSongReq(BaseModel):
         "ace_step",
         "ace_step_q8",
         "ace_step_base_q8",
+        "ace_step_xl_turbo_q8dit",
         "ace_step_xl_sft_q8dit",
         "ace_music",
         "ace_music_q4",
@@ -7088,6 +7090,8 @@ class MusicSongReq(BaseModel):
     meta_year: str = Field(default="", max_length=16)
     meta_genre: str = Field(default="", max_length=120)
     meta_comment: str = Field(default="", max_length=600)
+    lora_path: Optional[str] = Field(default=None, max_length=1024)
+    lora_scale: Optional[float] = Field(default=None, gt=0.0, le=2.0)
 
 
 class SongExportReq(BaseModel):
@@ -7717,6 +7721,7 @@ def _enrich_music_agent_plan(
         "ace_step",
         "ace_step_q8",
         "ace_step_base_q8",
+        "ace_step_xl_turbo_q8dit",
         "ace_step_xl_sft_q8dit",
         "ace_music",
         "ace_music_q4",
@@ -7903,6 +7908,25 @@ def api_music_agent_plan(req: MusicAgentPlanReq):
     return _enrich_music_agent_plan(parsed or {}, command, req.songs, req.active_song_id, planner="llm")
 
 
+class MusicLoraValidateReq(BaseModel):
+    lora_path: str = Field(..., min_length=1, max_length=1024)
+    lora_scale: float = Field(default=1.0, gt=0.0, le=2.0)
+    model_id: str = Field(default="ace_step", max_length=64)
+
+
+@app.post("/api/music/lora/validate")
+def api_music_lora_validate(req: MusicLoraValidateReq):
+    from audiocpp_addons import ACE_STEP_DIT_MODEL_PATHS
+    from lora_utils import validate_ace_step_lora
+
+    target_dit = ACE_STEP_DIT_MODEL_PATHS.get(req.model_id.strip())
+    try:
+        info = validate_ace_step_lora(req.lora_path, scale=req.lora_scale, target_dit=target_dit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **info}
+
+
 @app.post("/api/music/song")
 async def api_music_song(req: MusicSongReq):
     """Full vocal song generation powered by audio.cpp (ACE-Step 1.5, ACE Music V1 Flash, YuE2 3B, MuLaCover, HeartMuLa 3B)."""
@@ -7945,7 +7969,7 @@ async def api_music_song(req: MusicSongReq):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    is_ace_step = used_model in ("ace_step", "ace_step_q8", "ace_step_base_q8", "ace_step_xl_sft_q8dit")
+    is_ace_step = used_model in ("ace_step", "ace_step_q8", "ace_step_base_q8", "ace_step_xl_turbo_q8dit", "ace_step_xl_sft_q8dit")
     is_ace_music = used_model in ("ace_music", "ace_music_q4")
     is_yue2 = used_model == "yue2"
     is_mulacover = used_model == "mulacover"
@@ -8106,6 +8130,8 @@ async def api_music_song(req: MusicSongReq):
                     lm_top_p=req.lm_top_p,
                     lm_repetition_penalty=req.lm_repetition_penalty,
                     cover_noise_strength=req.cover_noise_strength,
+                    lora_path=req.lora_path,
+                    lora_scale=req.lora_scale,
                     timeout=900,
                 )
             elif is_ace_music:

@@ -1773,6 +1773,7 @@ class ServerUnitTests(unittest.TestCase):
                         "yingmusic_singer_plus",
                         "ace_step_q8",
                         "ace_step_base_q8",
+                        "ace_step_xl_turbo_q8dit",
                         "ace_step_xl_sft_q8dit",
                         "ace_music",
                         "ace_music_q4",
@@ -5827,4 +5828,67 @@ class BatchFourHardeningTests(unittest.TestCase):
                 wf.writeframes(qpcm.tobytes())
             tr2, _ = audio_mastering.detect_and_guard_song_tail(wav_quiet)
             self.assertFalse(tr2)
+
+    def test_xl_turbo_registration_and_lora_validation(self):
+        import struct
+        import tempfile
+        from pathlib import Path
+        import audiocpp_addons
+        import lora_utils
+
+        # 1. XL Turbo registered cleanly as turbo ACE-Step variant
+        self.assertIn("ace_step_xl_turbo_q8dit", audiocpp_addons.ADDON_MAP)
+        self.assertIn("ace_step_xl_turbo_q8dit", audiocpp_addons.ACE_STEP_TURBO_IDS)
+        self.assertEqual(
+            audiocpp_addons.ACE_STEP_DIT_MODEL_PATHS["ace_step_xl_turbo_q8dit"],
+            "acestep-v15-xl-turbo",
+        )
+        spec = audiocpp_addons.ADDON_MAP["ace_step_xl_turbo_q8dit"]
+        self.assertEqual(spec["files"][0]["size_bytes"], 10710565056)
+        self.assertEqual(
+            spec["files"][0]["sha256"],
+            "60ddf6d4ebec685c89fb451af8a7983aca65c58baa6aa6e5e25d168b4b7613f8",
+        )
+
+        # 2. LoRA validation (pure stdlib safetensors header parser)
+        def write_fake_st(path: Path, header_obj: dict):
+            raw = json.dumps(header_obj).encode("utf-8")
+            path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"\x00" * 16)
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "my_lora"
+            d.mkdir()
+            st = d / "adapter_model.safetensors"
+            write_fake_st(
+                st,
+                {
+                    "__metadata__": {"base_model": "acestep-v15-xl-turbo"},
+                    "layers.0.lora_A.weight": {"dtype": "BF16", "shape": [8, 64], "data_offsets": [0, 8]},
+                    "layers.0.lora_B.weight": {"dtype": "BF16", "shape": [64, 8], "data_offsets": [8, 16]},
+                },
+            )
+            (d / "adapter_config.json").write_text(
+                json.dumps({"peft_type": "LORA", "base_model_name_or_path": "acestep-v15-xl-turbo"}),
+                encoding="utf-8",
+            )
+            info = lora_utils.validate_ace_step_lora(str(d), scale=0.8, target_dit="acestep-v15-xl-turbo")
+            self.assertEqual(info["name"], "my_lora")
+            self.assertEqual(info["tensor_count"], 2)
+            self.assertEqual(info["scale"], 0.8)
+
+            # Reject mismatched DiT variant
+            with self.assertRaises(ValueError):
+                lora_utils.validate_ace_step_lora(str(d), scale=1.0, target_dit="acestep-v15-xl-sft")
+
+            # Reject invalid scale
+            with self.assertRaises(ValueError):
+                lora_utils.validate_ace_step_lora(str(d), scale=2.5, target_dit="acestep-v15-xl-turbo")
+
+            # Reject DoRA adapter
+            (d / "adapter_config.json").write_text(
+                json.dumps({"peft_type": "LORA", "use_dora": True}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                lora_utils.validate_ace_step_lora(str(d), scale=1.0)
 

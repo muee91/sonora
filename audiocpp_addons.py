@@ -55,19 +55,21 @@ DEFAULT_ASR_MODEL = "qwen3_asr"
 QWEN3_FORCED_ALIGNER_SUPPORTED_LANGS = frozenset({
     "zh", "en", "yue", "fr", "de", "it", "ja", "ko", "pt", "ru", "es",
 })
-ACE_STEP_TURBO_IDS = ("ace_step", "ace_step_q8")
+ACE_STEP_TURBO_IDS = ("ace_step", "ace_step_q8", "ace_step_xl_turbo_q8dit")
 ACE_STEP_NON_TURBO_IDS = ("ace_step_base_q8", "ace_step_xl_sft_q8dit")
 ACE_STEP_ADDON_IDS = ACE_STEP_TURBO_IDS + ACE_STEP_NON_TURBO_IDS
 ACE_STEP_DIT_MODEL_PATHS: Dict[str, str] = {
     "ace_step": "acestep-v15-turbo",
     "ace_step_q8": "acestep-v15-turbo",
     "ace_step_base_q8": "acestep-v15-base",
+    "ace_step_xl_turbo_q8dit": "acestep-v15-xl-turbo",
     "ace_step_xl_sft_q8dit": "acestep-v15-xl-sft",
 }
 SONG_MODEL_IDS = (
     "ace_step",
     "ace_step_q8",
     "ace_step_base_q8",
+    "ace_step_xl_turbo_q8dit",
     "ace_step_xl_sft_q8dit",
     "ace_music",
     "ace_music_q4",
@@ -128,8 +130,12 @@ def should_use_mem_saver(addon_id: str, backend: str = "metal") -> bool:
     if mem_gb is None:
         return True
     is_metal = (backend or "").strip().lower() == "metal"
-    if addon_id in ("yue2", "ace_step_xl_sft_q8dit"):
-        return mem_gb < (32.0 if is_metal and addon_id == "ace_step_xl_sft_q8dit" else (48.0 if is_metal else 24.0))
+    if addon_id in ("yue2", "ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit"):
+        return mem_gb < (
+            32.0
+            if is_metal and addon_id in ("ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit")
+            else (48.0 if is_metal else 24.0)
+        )
     return mem_gb < (24.0 if is_metal else 16.0)
 
 
@@ -377,6 +383,25 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "id": "ace_step_xl_turbo_q8dit",
+        "family": "ace_step",
+        "task": "gen",
+        "server_model_id": "addon-ace-step-xl-turbo-q8dit",
+        "label_zh": "ACE-Step 1.5 XL Turbo · Q8 DiT",
+        "label_en": "ACE-Step 1.5 XL Turbo · Q8 DiT",
+        "desc_zh": "4B 旗舰蒸馏极速版（9.97 GB · Q8 DiT + BF16 规划器，8 步极速出歌，建议 24GB+ 内存，仅 HF / hf-mirror）",
+        "desc_en": "4B XL Turbo flagship (9.97 GB · Q8_0 DiT + BF16 planner, fast 8-step generation, 24GB+ RAM recommended)",
+        "size_gb": 9.97,
+        "files": [
+            {
+                "filename": "ace-step-1.5-xl-turbo-q8dit.gguf",
+                "url": "https://huggingface.co/CaptainArni/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/xl-turbo-q8dit/ace-step-1.5-xl-turbo-q8dit.gguf",
+                "size_bytes": 10710565056,
+                "sha256": "60ddf6d4ebec685c89fb451af8a7983aca65c58baa6aa6e5e25d168b4b7613f8",
+            }
+        ],
+    },
+    {
         "id": "ace_step_xl_sft_q8dit",
         "family": "ace_step",
         "task": "gen",
@@ -584,6 +609,12 @@ _ADDON_LICENSE_MAP: Dict[str, Dict[str, str]] = {
         "license_label_zh": "Apache-2.0 可商用",
         "license_label_en": "Apache-2.0",
         "license_note": "ACE-Step 1.5 Base Q8: Apache-2.0 License",
+    },
+    "ace_step_xl_turbo_q8dit": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "ACE-Step 1.5 XL Turbo Q8 DiT (BF16 planner): Apache-2.0 License",
     },
     "ace_step_xl_sft_q8dit": {
         "license_tier": "commercial",
@@ -2380,7 +2411,8 @@ class AudioCppAddonManager:
                 if self._loaded_model_id == model_id and self._loaded_model_sig == sig:
                     return model_id
                 try:
-                    self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=timeout)
+                    dyn_payload = {k: v for k, v in load_payload.items() if k != "_lora_sha256"}
+                    self._loopback_request("/v1/models/load", payload=dyn_payload, method="POST", timeout=timeout)
                 except RuntimeError as exc:
                     if "dynamic model management is disabled" in str(exc):
                         self._static_server_mode = True
@@ -2414,6 +2446,7 @@ class AudioCppAddonManager:
             dev_info = probe_devices(binary)
             self._backend_name = str(dev_info.get("backend") or "").strip().lower()
             entry = json.loads(json.dumps(load_payload))
+            entry.pop("_lora_sha256", None)
             if entry.get("task") == "music":
                 entry["task"] = "gen"
 
@@ -2494,7 +2527,12 @@ class AudioCppAddonManager:
             self._loaded_model_session_opts = set()
             self.invalidate_status_cache()
 
-    def _ensure_addon_loaded(self, addon_id: str) -> str:
+    def _ensure_addon_loaded(
+        self,
+        addon_id: str,
+        *,
+        lora_info: Optional[Dict[str, Any]] = None,
+    ) -> str:
         spec = ADDON_MAP[addon_id]
         if not self.is_installed(addon_id):
             raise RuntimeError(f"尚未安装 {spec['label_zh']}，请前往「引擎与设置 → 引擎与模型」下载安装。")
@@ -2522,9 +2560,15 @@ class AudioCppAddonManager:
             load_payload["load_options"] = {
                 "ace_step.dit_model_path": ACE_STEP_DIT_MODEL_PATHS[addon_id],
             }
-            load_payload["session_options"] = {
+            sess_opts: Dict[str, Any] = {
                 "ace_step.mem_saver": should_use_mem_saver(addon_id, backend_name),
             }
+            if lora_info and lora_info.get("path"):
+                sess_opts["ace_step.lora"] = str(lora_info["path"])
+                sess_opts["ace_step.lora_scale"] = float(lora_info.get("scale", 1.0))
+                if lora_info.get("sha256"):
+                    load_payload["_lora_sha256"] = str(lora_info["sha256"])
+            load_payload["session_options"] = sess_opts
         elif addon_id in ("ace_music", "ace_music_q4"):
             backend_name = self._resolved_backend_name()
             mem_saver = should_use_mem_saver(addon_id, backend_name)
@@ -2632,6 +2676,8 @@ class AudioCppAddonManager:
         lm_top_p: Optional[float] = None,
         lm_repetition_penalty: Optional[float] = None,
         cover_noise_strength: Optional[float] = None,
+        lora_path: Optional[str] = None,
+        lora_scale: Optional[float] = None,
         addon_id: str = "ace_step",
         timeout: int = 900,
     ) -> Tuple[bytes, int]:
@@ -2651,10 +2697,23 @@ class AudioCppAddonManager:
         eff_addon = addon_id if addon_id in ACE_STEP_ADDON_IDS else "ace_step"
         is_turbo = eff_addon in ACE_STEP_TURBO_IDS
         variant_label = (
-            "ACE-Step 1.5 XL SFT"
-            if eff_addon == "ace_step_xl_sft_q8dit"
-            else ("ACE-Step 1.5 Base" if eff_addon == "ace_step_base_q8" else "ACE-Step 1.5")
+            "ACE-Step 1.5 XL Turbo"
+            if eff_addon == "ace_step_xl_turbo_q8dit"
+            else (
+                "ACE-Step 1.5 XL SFT"
+                if eff_addon == "ace_step_xl_sft_q8dit"
+                else ("ACE-Step 1.5 Base" if eff_addon == "ace_step_base_q8" else "ACE-Step 1.5")
+            )
         )
+        lora_info: Optional[Dict[str, Any]] = None
+        if lora_path and str(lora_path).strip():
+            from lora_utils import validate_ace_step_lora
+
+            lora_info = validate_ace_step_lora(
+                str(lora_path).strip(),
+                scale=1.0 if lora_scale is None else float(lora_scale),
+                target_dit=ACE_STEP_DIT_MODEL_PATHS[eff_addon],
+            )
         with self._infer_lock:
             self.reset_task_cancel()
             self._set_task_state(
@@ -2669,7 +2728,7 @@ class AudioCppAddonManager:
             try:
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
-                model_id = self._ensure_addon_loaded(eff_addon)
+                model_id = self._ensure_addon_loaded(eff_addon, lora_info=lora_info)
                 lang_val = (language or "").strip()
                 raw_dur = float(duration_sec)
                 eff_dur: float = -1.0 if raw_dur <= 0 else round(max(10.0, min(360.0, raw_dur)), 2)

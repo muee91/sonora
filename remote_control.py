@@ -1675,6 +1675,7 @@ class RemoteGenerateSongReq(BaseModel):
         "ace_step",
         "ace_step_q8",
         "ace_step_base_q8",
+        "ace_step_xl_turbo_q8dit",
         "ace_step_xl_sft_q8dit",
         "ace_music",
         "ace_music_q4",
