@@ -33,7 +33,9 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from download_mirrors import resolve_download_urls
 from breeze_engine import (
+    AUDIOCPP_MAC_VERSION,
     AUDIOCPP_VERSION,
+    AUDIOCPP_WIN_VERSION,
     BreezeTTSManager,
     IS_WINDOWS,
     MAX_LOG_BYTES,
@@ -784,6 +786,10 @@ class AudioCppAddonManager:
         self._proc: Optional[subprocess.Popen] = None
         self._backend_name: str = ""
         self._loaded_model_id: str = ""
+        self._loaded_model_sig: str = ""
+        self._loaded_model_params: Dict[str, Any] = {}
+        self._loaded_model_session_opts: set[str] = set()
+        self._static_server_mode: Optional[bool] = None
         self._loaded_stable_audio_path: str = ""
         self._before_start_hook: Optional[Any] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
@@ -2179,16 +2185,22 @@ class AudioCppAddonManager:
             self._install_states.pop(aid, None)
             self._cancel_events.pop(aid, None)
             if self._loaded_model_id == ADDON_MAP[aid]["server_model_id"] and self.is_running():
-                try:
-                    self._loopback_request(
-                        "/v1/models/unload",
-                        payload={"id": self._loaded_model_id},
-                        method="POST",
-                        timeout=10,
-                    )
-                except Exception:
+                if self._static_server_mode:
                     self.shutdown()
-                self._loaded_model_id = ""
+                else:
+                    try:
+                        self._loopback_request(
+                            "/v1/models/unload",
+                            payload={"id": self._loaded_model_id},
+                            method="POST",
+                            timeout=10,
+                        )
+                    except Exception:
+                        self.shutdown()
+                    self._loaded_model_id = ""
+                    self._loaded_model_sig = ""
+                    self._loaded_model_params = {}
+                    self._loaded_model_session_opts = set()
             # Preserve shared helper files (e.g. ForcedAligner / BS-RoFormer) if sibling variant is still installed
             sibling_keep: set[Path] = set()
             for other_id in ADDON_MAP:
@@ -2209,6 +2221,241 @@ class AudioCppAddonManager:
                     shutil.rmtree(target_dir, ignore_errors=True)
             self.invalidate_status_cache()
         return self.get_status(force=True)
+
+    def _prefers_static_server_mode(self, binary: Optional[Path]) -> bool:
+        if self._static_server_mode is not None:
+            return self._static_server_mode
+        if binary is not None and probe_binary_version(binary) == AUDIOCPP_MAC_VERSION:
+            return True
+        return False
+
+    def supports_ace_music_natural_duration(self) -> bool:
+        """Return True when the active/installed audio.cpp supports ace_music natural_duration."""
+        if "natural_duration" in self._loaded_model_params:
+            return True
+        binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
+        if binary is not None and is_binary_at_least(probe_binary_version(binary), AUDIOCPP_MAC_VERSION):
+            return True
+        return False
+
+    def _refresh_model_capabilities(self, model_id: str) -> Dict[str, Any]:
+        """Inspect /v1/models?include_params=true&include_spec=true and cache active model schema."""
+        try:
+            _, res = self._loopback_request(
+                "/v1/models?include_params=true&include_spec=true",
+                method="GET",
+                timeout=3,
+            )
+            items = res.get("data") or []
+            target = next((m for m in items if isinstance(m, dict) and m.get("id") == model_id), None)
+            if target is None and items and isinstance(items[0], dict):
+                target = items[0]
+            if isinstance(target, dict):
+                params: Dict[str, Any] = {}
+                for p in (target.get("params") or []):
+                    if isinstance(p, dict) and p.get("name"):
+                        params[str(p["name"])] = p
+                spec = target.get("spec") if isinstance(target.get("spec"), dict) else {}
+                opts = spec.get("options") if isinstance(spec.get("options"), dict) else {}
+                sess_names = {
+                    str(o["name"])
+                    for o in (opts.get("session") or [])
+                    if isinstance(o, dict) and o.get("name")
+                }
+                self._loaded_model_params = params
+                self._loaded_model_session_opts = sess_names
+                return target
+        except Exception as exc:
+            logger.debug("Failed to probe model capabilities for %s: %s", model_id, exc)
+        return {}
+
+    def _build_ace_music_spec_override(self, spec: Dict[str, Any], ver_tag: str) -> Optional[Path]:
+        """Write a managed ace_music spec override derived from the server's own embedded spec."""
+        if not isinstance(spec, dict) or not isinstance(spec.get("options"), dict):
+            return None
+        patched = json.loads(json.dumps(spec))
+        req_opts = patched["options"].setdefault("request", [])
+        sess_opts = patched["options"].setdefault("session", [])
+        changed = False
+        if not any(isinstance(x, dict) and x.get("name") == "natural_duration" for x in req_opts):
+            req_opts.insert(
+                1,
+                {
+                    "name": "natural_duration",
+                    "type": "bool",
+                    "description": "Keep the model's plan duration and generate until the music end token.",
+                    "default": False,
+                    "required": False,
+                },
+            )
+            changed = True
+        if not any(isinstance(x, dict) and x.get("name") == "decoder_implicit_gemm" for x in sess_opts):
+            sess_opts.append(
+                {
+                    "name": "decoder_implicit_gemm",
+                    "type": "bool",
+                    "description": "Use implicit GEMM for GGML decoder convolutions on supported backends.",
+                    "default": True,
+                    "required": False,
+                },
+            )
+            changed = True
+        if not changed:
+            return None
+        safe_tag = re.sub(r"[^a-zA-Z0-9._-]+", "_", ver_tag or "unknown")
+        spec_dir = self.work_dir / "model_specs"
+        spec_dir.mkdir(parents=True, exist_ok=True)
+        out_path = spec_dir / f"ace_music_{safe_tag}.json"
+        out_path.write_text(json.dumps(patched, indent=2, ensure_ascii=False), encoding="utf-8")
+        return out_path
+
+    def _spawn_server_with_config(self, binary: Path, cfg: Dict[str, Any], *, timeout: float = 20.0) -> None:
+        cfg_path = self._config_file()
+        cfg_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        log_path = self._log_file()
+        try:
+            if log_path.is_file() and log_path.stat().st_size > MAX_LOG_BYTES:
+                log_path.write_bytes(log_path.read_bytes()[-512 * 1024 :])
+        except OSError:
+            pass
+        cli_args = [str(binary), "--config", str(cfg_path)]
+        if not cfg.get("ui_management"):
+            cli_args.append("--no-ui")
+        log_fh = open(log_path, "ab")
+        try:
+            with self._lock:
+                proc = subprocess.Popen(
+                    cli_args,
+                    cwd=str(binary.parent),
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    **_subprocess_kwargs(new_group=True),
+                )
+                self._proc = proc
+                try:
+                    self._pid_file().write_text(str(proc.pid), encoding="utf-8")
+                except OSError:
+                    pass
+        finally:
+            log_fh.close()
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                tail = ""
+                try:
+                    tail = log_path.read_text(encoding="utf-8", errors="ignore")[-400:]
+                except OSError:
+                    pass
+                raise RuntimeError(f"audio.cpp 扩展服务启动失败 (exit {proc.returncode}): {tail}")
+            if self.is_running():
+                return
+            time.sleep(0.2)
+        self.shutdown()
+        raise RuntimeError("audio.cpp 扩展服务启动超时（20s）。")
+
+    def _ensure_server_running_for_model(
+        self,
+        load_payload: Dict[str, Any],
+        *,
+        heavy: bool = True,
+        timeout: int = 180,
+    ) -> str:
+        """Ensure the requested model is ready, using dynamic /v1/models/load when available or static restart on 97ec890."""
+        model_id = str(load_payload["id"])
+        sig = json.dumps(load_payload, sort_keys=True, ensure_ascii=False)
+        binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
+
+        if not self._prefers_static_server_mode(binary):
+            try:
+                self._ensure_server_running(heavy=heavy)
+            except RuntimeError as exc:
+                err_txt = str(exc)
+                if "UI model management is not available" in err_txt or "DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER" in err_txt:
+                    self._static_server_mode = True
+                else:
+                    raise
+            else:
+                if self._loaded_model_id == model_id and self._loaded_model_sig == sig:
+                    return model_id
+                try:
+                    self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=timeout)
+                except RuntimeError as exc:
+                    if "dynamic model management is disabled" in str(exc):
+                        self._static_server_mode = True
+                    else:
+                        raise
+                else:
+                    self._loaded_model_id = model_id
+                    self._loaded_model_sig = sig
+                    self._refresh_model_capabilities(model_id)
+                    self.invalidate_status_cache()
+                    return model_id
+
+        # Static single-model mode (official audio.cpp 97ec890 built without native model manager)
+        if heavy:
+            before_hook = self._before_start_hook
+            if before_hook is not None:
+                before_hook()
+        with self._start_lock:
+            self._static_server_mode = True
+            if self.is_running() and self._loaded_model_id == model_id and self._loaded_model_sig == sig:
+                return model_id
+            binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
+            if binary is None:
+                raise RuntimeError(f"未找到 audiocpp_server {AUDIOCPP_VERSION}，请前往「引擎与设置」下载。")
+            ver = probe_binary_version(binary)
+            if not is_binary_at_least(ver, AUDIOCPP_VERSION):
+                raise RuntimeError(
+                    f"当前 audiocpp_server 版本为 {ver or '旧版'}，需要 {AUDIOCPP_VERSION} 及以上，请先在「引擎与设置」更新安装。"
+                )
+
+            dev_info = probe_devices(binary)
+            self._backend_name = str(dev_info.get("backend") or "").strip().lower()
+            entry = json.loads(json.dumps(load_payload))
+            if entry.get("task") == "music":
+                entry["task"] = "gen"
+
+            safe_tag = re.sub(r"[^a-zA-Z0-9._-]+", "_", ver or "unknown")
+            cached_override = self.work_dir / "model_specs" / f"ace_music_{safe_tag}.json"
+            if entry.get("family") == "ace_music" and cached_override.is_file():
+                entry["model_spec_override"] = str(cached_override)
+
+            cfg: Dict[str, Any] = {
+                "host": "127.0.0.1",
+                "port": self._port,
+                "backend": dev_info["backend"],
+                "device": dev_info["device"],
+                "threads": min(8, max(4, os.cpu_count() or 4)),
+                "ui": False,
+                "lazy_load": True,
+                "max_loaded_models": 1,
+                "models": [entry],
+            }
+            self.shutdown()
+            self._spawn_server_with_config(binary, cfg, timeout=20.0)
+            model_info = self._refresh_model_capabilities(model_id)
+
+            # One-time bootstrap: if the server's embedded ace_music spec omits natural_duration
+            # or decoder_implicit_gemm (as in 97ec890), synthesize an override from its own spec.
+            if (
+                entry.get("family") == "ace_music"
+                and not entry.get("model_spec_override")
+                and isinstance(model_info.get("spec"), dict)
+            ):
+                ov_path = self._build_ace_music_spec_override(model_info["spec"], ver)
+                if ov_path is not None:
+                    entry["model_spec_override"] = str(ov_path)
+                    cfg["models"] = [entry]
+                    self.shutdown()
+                    self._spawn_server_with_config(binary, cfg, timeout=20.0)
+                    self._refresh_model_capabilities(model_id)
+
+            self._loaded_model_id = model_id
+            self._loaded_model_sig = sig
+            self.invalidate_status_cache()
+            return model_id
 
     def _ensure_server_running(self, *, heavy: bool = True) -> None:
         if heavy:
@@ -2240,58 +2487,18 @@ class AudioCppAddonManager:
                 "max_loaded_models": 1,
                 "models": [],
             }
-            cfg_path = self._config_file()
-            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-
-            log_path = self._log_file()
-            try:
-                if log_path.is_file() and log_path.stat().st_size > MAX_LOG_BYTES:
-                    log_path.write_bytes(log_path.read_bytes()[-512 * 1024 :])
-            except OSError:
-                pass
-            log_fh = open(log_path, "ab")
-            try:
-                with self._lock:
-                    proc = subprocess.Popen(
-                        [str(binary), "--config", str(cfg_path)],
-                        cwd=str(binary.parent),
-                        stdout=log_fh,
-                        stderr=subprocess.STDOUT,
-                        **_subprocess_kwargs(new_group=True),
-                    )
-                    self._proc = proc
-                    try:
-                        self._pid_file().write_text(str(proc.pid), encoding="utf-8")
-                    except OSError:
-                        pass
-            finally:
-                log_fh.close()
-
-            deadline = time.monotonic() + 20.0
-            while time.monotonic() < deadline:
-                if proc.poll() is not None:
-                    tail = ""
-                    try:
-                        tail = log_path.read_text(encoding="utf-8", errors="ignore")[-400:]
-                    except OSError:
-                        pass
-                    raise RuntimeError(f"audio.cpp 扩展服务启动失败 (exit {proc.returncode}): {tail}")
-                if self.is_running():
-                    self._loaded_model_id = ""
-                    self.invalidate_status_cache()
-                    return
-                time.sleep(0.2)
-            self.shutdown()
-            raise RuntimeError("audio.cpp 扩展服务启动超时（20s）。")
+            self._spawn_server_with_config(binary, cfg, timeout=20.0)
+            self._loaded_model_id = ""
+            self._loaded_model_sig = ""
+            self._loaded_model_params = {}
+            self._loaded_model_session_opts = set()
+            self.invalidate_status_cache()
 
     def _ensure_addon_loaded(self, addon_id: str) -> str:
         spec = ADDON_MAP[addon_id]
         if not self.is_installed(addon_id):
             raise RuntimeError(f"尚未安装 {spec['label_zh']}，请前往「引擎与设置 → 引擎与模型」下载安装。")
-        self._ensure_server_running(heavy=addon_id not in LIGHTWEIGHT_ADDON_IDS)
         model_id = spec["server_model_id"]
-        if self._loaded_model_id == model_id:
-            return model_id
 
         files = self.addon_file_paths(addon_id)
         load_payload: Dict[str, Any] = {
@@ -2326,6 +2533,9 @@ class AudioCppAddonManager:
             }
             if not mem_saver:
                 opts["ace_music.decoder_tile_frames"] = 128
+            binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
+            if binary is not None and is_binary_at_least(probe_binary_version(binary), AUDIOCPP_MAC_VERSION):
+                opts["ace_music.decoder_implicit_gemm"] = True
             load_payload["session_options"] = opts
         elif addon_id == "heartmula":
             backend_name = self._resolved_backend_name()
@@ -2344,10 +2554,11 @@ class AudioCppAddonManager:
                 "yue2.mem_saver": should_use_mem_saver(addon_id, backend_name),
             }
 
-        self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=180)
-        self._loaded_model_id = model_id
-        self.invalidate_status_cache()
-        return model_id
+        return self._ensure_server_running_for_model(
+            load_payload,
+            heavy=addon_id not in LIGHTWEIGHT_ADDON_IDS,
+            timeout=180,
+        )
 
     def find_qwen3_forced_aligner_path(self) -> Optional[Path]:
         for aid in ASR_MODEL_IDS:
@@ -2363,10 +2574,7 @@ class AudioCppAddonManager:
         aligner_path = self.find_qwen3_forced_aligner_path()
         if aligner_path is None:
             raise RuntimeError("尚未安装 Qwen3-ForcedAligner（随 Qwen3-ASR 附带），请前往「引擎与设置 → 引擎与模型」下载安装。")
-        self._ensure_server_running()
         model_id = "addon-qwen3-forced-aligner"
-        if self._loaded_model_id == model_id:
-            return model_id
         load_payload = {
             "id": model_id,
             "path": str(aligner_path.resolve()),
@@ -2374,19 +2582,13 @@ class AudioCppAddonManager:
             "task": "align",
             "mode": "offline",
         }
-        self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=120)
-        self._loaded_model_id = model_id
-        self.invalidate_status_cache()
-        return model_id
+        return self._ensure_server_running_for_model(load_payload, heavy=False, timeout=120)
 
     def _ensure_bs_roformer_loaded(self) -> str:
         bs_path = self.addon_file_paths("soulx_singer_svc")[1]
         if not bs_path.is_file() or bs_path.stat().st_size <= 0:
             raise RuntimeError("尚未安装 BS-RoFormer 伴奏分离模型（随 SoulX-Singer / YingMusic-Singer+ 附带），请前往「引擎与设置」下载安装。")
-        self._ensure_server_running()
         model_id = "addon-bs-roformer"
-        if self._loaded_model_id == model_id:
-            return model_id
         load_payload = {
             "id": model_id,
             "path": str(bs_path.resolve()),
@@ -2394,10 +2596,7 @@ class AudioCppAddonManager:
             "task": "sep",
             "mode": "offline",
         }
-        self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=120)
-        self._loaded_model_id = model_id
-        self.invalidate_status_cache()
-        return model_id
+        return self._ensure_server_running_for_model(load_payload, heavy=False, timeout=120)
 
     def generate_song_ace_step(
         self,
@@ -2695,10 +2894,6 @@ class AudioCppAddonManager:
             raise ValueError("请填写曲风描述。")
         if not instrumental and not lyr:
             raise ValueError("请填写歌词（或开启纯音乐模式）。")
-        dur_val = round(
-            max(1.0, min(600.0, float(duration_sec if duration_sec > 0 else (45.0 if instrumental else 90.0)))),
-            2,
-        )
         with self._infer_lock:
             self.reset_task_cancel()
             self._set_task_state(
@@ -2714,15 +2909,30 @@ class AudioCppAddonManager:
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
                 model_id = self._ensure_addon_loaded(eff_addon)
+                use_natural_duration = (
+                    duration_sec <= 0 and self.supports_ace_music_natural_duration()
+                )
                 options: Dict[str, Any] = {
                     "lyrics": lyr,
-                    "duration_sec": dur_val,
                     "language": "zxx" if instrumental else ((language or "").strip() or "auto"),
                     "generate_score": bool(generate_score),
                     "loop_depth": max(1, min(3, int(loop_depth or 2))),
                     "num_inference_steps": max(1, min(60, int(num_inference_steps or 15))),
                     "sampler_mode": "euler" if (sampler_mode or "").strip().lower() == "euler" else "ab3",
                 }
+                if use_natural_duration:
+                    options["natural_duration"] = True
+                else:
+                    options["duration_sec"] = round(
+                        max(
+                            1.0,
+                            min(
+                                600.0,
+                                float(duration_sec if duration_sec > 0 else (45.0 if instrumental else 90.0)),
+                            ),
+                        ),
+                        2,
+                    )
                 if seed is not None:
                     options["seed"] = int(seed)
                 self._set_task_state(
@@ -3468,25 +3678,21 @@ class AudioCppAddonManager:
         """Run Stable Audio 3 GGUF on Windows/Linux via audio.cpp v0.9.8 (380s Medium / 120s Small)."""
         resolved = str(Path(gguf_path).resolve())
         with self._infer_lock:
-            self._ensure_server_running()
             model_id = "addon-stable-audio"
-            if self._loaded_model_id != model_id or self._loaded_stable_audio_path != resolved:
-                load_payload = {
-                    "id": model_id,
-                    "family": "stable_audio",
-                    "path": resolved,
-                    "task": "gen",
-                    "mode": "offline",
-                    "session_options": {
-                        "stable_audio.mem_saver": should_use_mem_saver(
-                            "stable_audio", self._resolved_backend_name()
-                        ),
-                    },
-                }
-                self._loopback_request("/v1/models/load", payload=load_payload, method="POST", timeout=180)
-                self._loaded_model_id = model_id
-                self._loaded_stable_audio_path = resolved
-                self.invalidate_status_cache()
+            load_payload = {
+                "id": model_id,
+                "family": "stable_audio",
+                "path": resolved,
+                "task": "gen",
+                "mode": "offline",
+                "session_options": {
+                    "stable_audio.mem_saver": should_use_mem_saver(
+                        "stable_audio", self._resolved_backend_name()
+                    ),
+                },
+            }
+            self._ensure_server_running_for_model(load_payload, heavy=True, timeout=180)
+            self._loaded_stable_audio_path = resolved
 
             neg = (negative_prompt or "").strip()
             cfg = float(cfg_scale)
@@ -3866,6 +4072,9 @@ class AudioCppAddonManager:
             proc = self._proc
             self._proc = None
             self._loaded_model_id = ""
+            self._loaded_model_sig = ""
+            self._loaded_model_params = {}
+            self._loaded_model_session_opts = set()
             if proc is not None and proc.poll() is None:
                 proc.terminate()
                 try:

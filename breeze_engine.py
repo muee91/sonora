@@ -6,6 +6,7 @@ import atexit
 import base64
 import binascii
 from collections import deque
+import gzip
 import hashlib
 import http.client
 import json
@@ -59,13 +60,22 @@ def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str,
         kw["errors"] = "replace"
     return kw
 
-AUDIOCPP_VERSION = "v0.9.8-mr3-acemusic"
+AUDIOCPP_MAC_VERSION = "v0.9.9-97ec890"
+AUDIOCPP_WIN_VERSION = "v0.9.8-mr3-acemusic"
+AUDIOCPP_VERSION = (
+    AUDIOCPP_MAC_VERSION
+    if (sys.platform == "darwin" and platform.machine() == "arm64")
+    else AUDIOCPP_WIN_VERSION
+)
 AUDIOCPP_MAC_ARM64_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/"
-    "audio-v0.9.8-mr3-acemusic-bin-macos-arm64-metal.tar.gz"
+    "https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v0.3.0/"
+    "audio-metal-arm64-3a7bafddbfe10ed120d4002954f8e3b755e4265ba6386a1468a6c0a01bdcb03a.gz"
+)
+AUDIOCPP_MAC_ARM64_GZ_SHA256 = (
+    "791058ddd8f4d2589f49936257c6dd715df0bcb0c3c37e0c6c7908b79cfbaabe"
 )
 AUDIOCPP_MAC_ARM64_SHA256 = (
-    "b0c976526a46b52b37547b6f21ea81f7af2b467ab7f3a560b7dbc792521c61e7"
+    "3a7bafddbfe10ed120d4002954f8e3b755e4265ba6386a1468a6c0a01bdcb03a"
 )
 AUDIOCPP_WIN_VULKAN_URL = (
     "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/"
@@ -137,13 +147,16 @@ def probe_binary_version(binary: Optional[Path]) -> str:
             **_subprocess_kwargs(text=True),
         )
         combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-        m = re.search(r"v?(\d+\.\d+\.\d+(?:-mr\d+(?:-[a-z0-9]+)?)?)", combined)
-        if m:
-            detected = f"v{m.group(1)}"
-        if detected == "v0.9.8" and (
-            (resolved.parent / "model_specs" / "ace_music.json").is_file() or "d6b1e19f" in combined
-        ):
-            detected = "v0.9.8-mr3-acemusic"
+        if "97ec890" in combined:
+            detected = AUDIOCPP_MAC_VERSION
+        else:
+            m = re.search(r"v?(\d+\.\d+\.\d+(?:-mr\d+(?:-[a-z0-9]+)?)?)", combined)
+            if m:
+                detected = f"v{m.group(1)}"
+            if detected == "v0.9.8" and (
+                (resolved.parent / "model_specs" / "ace_music.json").is_file() or "d6b1e19f" in combined
+            ):
+                detected = "v0.9.8-mr3-acemusic"
     except Exception:
         pass
     if not detected:
@@ -1137,37 +1150,54 @@ class BreezeTTSManager:
         mach = platform.machine()
 
         if sys_name == "Darwin" and mach == "arm64":
-            tgz_path = models_dir / f"audio-{AUDIOCPP_VERSION}-bin-macos-arm64-metal.tar.gz"
+            is_raw_gz = AUDIOCPP_MAC_ARM64_URL.endswith(".gz") and not AUDIOCPP_MAC_ARM64_URL.endswith(".tar.gz")
+            dl_ext = ".gz" if is_raw_gz else ".tar.gz"
+            dl_path = models_dir / f"audio-{AUDIOCPP_VERSION}-bin-macos-arm64-metal{dl_ext}"
             self._download_with_progress(
-                AUDIOCPP_MAC_ARM64_URL, tgz_path, f"audiocpp_server {AUDIOCPP_VERSION}", progress_cb=progress_cb
+                AUDIOCPP_MAC_ARM64_URL, dl_path, f"audiocpp_server {AUDIOCPP_VERSION}", progress_cb=progress_cb
             )
-            digest = hashlib.sha256(tgz_path.read_bytes()).hexdigest()
-            if digest != AUDIOCPP_MAC_ARM64_SHA256:
-                tgz_path.unlink(missing_ok=True)
-                raise RuntimeError(f"audiocpp_server {AUDIOCPP_VERSION} SHA-256 verification failed.")
             stage_dir = models_dir / f".bin_stage_{os.getpid()}_{int(time.time() * 1000)}"
             stage_dir.mkdir(parents=True, exist_ok=True)
             try:
-                with tarfile.open(tgz_path, "r:gz") as tf:
-                    for member in tf.getmembers():
-                        if member.name.startswith("/") or ".." in Path(member.name).parts:
-                            continue
-                        tf.extract(member, stage_dir, filter="data")
-                # Hoist audiocpp_server + companion shared libraries into stage_dir root
-                for srv in stage_dir.rglob("audiocpp_server"):
-                    if srv.is_file() and srv.parent != stage_dir:
-                        for sib in list(srv.parent.iterdir()):
-                            if sib.is_file() and (sib.name == "audiocpp_server" or sib.suffix in (".dylib", ".metallib")):
-                                shutil.copy2(sib, stage_dir / sib.name)
-                        break
+                if is_raw_gz:
+                    gz_digest = _sha256_file(dl_path)
+                    if gz_digest != AUDIOCPP_MAC_ARM64_GZ_SHA256:
+                        dl_path.unlink(missing_ok=True)
+                        raise RuntimeError(f"audiocpp_server {AUDIOCPP_VERSION} archive SHA-256 verification failed.")
+                    staged_bin = stage_dir / "audiocpp_server"
+                    with gzip.open(dl_path, "rb") as gz_in, open(staged_bin, "wb") as bin_out:
+                        shutil.copyfileobj(gz_in, bin_out, length=1024 * 1024)
+                    bin_digest = _sha256_file(staged_bin)
+                    if bin_digest != AUDIOCPP_MAC_ARM64_SHA256:
+                        raise RuntimeError(f"audiocpp_server {AUDIOCPP_VERSION} binary SHA-256 verification failed.")
+                else:
+                    digest = _sha256_file(dl_path)
+                    if digest != AUDIOCPP_MAC_ARM64_SHA256:
+                        dl_path.unlink(missing_ok=True)
+                        raise RuntimeError(f"audiocpp_server {AUDIOCPP_VERSION} SHA-256 verification failed.")
+                    with tarfile.open(dl_path, "r:gz") as tf:
+                        for member in tf.getmembers():
+                            if member.name.startswith("/") or ".." in Path(member.name).parts:
+                                continue
+                            tf.extract(member, stage_dir, filter="data")
+                    for srv in stage_dir.rglob("audiocpp_server"):
+                        if srv.is_file() and srv.parent != stage_dir:
+                            for sib in list(srv.parent.iterdir()):
+                                if sib.is_file() and (sib.name == "audiocpp_server" or sib.suffix in (".dylib", ".metallib")):
+                                    shutil.copy2(sib, stage_dir / sib.name)
+                            break
                 staged_bin = stage_dir / "audiocpp_server"
                 if not staged_bin.is_file():
                     raise RuntimeError(f"audiocpp_server not found inside {AUDIOCPP_VERSION} archive.")
                 staged_bin.chmod(0o755)
                 self._atomic_swap_tree(stage_dir, bin_dir)
+                # Remove stale external model_specs from older tar.gz installs so embedded/managed specs take effect.
+                stale_specs = bin_dir / "model_specs"
+                if is_raw_gz and stale_specs.is_dir():
+                    shutil.rmtree(stale_specs, ignore_errors=True)
             finally:
                 shutil.rmtree(stage_dir, ignore_errors=True)
-                tgz_path.unlink(missing_ok=True)
+                dl_path.unlink(missing_ok=True)
             srv_bin = bin_dir / "audiocpp_server"
             srv_bin.chmod(0o755)
             self._record_binary_hash(srv_bin)

@@ -2378,6 +2378,7 @@ export function SongStudioView({
           durationSec > 0
             ? durationSec
             : !isAceStep &&
+                !isAceMusic &&
                 drafted.duration_sec != null &&
                 Number.isFinite(Number(drafted.duration_sec)) &&
                 Number(drafted.duration_sec) > 0
@@ -2391,6 +2392,7 @@ export function SongStudioView({
     songReady,
     hasLlm,
     isAceStep,
+    isAceMusic,
     supportsInstrumental,
     instrumental,
     handleAiCompose,

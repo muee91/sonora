@@ -1693,11 +1693,13 @@ class ServerUnitTests(unittest.TestCase):
         import audiocpp_addons
         import breeze_engine
 
-        # 1. breeze_engine v0.9.8 version constants & version comparator
-        self.assertEqual(breeze_engine.AUDIOCPP_VERSION, "v0.9.8-mr3-acemusic")
-        self.assertIn("v0.9.8", breeze_engine.AUDIOCPP_MAC_ARM64_URL)
+        # 1. breeze_engine version constants & version comparator (macOS v0.9.9-97ec890, Windows v0.9.8-mr3-acemusic)
+        self.assertEqual(breeze_engine.AUDIOCPP_MAC_VERSION, "v0.9.9-97ec890")
+        self.assertEqual(breeze_engine.AUDIOCPP_WIN_VERSION, "v0.9.8-mr3-acemusic")
+        self.assertIn("ACE-Music/ACE-Music-V1-Flash/releases/download/v0.3.0/", breeze_engine.AUDIOCPP_MAC_ARM64_URL)
         self.assertIn("windows-x64-vulkan-portable.zip", breeze_engine.AUDIOCPP_WIN_VULKAN_URL)
         self.assertIn("windows-x64-cpu-portable.zip", breeze_engine.AUDIOCPP_WIN_CPU_URL)
+        self.assertTrue(breeze_engine.is_binary_at_least("v0.9.9-97ec890", "v0.9.8-mr3-acemusic"))
         self.assertTrue(breeze_engine.is_binary_at_least("v0.9.8", "v0.9.8"))
         self.assertTrue(breeze_engine.is_binary_at_least("0.9.9", "v0.9.8"))
         self.assertFalse(breeze_engine.is_binary_at_least("v0.9.4", "v0.9.8"))
@@ -5685,4 +5687,78 @@ class BatchFourHardeningTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("-c:a") + 1], "pcm_s16le")
         finally:
             src.unlink(missing_ok=True)
+
+    def test_audiocpp_v030_probe_and_natural_duration(self):
+        import audiocpp_addons
+        import breeze_engine
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_bin = Path(td) / "audiocpp_server"
+            fake_bin.write_bytes(b"#!/bin/sh\necho ok\n")
+            fake_bin.chmod(0o755)
+            fake_proc = MagicMock(
+                stdout="audio.cpp dev\ngit: 97ec890 2026-12-15\nbuild: Release, Darwin arm64\n",
+                stderr="",
+            )
+            with patch.object(breeze_engine.subprocess, "run", return_value=fake_proc):
+                self.assertEqual(
+                    breeze_engine.probe_binary_version(fake_bin),
+                    breeze_engine.AUDIOCPP_MAC_VERSION,
+                )
+
+            mgr = audiocpp_addons.AudioCppAddonManager(Path(td), Path(td) / "work", models_dir=Path(td) / "models")
+            captured = []
+
+            def fake_req(path, payload=None, method="POST", timeout=30):
+                captured.append((path, payload))
+                return 200, {"audio": "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAAA", "sample_rate": 48000}
+
+            # Case 1: natural_duration supported + duration_sec <= 0 -> sends natural_duration=True and omits duration_sec
+            with (
+                patch.object(mgr, "_ensure_addon_loaded", return_value="addon-ace-music"),
+                patch.object(mgr, "supports_ace_music_natural_duration", return_value=True),
+                patch.object(mgr, "_loopback_request", side_effect=fake_req),
+            ):
+                mgr.generate_song_ace_music(
+                    lyrics="[verse]\nHello world\n[outro]\nGoodbye",
+                    style_prompt="warm acoustic ballad",
+                    duration_sec=-1.0,
+                )
+            opts_nat = captured[-1][1]["request"]["options"]
+            self.assertTrue(opts_nat.get("natural_duration"))
+            self.assertNotIn("duration_sec", opts_nat)
+
+            # Case 2: legacy binary fallback -> omits natural_duration and supplies bounded duration_sec
+            with (
+                patch.object(mgr, "_ensure_addon_loaded", return_value="addon-ace-music"),
+                patch.object(mgr, "supports_ace_music_natural_duration", return_value=False),
+                patch.object(mgr, "_loopback_request", side_effect=fake_req),
+            ):
+                mgr.generate_song_ace_music(
+                    lyrics="[verse]\nHello world",
+                    style_prompt="warm acoustic ballad",
+                    duration_sec=-1.0,
+                )
+            opts_leg = captured[-1][1]["request"]["options"]
+            self.assertNotIn("natural_duration", opts_leg)
+            self.assertEqual(opts_leg.get("duration_sec"), 90.0)
+
+            # Case 3: spec override adds natural_duration + decoder_implicit_gemm without duplicating
+            base_spec = {
+                "options": {
+                    "request": [{"name": "lyrics", "type": "string"}],
+                    "session": [{"name": "mem_saver", "type": "bool"}],
+                }
+            }
+            ov = mgr._build_ace_music_spec_override(base_spec, "v0.9.9-97ec890")
+            self.assertIsNotNone(ov)
+            ov_data = json.loads(ov.read_text(encoding="utf-8"))
+            req_names = [x["name"] for x in ov_data["options"]["request"]]
+            sess_names = [x["name"] for x in ov_data["options"]["session"]]
+            self.assertIn("natural_duration", req_names)
+            self.assertIn("decoder_implicit_gemm", sess_names)
+            self.assertIsNone(mgr._build_ace_music_spec_override(ov_data, "v0.9.9-97ec890"))
 

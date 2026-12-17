@@ -8080,10 +8080,16 @@ async def api_music_song(req: MusicSongReq):
                 )
             elif is_ace_music:
                 ace_meta: Dict[str, Any] = {}
-                ace_music_dur = (
-                    req.duration_sec
-                    if req.duration_sec > 0
-                    else float(
+                supports_nat_dur = bool(
+                    hasattr(addon_manager, "supports_ace_music_natural_duration")
+                    and addon_manager.supports_ace_music_natural_duration()
+                )
+                if req.duration_sec > 0:
+                    ace_music_dur = float(req.duration_sec)
+                elif supports_nat_dur:
+                    ace_music_dur = -1.0
+                else:
+                    est_dur = float(
                         _estimate_natural_song_duration_sec(
                             lyrics,
                             bpm=req.bpm,
@@ -8092,7 +8098,8 @@ async def api_music_song(req: MusicSongReq):
                             max_dur_sec=600,
                         )
                     )
-                )
+                    # Add headroom on legacy audio.cpp builds that treat duration_sec as a hard cutoff.
+                    ace_music_dur = min(600.0, round(est_dur * 1.15, 2))
                 wav_bytes, sr = addon_manager.generate_song_ace_music(
                     lyrics=sing_lyrics,
                     style_prompt=style_prompt,
