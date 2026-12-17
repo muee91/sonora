@@ -7938,6 +7938,24 @@ class MusicLoraValidateReq(BaseModel):
     model_id: str = Field(default="ace_step", max_length=64)
 
 
+class MusicLoraPickReq(BaseModel):
+    kind: Literal["file", "folder"] = "file"
+
+
+@app.post("/api/music/lora/pick")
+def api_music_lora_pick(req: MusicLoraPickReq):
+    from paths_config import pick_directory_dialog, pick_file_dialog
+
+    try:
+        if req.kind == "folder":
+            picked = pick_directory_dialog("选择 ACE-Step LoRA 适配器目录")
+        else:
+            picked = pick_file_dialog("选择 LoRA .safetensors 文件", extensions=("safetensors",))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "cancelled": picked is None, "path": picked or ""}
+
+
 @app.post("/api/music/lora/validate")
 def api_music_lora_validate(req: MusicLoraValidateReq):
     from audiocpp_addons import ACE_STEP_DIT_MODEL_PATHS

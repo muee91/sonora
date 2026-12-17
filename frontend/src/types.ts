@@ -578,6 +578,7 @@ export interface SongHistoryItem {
   instrumentalUrl?: string
   abcScore?: string
   stems?: SongStemItem[]
+  rating?: 'like' | 'dislike'
 }
 
 export interface SongStemItem {

@@ -27,6 +27,8 @@ import {
   Sparkles,
   Square,
   Tags,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Upload,
   Wand2,
@@ -1059,6 +1061,8 @@ export function SongStudioView({
   const [loraScale, setLoraScale] = useState<number>(1.0)
   const [loraOpen, setLoraOpen] = useState<boolean>(false)
   const [loraStatus, setLoraStatus] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [loraPicking, setLoraPicking] = useState(false)
+  const [songListFilter, setSongListFilter] = useState<'all' | 'like'>('all')
   const [promptLibOpen, setPromptLibOpen] = useState<boolean>(false)
   const paramsImportRef = useRef<HTMLInputElement>(null)
   const [seed, setSeed] = useState<string>('')
@@ -2968,6 +2972,57 @@ export function SongStudioView({
                           {isZh ? '校验' : 'Check'}
                         </button>
                       </div>
+                      <div className="flex items-center gap-1.5">
+                        {(['file', 'folder'] as const).map((pickKind) => (
+                          <button
+                            key={pickKind}
+                            type="button"
+                            disabled={loraPicking}
+                            onClick={async () => {
+                              setLoraPicking(true)
+                              try {
+                                const res = await apiPost<{ ok: boolean; cancelled: boolean; path: string }>(
+                                  '/api/music/lora/pick',
+                                  { kind: pickKind },
+                                )
+                                if (!res.cancelled && res.path) {
+                                  setLoraPath(res.path)
+                                  setLoraStatus(null)
+                                  try {
+                                    const vr = await apiPost<{ ok: boolean; name: string; tensor_count: number }>(
+                                      '/api/music/lora/validate',
+                                      { lora_path: res.path, lora_scale: loraScale, model_id: effectiveSongModel },
+                                    )
+                                    setLoraStatus({
+                                      ok: true,
+                                      msg: isZh
+                                        ? `校验通过：${vr.name}（${vr.tensor_count} 个张量）`
+                                        : `Valid: ${vr.name} (${vr.tensor_count} tensors)`,
+                                    })
+                                  } catch (verr) {
+                                    setLoraStatus({
+                                      ok: false,
+                                      msg: verr instanceof Error ? verr.message : String(verr),
+                                    })
+                                  }
+                                }
+                              } catch (err) {
+                                onNotify(err instanceof Error ? err.message : String(err), 'error')
+                              } finally {
+                                setLoraPicking(false)
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 h-6.5 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[10.5px] text-[#c5cbd8] hover:text-white transition-colors cursor-pointer disabled:opacity-40"
+                          >
+                            <FolderOpen className="w-3 h-3 text-amber-400/80" />
+                            <span>
+                              {pickKind === 'file'
+                                ? isZh ? '选择 .safetensors' : 'Pick .safetensors'
+                                : isZh ? '选择目录' : 'Pick Folder'}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                       <InlineSlider
                         label={isZh ? 'LoRA 强度' : 'LoRA Scale'}
                         min={0.1}
@@ -3933,9 +3988,13 @@ export function SongStudioView({
 
                   <div
                     title={
-                      isZh
-                        ? '带歌词人声建议选择 ≥45s（前 20–30s 常包含吉他/钢琴前奏）；过短片段容易只哼唱不唱词'
-                        : 'Vocal songs work best at ≥45s (allows intro + chorus); shorter lengths often hum without clear lyrics'
+                      isAceMusic
+                        ? isZh
+                          ? '「自动」由模型写完 [outro] 自然收尾，不再按固定秒数硬截断；指定时长适合需要严格卡点的场景'
+                          : 'Auto lets the model generate until its natural ending token without hard cutoff'
+                        : isZh
+                          ? '带歌词人声建议选择 ≥45s（前 20–30s 常包含吉他/钢琴前奏）；过短片段容易只哼唱不唱词'
+                          : 'Vocal songs work best at ≥45s (allows intro + chorus); shorter lengths often hum without clear lyrics'
                     }
                     className="inline-flex items-center h-8 rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07]"
                   >
@@ -4246,6 +4305,17 @@ export function SongStudioView({
                     {isZh ? '风格与编曲描述' : 'Style & Arrangement'}
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playUiSound('switch', soundEnabled)
+                        setPromptLibOpen(true)
+                      }}
+                      className="shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-medium border bg-amber-500/10 text-amber-300 border-amber-400/25 hover:bg-amber-500/20 transition-colors cursor-pointer"
+                    >
+                      <BookOpen className="w-3 h-3" />
+                      <span>{isZh ? '灵感库' : 'Library'}</span>
+                    </button>
                     <MorphPopover open={tagPickerOpen} onOpenChange={setTagPickerOpen}>
                       <MorphPopoverTrigger>
                         <button
@@ -5113,9 +5183,13 @@ export function SongStudioView({
                   {(!isAceStep || effectiveRoute === 'text2music') && (
                     <div
                       title={
-                        isZh
-                          ? '带歌词人声建议 ≥45s（留出前奏与主副歌展开空间）；过短容易只哼唱'
-                          : 'Vocal songs work best at ≥45s so intro & chorus unfold cleanly'
+                        isAceMusic
+                          ? isZh
+                            ? '「自动」由模型写完 [outro] 自然收尾，不再按固定秒数硬截断；指定时长适合需要严格卡点的场景'
+                            : 'Auto lets the model generate until its natural ending token without hard cutoff'
+                          : isZh
+                            ? '带歌词人声建议 ≥45s（留出前奏与主副歌展开空间）；过短容易只哼唱'
+                            : 'Vocal songs work best at ≥45s so intro & chorus unfold cleanly'
                       }
                       className="inline-flex items-center h-8 rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.07] shrink-0"
                     >
@@ -5580,11 +5654,30 @@ export function SongStudioView({
                   <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                     {isZh ? '歌曲试听' : 'Generated Songs'}
                   </h2>
-                {state.songHistory.length > 0 && (
-                  <span className="font-mono-tabular text-[11.5px] text-ink-muted">
-                    {state.songHistory.length}
-                  </span>
-                )}
+                  {state.songHistory.length > 0 && (
+                    <span className="font-mono-tabular text-[11.5px] text-ink-muted">
+                      {songListFilter === 'like'
+                        ? state.songHistory.filter((s) => s.rating === 'like').length
+                        : state.songHistory.length}
+                    </span>
+                  )}
+                  {(songListFilter === 'like' || state.songHistory.some((s) => s.rating === 'like')) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playUiSound('switch', soundEnabled)
+                        setSongListFilter((f) => (f === 'like' ? 'all' : 'like'))
+                      }}
+                      className={`inline-flex items-center gap-1 h-6 px-2 rounded-full text-[10.5px] border transition-colors cursor-pointer ${
+                        songListFilter === 'like'
+                          ? 'bg-amber-500/15 border-amber-400/40 text-amber-300 font-medium'
+                          : 'bg-white/[0.04] border-white/[0.07] text-ink-muted hover:text-ink-primary'
+                      }`}
+                    >
+                      <ThumbsUp className="w-2.5 h-2.5" />
+                      <span>{isZh ? '喜欢' : 'Liked'}</span>
+                    </button>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -5650,7 +5743,9 @@ export function SongStudioView({
                   </div>
                 ) : (
                   <AnimatePresence initial={false}>
-                    {state.songHistory.map((item) => {
+                    {state.songHistory
+                      .filter((s) => (songListFilter === 'like' ? s.rating === 'like' : true))
+                      .map((item) => {
                       const isThisActive = player.track?.id === item.id
                       const isThisPlaying = isThisActive && player.isPlaying
                       const isExpanded = item.id === effectiveExpandedSongId
@@ -5717,11 +5812,14 @@ export function SongStudioView({
                             )}
                             <div className="min-w-0 flex-1">
                               <div
-                                className={`text-[13px] font-medium truncate ${
+                                className={`flex items-center gap-1.5 text-[13px] font-medium truncate ${
                                   isThisActive ? 'text-amber-600 dark:text-amber-300' : 'text-ink-primary'
                                 }`}
                               >
-                                {displayTitle}
+                                <span className="truncate">{displayTitle}</span>
+                                {item.rating === 'like' && (
+                                  <ThumbsUp className="w-3 h-3 text-amber-400 shrink-0" />
+                                )}
                               </div>
                               <div className="font-mono-tabular text-[11px] text-ink-muted truncate mt-0.5">
                                 {metaLine}
@@ -6155,7 +6253,53 @@ export function SongStudioView({
                               )}
                             </div>
 
-                            <div className="flex items-center justify-end gap-1.5 xl:ml-auto shrink-0 pl-2">
+                            <div className="flex items-center justify-end gap-1 xl:ml-auto shrink-0 pl-2">
+                              <button
+                                type="button"
+                                aria-label={isZh ? '喜欢' : 'Like'}
+                                title={isZh ? '标记喜欢' : 'Like track'}
+                                onClick={() => {
+                                  playUiSound('tap', soundEnabled)
+                                  setState((prev) => ({
+                                    ...prev,
+                                    songHistory: prev.songHistory.map((s) =>
+                                      s.id === item.id
+                                        ? { ...s, rating: s.rating === 'like' ? undefined : 'like' }
+                                        : s,
+                                    ),
+                                  }))
+                                }}
+                                className={`w-6.5 h-6.5 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
+                                  item.rating === 'like'
+                                    ? 'bg-amber-500/18 text-amber-300'
+                                    : 'text-ink-muted hover:text-amber-300 hover:bg-white/[0.07]'
+                                }`}
+                              >
+                                <ThumbsUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={isZh ? '不喜欢' : 'Dislike'}
+                                title={isZh ? '标记不喜欢' : 'Dislike track'}
+                                onClick={() => {
+                                  playUiSound('tap', soundEnabled)
+                                  setState((prev) => ({
+                                    ...prev,
+                                    songHistory: prev.songHistory.map((s) =>
+                                      s.id === item.id
+                                        ? { ...s, rating: s.rating === 'dislike' ? undefined : 'dislike' }
+                                        : s,
+                                    ),
+                                  }))
+                                }}
+                                className={`w-6.5 h-6.5 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
+                                  item.rating === 'dislike'
+                                    ? 'bg-rose-500/18 text-rose-300'
+                                    : 'text-ink-muted hover:text-rose-300 hover:bg-white/[0.07]'
+                                }`}
+                              >
+                                <ThumbsDown className="w-3 h-3" />
+                              </button>
                               <div className="flex items-center gap-1.5 shrink-0">
                               <DropdownMenu sound={soundEnabled}>
                                 <DropdownMenuTrigger>

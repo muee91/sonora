@@ -346,3 +346,64 @@ def pick_directory_dialog(prompt: str = "选择文件夹") -> Optional[str]:
                 return proc.stdout.strip()
             return None
     raise RuntimeError("当前环境不支持系统文件夹选择器，请直接粘贴绝对路径。")
+
+
+def pick_file_dialog(
+    prompt: str = "选择文件",
+    extensions: Optional[tuple] = None,
+) -> Optional[str]:
+    """Open a native OS file picker dialog; returns absolute path string or None if cancelled."""
+    import subprocess
+
+    exts = [e.lstrip(".").lower() for e in (extensions or ()) if e.strip()]
+    if sys.platform == "darwin":
+        safe_prompt = (
+            prompt.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\r", " ")
+            .replace("\n", " ")
+        )
+        of_type = ""
+        if exts:
+            quoted = ", ".join(f'"{e}"' for e in exts)
+            of_type = f" of type {{{quoted}}}"
+        script = f'POSIX path of (choose file with prompt "{safe_prompt}"{of_type})'
+        proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=180)
+        if proc.returncode != 0:
+            if "-128" in (proc.stderr or ""):
+                return None
+            raise RuntimeError((proc.stderr or "无法打开文件选择器").strip())
+        out = (proc.stdout or "").strip()
+        return out or None
+
+    if sys.platform == "win32":
+        safe_prompt = prompt.replace("'", "''")
+        flt = ";".join(f"*.{e}" for e in exts) if exts else "*.*"
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$f = New-Object System.Windows.Forms.OpenFileDialog; "
+            f"$f.Title = '{safe_prompt}'; "
+            f"$f.Filter = 'Adapter ({flt})|{flt}|All files (*.*)|*.*'; "
+            "if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.FileName }"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or "无法打开文件选择器").strip())
+        out = (proc.stdout or "").strip()
+        return out or None
+
+    for cmd in (
+        ["zenity", "--file-selection", f"--title={prompt}"],
+        ["kdialog", "--getopenfilename", str(Path.home()), f"--title={prompt}"],
+    ):
+        if shutil.which(cmd[0]):
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip()
+            return None
+    raise RuntimeError("当前环境不支持系统文件选择器，请直接粘贴绝对路径。")

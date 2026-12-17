@@ -4284,8 +4284,22 @@ export function SettingsView({
                             </span>
                           </span>
                         ) : (
-                          <span className="font-mono-tabular text-[11px] text-ink-muted">
-                            {`audio.cpp ${addonsStatus?.binary_target_version || 'v0.9.8-mr3-acemusic'}`}
+                          <span
+                            className="font-mono-tabular text-[11px] text-ink-muted"
+                            title={addonsStatus?.binary_version || addonsStatus?.binary_target_version || ''}
+                          >
+                            {(() => {
+                              const rawVer = addonsStatus?.binary_version || addonsStatus?.binary_target_version || 'v0.9.8-mr3-acemusic'
+                              if (rawVer.includes('97ec890')) {
+                                return isZh
+                                  ? 'audio.cpp · ACE Music v0.3.0 构建 (97ec890)'
+                                  : 'audio.cpp · ACE Music v0.3.0 build (97ec890)'
+                              }
+                              if (rawVer.includes('sonora')) {
+                                return isZh ? `audio.cpp · Sonora 自编译 (${rawVer})` : `audio.cpp · Sonora build (${rawVer})`
+                              }
+                              return `audio.cpp ${rawVer}`
+                            })()}
                           </span>
                         )}
                       </div>
@@ -4549,12 +4563,29 @@ export function SettingsView({
                             titleEn: 'AI Song Engine',
                             subZh: '歌词+编曲+演唱',
                             subEn: 'Lyrics, arrangement & vocals',
-                            titleBadge:
-                              systemProfile?.total_ram_gb != null && systemProfile.total_ram_gb < 18 ? (
-                                <span className="text-[11px] font-medium text-amber-400/90 whitespace-nowrap shrink-0">
-                                  {isZh ? '16GB+' : '16GB+'}
+                            titleBadge: (() => {
+                              const ram = systemProfile?.total_ram_gb
+                              if (ram == null) return undefined
+                              if (ram < 18) {
+                                return (
+                                  <span className="text-[11px] font-medium text-amber-400/90 whitespace-nowrap shrink-0">
+                                    {isZh ? `16GB+ · XL 需 24GB+（本机 ${Math.round(ram)}GB）` : `16GB+ · XL needs 24GB+ (${Math.round(ram)}GB)`}
+                                  </span>
+                                )
+                              }
+                              if (ram < 24) {
+                                return (
+                                  <span className="text-[11px] font-medium text-amber-400/90 whitespace-nowrap shrink-0">
+                                    {isZh ? `XL 建议 24GB+（本机 ${Math.round(ram)}GB）` : `XL recommends 24GB+ (${Math.round(ram)}GB)`}
+                                  </span>
+                                )
+                              }
+                              return (
+                                <span className="text-[11px] font-medium text-emerald-400/80 whitespace-nowrap shrink-0">
+                                  {isZh ? `本机 ${Math.round(ram)}GB · 支持 XL` : `${Math.round(ram)}GB · XL ready`}
                                 </span>
-                              ) : undefined,
+                              )
+                            })(),
                             ids: [
                               'ace_step',
                               'ace_step_q8',
