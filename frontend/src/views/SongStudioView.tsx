@@ -3795,11 +3795,7 @@ export function SongStudioView({
                           ? '移除附加歌曲即可切回「写新歌」'
                           : 'Detach song to write a brand-new track'}
                       </span>
-                    ) : (
-                      <span className="font-mono-tabular text-[11.5px] text-[#7c8497]">
-                        {SONG_ENGINE_FULL_LABELS[effectiveSongModel]}
-                      </span>
-                    )}
+                    ) : null}
                   </div>
 
                   <div className="flex items-center gap-2 ml-auto shrink-0">
@@ -3897,11 +3893,11 @@ export function SongStudioView({
                       <span>
                         {aiComposing
                           ? isZh
-                            ? 'AI 编排中…'
+                            ? '编排中…'
                             : 'Drafting…'
                           : isZh
-                            ? '一键生成'
-                            : 'Generate'}
+                            ? '生成歌曲'
+                            : 'Generate Song'}
                       </span>
                       <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         {modEnterShortcutLabel()}
@@ -5199,12 +5195,11 @@ export function SongStudioView({
                       options={songEngineOptions}
                     />
                   ) : (
-                    <span className="font-mono-tabular text-[11.5px] text-[#7c8497]">
-                      {SONG_ENGINE_FULL_LABELS[effectiveSongModel]} · 48kHz Stereo
-                      {!(supportsInstrumental && instrumental) && (isZh ? ' · 带唱建议 ≥45s' : ' · Vocals ≥45s')}
+                    <span className="text-[11.5px] text-[#7c8497]">
+                      {!(supportsInstrumental && instrumental) && (isZh ? '带唱建议 ≥45s' : 'Vocals ≥45s')}
                       {isAceMusic && (
                         <>
-                          {' · '}
+                          {!(supportsInstrumental && instrumental) ? ' · ' : ''}
                           <a
                             href="https://acemusic.ai"
                             target="_blank"
@@ -5361,9 +5356,11 @@ export function SongStudioView({
                   <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                     {isZh ? '歌曲试听' : 'Generated Songs'}
                   </h2>
+                {state.songHistory.length > 0 && (
                   <span className="font-mono-tabular text-[11.5px] text-ink-muted">
                     {state.songHistory.length}
                   </span>
+                )}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <input

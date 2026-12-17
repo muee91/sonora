@@ -1173,13 +1173,45 @@ export function VoiceConvertView({
                   </PillButton>
                 </div>
               ) : (
-                <div className="ml-auto flex flex-col items-end gap-1">
+                <div className="ml-auto flex items-center">
                   <PillButton
                     variant="primary"
                     size="md"
                     sound="spark"
                     soundEnabled={soundEnabled}
                     disabled={!sourceBlob || !activeTarget || recording}
+                    title={
+                      recording
+                        ? isZh
+                          ? '正在录音，请先停止录音再开始换声'
+                          : 'Stop recording before swapping'
+                        : !sourceBlob
+                          ? isZh
+                            ? '请先上传或录制一段原音频'
+                            : 'Upload or record source audio first'
+                          : !activeTarget
+                            ? isZh
+                              ? '请先选择一个目标音色'
+                              : 'Select a target voice first'
+                            : undefined
+                    }
+                    aria-label={
+                      !sourceBlob || !activeTarget || recording
+                        ? `${isZh ? '开始换声' : 'Swap Voice'} — ${
+                            recording
+                              ? isZh
+                                ? '正在录音，请先停止录音再开始换声'
+                                : 'Stop recording before swapping'
+                              : !sourceBlob
+                                ? isZh
+                                  ? '请先上传或录制一段原音频'
+                                  : 'Upload or record source audio first'
+                                : isZh
+                                  ? '请先选择一个目标音色'
+                                  : 'Select a target voice first'
+                          }`
+                        : undefined
+                    }
                     onClick={() => handleConvert()}
                     className="h-9 px-4 text-[12.5px]"
                   >
@@ -1189,24 +1221,6 @@ export function VoiceConvertView({
                       {modEnterShortcutLabel()}
                     </kbd>
                   </PillButton>
-                  {(!sourceBlob || !activeTarget || recording) && (
-                    <span
-                      data-testid="vc-disabled-reason"
-                      className="text-[11px] text-ink-muted leading-tight"
-                    >
-                      {recording
-                        ? isZh
-                          ? '正在录音，请先停止录音再开始换声'
-                          : 'Stop recording before swapping'
-                        : !sourceBlob
-                          ? isZh
-                            ? '请先上传或录制一段原音频'
-                            : 'Upload or record source audio first'
-                          : isZh
-                            ? '请先选择一个目标音色'
-                            : 'Select a target voice first'}
-                    </span>
-                  )}
                 </div>
               )}
             </div>
@@ -1225,9 +1239,11 @@ export function VoiceConvertView({
                 <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                   {isZh ? '换声试听' : 'Swapped Takes'}
                 </h2>
-                <span className="font-mono-tabular text-[11.5px] text-ink-muted">
-                  {state.vcHistory.length}
-                </span>
+                {state.vcHistory.length > 0 && (
+                  <span className="font-mono-tabular text-[11.5px] text-ink-muted">
+                    {state.vcHistory.length}
+                  </span>
+                )}
               </div>
               {state.vcHistory.length > 0 && (
                 <PillButton
@@ -1286,8 +1302,8 @@ export function VoiceConvertView({
                               {item.targetVoiceName}
                             </span>
                             {idx === 0 && (
-                              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-lg bg-amber-400/15 text-amber-300 border border-amber-400/25">
-                                LATEST
+                              <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-white/[0.06] text-ink-secondary">
+                                {isZh ? '最新' : 'Latest'}
                               </span>
                             )}
                             {item.speed !== 1 && (

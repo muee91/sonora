@@ -2093,9 +2093,11 @@ export function QuickStudioView({
                 <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                   {isZh ? '生成与试听' : 'Takes & Audition'}
                 </h2>
-                <span className="font-mono-tabular text-[11.5px] text-ink-muted">
-                  {state.quickHistory.length}
-                </span>
+                {state.quickHistory.length > 0 && (
+                  <span className="font-mono-tabular text-[11.5px] text-ink-muted">
+                    {state.quickHistory.length}
+                  </span>
+                )}
               </div>
               {state.quickHistory.length > 0 && (
                 <PillButton
@@ -2255,8 +2257,8 @@ export function QuickStudioView({
                                   {take.voiceName}
                                 </span>
                                 {idx === 0 && (
-                                  <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-lg bg-amber-400/15 text-amber-300 border border-amber-400/25 shrink-0">
-                                    LATEST
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-white/[0.06] text-ink-secondary shrink-0">
+                                    {isZh ? '最新' : 'Latest'}
                                   </span>
                                 )}
                               </div>
@@ -2433,17 +2435,9 @@ export function QuickStudioView({
               {/* 3 STARTER RECIPES neatly tucked inside the same balanced card */}
               <div className="pt-3 mt-2 border-t border-white/[0.06]">
                 <div className="flex items-center justify-between px-1 mb-2.5">
-                  <div>
-                    <h3 className="font-display text-[13.5px] font-semibold text-[#f4f5f8]">
-                      {isZh ? '一键灵感配方' : 'Starter Recipes'}
-                    </h3>
-                    <p className="text-[11px] text-[#767f92] mt-0.5">
-                      {isZh
-                        ? '点选即刻载入声优、台词与语气编排'
-                        : 'Load curated voice, script & delivery in one click'}
-                    </p>
-                  </div>
-                  <Sparkles className="w-4 h-4 text-amber-400/80" />
+                  <h3 className="font-display text-[13.5px] font-semibold text-[#f4f5f8]">
+                    {isZh ? '示例脚本' : 'Sample Scripts'}
+                  </h3>
                 </div>
 
                 <div className="space-y-2">
@@ -2462,16 +2456,16 @@ export function QuickStudioView({
                         }}
                         className={`w-full text-left p-3.5 rounded-2xl border transition-colors cursor-pointer group ${
                           isApplied
-                            ? 'bg-amber-500/10 border-amber-400/35'
+                            ? 'bg-white/[0.06] border-white/[0.16]'
                             : 'bg-[#141720] border-white/[0.07] hover:bg-[#191d29] hover:border-white/[0.14]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="text-[13px] font-semibold text-[#f4f5f8] group-hover:text-amber-200 transition-colors">
+                          <span className="text-[13px] font-semibold text-[#f4f5f8]">
                             {isZh ? recipe.title : recipe.titleEn}
                           </span>
                           <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-lg bg-white/[0.06] text-[#a5acc0]">
-                            {isApplied && <Check className="w-3 h-3 text-amber-400" />}
+                            {isApplied && <Check className="w-3 h-3 text-ink-secondary" />}
                             {isZh ? recipe.tag : recipe.tagEn}
                           </span>
                         </div>

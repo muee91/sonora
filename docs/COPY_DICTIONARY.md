@@ -108,9 +108,9 @@ const msg = fmt(txt(COPY.quick.exported, isZh), { format: 'MP3', path: '/path/a.
 ## 守卫与校验
 
 - `frontend/src/lib/__tests__/copy.test.ts`（5 个用例）：
-  1. 每个词条中英文均非空、无首尾空白（当前 454 条）；
+  1. 每个词条中英文均非空、无首尾空白（当前 453 条）；
   2. 中英文占位符集合一致；
   3. `txt()` / `fmt()` 取词与填充行为；
   4. 扫描 `src/` 禁止出现废弃菜单/术语写法（`copy.ts` 自身除外）；
   5. 扫描 `.tsx` 禁止英文字面量 `aria-label`。
-- 运行：`cd frontend && npm test`（合计 156 个前端用例）。
+- 运行：`cd frontend && npm test`（合计 158 个前端用例）。

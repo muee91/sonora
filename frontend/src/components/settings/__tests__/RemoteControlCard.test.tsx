@@ -242,7 +242,7 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
 
     expect(onEnabledChange).toHaveBeenLastCalledWith(true)
     expect(toggle?.getAttribute('aria-checked')).toBe('true')
-    expect(container.querySelector('[data-testid="remote-status-badge"]')?.textContent).toContain('局域网可访问')
+    expect(container.querySelector('[data-testid="remote-status-badge"]')?.textContent).toContain('已开启')
     expect(container.querySelector('[data-testid="remote-bound-address"]')?.textContent).toBe('192.168.1.24:8799')
 
     const svg = container.querySelector('[data-testid="remote-pairing-qr-svg"]')
@@ -326,13 +326,14 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
         }
         return jsonResp(currentStatus)
       }
-      if (url === '/api/remote/sessions/rem_aaa' && method === 'DELETE') {
+      if (url.startsWith('/api/remote/sessions/rem_') && method === 'DELETE') {
+        const sid = url.split('/').pop() || ''
         currentStatus = {
           ...currentStatus,
-          active_sessions: 1,
-          sessions: currentStatus.sessions.filter((s) => s.session_id !== 'rem_aaa'),
+          active_sessions: Math.max(0, currentStatus.sessions.length - 1),
+          sessions: currentStatus.sessions.filter((s) => s.session_id !== sid),
         }
-        return jsonResp({ ok: true, revoked_session_id: 'rem_aaa', active_sessions: 1 })
+        return jsonResp({ ok: true, revoked_session_id: sid, active_sessions: currentStatus.sessions.length })
       }
       if (url === '/api/remote/sessions' && method === 'DELETE') {
         currentStatus = {
@@ -380,8 +381,9 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     expect(container.querySelector('[data-testid="remote-pairing-qr-svg"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="remote-pairing-countdown"]')?.textContent).toContain('05:00')
 
-    // Revoke single device (iPhone)
+    // Revoke single device (iPhone) -> 1 device remains, so "disconnect all" stays hidden
     expect(container.querySelector('[data-testid="remote-devices-heading"]')?.textContent).toContain('2')
+    expect(container.querySelector(`button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`)).not.toBeNull()
     const kickIphoneBtn = container.querySelector(
       'button[aria-label="断开设备 iPhone"]',
     ) as HTMLButtonElement | null
@@ -391,14 +393,12 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     })
     await flushMicrotasks()
     expect(container.querySelector('[data-testid="remote-devices-heading"]')?.textContent).toContain('1')
-
-    // Revoke all remaining devices
-    const kickAllBtn = container.querySelector(
-      `button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`,
-    ) as HTMLButtonElement | null
-    expect(kickAllBtn).not.toBeNull()
+    // With a single remaining device, only the inline "断开" button is shown
+    expect(container.querySelector(`button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`)).toBeNull()
+    const kickLastBtn = container.querySelector('button[aria-label="断开设备 iPad"]') as HTMLButtonElement | null
+    expect(kickLastBtn).not.toBeNull()
     await act(async () => {
-      kickAllBtn?.click()
+      kickLastBtn?.click()
     })
     await flushMicrotasks()
     expect(container.querySelector('[data-testid="remote-devices-heading"]')?.textContent).toContain('0')
@@ -646,7 +646,7 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     expect(container.querySelector('[data-testid="remote-vpn-nic-warning"]')).toBeNull()
   })
 
-  it('requires confirmDialog before disabling, switching NIC, or kicking all when active sessions exist (#20)', async () => {
+  it('requires confirmDialog before disabling or switching NIC when active sessions exist, and hides disconnect-all for a single device (#20)', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const method = (init?.method || 'GET').toUpperCase()
@@ -707,16 +707,9 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     expect(confirmDialog).toHaveBeenCalledTimes(1)
     expect(fetchMock).not.toHaveBeenCalledWith('/api/remote/disable', expect.anything())
 
-    // Cancel kick all -> DELETE /sessions NOT called
-    const kickAllBtn = container.querySelector(
-      `button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`,
-    ) as HTMLButtonElement
-    await act(async () => {
-      kickAllBtn.click()
-    })
-    await flushMicrotasks()
-    expect(confirmDialog).toHaveBeenCalledTimes(2)
-    expect(fetchMock).not.toHaveBeenCalledWith('/api/remote/sessions', expect.anything())
+    // Single paired device: bulk "disconnect all" is hidden; only the inline per-device disconnect remains
+    expect(container.querySelector(`button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`)).toBeNull()
+    expect(container.querySelector('button[aria-label="断开设备 iPhone"]')).not.toBeNull()
 
     // Confirm disable -> POST /disable IS called
     confirmAnswer = true
@@ -724,7 +717,7 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
       toggle.click()
     })
     await flushMicrotasks()
-    expect(confirmDialog).toHaveBeenCalledTimes(3)
+    expect(confirmDialog).toHaveBeenCalledTimes(2)
     expect(fetchMock).toHaveBeenCalledWith('/api/remote/disable', expect.anything())
   })
 
@@ -950,5 +943,94 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     expect(
       container.querySelector(`button[aria-label="${txt(COPY.a11y.remoteRefreshQr, true)}"]`),
     ).not.toBeNull()
+  })
+
+  it('collapses connection tips and security notice by default once a device is paired, and requires confirmDialog for disconnect-all with 2+ devices', async () => {
+    let currentStatus = makeStatus({
+      enabled: true,
+      bind_ip: PHYSICAL_NIC.ip,
+      port: 8799,
+      url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+      pairing_url: `http://${PHYSICAL_NIC.ip}:8799/remote#pair=TwoDeviceCode_12345`,
+      pairing_code: 'TwoDeviceCode_12345',
+      pairing_expires_in: 300,
+      active_sessions: 2,
+      sessions: [
+        {
+          session_id: 'rem_1',
+          device_name: 'iPhone',
+          client_ip: '192.168.1.50',
+          created_at: 1700000000,
+          last_seen_at: 1700000100,
+          ws_connected: true,
+        },
+        {
+          session_id: 'rem_2',
+          device_name: 'iPad',
+          client_ip: '192.168.1.51',
+          created_at: 1700000000,
+          last_seen_at: 1700000050,
+          ws_connected: false,
+        },
+      ],
+    })
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status' && method === 'GET') return jsonResp(currentStatus)
+      if (url === '/api/remote/sessions' && method === 'DELETE') {
+        currentStatus = { ...currentStatus, active_sessions: 0, sessions: [] }
+        return jsonResp({ ok: true, revoked_count: 2, active_sessions: 0 })
+      }
+      return jsonResp({ ok: true })
+    }) as unknown as typeof fetch
+
+    const confirmDialog = vi.fn(async () => false)
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          confirmDialog={confirmDialog}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    // Tips & security are collapsed to one-line toggles when devices are already paired
+    const tips = container.querySelector('[data-testid="remote-qr-tips"]') as HTMLElement
+    expect(tips.textContent).toContain(txt(COPY.remote.qrTipsTitle, true))
+    expect(tips.textContent).not.toContain('微信扫一扫')
+    const tipsToggle = tips.querySelector('button') as HTMLButtonElement
+    expect(tipsToggle.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => {
+      tipsToggle.click()
+    })
+    expect(tips.textContent).toContain('微信扫一扫')
+    expect(tips.textContent).toContain('VPN')
+
+    const notice = container.querySelector('[data-testid="remote-security-notice"]') as HTMLElement
+    expect(notice.textContent).toContain(txt(COPY.remote.securityTitle, true))
+    expect(notice.textContent).not.toContain('不提供端到端加密')
+    const noticeToggle = notice.querySelector('button') as HTMLButtonElement
+    expect(noticeToggle.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => {
+      noticeToggle.click()
+    })
+    expect(notice.textContent).toContain('不提供端到端加密')
+    expect(notice.textContent).toContain('仅私有网络')
+
+    // Disconnect-all with 2 devices: cancel confirm -> DELETE not called
+    const kickAllBtn = container.querySelector(
+      `button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`,
+    ) as HTMLButtonElement | null
+    expect(kickAllBtn).not.toBeNull()
+    await act(async () => {
+      kickAllBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(1)
   })
 })

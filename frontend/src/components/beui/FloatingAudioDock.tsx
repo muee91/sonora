@@ -116,6 +116,7 @@ export function FloatingAudioDock({
   const [hoverRatio, setHoverRatio] = useState<number | null>(null)
   const [volDragging, setVolDragging] = useState(false)
   const [volHover, setVolHover] = useState(false)
+  const volWrapRef = useRef<HTMLDivElement>(null)
   const [exportingDock, setExportingDock] = useState(false)
   const scrubRef = useRef<HTMLDivElement>(null)
   const volTrackRef = useRef<HTMLDivElement>(null)
@@ -551,14 +552,23 @@ export function FloatingAudioDock({
 
               {/* Compact Mute button with hover/focus-reveal vertical frosted volume capsule */}
               <div
+                ref={volWrapRef}
                 className="relative flex items-center justify-center shrink-0 no-drag"
                 onMouseEnter={() => setVolHover(true)}
                 onMouseLeave={() => {
-                  if (!volDraggingRef.current) setVolHover(false)
+                  // Keep the capsule (and its focus ring) open while keyboard focus is still inside it
+                  // or a pointer drag is in progress; otherwise collapse it.
+                  const focusInside = Boolean(volWrapRef.current?.contains(document.activeElement))
+                  if (!volDraggingRef.current && !focusInside) setVolHover(false)
                 }}
                 onFocus={() => setVolHover(true)}
                 onBlur={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !volDraggingRef.current) {
+                  const nextFocused = e.relatedTarget as Node | null
+                  if (
+                    !e.currentTarget.contains(nextFocused) &&
+                    !volDraggingRef.current &&
+                    !volWrapRef.current?.contains(document.activeElement)
+                  ) {
                     setVolHover(false)
                   }
                 }}

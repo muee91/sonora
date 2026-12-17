@@ -55,8 +55,6 @@ interface StarterCard {
   id: string
   titleZh: string
   titleEn: string
-  tagZh: string
-  tagEn: string
   promptZh: string
   promptEn: string
   duration: number
@@ -223,8 +221,6 @@ const STARTERS_BY_TYPE: Record<SfxTrackType, StarterCard[]> = {
       id: 'scene-sub',
       titleZh: '深海监听站舱内压迫',
       titleEn: 'Abyssal Station Hull',
-      tagZh: 'SFX · 8s',
-      tagEn: 'SFX · 8s',
       promptZh: '深海三千米监听站厚重钢壳轻微形变呻吟，远处间隔三秒的声纳滴答回响，极致沉浸空间感',
       promptEn: 'Deep-sea listening post steel hull creaking softly under pressure, distant 3-second sonar pings, wide spatial stereo',
       duration: 8,
@@ -235,8 +231,6 @@ const STARTERS_BY_TYPE: Record<SfxTrackType, StarterCard[]> = {
       id: 'scene-kyoto',
       titleZh: '京都枯山水庭院细雨',
       titleEn: 'Kyoto Garden Rain',
-      tagZh: 'SFX · 15s',
-      tagEn: 'SFX · 15s',
       promptZh: '细密春雨落在青石板与竹叶上，偶有清脆鹿威竹筒敲石声，立体声宽场环境音',
       promptEn: 'Fine spring rain over wet slate and bamboo leaves, occasional hollow shishi-odoshi bamboo knock, lush stereo ambience',
       duration: 15,
@@ -247,8 +241,6 @@ const STARTERS_BY_TYPE: Record<SfxTrackType, StarterCard[]> = {
       id: 'scene-vinyl',
       titleZh: '黑胶落针与温暖底噪',
       titleEn: 'Vinyl Needle Drop',
-      tagZh: 'SFX · 5s',
-      tagEn: 'SFX · 5s',
       promptZh: '黑胶唱针轻落唱盘瞬间的闷响，紧接细腻温暖的模拟炒豆声与安静房间空气感',
       promptEn: 'Tactile vinyl stylus needle drop thump followed by warm analog surface crackle and intimate room tone',
       duration: 5,
@@ -261,8 +253,6 @@ const STARTERS_BY_TYPE: Record<SfxTrackType, StarterCard[]> = {
       id: 'bgm-doc',
       titleZh: '人文纪录片温暖序曲',
       titleEn: 'Documentary Overture',
-      tagZh: 'BGM · 30s',
-      tagEn: 'BGM · 30s',
       promptZh: '温暖克制的人文纪录片配乐，毛毡钢琴与低音大提琴柔和交织，中段加入空灵弦乐推进',
       promptEn: 'Warm restrained documentary score, felt piano and cello weaving softly into airy emotional strings',
       duration: 30,
@@ -273,8 +263,6 @@ const STARTERS_BY_TYPE: Record<SfxTrackType, StarterCard[]> = {
       id: 'bgm-midnight',
       titleZh: '深夜城市电台 Lo-Fi',
       titleEn: 'Midnight Radio Lo-Fi',
-      tagZh: 'BGM · 30s',
-      tagEn: 'BGM · 30s',
       promptZh: '治愈系深夜播客背景配乐，暖色电钢琴七和弦、轻柔鼓点与微妙磁带饱和质感',
       promptEn: 'Cozy midnight podcast lo-fi bed, warm electric piano seventh chords, soft drums and subtle tape warmth',
       duration: 30,
@@ -285,8 +273,6 @@ const STARTERS_BY_TYPE: Record<SfxTrackType, StarterCard[]> = {
       id: 'bgm-launch',
       titleZh: '极简科技产品片配乐',
       titleEn: 'Minimalist Launch Film',
-      tagZh: 'BGM · 20s',
-      tagEn: 'BGM · 20s',
       promptZh: '现代极简科技产品片背景音乐，精准脉冲合成器节奏搭配清澈高频点音，高端克制',
       promptEn: 'Modern minimalist product launch underscore, tight rhythmic synth pulse with crisp glassy plucks',
       duration: 20,
@@ -299,8 +285,6 @@ const STARTERS_BY_TYPE: Record<SfxTrackType, StarterCard[]> = {
       id: 'inst-piano',
       titleZh: '毛毡钢琴独奏 Loop',
       titleEn: 'Felt Piano Loop',
-      tagZh: 'Loop · 15s',
-      tagEn: 'Loop · 15s',
       promptZh: '86 BPM 温柔内省的毛毡立式钢琴独奏分解和弦循环，干净无鼓，适合播客与短片垫底',
       promptEn: '86 BPM intimate felt upright piano solo arpeggio loop, clean no drums, warm close-mic capture',
       duration: 15,
@@ -311,8 +295,6 @@ const STARTERS_BY_TYPE: Record<SfxTrackType, StarterCard[]> = {
       id: 'inst-guitar',
       titleZh: '指弹木吉他清脆分轨',
       titleEn: 'Fingerstyle Guitar',
-      tagZh: 'Loop · 15s',
-      tagEn: 'Loop · 15s',
       promptZh: '98 BPM 清爽自然的原声钢弦木吉他指弹分轨，温暖阳光，纯净无伴奏',
       promptEn: '98 BPM bright natural acoustic steel-string fingerstyle guitar stem, warm sunlit tone, solo instrument',
       duration: 15,
@@ -323,8 +305,6 @@ const STARTERS_BY_TYPE: Record<SfxTrackType, StarterCard[]> = {
       id: 'inst-cello',
       titleZh: '大提琴电影低音铺底',
       titleEn: 'Cinematic Cello Stem',
-      tagZh: 'Loop · 20s',
-      tagEn: 'Loop · 20s',
       promptZh: '72 BPM 深沉克制的大提琴独奏低音长音与缓慢揉弦，纯独奏分轨，适合情绪转折',
       promptEn: '72 BPM deep restrained solo cello low sustained notes with slow expressive vibrato, pure solo stem',
       duration: 20,
@@ -355,11 +335,6 @@ function trackTypeBadgeLabel(t?: SfxTrackType): string {
   if (t === 'music') return 'BGM'
   if (t === 'instrument') return 'Loop'
   return 'SFX'
-}
-
-function trackTypeBadgeCls(t?: SfxTrackType): string {
-  if (t === 'sfx') return 'bg-amber-500/12 border-amber-400/25 text-amber-300'
-  return 'bg-white/[0.05] border-white/[0.1] text-ink-secondary'
 }
 
 function formatDurationMinutes(sec: number): string {
@@ -1560,9 +1535,11 @@ export function SfxView({
                           ? '音效试听'
                           : 'SFX Takes'}
                   </h2>
-                  <span className="font-mono-tabular text-[11.5px] text-ink-muted">
-                    {filteredTakes.length}
-                  </span>
+                  {filteredTakes.length > 0 && (
+                    <span className="font-mono-tabular text-[11.5px] text-ink-muted">
+                      {filteredTakes.length}
+                    </span>
+                  )}
                 </div>
                 {filteredTakes.length > 0 && (
                   <PillButton
@@ -1891,15 +1868,15 @@ export function SfxView({
                     <span className="text-[12px] font-medium text-[#8d95a7]">
                       {trackType === 'music'
                         ? isZh
-                          ? '精选配乐灵感 · 点选填入'
-                          : 'Music Starters · Click to Fill'
+                          ? '精选配乐灵感'
+                          : 'Music Starters'
                         : trackType === 'instrument'
                           ? isZh
-                            ? '精选乐器分轨 · 点选填入'
-                            : 'Instrument Starters · Click to Fill'
+                            ? '精选乐器分轨'
+                            : 'Instrument Starters'
                           : isZh
-                            ? '精选音效灵感 · 点选填入'
-                            : 'Foley Starters · Click to Fill'}
+                            ? '精选音效灵感'
+                            : 'Foley Starters'}
                     </span>
                   </div>
                   <div className="@container">
@@ -1938,26 +1915,8 @@ export function SfxView({
                             isZh ? `已填入「${scene.titleZh}」，点「生成」即可合成` : `Loaded "${scene.titleEn}" — click Generate`,
                           )
                         }}
-                        className="text-left rounded-2xl bg-[#12151e]/90 hover:bg-[#181c28] border border-white/[0.07] hover:border-amber-400/35 p-3.5 space-y-1.5 transition-colors cursor-pointer group disabled:opacity-50"
+                        className="text-left rounded-2xl bg-[#12151e]/90 hover:bg-[#181c28] border border-white/[0.07] hover:border-white/[0.16] p-3.5 space-y-1.5 transition-colors cursor-pointer group disabled:opacity-50"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-full border ${trackTypeBadgeCls(
-                              trackType,
-                            )}`}
-                          >
-                            {isZh ? scene.tagZh : scene.tagEn}
-                          </span>
-                          <span className="text-[10.5px] text-ink-secondary group-hover:text-status-amber-ink transition-colors">
-                            {backend.checked && !activeModelReady
-                              ? isZh
-                                ? '需先下载'
-                                : 'Install'
-                              : isZh
-                                ? '填入'
-                                : 'Fill'}
-                          </span>
-                        </div>
                         <h3 className="font-display text-[13px] font-semibold text-[#f0f2f7]">
                           {isZh ? scene.titleZh : scene.titleEn}
                         </h3>

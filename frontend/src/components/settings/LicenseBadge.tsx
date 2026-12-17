@@ -39,10 +39,10 @@ export function LicenseBadge({
 
   const iconColor =
     tier === 'commercial'
-      ? 'text-emerald-400/75 hover:text-emerald-300'
+      ? 'text-status-emerald-ink'
       : tier === 'community_commercial'
-        ? 'text-sky-400/75 hover:text-sky-300'
-        : 'text-amber-400/80 hover:text-amber-300'
+        ? 'text-status-sky-ink'
+        : 'text-status-amber-ink'
 
   const pillTone =
     tier === 'commercial'

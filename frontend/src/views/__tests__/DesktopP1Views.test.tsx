@@ -327,7 +327,7 @@ describe('Desktop blind review P1 view behaviors', () => {
       textarea.dispatchEvent(new Event('input', { bubbles: true }))
     })
     const starterBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('s') && b.className.includes('rounded-2xl'),
+      b.textContent?.includes('深海监听站舱内压迫') && b.className.includes('rounded-2xl'),
     )
     expect(starterBtn).toBeDefined()
     await act(async () => {
@@ -728,12 +728,18 @@ describe('Desktop blind review P1 view behaviors', () => {
     })
     expect(onOpenSettings).toHaveBeenCalledWith('breeze')
 
-    // VoiceConvertView disabled reason shown next to disabled primary button
+    // VoiceConvertView disabled primary button carries the reason via title + aria-label (no extra inline line)
     await act(async () => {
       root.render(<VoiceConvertView {...base} />)
     })
     await flushMicrotasks()
-    expect(container.querySelector('[data-testid="vc-disabled-reason"]')?.textContent).toContain('原音频')
+    expect(container.querySelector('[data-testid="vc-disabled-reason"]')).toBeNull()
+    const swapBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      (b.getAttribute('aria-label') || '').includes('开始换声'),
+    ) as HTMLButtonElement | undefined
+    expect(swapBtn?.disabled).toBe(true)
+    expect(swapBtn?.getAttribute('aria-label')).toContain('原音频')
+    expect(swapBtn?.getAttribute('title')).toContain('原音频')
 
     // SlidingTabs ArrowRight / ArrowLeft switches tabs
     const onChange = vi.fn()

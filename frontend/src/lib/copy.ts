@@ -191,15 +191,11 @@ export const COPY = {
   remote: {
     sectionTitle: e('局域网手机访问', 'LAN Mobile Access'),
     sectionSubtitle: e(
-      '手机本地播放与独立创作（电脑提供 AI 算力，音频在手机播放）',
-      'Local phone playback & independent creation (PC runs AI, audio plays on phone)',
+      '手机本地播放与独立创作 · 电脑提供 AI 算力',
+      'Local phone playback & creation · PC runs AI',
     ),
     toggleTitle: e('开启局域网手机访问', 'Enable LAN Mobile Access'),
-    toggleDesc: e(
-      '默认关闭；开启后仅绑定所选私网网卡，手机扫码即可独立使用 Sonora（音频在手机本地播放），关闭或切换网卡将立即断开全部手机连接',
-      'Off by default; binds only to the selected private LAN interface so phones can use Sonora independently with local audio playback, revoking all sessions on disable or switch',
-    ),
-    statusEnabled: e('局域网可访问', 'LAN Accessible'),
+    statusEnabled: e('已开启', 'Enabled'),
     statusDisabled: e('已关闭', 'Disabled'),
     statusSwitching: e('正在切换…', 'Switching…'),
     bindAddressLabel: e('当前绑定地址', 'Bound Address'),
