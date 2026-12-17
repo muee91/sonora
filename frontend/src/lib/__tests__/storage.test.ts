@@ -108,6 +108,11 @@ describe('normalizeAppState', () => {
     expect(normalizeAppState({ playbackVolume: Number.NaN }).playbackVolume).toBe(1)
   })
 
+  it('persists one-time cloneConsentAcked flag cleanly', () => {
+    expect(normalizeAppState({}).cloneConsentAcked).toBe(false)
+    expect(normalizeAppState({ cloneConsentAcked: true }).cloneConsentAcked).toBe(true)
+  })
+
   it('never resurrects a plaintext llm.api_key from legacy blobs', () => {
     const normalized = normalizeAppState({
       llm: { provider: 'openai_compat', base_url: 'https://api.deepseek.com/v1', api_key: 'sk-legacy' },

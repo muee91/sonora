@@ -232,7 +232,7 @@ export function QuickStudioView({
     if (quickMode !== 'clone') stopMicTracks(true)
   }, [quickMode])
 
-  const [cloneConsentConfirmed, setCloneConsentConfirmed] = useState(false)
+  const cloneConsentConfirmed = Boolean(state.cloneConsentAcked)
   const [cloneConsentPulse, setCloneConsentPulse] = useState(false)
 
   const ensureCloneConsent = (): boolean => {
@@ -241,8 +241,8 @@ export function QuickStudioView({
     window.setTimeout(() => setCloneConsentPulse(false), 1200)
     onNotify(
       isZh
-        ? '请先勾选下方「已获本人或版权方明确授权」确认框'
-        : 'Please confirm the voice authorization checkbox below first',
+        ? '首次使用请先勾选下方「已获本人或版权方明确授权」确认框'
+        : 'For first-time use, please confirm the voice authorization checkbox below',
       'warning',
     )
     return false
@@ -1574,33 +1574,56 @@ export function QuickStudioView({
                     </div>
                   )}
 
-                  <div
-                    className={`flex items-start gap-2 px-3 py-1.5 rounded-xl border transition-colors ${
-                      cloneConsentPulse
-                        ? 'bg-status-amber-bg border-status-amber-border ring-1 ring-amber-400/40'
-                        : cloneConsentConfirmed
-                          ? 'bg-status-emerald-bg border-status-emerald-border'
-                          : 'bg-surface-recessed border-border-subtle hover:border-border-strong'
-                    }`}
-                  >
-                    <Checkbox
-                      checked={cloneConsentConfirmed}
-                      onCheckedChange={(checked) => {
-                        playUiSound('tick', soundEnabled)
-                        setCloneConsentConfirmed(checked)
-                      }}
-                      label={
-                        isCosyVoice3
+                  {cloneConsentConfirmed ? (
+                    <div className="flex items-center justify-between gap-2 px-2 text-[11px] text-ink-muted">
+                      <span className="truncate">
+                        {isCosyVoice3
                           ? isZh
-                            ? '我确认参考人声为本人声音或已获明确授权（当前 CosyVoice3 为 Apache-2.0 协议，支持合规商用）。参考音频仅保存在本机作品目录，不会上传。'
-                            : 'I confirm this reference voice is my own or explicitly authorized (CosyVoice3 is Apache-2.0 licensed).'
+                            ? '已确认授权 · CosyVoice3 为 Apache-2.0 协议，音频仅存本机'
+                            : 'Authorized · CosyVoice3 (Apache-2.0), audio stays local'
                           : isZh
-                            ? '我确认参考人声为本人声音或已获明确授权，且知晓 Breeze-TTS-2 权重仅限非商业用途。'
-                            : 'I confirm this reference voice is my own or explicitly authorized, and acknowledge Breeze-TTS-2 weights are non-commercial.'
-                      }
-                      className="w-full"
-                    />
-                  </div>
+                            ? '已确认授权 · Breeze-TTS-2 权重仅限非商业用途'
+                            : 'Authorized · Breeze-TTS-2 weights are non-commercial'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playUiSound('tick', soundEnabled)
+                          setState((prev) => ({ ...prev, cloneConsentAcked: false }))
+                        }}
+                        className="shrink-0 text-ink-muted/75 hover:text-ink-primary transition-colors cursor-pointer"
+                      >
+                        {isZh ? '查看声明' : 'Review'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      className={`flex items-start gap-2 px-3 py-1.5 rounded-xl border transition-colors ${
+                        cloneConsentPulse
+                          ? 'bg-status-amber-bg border-status-amber-border ring-1 ring-amber-400/40'
+                          : 'bg-surface-recessed border-border-subtle hover:border-border-strong'
+                      }`}
+                    >
+                      <Checkbox
+                        checked={false}
+                        onCheckedChange={(checked) => {
+                          if (!checked) return
+                          playUiSound('tick', soundEnabled)
+                          setState((prev) => ({ ...prev, cloneConsentAcked: true }))
+                        }}
+                        label={
+                          isCosyVoice3
+                            ? isZh
+                              ? '首次确认：参考人声为本人或已获授权（CosyVoice3 Apache-2.0，音频仅存本机，勾选后不再重复提醒）。'
+                              : 'First-time notice: reference voice is yours or authorized (CosyVoice3 Apache-2.0; won’t prompt again).'
+                            : isZh
+                              ? '首次确认：参考人声为本人或已获授权，且知晓 Breeze-TTS-2 仅限非商（勾选后不再重复提醒）。'
+                              : 'First-time notice: reference voice is yours or authorized, and Breeze-TTS-2 is non-commercial (won’t prompt again).'
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 

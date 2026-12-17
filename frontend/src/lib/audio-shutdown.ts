@@ -3,7 +3,30 @@ type ShutdownHook = () => void
 const hooks = new Set<ShutdownHook>()
 const activeFadeTimers = new WeakMap<HTMLMediaElement, number>()
 const savedMediaVolumes = new WeakMap<HTMLMediaElement, number>()
+const fadedElements = new Set<HTMLMediaElement>()
 let installed = false
+
+/**
+ * Cancels an in-flight exit fade on an HTMLMediaElement and restores its pre-fade volume.
+ */
+export function cancelFadeOutForElement(el: HTMLMediaElement | null | undefined): void {
+  if (!el) return
+  const prevTimer = activeFadeTimers.get(el)
+  if (prevTimer !== undefined) {
+    window.clearTimeout(prevTimer)
+    activeFadeTimers.delete(el)
+  }
+  fadedElements.delete(el)
+  const orig = savedMediaVolumes.get(el)
+  if (orig !== undefined) {
+    try {
+      el.volume = orig
+    } catch {
+      // ignore
+    }
+    savedMediaVolumes.delete(el)
+  }
+}
 
 /**
  * Smoothly ramps a Web Audio GainNode down to silence without a DC discontinuity pop.
@@ -57,16 +80,9 @@ export function fadeOutMediaElement(
   const stepMs = Math.max(4, Math.round(durationMs / steps))
   let i = 0
   const restoreOnNextPlay = () => {
-    const orig = savedMediaVolumes.get(el)
-    if (orig !== undefined) {
-      try {
-        el.volume = orig
-      } catch {
-        // ignore
-      }
-      savedMediaVolumes.delete(el)
-    }
+    cancelFadeOutForElement(el)
   }
+  fadedElements.add(el)
   const tick = () => {
     i += 1
     if (i >= steps) {
@@ -118,6 +134,11 @@ function ensureInstalled(): void {
     silenceAllAudioForExit
   window.addEventListener('pagehide', silenceAllAudioForExit)
   window.addEventListener('beforeunload', silenceAllAudioForExit)
+  window.addEventListener('pageshow', () => {
+    for (const el of Array.from(fadedElements)) {
+      cancelFadeOutForElement(el)
+    }
+  })
 }
 
 if (typeof window !== 'undefined') {

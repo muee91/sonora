@@ -61,12 +61,18 @@ import {
 import { formatDesktopError } from './lib/errors'
 import { isMacPlatform, revealInFolderLabel } from './lib/platform'
 import {
+  cancelFadeOutForElement,
   fadeOutGainNode,
   fadeOutMediaElement,
   registerAudioShutdownHook,
 } from './lib/audio-shutdown'
 import { createAudioSpaceChain, type AudioSpaceChain, type AudioSpaceMode } from './lib/audio-space'
-import { computeArrowSeekTarget, isPlayerTrackStillPresent } from './lib/playback'
+import {
+  computeArrowSeekTarget,
+  ensureAudioContextRunning,
+  isPlayerTrackStillPresent,
+  restoreGainNode,
+} from './lib/playback'
 import { pushRecentItem } from './lib/recent'
 import {
   DesktopRemoteBridge,
@@ -371,13 +377,54 @@ export function App() {
   )
   const effectiveGainRef = useRef<number>(clampPlaybackVolume(state.playbackVolume))
   const lastAudioActiveAtRef = useRef<number>(0)
+  const shutdownSuspendTimerRef = useRef<number | null>(null)
+  const playerPlayingRef = useRef<boolean>(false)
+
+  const clearPendingShutdownSuspend = useCallback(() => {
+    if (shutdownSuspendTimerRef.current !== null) {
+      window.clearTimeout(shutdownSuspendTimerRef.current)
+      shutdownSuspendTimerRef.current = null
+    }
+  }, [])
+
+  const healAudioOutputs = useCallback(() => {
+    clearPendingShutdownSuspend()
+    const audio = audioElRef.current
+    if (audio) {
+      cancelFadeOutForElement(audio)
+    }
+    const ag = audioGraphRef.current
+    if (ag) {
+      if ((ag.ctx.state as string) !== 'closed') {
+        restoreGainNode(ag.ctx, ag.gain, effectiveGainRef.current)
+        if ((ag.ctx.state as string) !== 'running') {
+          ag.ctx.resume().catch(() => {})
+        }
+      }
+    } else if (audio) {
+      audio.muted = false
+      audio.volume = Math.min(1, effectiveGainRef.current)
+    }
+    const bg = bufferAudioRef.current
+    if (bg && (bg.ctx.state as string) !== 'closed') {
+      restoreGainNode(bg.ctx, bg.gain, effectiveGainRef.current)
+      if ((bg.ctx.state as string) !== 'running') {
+        bg.ctx.resume().catch(() => {})
+      }
+    }
+  }, [clearPendingShutdownSuspend])
 
   const ensureAudioGraph = useCallback((audio: HTMLAudioElement) => {
+    clearPendingShutdownSuspend()
     if (audioGraphRef.current) {
-      if (audioGraphRef.current.ctx.state === 'suspended') {
-        audioGraphRef.current.ctx.resume().catch(() => {})
+      const ag = audioGraphRef.current
+      if ((ag.ctx.state as string) !== 'closed') {
+        restoreGainNode(ag.ctx, ag.gain, effectiveGainRef.current)
+        if ((ag.ctx.state as string) !== 'running') {
+          ag.ctx.resume().catch(() => {})
+        }
       }
-      return audioGraphRef.current
+      return ag
     }
     if (audioGraphFailedRef.current) return null
     if (!hasUserGestureRef.current) return null
@@ -409,10 +456,17 @@ export function App() {
       gain.connect(space.input)
       space.output.connect(limiter)
       limiter.connect(ctx.destination)
+      audio.muted = false
       audio.volume = 1.0
+      ctx.addEventListener('statechange', () => {
+        const st = ctx.state as string
+        if ((st === 'suspended' || st === 'interrupted') && playerPlayingRef.current) {
+          ctx.resume().catch(() => {})
+        }
+      })
 
       audioGraphRef.current = { ctx, gain, limiter, space }
-      if (ctx.state === 'suspended') {
+      if ((ctx.state as string) !== 'running') {
         ctx.resume().catch(() => {})
       }
       return audioGraphRef.current
@@ -420,14 +474,19 @@ export function App() {
       audioGraphFailedRef.current = true
       return null
     }
-  }, [])
+  }, [clearPendingShutdownSuspend])
 
   const ensureBufferAudioCtx = useCallback(() => {
+    clearPendingShutdownSuspend()
     if (bufferAudioRef.current) {
-      if (bufferAudioRef.current.ctx.state === 'suspended') {
-        bufferAudioRef.current.ctx.resume().catch(() => {})
+      const bg = bufferAudioRef.current
+      if ((bg.ctx.state as string) !== 'closed') {
+        restoreGainNode(bg.ctx, bg.gain, effectiveGainRef.current)
+        if ((bg.ctx.state as string) !== 'running') {
+          bg.ctx.resume().catch(() => {})
+        }
       }
-      return bufferAudioRef.current
+      return bg
     }
     const AudioCtx =
       window.AudioContext ||
@@ -449,15 +508,21 @@ export function App() {
       gain.connect(space.input)
       space.output.connect(limiter)
       limiter.connect(ctx.destination)
+      ctx.addEventListener('statechange', () => {
+        const st = ctx.state as string
+        if ((st === 'suspended' || st === 'interrupted') && webPlayRef.current.active) {
+          ctx.resume().catch(() => {})
+        }
+      })
       bufferAudioRef.current = { ctx, gain, limiter, space }
-      if (ctx.state === 'suspended') {
+      if ((ctx.state as string) !== 'running') {
         ctx.resume().catch(() => {})
       }
       return bufferAudioRef.current
     } catch {
       return null
     }
-  }, [])
+  }, [clearPendingShutdownSuspend])
 
   const stopWebAudioPlayback = useCallback(() => {
     const wp = webPlayRef.current
@@ -486,6 +551,7 @@ export function App() {
     playbackRate: 1.0,
     error: null,
   })
+  playerPlayingRef.current = player.isPlaying
   const [playerViewOpen, setPlayerViewOpen] = useState(false)
   const [playOrder, setPlayOrder] = useState<'list' | 'single' | 'shuffle'>('list')
   const playOrderRef = useRef<'list' | 'single' | 'shuffle'>('list')
@@ -1199,15 +1265,18 @@ export function App() {
 
     const onUserGesture = () => {
       hasUserGestureRef.current = true
-      if (audioGraphRef.current?.ctx.state === 'suspended') {
-        audioGraphRef.current.ctx.resume().catch(() => {})
-      }
-      if (bufferAudioRef.current?.ctx.state === 'suspended') {
-        bufferAudioRef.current.ctx.resume().catch(() => {})
+      healAudioOutputs()
+    }
+    const onVisibilityWake = () => {
+      if (document.visibilityState === 'visible') {
+        healAudioOutputs()
       }
     }
     window.addEventListener('pointerdown', onUserGesture, { capture: true })
     window.addEventListener('keydown', onUserGesture, { capture: true })
+    window.addEventListener('focus', healAudioOutputs)
+    window.addEventListener('pageshow', healAudioOutputs)
+    document.addEventListener('visibilitychange', onVisibilityWake)
 
     audio.addEventListener('timeupdate', onTimeUpdate)
     audio.addEventListener('loadedmetadata', onLoadedMeta)
@@ -1228,7 +1297,9 @@ export function App() {
       if (!ag) {
         fadeOutMediaElement(audio, 36)
       }
-      window.setTimeout(() => {
+      clearPendingShutdownSuspend()
+      shutdownSuspendTimerRef.current = window.setTimeout(() => {
+        shutdownSuspendTimerRef.current = null
         stopWebAudioPlayback()
         try {
           audio.pause()
@@ -1246,6 +1317,7 @@ export function App() {
 
     return () => {
       unregisterAudioShutdown()
+      clearPendingShutdownSuspend()
       seekAbortRef.current?.abort()
       stopWebAudioPlayback()
       audio.pause()
@@ -1260,6 +1332,9 @@ export function App() {
       }
       window.removeEventListener('pointerdown', onUserGesture, { capture: true })
       window.removeEventListener('keydown', onUserGesture, { capture: true })
+      window.removeEventListener('focus', healAudioOutputs)
+      window.removeEventListener('pageshow', healAudioOutputs)
+      document.removeEventListener('visibilitychange', onVisibilityWake)
       audio.removeEventListener('timeupdate', onTimeUpdate)
       audio.removeEventListener('loadedmetadata', onLoadedMeta)
       audio.removeEventListener('ended', onEnded)
@@ -1267,7 +1342,7 @@ export function App() {
       audio.removeEventListener('pause', onPause)
       audio.removeEventListener('error', onError)
     }
-  }, [])
+  }, [clearPendingShutdownSuspend, healAudioOutputs, stopWebAudioPlayback])
 
   const startWebAudioNode = useCallback(
     async (
@@ -1281,23 +1356,12 @@ export function App() {
 
       const nowMs = Date.now()
       const wasIdle = g.ctx.state !== 'running' || nowMs - lastAudioActiveAtRef.current > 1500
-      if (g.ctx.state !== 'running') {
-        await Promise.race([
-          g.ctx.resume().catch(() => {}),
-          new Promise<void>((r) => setTimeout(r, 250)),
-        ])
-      }
-      if ((g.ctx.state as string) !== 'running') {
+      if (!(await ensureAudioContextRunning(g.ctx, 600))) {
         throw new Error('AudioContext suspended')
       }
       if (signal?.aborted) return
 
-      try {
-        g.gain.gain.cancelScheduledValues(g.ctx.currentTime)
-        g.gain.gain.setValueAtTime(effectiveGainRef.current, g.ctx.currentTime)
-      } catch {
-        g.gain.gain.value = effectiveGainRef.current
-      }
+      restoreGainNode(g.ctx, g.gain, effectiveGainRef.current)
 
       const safeOffset = Math.max(0, Math.min(startAt, Math.max(0, buffer.duration - 0.02)))
       let startDelay = 0.015
@@ -1364,6 +1428,9 @@ export function App() {
       const tick = () => {
         const curWp = webPlayRef.current
         if (!curWp.active || curWp.source !== src) return
+        if ((g.ctx.state as string) !== 'running' && (g.ctx.state as string) !== 'closed') {
+          g.ctx.resume().catch(() => {})
+        }
         const elapsed = Math.max(0, g.ctx.currentTime - curWp.startedAtCtx)
         const pos = Math.min(buffer.duration, curWp.offsetAtStart + elapsed)
         lastAudioActiveAtRef.current = Date.now()
@@ -1476,9 +1543,21 @@ export function App() {
           audio.load()
         }
 
-        const startPlayback = (): Promise<void> => {
-          if (seekCtrl.signal.aborted) return Promise.resolve()
-          ensureAudioGraph(audio)
+        const startPlayback = async (): Promise<void> => {
+          if (seekCtrl.signal.aborted) return
+          clearPendingShutdownSuspend()
+          cancelFadeOutForElement(audio)
+          const ag = ensureAudioGraph(audio)
+          if (ag) {
+            restoreGainNode(ag.ctx, ag.gain, effectiveGainRef.current)
+            if ((ag.ctx.state as string) !== 'running') {
+              await ensureAudioContextRunning(ag.ctx, 600)
+            }
+          } else {
+            audio.muted = false
+            audio.volume = Math.min(1, effectiveGainRef.current)
+          }
+          if (seekCtrl.signal.aborted) return
           audio.defaultPlaybackRate = player.playbackRate
           audio.playbackRate = player.playbackRate
           if (startAt > 0 && Number.isFinite(audio.duration)) {
@@ -1569,6 +1648,7 @@ export function App() {
       isZh,
       onNotify,
       player.playbackRate,
+      clearPendingShutdownSuspend,
       ensureAudioGraph,
       ensureBufferAudioCtx,
       stopWebAudioPlayback,
@@ -1693,11 +1773,23 @@ export function App() {
       }
       setPlayer((p) => ({ ...p, currentTime: timeSec }))
       if (shouldPlay) {
-        ensureAudioGraph(audio)
+        clearPendingShutdownSuspend()
+        cancelFadeOutForElement(audio)
+        const ag = ensureAudioGraph(audio)
+        if (ag) {
+          restoreGainNode(ag.ctx, ag.gain, effectiveGainRef.current)
+          if ((ag.ctx.state as string) !== 'running') {
+            void ensureAudioContextRunning(ag.ctx, 600).then(() => audio.play().catch(() => {}))
+            return
+          }
+        } else {
+          audio.muted = false
+          audio.volume = Math.min(1, effectiveGainRef.current)
+        }
         audio.play().catch(() => {})
       }
     },
-    [ensureAudioGraph, startWebAudioNode],
+    [clearPendingShutdownSuspend, ensureAudioGraph, startWebAudioNode],
   )
 
   const handleSeparateSongFromPlayer = useCallback(
@@ -1861,19 +1953,33 @@ export function App() {
       return
     }
     if (audio.paused) {
-      ensureAudioGraph(audio)
+      clearPendingShutdownSuspend()
+      cancelFadeOutForElement(audio)
+      const ag = ensureAudioGraph(audio)
+      if (ag) {
+        restoreGainNode(ag.ctx, ag.gain, effectiveGainRef.current)
+      } else {
+        audio.muted = false
+        audio.volume = Math.min(1, effectiveGainRef.current)
+      }
       if (track.stopAt != null && audio.currentTime >= track.stopAt - 0.05) {
         audio.currentTime = track.startTime ?? 0
       }
-      audio.play().catch((err) => {
-        if (err?.name === 'AbortError' || err?.name === 'NotSupportedError') return
-        const msg = playbackErrorMessage(err, isZhRef.current)
-        if (msg) onNotify(msg, 'error')
-      })
+      const playNow = () =>
+        audio.play().catch((err) => {
+          if (err?.name === 'AbortError' || err?.name === 'NotSupportedError') return
+          const msg = playbackErrorMessage(err, isZhRef.current)
+          if (msg) onNotify(msg, 'error')
+        })
+      if (ag && (ag.ctx.state as string) !== 'running') {
+        void ensureAudioContextRunning(ag.ctx, 600).then(playNow)
+      } else {
+        void playNow()
+      }
     } else {
       audio.pause()
     }
-  }, [onNotify, ensureAudioGraph, player.playbackRate, stopWebAudioPlayback, startWebAudioNode])
+  }, [onNotify, clearPendingShutdownSuspend, ensureAudioGraph, player.playbackRate, stopWebAudioPlayback, startWebAudioNode])
 
   const onSeek = useCallback(
     (time: number) => {

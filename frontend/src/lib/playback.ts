@@ -110,3 +110,51 @@ export function computeArrowSeekTarget(params: ArrowSeekParams): number {
   const rawNext = cur + delta
   return Math.max(0, dur > 0 ? Math.min(dur, rawNext) : rawNext)
 }
+
+/**
+ * Cancels any pending gain automation (e.g. exit fade-out ramps left behind after
+ * a cancelled pagehide/beforeunload) and restores the GainNode cleanly.
+ */
+export function restoreGainNode(
+  ctx: Pick<AudioContext, 'currentTime'> | null | undefined,
+  gainNode: { gain: Pick<AudioParam, 'value' | 'cancelScheduledValues' | 'setValueAtTime'> } | null | undefined,
+  targetGain: number,
+): void {
+  if (!ctx || !gainNode) return
+  const safe = Number.isFinite(targetGain) ? Math.max(0, Math.min(1, targetGain)) : 1
+  try {
+    gainNode.gain.cancelScheduledValues(ctx.currentTime)
+    gainNode.gain.setValueAtTime(safe, ctx.currentTime)
+  } catch {
+    try {
+      gainNode.gain.value = safe
+    } catch {
+      // ignore detached AudioParam errors
+    }
+  }
+}
+
+/**
+ * Resumes a non-running, non-closed AudioContext (handling both 'suspended' and
+ * macOS WKWebView / CoreAudio 'interrupted' states) with a bounded wait.
+ */
+export async function ensureAudioContextRunning(
+  ctx: Pick<AudioContext, 'state' | 'resume'> | null | undefined,
+  timeoutMs = 600,
+): Promise<boolean> {
+  if (!ctx) return false
+  const state = ctx.state as string
+  if (state === 'running') return true
+  if (state === 'closed') return false
+  try {
+    await Promise.race([
+      ctx.resume().catch(() => {}),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, Math.max(50, timeoutMs))
+      }),
+    ])
+  } catch {
+    return false
+  }
+  return (ctx.state as string) === 'running'
+}

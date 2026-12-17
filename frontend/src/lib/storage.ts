@@ -1213,6 +1213,7 @@ export function normalizeAppState(savedInput: unknown): AppState {
           )
           .slice(0, HISTORY_LIMITS.recent)
       : undefined,
+    cloneConsentAcked: Boolean(saved.cloneConsentAcked),
   }
 }
 

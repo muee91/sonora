@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest'
-import { computeArrowSeekTarget, isPlayerTrackStillPresent } from '../playback'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  computeArrowSeekTarget,
+  ensureAudioContextRunning,
+  isPlayerTrackStillPresent,
+  restoreGainNode,
+} from '../playback'
 
 const sampleHistory = {
   songHistory: [{ id: 'song_1' }],
@@ -114,5 +119,37 @@ describe('computeArrowSeekTarget (#23)', () => {
       trackDuration: 180,
     })
     expect(next).toBe(37)
+  })
+})
+
+describe('AudioContext recovery helpers', () => {
+  it('restoreGainNode cancels exit fade ramps and clamps target gain', () => {
+    const cancelScheduledValues = vi.fn()
+    const setValueAtTime = vi.fn()
+    const gainNode = { gain: { value: 0, cancelScheduledValues, setValueAtTime } }
+    restoreGainNode({ currentTime: 12.5 }, gainNode, 0.8)
+    expect(cancelScheduledValues).toHaveBeenCalledWith(12.5)
+    expect(setValueAtTime).toHaveBeenCalledWith(0.8, 12.5)
+
+    restoreGainNode({ currentTime: 13 }, gainNode, 2.5)
+    expect(setValueAtTime).toHaveBeenCalledWith(1, 13)
+  })
+
+  it('ensureAudioContextRunning resumes interrupted and suspended contexts and ignores closed ones', async () => {
+    const interruptedCtx = {
+      state: 'interrupted' as AudioContextState,
+      resume: vi.fn(async () => {
+        interruptedCtx.state = 'running'
+      }),
+    }
+    expect(await ensureAudioContextRunning(interruptedCtx, 200)).toBe(true)
+    expect(interruptedCtx.resume).toHaveBeenCalledTimes(1)
+
+    const closedCtx = {
+      state: 'closed' as AudioContextState,
+      resume: vi.fn(async () => {}),
+    }
+    expect(await ensureAudioContextRunning(closedCtx, 200)).toBe(false)
+    expect(closedCtx.resume).not.toHaveBeenCalled()
   })
 })

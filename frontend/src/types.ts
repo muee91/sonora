@@ -775,6 +775,7 @@ export interface AppState {
   defaultSongMetadata?: DefaultSongMetadata
   recentItems?: RecentEntry[]
   onboardingCompleted?: boolean
+  cloneConsentAcked?: boolean
 }
 
 export interface AudioTrack {
