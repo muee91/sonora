@@ -284,6 +284,12 @@ export const COPY = {
       'All {count} paired phone(s) will be disconnected immediately and must pair again.',
     ),
     confirmKickAllOk: e('断开全部', 'Disconnect All'),
+    confirmKickDeviceTitle: e('断开已配对设备？', 'Disconnect Paired Device?'),
+    confirmKickDeviceMsg: e(
+      '将立即断开「{name}」的连接，后续需要重新扫码或输入配对码才能访问。',
+      '"{name}" will be disconnected immediately and must pair again.',
+    ),
+    confirmKickDeviceOk: e('断开', 'Disconnect'),
     devicesTitle: e('已连接 / 已配对设备（{count}）', 'Connected / Paired Devices ({count})'),
     devicesEmpty: e(
       '暂无已配对手机。请使用手机相机扫描上方二维码完成连接。',

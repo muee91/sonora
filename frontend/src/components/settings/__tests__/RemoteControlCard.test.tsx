@@ -646,7 +646,7 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     expect(container.querySelector('[data-testid="remote-vpn-nic-warning"]')).toBeNull()
   })
 
-  it('requires confirmDialog before disabling or switching NIC when active sessions exist, and hides disconnect-all for a single device (#20)', async () => {
+  it('requires confirmDialog before disabling, switching NIC, or disconnecting the single paired device (#20)', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const method = (init?.method || 'GET').toUpperCase()
@@ -675,6 +675,9 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
         )
       }
       if (url === '/api/remote/disable' && method === 'POST') return jsonResp(makeStatus())
+      if (url === '/api/remote/sessions/rem_live' && method === 'DELETE') {
+        return jsonResp({ ok: true, revoked_session_id: 'rem_live', active_sessions: 0 })
+      }
       if (url === '/api/remote/sessions' && method === 'DELETE') {
         return jsonResp({ ok: true, revoked_count: 1, active_sessions: 0 })
       }
@@ -709,7 +712,37 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
 
     // Single paired device: bulk "disconnect all" is hidden; only the inline per-device disconnect remains
     expect(container.querySelector(`button[aria-label="${txt(COPY.a11y.remoteKickAll, true)}"]`)).toBeNull()
+    const kickSingleBtn = container.querySelector(
+      'button[aria-label="断开设备 iPhone"]',
+    ) as HTMLButtonElement | null
+    expect(kickSingleBtn).not.toBeNull()
+
+    // Cancel single-device disconnect -> confirmDialog shown, DELETE NOT sent
+    await act(async () => {
+      kickSingleBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(2)
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/remote/sessions/rem_live', expect.anything())
     expect(container.querySelector('button[aria-label="断开设备 iPhone"]')).not.toBeNull()
+
+    // Cancel NIC switch with an active session -> confirmDialog shown, POST /enable NOT sent, bound address unchanged
+    const selectTrigger = container.querySelector(
+      '[data-testid="remote-interface-trigger"]',
+    ) as HTMLButtonElement | null
+    expect(selectTrigger).not.toBeNull()
+    await act(async () => {
+      selectTrigger?.click()
+    })
+    const vpnOption = container.querySelector('[role="option"][data-listbox-id="100.64.0.9"]') as HTMLButtonElement | null
+    expect(vpnOption).not.toBeNull()
+    await act(async () => {
+      vpnOption?.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(3)
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/remote/enable', expect.anything())
+    expect(container.querySelector('[data-testid="remote-bound-address"]')?.textContent).toBe('192.168.1.24:8799')
 
     // Confirm disable -> POST /disable IS called
     confirmAnswer = true
@@ -717,8 +750,83 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
       toggle.click()
     })
     await flushMicrotasks()
-    expect(confirmDialog).toHaveBeenCalledTimes(2)
+    expect(confirmDialog).toHaveBeenCalledTimes(4)
     expect(fetchMock).toHaveBeenCalledWith('/api/remote/disable', expect.anything())
+  })
+
+  it('requires confirmDialog before disconnecting the single device and sends DELETE only after confirming', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/remote/status') {
+        return jsonResp(
+          makeStatus({
+            enabled: true,
+            bind_ip: PHYSICAL_NIC.ip,
+            port: 8799,
+            url: `http://${PHYSICAL_NIC.ip}:8799/remote`,
+            pairing_url: '',
+            pairing_code: '',
+            pairing_expires_in: 0,
+            active_sessions: 1,
+            sessions: [
+              {
+                session_id: 'rem_only',
+                device_name: 'iPhone',
+                client_ip: '192.168.1.50',
+                created_at: 1700000000,
+                last_seen_at: 1700000100,
+                ws_connected: true,
+              },
+            ],
+          }),
+        )
+      }
+      if (url === '/api/remote/sessions/rem_only' && method === 'DELETE') {
+        return jsonResp({ ok: true, revoked_session_id: 'rem_only', active_sessions: 0 })
+      }
+      return jsonResp({ ok: true })
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    let confirmAnswer = false
+    const confirmDialog = vi.fn(async () => confirmAnswer)
+    await act(async () => {
+      root.render(
+        <RemoteControlCard
+          locale="zh"
+          soundEnabled={false}
+          onNotify={vi.fn()}
+          confirmDialog={confirmDialog}
+          pollIntervalMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+
+    const kickBtn = container.querySelector('button[aria-label="断开设备 iPhone"]') as HTMLButtonElement | null
+    expect(kickBtn).not.toBeNull()
+    await act(async () => {
+      kickBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(1)
+    expect(confirmDialog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: txt(COPY.remote.confirmKickDeviceTitle, true),
+        message: expect.stringContaining('iPhone'),
+        danger: true,
+      }),
+    )
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/remote/sessions/rem_only', expect.anything())
+
+    confirmAnswer = true
+    await act(async () => {
+      kickBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(confirmDialog).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledWith('/api/remote/sessions/rem_only', expect.anything())
   })
 
   it('ignores out-of-order stale status GET A that resolves after newer write POST B (Round2 #6)', async () => {
@@ -1032,5 +1140,7 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     })
     await flushMicrotasks()
     expect(confirmDialog).toHaveBeenCalledTimes(1)
+    expect(globalThis.fetch).not.toHaveBeenCalledWith('/api/remote/sessions', expect.anything())
+    expect(container.querySelector('[data-testid="remote-devices-heading"]')?.textContent).toContain('2')
   })
 })

@@ -515,6 +515,16 @@ export function RemoteControlCard({
 
   const handleRevokeSession = async (session: RemoteSessionInfo) => {
     if (busyAction !== null || revokingId !== null) return
+    if (confirmDialog) {
+      const ok = await confirmDialog({
+        title: txt(COPY.remote.confirmKickDeviceTitle, isZh),
+        message: fmt(txt(COPY.remote.confirmKickDeviceMsg, isZh), { name: session.device_name }),
+        okLabel: txt(COPY.remote.confirmKickDeviceOk, isZh),
+        cancelLabel: txt(COPY.actions.cancel, isZh),
+        danger: true,
+      })
+      if (!ok) return
+    }
     statusReqGenRef.current += 1
     setRevokingId(session.session_id)
     playUiSound('tick', soundEnabled)

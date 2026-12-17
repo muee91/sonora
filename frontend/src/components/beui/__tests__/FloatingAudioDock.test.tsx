@@ -198,16 +198,18 @@ describe('FloatingAudioDock (#9, #24)', () => {
     expect(volSlider).not.toBeNull()
     expect(capsule?.className).toContain('opacity-0')
 
-    // Focus the slider: capsule opens and stays open even when the pointer leaves the wrapper
+    // Focus the slider: capsule opens. Dispatch a bubbling mouseout to an outside relatedTarget
+    // (React synthesizes onMouseLeave from mouseout, so this genuinely exercises the handler).
     await act(async () => {
-      volSlider?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
       volSlider?.focus()
     })
     expect(capsule?.className).toContain('opacity-100')
     const wrap = volSlider?.closest('.no-drag') as HTMLElement | null
     expect(wrap).not.toBeNull()
     await act(async () => {
-      wrap?.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }))
+      wrap?.dispatchEvent(
+        new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }),
+      )
     })
     expect(capsule?.className).toContain('opacity-100')
     expect(capsule?.className).not.toContain('opacity-0')
@@ -215,7 +217,86 @@ describe('FloatingAudioDock (#9, #24)', () => {
     // Blurring out of the wrapper closes the capsule
     await act(async () => {
       volSlider?.blur()
-      wrap?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }))
+    })
+    expect(capsule?.className).toContain('opacity-0')
+  })
+
+  it('keeps the volume capsule open when the pointer leaves mid-drag', async () => {
+    const songTrack: AudioTrack = {
+      id: 'song-1',
+      url: '/demo_audio/song.wav',
+      title: 'Midnight Rain',
+      subtitle: 'Ballad',
+      duration: 120,
+      source: 'song',
+      lyrics: '[verse]\nHello',
+    }
+    await act(async () => {
+      root.render(
+        <FloatingAudioDock
+          player={makePlayer(songTrack)}
+          locale="zh"
+          soundEnabled={false}
+          volume={1}
+          muted={false}
+          onVolumeChange={vi.fn()}
+          onToggleMute={vi.fn()}
+          onTogglePlay={vi.fn()}
+          onSeek={vi.fn()}
+          onCycleRate={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      )
+    })
+    const capsule = container.querySelector('[data-testid="dock-volume-capsule"]') as HTMLElement | null
+    const volSlider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement | null
+    const wrap = volSlider?.closest('.no-drag') as HTMLElement | null
+    expect(capsule).not.toBeNull()
+    expect(volSlider).not.toBeNull()
+    expect(wrap).not.toBeNull()
+    volSlider!.setPointerCapture = vi.fn()
+    volSlider!.releasePointerCapture = vi.fn()
+    volSlider!.hasPointerCapture = vi.fn(() => true)
+
+    await act(async () => {
+      volSlider!.dispatchEvent(
+        Object.assign(new Event('pointerdown', { bubbles: true, cancelable: true }), {
+          button: 0,
+          pointerType: 'mouse',
+          pointerId: 1,
+          clientY: 40,
+        }),
+      )
+    })
+    expect(capsule?.className).toContain('opacity-100')
+
+    // Ensure no keyboard focus is inside the wrapper so only the drag keeps the capsule open
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    expect(wrap?.contains(document.activeElement)).toBe(false)
+
+    // Mouse leaves the wrapper mid-drag: capsule must stay open
+    await act(async () => {
+      wrap!.dispatchEvent(
+        new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }),
+      )
+    })
+    expect(capsule?.className).toContain('opacity-100')
+    expect(capsule?.className).not.toContain('opacity-0')
+
+    // Ending the drag with pointer outside collapses the capsule
+    await act(async () => {
+      volSlider!.dispatchEvent(
+        Object.assign(new Event('pointerup', { bubbles: true, cancelable: true }), {
+          button: 0,
+          pointerType: 'mouse',
+          pointerId: 1,
+        }),
+      )
+    })
+    await act(async () => {
+      wrap!.dispatchEvent(
+        new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }),
+      )
     })
     expect(capsule?.className).toContain('opacity-0')
   })
