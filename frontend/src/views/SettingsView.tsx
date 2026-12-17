@@ -68,7 +68,11 @@ import { apiDelete, apiGet, apiPost, apiPostForm } from '../lib/api'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, fmt, txt } from '../lib/copy'
 import { formatDesktopError } from '../lib/errors'
-import { isStoredLlmKeyHostUnbound } from '../lib/llm'
+import {
+  isStoredLlmKeyHostUnbound,
+  setLlmProviderModel,
+  switchLlmProviderConfig,
+} from '../lib/llm'
 import { CANONICAL_MODEL_META } from '../lib/model-meta'
 import type {
   AddonId,
@@ -2114,7 +2118,7 @@ export function SettingsView({
         if (!state.llm.model.trim()) {
           setState((prev) => ({
             ...prev,
-            llm: { ...prev.llm, model: list[0] },
+            llm: setLlmProviderModel(prev.llm, list[0]),
           }))
         }
         onNotify(
@@ -2745,7 +2749,7 @@ export function SettingsView({
                                             setLlmTestResult(null)
                                             setState((prev) => ({
                                               ...prev,
-                                              llm: { ...prev.llm, model: mId },
+                                              llm: setLlmProviderModel(prev.llm, mId),
                                             }))
                                           }}
                                           className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left font-mono-tabular text-[11.5px] transition-colors cursor-pointer min-w-0 ${
@@ -2783,34 +2787,12 @@ export function SettingsView({
                                 value={state.llm.provider}
                                 onChange={(provider) => {
                                   resetLlmProbeState()
-                                  setState((prev) => {
-                                    const curModel = (prev.llm.model || '').trim()
-                                    let nextModel = curModel
-                                    if (provider === 'gemini') {
-                                      if (!curModel.toLowerCase().startsWith('gemini')) {
-                                        nextModel = 'gemini-4-hydrogen'
-                                      }
-                                    } else if (provider === 'openai') {
-                                      const low = curModel.toLowerCase()
-                                      if (!low.startsWith('gpt-') && !/^o\d/.test(low)) {
-                                        nextModel =
-                                          backend.openai_llm_models?.[0] || 'gpt-6.2-sol'
-                                      }
-                                    } else if (provider === 'openai_compat') {
-                                      if (curModel.toLowerCase().startsWith('gemini')) {
-                                        nextModel = ''
-                                      }
-                                    }
-                                    return {
-                                      ...prev,
-                                      llm: {
-                                        ...prev.llm,
-                                        provider,
-                                        model: nextModel,
-                                        api_key: '',
-                                      },
-                                    }
-                                  })
+                                  setState((prev) => ({
+                                    ...prev,
+                                    llm: switchLlmProviderConfig(prev.llm, provider, {
+                                      openaiDefaultModel: backend.openai_llm_models?.[0],
+                                    }),
+                                  }))
                                 }}
                                 soundEnabled={soundEnabled}
                                 options={[
@@ -2906,7 +2888,7 @@ export function SettingsView({
                                         setLlmTestResult(null)
                                         setState((prev) => ({
                                           ...prev,
-                                          llm: { ...prev.llm, model: e.target.value },
+                                          llm: setLlmProviderModel(prev.llm, e.target.value),
                                         }))
                                       }}
                                       placeholder="gemini-4-hydrogen"
@@ -2962,7 +2944,7 @@ export function SettingsView({
                                           setLlmTestResult(null)
                                           setState((prev) => ({
                                             ...prev,
-                                            llm: { ...prev.llm, model: mdl },
+                                            llm: setLlmProviderModel(prev.llm, mdl),
                                           }))
                                         }}
                                         className={`h-7 px-2.5 rounded-full border font-mono-tabular text-[11px] transition-colors cursor-pointer ${
@@ -2988,7 +2970,7 @@ export function SettingsView({
                                         setLlmTestResult(null)
                                         setState((prev) => ({
                                           ...prev,
-                                          llm: { ...prev.llm, model: e.target.value },
+                                          llm: setLlmProviderModel(prev.llm, e.target.value),
                                         }))
                                       }}
                                       placeholder="gpt-6.2-sol"
@@ -3051,10 +3033,12 @@ export function SettingsView({
                                               setState((prev) => ({
                                                 ...prev,
                                                 llm: {
-                                                  ...prev.llm,
-                                                  provider: 'openai_compat',
+                                                  ...setLlmProviderModel(
+                                                    prev.llm,
+                                                    preset.model,
+                                                    'openai_compat',
+                                                  ),
                                                   base_url: preset.baseUrl,
-                                                  model: preset.model,
                                                 },
                                               }))
                                               onNotify(
@@ -3135,10 +3119,12 @@ export function SettingsView({
                                                 setState((prev) => ({
                                                   ...prev,
                                                   llm: {
-                                                    ...prev.llm,
-                                                    provider: 'openai_compat',
+                                                    ...setLlmProviderModel(
+                                                      prev.llm,
+                                                      item.name,
+                                                      'openai_compat',
+                                                    ),
                                                     base_url: item.base_url,
-                                                    model: item.name,
                                                     api_key: '',
                                                   },
                                                 }))
@@ -3296,7 +3282,7 @@ export function SettingsView({
                                         setLlmTestResult(null)
                                         setState((prev) => ({
                                           ...prev,
-                                          llm: { ...prev.llm, model: e.target.value },
+                                          llm: setLlmProviderModel(prev.llm, e.target.value),
                                         }))
                                       }}
                                       placeholder="deepseek-chat"

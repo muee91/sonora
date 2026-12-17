@@ -426,11 +426,14 @@ export interface SfxSettings {
   sfxNativeZhMigrated?: boolean
 }
 
+export type LlmProvider = 'local_llm' | 'gemini' | 'openai' | 'openai_compat'
+
 export interface LlmConfig {
-  provider: 'local_llm' | 'gemini' | 'openai' | 'openai_compat'
+  provider: LlmProvider
   model: string
   base_url: string
   api_key?: string
+  providerModels?: Partial<Record<LlmProvider, string>>
 }
 
 export interface CastingPreset {

@@ -11,6 +11,7 @@ import type {
   StylePresetItem,
   VocalCueItem,
 } from '../types'
+import { sanitizeProviderModels } from './llm'
 
 export const STORAGE_KEY = 'sonora_studio_state_v1'
 export const THEME_STORAGE_KEY = 'sonora_theme'
@@ -1166,6 +1167,7 @@ export function normalizeAppState(savedInput: unknown): AppState {
       const p = String(mergedLlm.provider || 'gemini')
       mergedLlm.provider =
         p === 'local_llm' || p === 'openai' || p === 'openai_compat' || p === 'gemini' ? p : 'gemini'
+      mergedLlm.providerModels = sanitizeProviderModels(mergedLlm.providerModels)
       // P0 #3: Never keep plaintext 3rd-party API keys in normalized client state
       mergedLlm.api_key = ''
       return mergedLlm
