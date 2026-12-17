@@ -749,6 +749,8 @@ export function SongStudioView({
   isActiveView = true,
   onGeneratingChange,
   onSongCreated,
+  generatingCoverKeys,
+  onGenerateCover,
 }: SongStudioViewProps) {
   const isActiveViewRef = useRef(isActiveView)
   isActiveViewRef.current = isActiveView
@@ -6933,6 +6935,8 @@ export function SongStudioView({
         defaultCoverUrl={state.defaultSongMetadata?.coverUrl}
         coverGenProviders={backend.cover_gen_providers}
         coverModels={backend.cover_models}
+        isGeneratingCover={Boolean(metaTarget && generatingCoverKeys?.[metaTarget.id])}
+        onGenerateCover={onGenerateCover}
         onOpenSettings={() => onOpenSettings('api')}
         locale={locale}
         soundEnabled={soundEnabled}

@@ -853,6 +853,17 @@ export interface NotifyAction {
   onClick: () => void
 }
 
+export interface CoverGenRequest {
+  targetType: 'song' | 'default'
+  songId?: string
+  provider: 'gemini' | 'openai'
+  model?: string
+  title: string
+  stylePrompt?: string
+  lyrics?: string
+  customPrompt?: string
+}
+
 export interface SharedViewProps {
   locale: Locale
   state: AppState
@@ -887,6 +898,8 @@ export interface SharedViewProps {
   onClearIncomingScore?: () => void
   onSendScoreToYue2?: (abc: string, title: string, instrumental?: boolean) => void
   onSaveSongAbc?: (songId: string, abc: string) => void
+  generatingCoverKeys?: Record<string, boolean>
+  onGenerateCover?: (req: CoverGenRequest) => Promise<string | null>
 }
 
 export interface VoicesViewProps extends SharedViewProps {

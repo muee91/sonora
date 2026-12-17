@@ -4,7 +4,7 @@ import { Disc3, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react'
 import { Drawer } from '@/components/motion/drawer'
 import { apiPost, apiPostForm } from '../../lib/api'
 import { normalizeAudioUrl } from '../../lib/audio'
-import type { Locale } from '../../types'
+import type { CoverGenRequest, Locale } from '../../types'
 import { CoverGalleryPicker } from './CoverGalleryPicker'
 import { PillButton } from './PillButton'
 import { playUiSound } from './uiSound'
@@ -47,6 +47,8 @@ export interface SongMetaEditorDrawerProps {
   defaultCoverUrl?: string
   coverGenProviders?: Array<'gemini' | 'openai'>
   coverModels?: CoverModelsMap
+  isGeneratingCover?: boolean
+  onGenerateCover?: (req: CoverGenRequest) => Promise<string | null>
   onOpenSettings?: () => void
   locale: Locale
   soundEnabled: boolean
@@ -61,6 +63,8 @@ export function SongMetaEditorDrawer({
   defaultCoverUrl,
   coverGenProviders,
   coverModels,
+  isGeneratingCover = false,
+  onGenerateCover,
   onOpenSettings,
   locale,
   soundEnabled,
@@ -85,6 +89,10 @@ export function SongMetaEditorDrawer({
   const [aiCoverProvider, setAiCoverProvider] = useState<'gemini' | 'openai'>('gemini')
   const [aiCoverModel, setAiCoverModel] = useState(DEFAULT_COVER_MODELS.gemini[0])
   const coverInputRef = useRef<HTMLInputElement>(null)
+  const activeTargetIdRef = useRef<string | null>(null)
+  const dirtyCoverRef = useRef(false)
+  activeTargetIdRef.current = open && target ? target.id : null
+  const isAiBusy = aiCoverGenerating || isGeneratingCover
 
   const resolvedCoverModels = coverModels ?? DEFAULT_COVER_MODELS
   const readyProviders = coverGenProviders ?? []
@@ -99,6 +107,7 @@ export function SongMetaEditorDrawer({
     setMetaGenre(target.genre ?? '')
     setMetaComment(target.comment ?? '')
     setMetaCoverUrl(target.coverUrl ?? undefined)
+    dirtyCoverRef.current = false
     setCoverError('')
     setCoverPickerOpen(false)
     setAiCoverOpen(false)
@@ -123,7 +132,7 @@ export function SongMetaEditorDrawer({
   }
 
   const handleGenerateAiCover = async () => {
-    if (!target || aiCoverGenerating) return
+    if (!target || isAiBusy) return
     if (!hasAnyCoverProvider) {
       setCoverError(
         isZh
@@ -132,32 +141,54 @@ export function SongMetaEditorDrawer({
       )
       return
     }
+    const originId = target.id
+    const reqPayload: CoverGenRequest = {
+      targetType: 'song',
+      songId: originId,
+      provider: aiCoverProvider,
+      model: aiCoverModel,
+      title: metaTitle.trim() || target.title || '',
+      stylePrompt: target.stylePrompt || '',
+      lyrics: target.lyrics || '',
+      customPrompt: aiCoverPrompt.trim(),
+    }
     setCoverError('')
     setAiCoverGenerating(true)
     try {
-      const res = await apiPost<{
-        ok: boolean
-        cover_url: string
-        provider?: string
-        model?: string
-      }>('/api/music/song/generate-cover', {
-        provider: aiCoverProvider,
-        model: aiCoverModel,
-        title: metaTitle.trim() || target.title || '',
-        style_prompt: target.stylePrompt || '',
-        lyrics: target.lyrics || '',
-        custom_prompt: aiCoverPrompt.trim(),
-      })
-      setMetaCoverUrl(normalizeAudioUrl(res.cover_url))
-      setCoverLibraryTick((n) => n + 1)
-      setAiCoverOpen(false)
-      playUiSound('success', soundEnabled)
-      onNotify?.(
-        isZh ? 'AI 专辑封面已生成（点击保存应用）' : 'AI cover generated (click Save to apply)',
-        'success',
-      )
+      let nextUrl: string | null = null
+      if (onGenerateCover) {
+        nextUrl = await onGenerateCover(reqPayload)
+      } else {
+        const res = await apiPost<{
+          ok: boolean
+          cover_url: string
+        }>('/api/music/song/generate-cover', {
+          provider: reqPayload.provider,
+          model: reqPayload.model,
+          title: reqPayload.title,
+          style_prompt: reqPayload.stylePrompt,
+          lyrics: reqPayload.lyrics,
+          custom_prompt: reqPayload.customPrompt,
+        })
+        nextUrl = normalizeAudioUrl(res.cover_url)
+        // Persist immediately even if user closes the drawer or switches songs mid-generation.
+        onSave(originId, { coverUrl: nextUrl })
+        playUiSound('success', soundEnabled)
+        onNotify?.(
+          isZh ? 'AI 专辑封面已生成并自动应用' : 'AI cover generated & applied',
+          'success',
+        )
+      }
+      if (nextUrl && activeTargetIdRef.current === originId) {
+        setMetaCoverUrl(nextUrl)
+        dirtyCoverRef.current = false
+        setCoverLibraryTick((n) => n + 1)
+        setAiCoverOpen(false)
+      }
     } catch (err) {
-      setCoverError(err instanceof Error ? err.message : String(err))
+      if (activeTargetIdRef.current === originId) {
+        setCoverError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
       setAiCoverGenerating(false)
     }
@@ -182,6 +213,7 @@ export function SongMetaEditorDrawer({
         fd,
       )
       setMetaCoverUrl(normalizeAudioUrl(res.cover_url))
+      dirtyCoverRef.current = true
       setCoverLibraryTick((n) => n + 1)
       playUiSound('success', soundEnabled)
     } catch (err) {
@@ -193,15 +225,20 @@ export function SongMetaEditorDrawer({
 
   const handleSave = () => {
     if (!target) return
-    onSave(target.id, {
+    const patch: SongMetaPatch = {
       title: metaTitle.trim(),
       artist: metaArtist.trim(),
       album: metaAlbum.trim(),
       year: metaYear.trim(),
       genre: metaGenre.trim(),
       comment: metaComment.trim(),
-      coverUrl: metaCoverUrl,
-    })
+    }
+    // Only overwrite coverUrl when the user manually uploaded/picked/removed a cover
+    // so saving text fields cannot clobber a background AI cover that finished in the meantime.
+    if (dirtyCoverRef.current) {
+      patch.coverUrl = metaCoverUrl
+    }
+    onSave(target.id, patch)
     playUiSound('success', soundEnabled)
     onNotify?.(isZh ? '已保存歌曲信息' : 'Song metadata saved', 'success')
     onOpenChange(false)
@@ -274,7 +311,7 @@ export function SongMetaEditorDrawer({
               ) : (
                 <Disc3 className="w-8 h-8 text-ink-muted/65 group-hover:text-amber-400 transition-colors" />
               )}
-              {!coverUploading && !aiCoverGenerating && (
+              {!coverUploading && !isAiBusy && (
                 <span
                   aria-hidden
                   className={`pointer-events-none absolute inset-0 bg-black/45 flex items-center justify-center text-[11px] font-medium text-white transition-opacity duration-150 ${
@@ -284,7 +321,7 @@ export function SongMetaEditorDrawer({
                   {coverPickerOpen ? (isZh ? '收起' : 'Close') : isZh ? '挑选封面' : 'Pick Cover'}
                 </span>
               )}
-              {(coverUploading || aiCoverGenerating) && (
+              {(coverUploading || isAiBusy) && (
                 <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
                   <Loader2 className="w-5 h-5 text-white animate-spin" />
                 </div>
@@ -306,7 +343,7 @@ export function SongMetaEditorDrawer({
                 <PillButton
                   size="xs"
                   variant="secondary"
-                  disabled={coverUploading || aiCoverGenerating}
+                  disabled={coverUploading || isAiBusy}
                   soundEnabled={soundEnabled}
                   onClick={() => coverInputRef.current?.click()}
                 >
@@ -316,7 +353,7 @@ export function SongMetaEditorDrawer({
                 <PillButton
                   size="xs"
                   variant="ghost"
-                  disabled={coverUploading || aiCoverGenerating}
+                  disabled={coverUploading || isAiBusy}
                   soundEnabled={soundEnabled}
                   onClick={() => {
                     playUiSound('switch', soundEnabled)
@@ -331,7 +368,7 @@ export function SongMetaEditorDrawer({
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>{isZh ? 'AI 生成封面' : 'AI Cover'}</span>
+                  <span>{isAiBusy ? (isZh ? '后台生成中…' : 'Generating…') : isZh ? 'AI 生成封面' : 'AI Cover'}</span>
                 </PillButton>
                 {defaultCoverUrl && metaCoverUrl !== defaultCoverUrl && (
                   <PillButton
@@ -340,6 +377,7 @@ export function SongMetaEditorDrawer({
                     soundEnabled={soundEnabled}
                     onClick={() => {
                       setMetaCoverUrl(defaultCoverUrl)
+                      dirtyCoverRef.current = true
                       setCoverError('')
                       playUiSound('tick', soundEnabled)
                     }}
@@ -354,7 +392,10 @@ export function SongMetaEditorDrawer({
                 <div>
                   <button
                     type="button"
-                    onClick={() => setMetaCoverUrl(undefined)}
+                    onClick={() => {
+                      setMetaCoverUrl(undefined)
+                      dirtyCoverRef.current = true
+                    }}
                     className="inline-flex items-center gap-1 text-[11.5px] text-ink-muted hover:text-rose-400 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -392,7 +433,7 @@ export function SongMetaEditorDrawer({
                               <button
                                 key={prov}
                                 type="button"
-                                disabled={!enabled || aiCoverGenerating}
+                                disabled={!enabled || isAiBusy}
                                 onClick={() => handleSelectAiProvider(prov)}
                                 className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                                   active
@@ -407,7 +448,7 @@ export function SongMetaEditorDrawer({
                         </div>
                         <select
                           value={aiCoverModel}
-                          disabled={aiCoverGenerating}
+                          disabled={isAiBusy}
                           onChange={(e) => setAiCoverModel(e.target.value)}
                           aria-label={isZh ? '生图模型' : 'Cover model'}
                           className="w-full h-8 px-3 rounded-full bg-surface-canvas border border-border-default font-mono-tabular text-[11px] text-ink-secondary focus:outline-none focus:border-amber-400/55"
@@ -424,7 +465,7 @@ export function SongMetaEditorDrawer({
                       <input
                         type="text"
                         value={aiCoverPrompt}
-                        disabled={aiCoverGenerating}
+                        disabled={isAiBusy}
                         onChange={(e) => setAiCoverPrompt(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') void handleGenerateAiCover()
@@ -436,21 +477,24 @@ export function SongMetaEditorDrawer({
                         }
                         className="w-full h-8 px-3 rounded-full bg-surface-canvas border border-border-default text-[11.5px] text-ink-primary placeholder:text-ink-muted/65 focus:outline-none focus:border-amber-400/55"
                       />
-                      <div className="flex items-center justify-end gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] text-ink-muted">
+                          {isZh ? '关闭抽屉仍会在后台完成并自动应用' : 'Continues & auto-applies if closed'}
+                        </span>
                         <PillButton
                           size="xs"
                           variant="primary"
-                          disabled={aiCoverGenerating}
+                          disabled={isAiBusy}
                           soundEnabled={soundEnabled}
                           onClick={() => void handleGenerateAiCover()}
                         >
-                          {aiCoverGenerating ? (
+                          {isAiBusy ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           ) : (
                             <Sparkles className="w-3 h-3" />
                           )}
                           <span>
-                            {aiCoverGenerating
+                            {isAiBusy
                               ? isZh
                                 ? '生成中…'
                                 : 'Generating…'
@@ -506,6 +550,7 @@ export function SongMetaEditorDrawer({
                     onNotify={(msg, tone) => onNotify?.(msg, tone)}
                     onChange={(nextUrl) => {
                       setMetaCoverUrl(nextUrl)
+                      dirtyCoverRef.current = true
                       setCoverError('')
                       setCoverPickerOpen(false)
                     }}

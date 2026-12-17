@@ -778,6 +778,8 @@ export function SettingsView({
   activeSubTab: controlledSubTab,
   onChangeSubTab,
   onRemoteEnabledChange,
+  generatingCoverKeys,
+  onGenerateCover,
 }: SettingsViewProps) {
   const isZh = locale === 'zh'
   const engine = state.model
@@ -828,7 +830,8 @@ export function SettingsView({
   const [coverLibraryTick, setCoverLibraryTick] = useState(0)
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
   const [defaultCoverAiOpen, setDefaultCoverAiOpen] = useState(false)
-  const [defaultCoverAiGenerating, setDefaultCoverAiGenerating] = useState(false)
+  const [localDefaultCoverGen, setLocalDefaultCoverGen] = useState(false)
+  const defaultCoverAiGenerating = Boolean(localDefaultCoverGen || generatingCoverKeys?.__default__)
   const [defaultCoverAiPrompt, setDefaultCoverAiPrompt] = useState('')
   const [defaultCoverAiProvider, setDefaultCoverAiProvider] = useState<'gemini' | 'openai'>('gemini')
   const [geminiKeyOpen, setGeminiKeyOpen] = useState(true)
@@ -930,27 +933,38 @@ export function SettingsView({
       ? defaultCoverAiProvider
       : readyProviders[0]
     setDefaultCoverError('')
-    setDefaultCoverAiGenerating(true)
+    setLocalDefaultCoverGen(true)
     try {
-      const res = await apiPost<{ ok: boolean; cover_url: string }>(
-        '/api/music/song/generate-cover',
-        {
-          provider: effProvider,
-          title: defaultSongMeta.album || 'Sonora Collection',
-          style_prompt: defaultSongMeta.genre || 'editorial minimalist music album cover',
-          custom_prompt: defaultCoverAiPrompt.trim(),
-        },
-      )
-      updateDefaultSongMeta({ coverUrl: normalizeAudioUrl(res.cover_url) })
+      const reqPayload = {
+        targetType: 'default' as const,
+        provider: effProvider,
+        title: defaultSongMeta.album || 'Sonora Collection',
+        stylePrompt: defaultSongMeta.genre || 'editorial minimalist music album cover',
+        customPrompt: defaultCoverAiPrompt.trim(),
+      }
+      if (onGenerateCover) {
+        await onGenerateCover(reqPayload)
+      } else {
+        const res = await apiPost<{ ok: boolean; cover_url: string }>(
+          '/api/music/song/generate-cover',
+          {
+            provider: reqPayload.provider,
+            title: reqPayload.title,
+            style_prompt: reqPayload.stylePrompt,
+            custom_prompt: reqPayload.customPrompt,
+          },
+        )
+        updateDefaultSongMeta({ coverUrl: normalizeAudioUrl(res.cover_url) })
+        playUiSound('success', soundEnabled)
+        onNotify(isZh ? '已生成默认专辑封面' : 'Default AI cover generated', 'success')
+      }
       setCoverLibraryTick((n) => n + 1)
       setDefaultCoverAiOpen(false)
       setDefaultCoverAiPrompt('')
-      playUiSound('success', soundEnabled)
-      onNotify(isZh ? '已生成默认专辑封面' : 'Default AI cover generated', 'success')
     } catch (err) {
       setDefaultCoverError(err instanceof Error ? err.message : String(err))
     } finally {
-      setDefaultCoverAiGenerating(false)
+      setLocalDefaultCoverGen(false)
     }
   }
   const [addonUnloading, setAddonUnloading] = useState(false)

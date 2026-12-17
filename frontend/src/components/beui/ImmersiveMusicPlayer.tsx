@@ -69,6 +69,8 @@ export interface ImmersiveMusicPlayerProps {
   defaultCoverUrl?: string
   coverGenProviders?: Array<'gemini' | 'openai'>
   coverModels?: { gemini: string[]; openai: string[] }
+  generatingCoverKeys?: Record<string, boolean>
+  onGenerateCover?: (req: import('../../types').CoverGenRequest) => Promise<string | null>
   onOpenSettings?: () => void
   onCycleRate?: () => void
   onRequestAlign?: (
@@ -147,6 +149,8 @@ export function ImmersiveMusicPlayer({
   defaultCoverUrl,
   coverGenProviders,
   coverModels,
+  generatingCoverKeys,
+  onGenerateCover,
   onOpenSettings,
   onRequestAlign,
   onFixLyrics,
@@ -1837,6 +1841,10 @@ export function ImmersiveMusicPlayer({
         defaultCoverUrl={defaultCoverUrl}
         coverGenProviders={coverGenProviders}
         coverModels={coverModels}
+        isGeneratingCover={Boolean(
+          track && generatingCoverKeys?.[matchedSong?.id || track.id],
+        )}
+        onGenerateCover={onGenerateCover}
         onOpenSettings={onOpenSettings}
         locale={locale}
         soundEnabled={soundEnabled}

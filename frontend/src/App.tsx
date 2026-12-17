@@ -116,6 +116,7 @@ import type {
   BackendHealth,
   CloudVoice,
   ConfirmOptions,
+  CoverGenRequest,
   IncomingSongFixPayload,
   LyricTimingLine,
   NotifyAction,
@@ -291,6 +292,8 @@ export function App() {
     rafId: null,
   })
   const [isMuted, setIsMuted] = useState(false)
+  const [generatingCoverKeys, setGeneratingCoverKeys] = useState<Record<string, boolean>>({})
+  const generatingCoverKeysRef = useRef<Record<string, boolean>>({})
   const [narrowViewport, setNarrowViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1240 : false,
   )
@@ -1901,6 +1904,76 @@ export function App() {
     [setState],
   )
 
+  const handleGenerateCover = useCallback(
+    async (req: CoverGenRequest): Promise<string | null> => {
+      const key = req.targetType === 'default' ? '__default__' : (req.songId || '').trim()
+      if (!key || generatingCoverKeysRef.current[key]) return null
+      generatingCoverKeysRef.current = { ...generatingCoverKeysRef.current, [key]: true }
+      setGeneratingCoverKeys((prev) => ({ ...prev, [key]: true }))
+      try {
+        const res = await apiPost<{
+          ok: boolean
+          cover_url: string
+          provider?: string
+          model?: string
+        }>('/api/music/song/generate-cover', {
+          provider: req.provider,
+          model: req.model,
+          title: req.title,
+          style_prompt: req.stylePrompt || '',
+          lyrics: req.lyrics || '',
+          custom_prompt: req.customPrompt || '',
+        })
+        const nextUrl = normalizeAudioUrl(res.cover_url)
+        if (req.targetType === 'default') {
+          setState((prev) => ({
+            ...prev,
+            defaultSongMetadata: {
+              artist: '',
+              album: '',
+              year: '',
+              genre: '',
+              comment: '',
+              ...(prev.defaultSongMetadata || {}),
+              coverUrl: nextUrl,
+            },
+          }))
+          playUiSound('success', soundEnabled)
+          onNotify(isZh ? '默认专辑封面已生成并应用' : 'Default AI cover generated & applied', 'success')
+        } else {
+          handleUpdateSongMeta(key, { coverUrl: nextUrl })
+          playUiSound('success', soundEnabled)
+          const label = req.title.trim()
+          onNotify(
+            label
+              ? isZh
+                ? `「${label}」AI 封面已生成并自动应用`
+                : `AI cover applied to "${label}"`
+              : isZh
+                ? 'AI 专辑封面已生成并自动应用'
+                : 'AI cover generated & applied',
+            'success',
+          )
+        }
+        return nextUrl
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        onNotify(isZh ? `封面生成失败：${msg}` : `Cover generation failed: ${msg}`, 'error')
+        throw err
+      } finally {
+        const nextMap = { ...generatingCoverKeysRef.current }
+        delete nextMap[key]
+        generatingCoverKeysRef.current = nextMap
+        setGeneratingCoverKeys((prev) => {
+          const copy = { ...prev }
+          delete copy[key]
+          return copy
+        })
+      }
+    },
+    [handleUpdateSongMeta, isZh, onNotify, setState, soundEnabled],
+  )
+
   const handleStepSongWithResult = useCallback(
     (delta: -1 | 1): Promise<void> => {
       const list = state.songHistory
@@ -2656,6 +2729,8 @@ export function App() {
     onClearIncomingScore: handleClearIncomingScore,
     onSendScoreToYue2: handleSendScoreToYue2,
     onSaveSongAbc: handleSaveSongAbc,
+    generatingCoverKeys,
+    onGenerateCover: handleGenerateCover,
   }
 
   const engineShortLabel =
@@ -3870,6 +3945,8 @@ export function App() {
                   defaultCoverUrl={state.defaultSongMetadata?.coverUrl}
                   coverGenProviders={backend.cover_gen_providers}
                   coverModels={backend.cover_models}
+                  generatingCoverKeys={generatingCoverKeys}
+                  onGenerateCover={handleGenerateCover}
                   onOpenSettings={() => {
                     setPlayerViewOpen(false)
                     handleOpenSettings('api')
