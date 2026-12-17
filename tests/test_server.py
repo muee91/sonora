@@ -5709,6 +5709,19 @@ class BatchFourHardeningTests(unittest.TestCase):
                     breeze_engine.probe_binary_version(fake_bin),
                     breeze_engine.AUDIOCPP_MAC_VERSION,
                 )
+            breeze_engine._BINARY_VERSION_CACHE.clear()
+            fake_self_built = MagicMock(
+                stdout="audio.cpp dev\ngit: f259fede 2026-12-17\nbuild: Release, Darwin arm64\n",
+                stderr="",
+            )
+            with patch.object(breeze_engine.subprocess, "run", return_value=fake_self_built):
+                self.assertEqual(
+                    breeze_engine.probe_binary_version(fake_bin),
+                    "v0.9.9-sonora-f259fede",
+                )
+                self.assertTrue(
+                    breeze_engine.is_binary_at_least("v0.9.9-sonora-f259fede", breeze_engine.AUDIOCPP_MAC_VERSION)
+                )
 
             mgr = audiocpp_addons.AudioCppAddonManager(Path(td), Path(td) / "work", models_dir=Path(td) / "models")
             captured = []

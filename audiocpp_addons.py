@@ -2572,14 +2572,29 @@ class AudioCppAddonManager:
         elif addon_id in ("ace_music", "ace_music_q4"):
             backend_name = self._resolved_backend_name()
             mem_saver = should_use_mem_saver(addon_id, backend_name)
-            opts: Dict[str, Any] = {
-                "ace_music.mem_saver": mem_saver,
-            }
-            if not mem_saver:
-                opts["ace_music.decoder_tile_frames"] = 128
             binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
-            if binary is not None and is_binary_at_least(probe_binary_version(binary), AUDIOCPP_MAC_VERSION):
-                opts["ace_music.decoder_implicit_gemm"] = True
+            bin_ver = probe_binary_version(binary) if binary is not None else ""
+            is_vae_naming = "sonora" in bin_ver or "f259fede" in bin_ver
+            if is_vae_naming:
+                opts: Dict[str, Any] = {
+                    "mem_saver": mem_saver,
+                    "vae_implicit_gemm": True,
+                    "stage_release": True,
+                }
+                if not mem_saver:
+                    opts["vae_tile_frames"] = 128
+                if binary is not None:
+                    bundled_spec = binary.parent / "model_specs" / "ace_music.json"
+                    if bundled_spec.is_file():
+                        load_payload["model_spec_override"] = str(bundled_spec.resolve())
+            else:
+                opts = {
+                    "ace_music.mem_saver": mem_saver,
+                }
+                if not mem_saver:
+                    opts["ace_music.decoder_tile_frames"] = 128
+                if binary is not None and is_binary_at_least(bin_ver, AUDIOCPP_MAC_VERSION):
+                    opts["ace_music.decoder_implicit_gemm"] = True
             load_payload["session_options"] = opts
         elif addon_id == "heartmula":
             backend_name = self._resolved_backend_name()

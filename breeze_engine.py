@@ -147,7 +147,9 @@ def probe_binary_version(binary: Optional[Path]) -> str:
             **_subprocess_kwargs(text=True),
         )
         combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-        if "97ec890" in combined:
+        if "f259fede" in combined:
+            detected = "v0.9.9-sonora-f259fede"
+        elif "97ec890" in combined:
             detected = AUDIOCPP_MAC_VERSION
         else:
             m = re.search(r"v?(\d+\.\d+\.\d+(?:-mr\d+(?:-[a-z0-9]+)?)?)", combined)

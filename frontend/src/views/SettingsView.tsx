@@ -4296,7 +4296,10 @@ export function SettingsView({
                                   : 'audio.cpp · ACE Music v0.3.0 build (97ec890)'
                               }
                               if (rawVer.includes('sonora')) {
-                                return isZh ? `audio.cpp · Sonora 自编译 (${rawVer})` : `audio.cpp · Sonora build (${rawVer})`
+                                const shortSha = rawVer.replace(/^v[\d.]+-sonora-/, '')
+                                return isZh
+                                  ? `audio.cpp · Sonora 自编译 (${shortSha}) · 动态管理`
+                                  : `audio.cpp · Sonora build (${shortSha}) · dynamic`
                               }
                               return `audio.cpp ${rawVer}`
                             })()}
