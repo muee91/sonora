@@ -1750,7 +1750,7 @@ export function QuickStudioView({
           <ConcentricCard
             level="outer"
             padding="none"
-            className="shrink-0 lg:flex-1 lg:min-h-[300px] flex flex-col p-4 sm:p-5"
+            className="shrink-0 lg:grow lg:shrink-0 lg:basis-auto flex flex-col p-4 sm:p-5"
           >
             <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 mb-3">
               <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
