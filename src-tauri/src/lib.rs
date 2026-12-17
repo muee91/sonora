@@ -677,7 +677,7 @@ pub fn run() {
             )
             .title("Sonora")
             .inner_size(1380.0, 880.0)
-            .min_inner_size(1120.0, 700.0)
+            .min_inner_size(1340.0, 780.0)
             .center()
             .background_color(Color(11, 13, 17, 255))
             .on_navigation(move |url| {

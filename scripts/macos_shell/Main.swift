@@ -484,7 +484,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             backing: .buffered,
             defer: false
         )
-        window.minSize = NSSize(width: 1120, height: 700)
+        window.minSize = NSSize(width: 1340, height: 800)
+        window.contentMinSize = NSSize(width: 1340, height: 780)
         window.center()
         window.title = "Sonora"
         window.titleVisibility = .hidden
