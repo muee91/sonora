@@ -734,20 +734,19 @@ export function VoiceConvertView({
     <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
       <div className="max-w-[1360px] mx-auto flex flex-col gap-4 lg:h-full lg:min-h-0">
         {backend.checked && !vcReady && (
-          <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
+          <div className="shrink-0 flex items-center justify-between gap-3 px-1 text-xs text-ink-muted">
             <span>
               {isZh
-                ? '需要安装 CosyVoice3 口播换声模型 (2.1 GB)'
+                ? '需要安装 CosyVoice3 口播换声模型（2.1 GB）'
                 : 'CosyVoice3 Speech Voice Swap model required (2.1 GB)'}
             </span>
-            <PillButton
-              size="xs"
-              variant="primary"
-              soundEnabled={soundEnabled}
+            <button
+              type="button"
               onClick={() => onOpenSettings('cosyvoice3')}
+              className="shrink-0 text-[12px] font-medium text-amber-600 dark:text-amber-300 hover:text-amber-500 dark:hover:text-amber-200 underline underline-offset-2 cursor-pointer transition-colors"
             >
               {isZh ? '前往引擎与设置下载' : 'Download in Settings'}
-            </PillButton>
+            </button>
           </div>
         )}
 
@@ -787,7 +786,13 @@ export function VoiceConvertView({
                     className="flex-1 min-w-0"
                   >
                     <SelectTrigger
-                      aria-label={isZh ? '选择目标音色' : 'Select Target Voice'}
+                      aria-label={`${isZh ? '选择目标音色' : 'Select Target Voice'}: ${activeTarget.name}${
+                        activeTarget.gender === 'male'
+                          ? isZh ? ' · 男' : ' · M'
+                          : activeTarget.gender === 'female'
+                            ? isZh ? ' · 女' : ' · F'
+                            : ''
+                      } · ${activeTarget.badge}`}
                       className="h-9 px-3.5 bg-[#0b0d12] border-white/[0.09] text-[13.5px] font-medium text-[#f4f5f8]"
                     >
                       <SelectValue />
@@ -1168,13 +1173,45 @@ export function VoiceConvertView({
                   </PillButton>
                 </div>
               ) : (
-                <div className="ml-auto flex flex-col items-end gap-1">
+                <div className="ml-auto flex items-center">
                   <PillButton
                     variant="primary"
                     size="md"
                     sound="spark"
                     soundEnabled={soundEnabled}
                     disabled={!sourceBlob || !activeTarget || recording}
+                    title={
+                      recording
+                        ? isZh
+                          ? '正在录音，请先停止录音再开始换声'
+                          : 'Stop recording before swapping'
+                        : !sourceBlob
+                          ? isZh
+                            ? '请先上传或录制一段原音频'
+                            : 'Upload or record source audio first'
+                          : !activeTarget
+                            ? isZh
+                              ? '请先选择一个目标音色'
+                              : 'Select a target voice first'
+                            : undefined
+                    }
+                    aria-label={
+                      !sourceBlob || !activeTarget || recording
+                        ? `${isZh ? '开始换声' : 'Swap Voice'} — ${
+                            recording
+                              ? isZh
+                                ? '正在录音，请先停止录音再开始换声'
+                                : 'Stop recording before swapping'
+                              : !sourceBlob
+                                ? isZh
+                                  ? '请先上传或录制一段原音频'
+                                  : 'Upload or record source audio first'
+                                : isZh
+                                  ? '请先选择一个目标音色'
+                                  : 'Select a target voice first'
+                          }`
+                        : undefined
+                    }
                     onClick={() => handleConvert()}
                     className="h-9 px-4 text-[12.5px]"
                   >
@@ -1184,24 +1221,6 @@ export function VoiceConvertView({
                       {modEnterShortcutLabel()}
                     </kbd>
                   </PillButton>
-                  {(!sourceBlob || !activeTarget || recording) && (
-                    <span
-                      data-testid="vc-disabled-reason"
-                      className="text-[11px] text-ink-muted leading-tight"
-                    >
-                      {recording
-                        ? isZh
-                          ? '正在录音，请先停止录音再开始换声'
-                          : 'Stop recording before swapping'
-                        : !sourceBlob
-                          ? isZh
-                            ? '请先上传或录制一段原音频'
-                            : 'Upload or record source audio first'
-                          : isZh
-                            ? '请先选择一个目标音色'
-                            : 'Select a target voice first'}
-                    </span>
-                  )}
                 </div>
               )}
             </div>
@@ -1220,9 +1239,11 @@ export function VoiceConvertView({
                 <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                   {isZh ? '换声试听' : 'Swapped Takes'}
                 </h2>
-                <span className="font-mono-tabular text-[11.5px] text-ink-muted">
-                  {state.vcHistory.length}
-                </span>
+                {state.vcHistory.length > 0 && (
+                  <span className="font-mono-tabular text-[11.5px] text-ink-muted">
+                    {state.vcHistory.length}
+                  </span>
+                )}
               </div>
               {state.vcHistory.length > 0 && (
                 <PillButton
@@ -1281,8 +1302,8 @@ export function VoiceConvertView({
                               {item.targetVoiceName}
                             </span>
                             {idx === 0 && (
-                              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-lg bg-amber-400/15 text-amber-300 border border-amber-400/25">
-                                LATEST
+                              <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-white/[0.06] text-ink-secondary">
+                                {isZh ? '最新' : 'Latest'}
                               </span>
                             )}
                             {item.speed !== 1 && (

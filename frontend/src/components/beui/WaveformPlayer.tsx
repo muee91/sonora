@@ -205,9 +205,8 @@ export function WaveformPlayer({
           compact ? 'w-8 h-8' : 'w-9 h-9'
         } ${
           isActive && isPlaying
-            ? accent === 'emerald'
-              ? 'bg-emerald-400 text-[#08090d] border-emerald-300 shadow-[0_0_20px_-4px_rgba(16,185,129,0.75)]'
-              : 'bg-amber-400 text-[#08090d] border-amber-300 shadow-[0_0_20px_-4px_rgba(245,158,11,0.75)]'
+            ? // Inline cards stay neutral while the floating dock owns the single solid amber play/pause control
+              'bg-transparent text-ink-secondary border-border-strong hover:bg-surface-hover hover:text-ink-primary'
             : 'bg-[#1c202c] text-[#f4f5f8] border-white/[0.11] hover:bg-[#252a39] hover:border-white/[0.18]'
         }`}
       >

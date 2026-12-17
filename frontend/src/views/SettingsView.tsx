@@ -3120,6 +3120,15 @@ export function SettingsView({
                   </div>
                 )
 
+                const renderNonCommercialSuffix = (
+                  tier?: 'commercial' | 'community_commercial' | 'non_commercial',
+                ) =>
+                  tier === 'non_commercial' ? (
+                    <span className="text-ink-muted">
+                      {` · ${txt(COPY.engines.licenseNonCommercialShort, isZh)}`}
+                    </span>
+                  ) : null
+
                 const renderStatusReadout = (
                   dotCls: string,
                   label: string,
@@ -3289,6 +3298,7 @@ export function SettingsView({
                                   <span className="font-mono-tabular text-ink-muted">
                                     {` · ${installedCount}/${ids.length}`}
                                   </span>
+                                  {renderNonCommercialSuffix(activeAddon?.license_tier)}
                                 </div>
                               </div>
                             </div>
@@ -3533,6 +3543,7 @@ export function SettingsView({
                                             {isZh
                                               ? `${meta.subZh} · ${meta.variantZh}`
                                               : `${meta.subEn} · ${meta.variantEn}`}
+                                            {renderNonCommercialSuffix(addon?.license_tier)}
                                           </div>
                                         </div>
                                       </div>
@@ -3852,6 +3863,7 @@ export function SettingsView({
                                     </div>
                                     <div className="text-[11.5px] text-ink-muted truncate leading-4 mt-0.5">
                                       {isZh ? '本地零样本克隆与配音 · GGUF Q8_0' : 'Local zero-shot clone & TTS · GGUF Q8_0'}
+                                      {renderNonCommercialSuffix(breezeStatus?.license_tier || 'non_commercial')}
                                     </div>
                                   </div>
                                 </div>
@@ -3984,6 +3996,9 @@ export function SettingsView({
                                         <span className="font-mono-tabular text-ink-muted">
                                           {` · ${sfxInstalledCount}/${sfxModels.length}`}
                                         </span>
+                                        {renderNonCommercialSuffix(
+                                          selectedSfxModel?.license_tier || sfxStatus?.license_tier || 'community_commercial',
+                                        )}
                                       </div>
                                     </div>
                                   </div>
@@ -4137,6 +4152,9 @@ export function SettingsView({
                                                 </div>
                                                 <div className="text-[11px] text-ink-muted truncate leading-4">
                                                   {`${conciseSfxVariantSpec(m, isZh)}${m.max_duration ? ` · ≤ ${m.max_duration}s` : ''}`}
+                                                  {renderNonCommercialSuffix(
+                                                    m.license_tier || sfxStatus?.license_tier || 'community_commercial',
+                                                  )}
                                                 </div>
                                               </div>
                                             </div>
@@ -4328,6 +4346,7 @@ export function SettingsView({
                                               ? `${meta.subZh} · ${meta.variantZh.split('·')[0].trim()}`
                                               : `${meta.subEn} · ${meta.variantEn.split('·')[0].trim()}`
                                             : addon.desc_zh}
+                                          {renderNonCommercialSuffix(addon.license_tier)}
                                         </div>
                                       </div>
                                     </div>
@@ -4581,6 +4600,7 @@ export function SettingsView({
                                           {isZh
                                             ? '离线写词编曲 · AI 导演 · 提示词润色 · Q4_K_M'
                                             : 'Offline lyrics, director & prompt LLM · Q4_K_M'}
+                                          {renderNonCommercialSuffix(localLlmStatus?.license_tier)}
                                         </div>
                                       </div>
                                     </div>

@@ -87,6 +87,7 @@ export const COPY = {
       name: e('Gemini 云端', 'Gemini Cloud'),
       cloudLabel: e('Gemini 云端', 'Gemini Cloud'),
     },
+    licenseNonCommercialShort: e('仅非商', 'Non-commercial only'),
   },
   actions: {
     cancel: e('取消', 'Cancel'),
@@ -190,15 +191,11 @@ export const COPY = {
   remote: {
     sectionTitle: e('局域网手机访问', 'LAN Mobile Access'),
     sectionSubtitle: e(
-      '手机本地播放与独立创作（电脑提供 AI 算力，音频在手机播放）',
-      'Local phone playback & independent creation (PC runs AI, audio plays on phone)',
+      '手机本地播放与独立创作 · 电脑提供 AI 算力',
+      'Local phone playback & creation · PC runs AI',
     ),
     toggleTitle: e('开启局域网手机访问', 'Enable LAN Mobile Access'),
-    toggleDesc: e(
-      '默认关闭；开启后仅绑定所选私网网卡，手机扫码即可独立使用 Sonora（音频在手机本地播放），关闭或切换网卡将立即断开全部手机连接',
-      'Off by default; binds only to the selected private LAN interface so phones can use Sonora independently with local audio playback, revoking all sessions on disable or switch',
-    ),
-    statusEnabled: e('局域网可访问', 'LAN Accessible'),
+    statusEnabled: e('已开启', 'Enabled'),
     statusDisabled: e('已关闭', 'Disabled'),
     statusSwitching: e('正在切换…', 'Switching…'),
     bindAddressLabel: e('当前绑定地址', 'Bound Address'),
@@ -287,6 +284,12 @@ export const COPY = {
       'All {count} paired phone(s) will be disconnected immediately and must pair again.',
     ),
     confirmKickAllOk: e('断开全部', 'Disconnect All'),
+    confirmKickDeviceTitle: e('断开已配对设备？', 'Disconnect Paired Device?'),
+    confirmKickDeviceMsg: e(
+      '将立即断开「{name}」的连接，后续需要重新扫码或输入配对码才能访问。',
+      '"{name}" will be disconnected immediately and must pair again.',
+    ),
+    confirmKickDeviceOk: e('断开', 'Disconnect'),
     devicesTitle: e('已连接 / 已配对设备（{count}）', 'Connected / Paired Devices ({count})'),
     devicesEmpty: e(
       '暂无已配对手机。请使用手机相机扫描上方二维码完成连接。',
@@ -294,7 +297,6 @@ export const COPY = {
     ),
     deviceOnline: e('实时在线', 'Live'),
     devicePaired: e('已配对 · 暂未在线', 'Paired · Idle'),
-    statusIndicatorOn: e('局域网手机访问已开启', 'LAN mobile access on'),
     qrExpiredOverlayHint: e('二维码已失效', 'QR expired'),
     deviceLastSeen: e('最近活跃：{time}', 'Last active: {time}'),
     kickDevice: e('断开', 'Disconnect'),

@@ -120,7 +120,7 @@ describe('FloatingAudioDock (#9, #24)', () => {
     expect(onTogglePlayerView).toHaveBeenCalledTimes(1)
   })
 
-  it('P2 #31: volume capsule is always visible and wheel scrolling clamps at 100% unity', async () => {
+  it('P2 #31: volume capsule stays collapsed until hover/focus and wheel scrolling clamps at 100% unity', async () => {
     const onVolumeChange = vi.fn()
     const songTrack: AudioTrack = {
       id: 'song-1',
@@ -150,8 +150,8 @@ describe('FloatingAudioDock (#9, #24)', () => {
     })
     const capsule = container.querySelector('[data-testid="dock-volume-capsule"]') as HTMLElement | null
     expect(capsule).not.toBeNull()
-    expect(capsule?.className).toContain('opacity-100')
-    expect(capsule?.className).not.toContain('opacity-0')
+    expect(capsule?.className).toContain('opacity-0')
+    expect(capsule?.className).not.toContain('opacity-100')
 
     const volSlider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement | null
     expect(volSlider).not.toBeNull()
@@ -163,6 +163,219 @@ describe('FloatingAudioDock (#9, #24)', () => {
     expect(onVolumeChange).toHaveBeenCalled()
     const lastArg = onVolumeChange.mock.calls[onVolumeChange.mock.calls.length - 1]?.[0]
     expect(lastArg).toBeLessThanOrEqual(1)
+  })
+
+  it('keeps the volume capsule open when keyboard focus stays inside it after mouseLeave', async () => {
+    const songTrack: AudioTrack = {
+      id: 'song-1',
+      url: '/demo_audio/song.wav',
+      title: 'Midnight Rain',
+      subtitle: 'Ballad',
+      duration: 120,
+      source: 'song',
+      lyrics: '[verse]\nHello',
+    }
+    await act(async () => {
+      root.render(
+        <FloatingAudioDock
+          player={makePlayer(songTrack)}
+          locale="zh"
+          soundEnabled={false}
+          volume={1}
+          muted={false}
+          onVolumeChange={vi.fn()}
+          onToggleMute={vi.fn()}
+          onTogglePlay={vi.fn()}
+          onSeek={vi.fn()}
+          onCycleRate={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      )
+    })
+    const capsule = container.querySelector('[data-testid="dock-volume-capsule"]') as HTMLElement | null
+    const volSlider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement | null
+    expect(capsule).not.toBeNull()
+    expect(volSlider).not.toBeNull()
+    expect(capsule?.className).toContain('opacity-0')
+
+    // Focus the slider: capsule opens. Dispatch a bubbling mouseout to an outside relatedTarget
+    // (React synthesizes onMouseLeave from mouseout, so this genuinely exercises the handler).
+    await act(async () => {
+      volSlider?.focus()
+    })
+    expect(capsule?.className).toContain('opacity-100')
+    const wrap = volSlider?.closest('.no-drag') as HTMLElement | null
+    expect(wrap).not.toBeNull()
+    await act(async () => {
+      wrap?.dispatchEvent(
+        new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }),
+      )
+    })
+    expect(capsule?.className).toContain('opacity-100')
+    expect(capsule?.className).not.toContain('opacity-0')
+
+    // Blurring out of the wrapper closes the capsule
+    await act(async () => {
+      volSlider?.blur()
+    })
+    expect(capsule?.className).toContain('opacity-0')
+  })
+
+  it('keeps the volume capsule open when the pointer leaves mid-drag', async () => {
+    const songTrack: AudioTrack = {
+      id: 'song-1',
+      url: '/demo_audio/song.wav',
+      title: 'Midnight Rain',
+      subtitle: 'Ballad',
+      duration: 120,
+      source: 'song',
+      lyrics: '[verse]\nHello',
+    }
+    await act(async () => {
+      root.render(
+        <FloatingAudioDock
+          player={makePlayer(songTrack)}
+          locale="zh"
+          soundEnabled={false}
+          volume={1}
+          muted={false}
+          onVolumeChange={vi.fn()}
+          onToggleMute={vi.fn()}
+          onTogglePlay={vi.fn()}
+          onSeek={vi.fn()}
+          onCycleRate={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      )
+    })
+    const capsule = container.querySelector('[data-testid="dock-volume-capsule"]') as HTMLElement | null
+    const volSlider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement | null
+    const wrap = volSlider?.closest('.no-drag') as HTMLElement | null
+    expect(capsule).not.toBeNull()
+    expect(volSlider).not.toBeNull()
+    expect(wrap).not.toBeNull()
+    volSlider!.setPointerCapture = vi.fn()
+    volSlider!.releasePointerCapture = vi.fn()
+    volSlider!.hasPointerCapture = vi.fn(() => true)
+
+    // Hover the wrapper to expand the capsule (React derives onMouseEnter from mouseover)
+    await act(async () => {
+      wrap!.dispatchEvent(
+        new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }),
+      )
+    })
+    expect(capsule?.className).toContain('opacity-100')
+
+    // Press the slider and ensure no keyboard focus is inside the wrapper so only hover/drag keep it open
+    await act(async () => {
+      volSlider!.dispatchEvent(
+        Object.assign(new Event('pointerdown', { bubbles: true, cancelable: true }), {
+          button: 0,
+          pointerType: 'mouse',
+          pointerId: 1,
+          clientY: 40,
+        }),
+      )
+    })
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    expect(wrap?.contains(document.activeElement)).toBe(false)
+    expect(capsule?.className).toContain('opacity-100')
+
+    // Mouse leaves the wrapper mid-drag: capsule must stay open
+    await act(async () => {
+      wrap!.dispatchEvent(
+        new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }),
+      )
+    })
+    expect(capsule?.className).toContain('opacity-100')
+    expect(capsule?.className).not.toContain('opacity-0')
+
+    // Releasing the pointer outside the wrapper collapses the capsule on its own
+    // (no second mouseout is dispatched because a real pointer is already outside).
+    await act(async () => {
+      volSlider!.dispatchEvent(
+        Object.assign(new Event('pointerup', { bubbles: true, cancelable: true }), {
+          button: 0,
+          pointerType: 'mouse',
+          pointerId: 1,
+        }),
+      )
+    })
+    expect(capsule?.className).toContain('opacity-0')
+  })
+
+  it('keeps the volume capsule open after pointerup outside when keyboard focus remains inside it', async () => {
+    const songTrack: AudioTrack = {
+      id: 'song-1',
+      url: '/demo_audio/song.wav',
+      title: 'Midnight Rain',
+      subtitle: 'Ballad',
+      duration: 120,
+      source: 'song',
+      lyrics: '[verse]\nHello',
+    }
+    await act(async () => {
+      root.render(
+        <FloatingAudioDock
+          player={makePlayer(songTrack)}
+          locale="zh"
+          soundEnabled={false}
+          volume={1}
+          muted={false}
+          onVolumeChange={vi.fn()}
+          onToggleMute={vi.fn()}
+          onTogglePlay={vi.fn()}
+          onSeek={vi.fn()}
+          onCycleRate={vi.fn()}
+          onDismiss={vi.fn()}
+        />,
+      )
+    })
+    const capsule = container.querySelector('[data-testid="dock-volume-capsule"]') as HTMLElement | null
+    const volSlider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement | null
+    const wrap = volSlider?.closest('.no-drag') as HTMLElement | null
+    expect(capsule).not.toBeNull()
+    expect(volSlider).not.toBeNull()
+    expect(wrap).not.toBeNull()
+    volSlider!.setPointerCapture = vi.fn()
+    volSlider!.releasePointerCapture = vi.fn()
+    volSlider!.hasPointerCapture = vi.fn(() => true)
+
+    await act(async () => {
+      wrap!.dispatchEvent(
+        new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }),
+      )
+      volSlider!.focus()
+    })
+    await act(async () => {
+      volSlider!.dispatchEvent(
+        Object.assign(new Event('pointerdown', { bubbles: true, cancelable: true }), {
+          button: 0,
+          pointerType: 'mouse',
+          pointerId: 1,
+          clientY: 40,
+        }),
+      )
+    })
+    expect(wrap?.contains(document.activeElement)).toBe(true)
+
+    await act(async () => {
+      wrap!.dispatchEvent(
+        new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }),
+      )
+    })
+    await act(async () => {
+      volSlider!.dispatchEvent(
+        Object.assign(new Event('pointerup', { bubbles: true, cancelable: true }), {
+          button: 0,
+          pointerType: 'mouse',
+          pointerId: 1,
+        }),
+      )
+    })
+    // Keyboard focus is still inside the capsule, so it must stay visible
+    expect(capsule?.className).toContain('opacity-100')
+    expect(capsule?.className).not.toContain('opacity-0')
   })
 
   it('clamps drag, keyboard and aria-valuemax to 0-100% unity', async () => {

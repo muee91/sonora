@@ -365,7 +365,7 @@ export function SystemSetupPanel({
           {!isStatusAvailable ? (
             <div
               data-testid="setup-panel-offline"
-              className="md:col-span-3 rounded-xl bg-surface-card border border-border-subtle px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+              className="md:col-span-3 rounded-xl px-1 py-2 flex flex-wrap items-center justify-between gap-3"
             >
               <div className="space-y-0.5 min-w-0">
                 <div className="font-display text-[13px] font-semibold text-ink-primary">

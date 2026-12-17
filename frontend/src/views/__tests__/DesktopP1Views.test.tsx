@@ -327,7 +327,7 @@ describe('Desktop blind review P1 view behaviors', () => {
       textarea.dispatchEvent(new Event('input', { bubbles: true }))
     })
     const starterBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('s') && b.className.includes('rounded-2xl'),
+      b.textContent?.includes('深海监听站舱内压迫') && b.className.includes('rounded-2xl'),
     )
     expect(starterBtn).toBeDefined()
     await act(async () => {
@@ -631,13 +631,14 @@ describe('Desktop blind review P1 view behaviors', () => {
     expect(container.textContent).toMatch(/OpenAI \/ Ollama · 未填写模型/)
     expect(container.textContent).not.toContain('OpenAI / Ollama ·  ')
 
-    // LicenseBadge compact: focusable + explicit inline non-commercial short label
+    // LicenseBadge compact: focusable icon-only shield (no inline text label colliding with row titles)
     await act(async () => {
       root.render(<LicenseBadge compact locale="zh" tier="non_commercial" note="研究用途" />)
     })
-    const badge = container.querySelector('[data-testid="license-badge-short-label"]')?.parentElement as HTMLElement | null
+    const badge = container.querySelector('[role="img"]') as HTMLElement | null
     expect(badge?.getAttribute('tabindex')).toBe('0')
-    expect(container.textContent).toContain('仅非商')
+    expect(badge?.getAttribute('aria-label')).toContain('仅非商研究')
+    expect(container.textContent).not.toContain('仅非商')
 
     // About page: Check Updates is the amber primary action, Welcome Guide is secondary
     const onCheckUpdate = vi.fn()
@@ -727,12 +728,18 @@ describe('Desktop blind review P1 view behaviors', () => {
     })
     expect(onOpenSettings).toHaveBeenCalledWith('breeze')
 
-    // VoiceConvertView disabled reason shown next to disabled primary button
+    // VoiceConvertView disabled primary button carries the reason via title + aria-label (no extra inline line)
     await act(async () => {
       root.render(<VoiceConvertView {...base} />)
     })
     await flushMicrotasks()
-    expect(container.querySelector('[data-testid="vc-disabled-reason"]')?.textContent).toContain('原音频')
+    expect(container.querySelector('[data-testid="vc-disabled-reason"]')).toBeNull()
+    const swapBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      (b.getAttribute('aria-label') || '').includes('开始换声'),
+    ) as HTMLButtonElement | undefined
+    expect(swapBtn?.disabled).toBe(true)
+    expect(swapBtn?.getAttribute('aria-label')).toContain('原音频')
+    expect(swapBtn?.getAttribute('title')).toContain('原音频')
 
     // SlidingTabs ArrowRight / ArrowLeft switches tabs
     const onChange = vi.fn()

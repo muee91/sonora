@@ -3220,20 +3220,19 @@ export function SongStudioView({
     <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
       <div className="max-w-[1360px] mx-auto flex flex-col gap-4 lg:h-full lg:min-h-0">
         {backend.checked && !songReady && (
-          <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
+          <div className="shrink-0 flex items-center justify-between gap-3 px-1 text-xs text-ink-muted">
             <span>
               {isZh
                 ? '需要安装 AI 写歌模型（ACE Music V1 Flash 或 ACE-Step 1.5）'
                 : 'AI Song engine required (ACE Music V1 Flash or ACE-Step 1.5)'}
             </span>
-            <PillButton
-              size="xs"
-              variant="primary"
-              soundEnabled={soundEnabled}
+            <button
+              type="button"
               onClick={() => onOpenSettings('song')}
+              className="shrink-0 text-[12px] font-medium text-amber-600 dark:text-amber-300 hover:text-amber-500 dark:hover:text-amber-200 underline underline-offset-2 cursor-pointer transition-colors"
             >
               {isZh ? '前往引擎与设置下载' : 'Download in Settings'}
-            </PillButton>
+            </button>
           </div>
         )}
 
@@ -3632,33 +3631,31 @@ export function SongStudioView({
                 </AnimatePresence>
 
                 {!attachedSong && !instrumental && backend.checked && !hasLlm && (
-                  <div className="shrink-0 px-3.5 py-2.5 rounded-2xl bg-status-amber-bg border border-status-amber-border flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                    <span className="text-status-amber-ink leading-snug">
+                  <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-ink-muted">
+                    <span className="leading-snug">
                       {isZh
                         ? '还没有配置写词模型，一句话自动写词前需先准备离线 Qwen3.5-4B 或云端密钥。'
                         : 'No lyric LLM configured yet. Set up offline Qwen3.5-4B or an API key for one-sentence songs.'}
                     </span>
-                    <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-                      <PillButton
-                        size="xs"
-                        variant="ghost"
-                        soundEnabled={soundEnabled}
+                    <div className="flex items-center gap-3 shrink-0 ml-auto">
+                      <button
+                        type="button"
                         onClick={() => {
                           userPickedModeRef.current = true
                           if (simpleIdea.trim()) setStylePrompt(simpleIdea.trim())
                           setComposerMode('custom')
                         }}
+                        className="text-[12px] text-ink-muted hover:text-ink-primary underline-offset-2 hover:underline cursor-pointer transition-colors"
                       >
                         {isZh ? '手动写词' : 'Write Manually'}
-                      </PillButton>
-                      <PillButton
-                        size="xs"
-                        variant="primary"
-                        soundEnabled={soundEnabled}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => onOpenSettings('llm')}
+                        className="text-[12px] font-medium text-amber-600 dark:text-amber-300 hover:text-amber-500 dark:hover:text-amber-200 underline underline-offset-2 cursor-pointer transition-colors"
                       >
                         {isZh ? '去配置 / 下载' : 'Configure'}
-                      </PillButton>
+                      </button>
                     </div>
                   </div>
                 )}
@@ -3674,7 +3671,19 @@ export function SongStudioView({
                       className="w-[90px] shrink-0"
                     >
                       <SelectTrigger
-                        aria-label={isZh ? '歌曲语言' : 'Song Language'}
+                        aria-label={`${isZh ? '歌曲语言' : 'Song Language'}: ${
+                          language === 'zh'
+                            ? isZh ? '普通话' : 'Mandarin'
+                            : language === 'yue'
+                              ? isZh ? '粤语' : 'Cantonese'
+                              : language === 'en'
+                                ? 'English'
+                                : language === 'ja'
+                                  ? '日本語'
+                                  : language === 'ko'
+                                    ? isZh ? '韩语' : 'Korean'
+                                    : isZh ? '自动语种' : 'Auto'
+                        }`}
                         className="h-8 px-3 gap-1 bg-[#0b0d12] border-white/[0.08] text-[11.5px] text-[#e7eaf2]"
                       >
                         <SelectValue />
@@ -3786,11 +3795,7 @@ export function SongStudioView({
                           ? '移除附加歌曲即可切回「写新歌」'
                           : 'Detach song to write a brand-new track'}
                       </span>
-                    ) : (
-                      <span className="font-mono-tabular text-[11.5px] text-[#7c8497]">
-                        {SONG_ENGINE_FULL_LABELS[effectiveSongModel]}
-                      </span>
-                    )}
+                    ) : null}
                   </div>
 
                   <div className="flex items-center gap-2 ml-auto shrink-0">
@@ -3888,11 +3893,11 @@ export function SongStudioView({
                       <span>
                         {aiComposing
                           ? isZh
-                            ? 'AI 编排中…'
+                            ? '编排中…'
                             : 'Drafting…'
                           : isZh
-                            ? '一键生成'
-                            : 'Generate'}
+                            ? '生成歌曲'
+                            : 'Generate Song'}
                       </span>
                       <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
                         {modEnterShortcutLabel()}
@@ -4853,7 +4858,19 @@ export function SongStudioView({
                       className="w-[88px] shrink-0"
                     >
                       <SelectTrigger
-                        aria-label={isZh ? '歌曲语言' : 'Song Language'}
+                        aria-label={`${isZh ? '歌曲语言' : 'Song Language'}: ${
+                          language === 'zh'
+                            ? isZh ? '普通话' : 'Mandarin'
+                            : language === 'yue'
+                              ? isZh ? '粤语' : 'Cantonese'
+                              : language === 'en'
+                                ? 'English'
+                                : language === 'ja'
+                                  ? '日本語'
+                                  : language === 'ko'
+                                    ? isZh ? '韩语' : 'Korean'
+                                    : isZh ? '自动语种' : 'Auto'
+                        }`}
                         className="h-8 px-3 gap-1 bg-[#0b0d12] border-white/[0.08] text-[11.5px] text-[#e7eaf2]"
                       >
                         <SelectValue />
@@ -5178,12 +5195,11 @@ export function SongStudioView({
                       options={songEngineOptions}
                     />
                   ) : (
-                    <span className="font-mono-tabular text-[11.5px] text-[#7c8497]">
-                      {SONG_ENGINE_FULL_LABELS[effectiveSongModel]} · 48kHz Stereo
-                      {!(supportsInstrumental && instrumental) && (isZh ? ' · 带唱建议 ≥45s' : ' · Vocals ≥45s')}
+                    <span className="text-[11.5px] text-[#7c8497]">
+                      {!(supportsInstrumental && instrumental) && (isZh ? '带唱建议 ≥45s' : 'Vocals ≥45s')}
                       {isAceMusic && (
                         <>
-                          {' · '}
+                          {!(supportsInstrumental && instrumental) ? ' · ' : ''}
                           <a
                             href="https://acemusic.ai"
                             target="_blank"
@@ -5340,9 +5356,11 @@ export function SongStudioView({
                   <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
                     {isZh ? '歌曲试听' : 'Generated Songs'}
                   </h2>
+                {state.songHistory.length > 0 && (
                   <span className="font-mono-tabular text-[11.5px] text-ink-muted">
                     {state.songHistory.length}
                   </span>
+                )}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <input

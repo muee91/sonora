@@ -115,11 +115,14 @@ export function FloatingAudioDock({
   const [scrubRatio, setScrubRatio] = useState<number | null>(null)
   const [hoverRatio, setHoverRatio] = useState<number | null>(null)
   const [volDragging, setVolDragging] = useState(false)
+  const [volHover, setVolHover] = useState(false)
+  const volWrapRef = useRef<HTMLDivElement>(null)
   const [exportingDock, setExportingDock] = useState(false)
   const scrubRef = useRef<HTMLDivElement>(null)
   const volTrackRef = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
   const volDraggingRef = useRef(false)
+  const volLeftDuringDragRef = useRef(false)
   const canOpenPlayer = Boolean(
     onTogglePlayerView &&
       track &&
@@ -252,6 +255,8 @@ export function FloatingAudioDock({
         <motion.div
           key="floating-audio-dock"
           data-audio-dock
+          role="region"
+          aria-label={isZh ? '音频播放控制栏' : 'Audio player dock'}
           initial={{ opacity: 0, y: 24, scale: 0.985 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 20, scale: 0.985 }}
@@ -546,9 +551,32 @@ export function FloatingAudioDock({
                 </button>
               )}
 
-              {/* Compact Mute button with hover-reveal vertical frosted volume capsule (saves ~135px dock width!) */}
+              {/* Compact Mute button with hover/focus-reveal vertical frosted volume capsule */}
               <div
+                ref={volWrapRef}
                 className="relative flex items-center justify-center shrink-0 no-drag"
+                onMouseEnter={() => {
+                  volLeftDuringDragRef.current = false
+                  setVolHover(true)
+                }}
+                onMouseLeave={() => {
+                  // Keep the capsule (and its focus ring) open while keyboard focus is still inside it
+                  // or a pointer drag is in progress; otherwise collapse it.
+                  if (volDraggingRef.current) volLeftDuringDragRef.current = true
+                  const focusInside = Boolean(volWrapRef.current?.contains(document.activeElement))
+                  if (!volDraggingRef.current && !focusInside) setVolHover(false)
+                }}
+                onFocus={() => setVolHover(true)}
+                onBlur={(e) => {
+                  const nextFocused = e.relatedTarget as Node | null
+                  if (
+                    !e.currentTarget.contains(nextFocused) &&
+                    !volDraggingRef.current &&
+                    !volWrapRef.current?.contains(document.activeElement)
+                  ) {
+                    setVolHover(false)
+                  }
+                }}
                 onWheel={(e) => {
                   e.preventDefault()
                   const delta = e.deltaY < 0 ? 0.05 : -0.05
@@ -559,7 +587,11 @@ export function FloatingAudioDock({
               >
                 <div
                   data-testid="dock-volume-capsule"
-                  className="absolute left-1/2 -translate-x-1/2 bottom-full pb-3 z-50 transition-[opacity,transform] duration-200 ease-out opacity-100 translate-y-0 pointer-events-auto"
+                  className={`absolute left-1/2 -translate-x-1/2 bottom-full pb-3 z-50 transition-[opacity,transform] duration-200 ease-out ${
+                    volHover || volDragging
+                      ? 'opacity-100 translate-y-0 pointer-events-auto'
+                      : 'opacity-0 translate-y-1.5 pointer-events-none'
+                  }`}
                 >
                   <div
                     className="w-11 py-3 px-2 rounded-full bg-popover/96 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-10px_rgba(0,0,0,0.55)] flex flex-col items-center gap-2.5"
@@ -613,10 +645,22 @@ export function FloatingAudioDock({
                         } catch {
                           // ignore
                         }
+                        // Pointer was released outside the wrapper (no second mouseout will arrive):
+                        // collapse the capsule unless keyboard focus is still inside it.
+                        const leftDuringDrag = volLeftDuringDragRef.current
+                        volLeftDuringDragRef.current = false
+                        if (leftDuringDrag && !volWrapRef.current?.contains(document.activeElement)) {
+                          setVolHover(false)
+                        }
                       }}
                       onPointerCancel={() => {
                         volDraggingRef.current = false
                         setVolDragging(false)
+                        const leftDuringDrag = volLeftDuringDragRef.current
+                        volLeftDuringDragRef.current = false
+                        if (leftDuringDrag && !volWrapRef.current?.contains(document.activeElement)) {
+                          setVolHover(false)
+                        }
                       }}
                       onDoubleClick={() => {
                         playUiSound('tick', soundEnabled)

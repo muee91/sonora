@@ -941,7 +941,7 @@ export function AdrView({
       {backend.checked && !patchModelReady && (
         <div
           data-testid="adr-model-banner"
-          className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200"
+          className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-ink-muted"
         >
           <span>
             {isGemini
@@ -952,14 +952,13 @@ export function AdrView({
                 ? '尚未下载 Breeze-TTS-2 本地补录模型（约 5.1 GB），无法执行局部补录。'
                 : 'Breeze-TTS-2 local patch model (~5.1 GB) is not installed yet.'}
           </span>
-          <PillButton
-            size="xs"
-            variant="primary"
-            soundEnabled={soundEnabled}
+          <button
+            type="button"
             onClick={() => onOpenSettings(isGemini ? 'api' : 'breeze')}
+            className="shrink-0 text-[12px] font-medium text-amber-600 dark:text-amber-300 hover:text-amber-500 dark:hover:text-amber-200 underline underline-offset-2 cursor-pointer transition-colors"
           >
             {isZh ? '前往引擎与设置' : 'Open Settings'}
-          </PillButton>
+          </button>
         </div>
       )}
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   Copy,
   KeyRound,
   Loader2,
@@ -257,6 +258,8 @@ export function RemoteControlCard({
   const [copied, setCopied] = useState(false)
   const [copiedCode, setCopiedCode] = useState(false)
   const [revokingId, setRevokingId] = useState<string | null>(null)
+  const [tipsExpanded, setTipsExpanded] = useState(false)
+  const [securityExpanded, setSecurityExpanded] = useState(false)
 
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyCodeResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -512,6 +515,16 @@ export function RemoteControlCard({
 
   const handleRevokeSession = async (session: RemoteSessionInfo) => {
     if (busyAction !== null || revokingId !== null) return
+    if (confirmDialog) {
+      const ok = await confirmDialog({
+        title: txt(COPY.remote.confirmKickDeviceTitle, isZh),
+        message: fmt(txt(COPY.remote.confirmKickDeviceMsg, isZh), { name: session.device_name }),
+        okLabel: txt(COPY.remote.confirmKickDeviceOk, isZh),
+        cancelLabel: txt(COPY.actions.cancel, isZh),
+        danger: true,
+      })
+      if (!ok) return
+    }
     statusReqGenRef.current += 1
     setRevokingId(session.session_id)
     playUiSound('tick', soundEnabled)
@@ -609,10 +622,8 @@ export function RemoteControlCard({
           </h2>
           <span
             data-testid="remote-status-badge"
-            className={`inline-flex items-center gap-1.5 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full border whitespace-nowrap ${
-              isEnabled
-                ? 'bg-status-emerald-bg border-status-emerald-border text-status-emerald-ink'
-                : 'bg-surface-inner border-border-subtle text-ink-muted'
+            className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
+              isEnabled ? 'text-status-emerald-ink' : 'text-ink-muted'
             }`}
           >
             {isEnabled ? (
@@ -629,9 +640,6 @@ export function RemoteControlCard({
             </span>
           </span>
         </div>
-        <span className="text-[11px] text-ink-muted truncate">
-          {txt(COPY.remote.sectionSubtitle, isZh)}
-        </span>
       </div>
 
       <ConcentricCard level="outer" padding="none">
@@ -679,7 +687,7 @@ export function RemoteControlCard({
                   soundEnabled={soundEnabled}
                   data-testid="remote-poll-retry-btn"
                   onClick={() => void fetchStatus(false)}
-                  className="border border-status-amber-border"
+                  className="shrink-0"
                 >
                   <RefreshCw className="w-3 h-3" aria-hidden="true" />
                   <span>{txt(COPY.actions.retry, isZh)}</span>
@@ -718,7 +726,7 @@ export function RemoteControlCard({
                   )}
                 </div>
                 <p className="text-[11.5px] text-ink-muted leading-relaxed">
-                  {txt(COPY.remote.toggleDesc, isZh)}
+                  {txt(COPY.remote.sectionSubtitle, isZh)}
                 </p>
                 {status && !isEnabled && !canEnable && (
                   <p
@@ -813,7 +821,7 @@ export function RemoteControlCard({
                 <div
                   role="status"
                   data-testid="remote-vpn-nic-warning"
-                  className="rounded-2xl bg-status-amber-bg/55 border border-status-amber-border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[11.5px] text-status-amber-ink"
+                  className="rounded-xl bg-status-amber-bg/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[11.5px] text-status-amber-ink"
                 >
                   <div className="flex items-start gap-2 min-w-0 flex-1">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
@@ -916,7 +924,7 @@ export function RemoteControlCard({
                   {activePairingCode && (
                     <div
                       data-testid="remote-pairing-code-box"
-                      className="rounded-2xl bg-surface-inner border border-border-default px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+                      className="rounded-xl bg-surface-inner/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
@@ -987,19 +995,43 @@ export function RemoteControlCard({
                     )}
                   </div>
 
-                  <div
-                    data-testid="remote-qr-tips"
-                    className="rounded-2xl bg-surface-inner/70 border border-border-subtle px-3.5 py-2.5 space-y-1 text-[11px] text-ink-muted leading-relaxed"
-                  >
-                    <div className="font-medium text-ink-secondary">
-                      {txt(COPY.remote.qrTipsTitle, isZh)}
+                  {sessions.length > 0 ? (
+                    <div data-testid="remote-qr-tips" className="pt-0.5 text-[11px] text-ink-muted">
+                      <button
+                        type="button"
+                        aria-expanded={tipsExpanded}
+                        onClick={() => setTipsExpanded((v) => !v)}
+                        className="inline-flex items-center gap-1.5 text-ink-muted hover:text-ink-secondary transition-colors cursor-pointer"
+                      >
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform ${tipsExpanded ? 'rotate-180' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>{txt(COPY.remote.qrTipsTitle, isZh)}</span>
+                      </button>
+                      {tipsExpanded && (
+                        <ul className="list-disc pl-4 space-y-0.5 pt-1 leading-relaxed">
+                          <li>{txt(COPY.remote.qrTipCamera, isZh)}</li>
+                          <li>{txt(COPY.remote.qrTipWifi, isZh)}</li>
+                          <li>{txt(COPY.remote.qrTipVpn, isZh)}</li>
+                        </ul>
+                      )}
                     </div>
-                    <ul className="list-disc pl-4 space-y-0.5">
-                      <li>{txt(COPY.remote.qrTipCamera, isZh)}</li>
-                      <li>{txt(COPY.remote.qrTipWifi, isZh)}</li>
-                      <li>{txt(COPY.remote.qrTipVpn, isZh)}</li>
-                    </ul>
-                  </div>
+                  ) : (
+                    <div
+                      data-testid="remote-qr-tips"
+                      className="space-y-1 pt-0.5 text-[11px] text-ink-muted leading-relaxed"
+                    >
+                      <div className="font-medium text-ink-secondary">
+                        {txt(COPY.remote.qrTipsTitle, isZh)}
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        <li>{txt(COPY.remote.qrTipCamera, isZh)}</li>
+                        <li>{txt(COPY.remote.qrTipWifi, isZh)}</li>
+                        <li>{txt(COPY.remote.qrTipVpn, isZh)}</li>
+                      </ul>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1106,7 +1138,7 @@ export function RemoteControlCard({
                   >
                     {fmt(txt(COPY.remote.devicesTitle, isZh), { count: sessions.length })}
                   </span>
-                  {sessions.length > 0 && (
+                  {sessions.length > 1 && (
                     <PillButton
                       size="xs"
                       variant="danger"
@@ -1134,7 +1166,7 @@ export function RemoteControlCard({
                     {sessions.map((sess) => (
                       <li
                         key={sess.session_id}
-                        className="px-3.5 py-2.5 rounded-2xl bg-surface-inner border border-border-subtle flex items-center justify-between gap-3"
+                        className="px-3 py-2 rounded-xl bg-surface-inner/60 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2">
@@ -1188,27 +1220,58 @@ export function RemoteControlCard({
               </div>
             )}
 
-            {/* Row 5: Security & Firewall Notice (always visible) */}
-            <div
-              data-testid="remote-security-notice"
-              className="px-5 py-3.5 bg-status-amber-bg/35 flex items-start gap-2.5"
-            >
-              <ShieldAlert
-                className="w-4 h-4 text-status-amber-ink shrink-0 mt-0.5"
-                aria-hidden="true"
-              />
-              <div className="min-w-0 space-y-1 text-[11.5px] leading-relaxed">
-                <div className="font-medium text-ink-primary">
-                  {txt(COPY.remote.securityTitle, isZh)}
-                </div>
-                <p className="text-ink-secondary">
-                  {txt(COPY.remote.securityHttpNotice, isZh)}
-                </p>
-                <p className="text-ink-muted">
-                  {txt(COPY.remote.securityFirewallNotice, isZh)}
-                </p>
+            {/* Row 5: Security & Firewall Notice (compact expandable once devices are paired) */}
+            {sessions.length > 0 ? (
+              <div data-testid="remote-security-notice" className="px-5 py-3">
+                <button
+                  type="button"
+                  aria-expanded={securityExpanded}
+                  onClick={() => setSecurityExpanded((v) => !v)}
+                  className="inline-flex items-center gap-2 text-[11.5px] text-ink-muted hover:text-ink-secondary transition-colors cursor-pointer"
+                >
+                  <ShieldAlert
+                    className="w-3.5 h-3.5 text-status-amber-ink shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium">{txt(COPY.remote.securityTitle, isZh)}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${securityExpanded ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {securityExpanded && (
+                  <div className="min-w-0 space-y-1 text-[11.5px] leading-relaxed mt-2 pl-[22px]">
+                    <p className="text-ink-secondary">
+                      {txt(COPY.remote.securityHttpNotice, isZh)}
+                    </p>
+                    <p className="text-ink-muted">
+                      {txt(COPY.remote.securityFirewallNotice, isZh)}
+                    </p>
+                  </div>
+                )}
               </div>
-            </div>
+            ) : (
+              <div
+                data-testid="remote-security-notice"
+                className="px-5 py-3.5 flex items-start gap-2.5"
+              >
+                <ShieldAlert
+                  className="w-4 h-4 text-status-amber-ink shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 space-y-1 text-[11.5px] leading-relaxed">
+                  <div className="font-medium text-ink-primary">
+                    {txt(COPY.remote.securityTitle, isZh)}
+                  </div>
+                  <p className="text-ink-secondary">
+                    {txt(COPY.remote.securityHttpNotice, isZh)}
+                  </p>
+                  <p className="text-ink-muted">
+                    {txt(COPY.remote.securityFirewallNotice, isZh)}
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </ConcentricCard>
