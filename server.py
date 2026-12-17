@@ -7471,6 +7471,30 @@ class ScoreTranscribeReq(BaseModel):
     max_tokens: Optional[int] = Field(default=None, ge=64, le=16384)
 
 
+class ScoreTransposeReq(BaseModel):
+    abc: str = Field(..., min_length=1, max_length=60000)
+    preset: Optional[Literal["0", "o1", "s5", "o-1", "s-5"]] = None
+    semitones: int = Field(default=0, ge=-12, le=12)
+    octaves: int = Field(default=0, ge=-2, le=2)
+
+
+@app.post("/api/music/score/transpose")
+def api_music_score_transpose(req: ScoreTransposeReq):
+    """Transpose an ABC score by semitones or shift the vocal voice by octaves."""
+    from abc_transpose import apply_transpose_preset
+
+    try:
+        out_abc, semi, octv = apply_transpose_preset(
+            req.abc,
+            preset=req.preset,
+            semitones=req.semitones,
+            octaves=req.octaves,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "abc": out_abc, "semitones": semi, "octaves": octv}
+
+
 @app.post("/api/music/score/transcribe")
 async def api_music_score_transcribe(req: ScoreTranscribeReq):
     """Transcribe an audio file into an editable ABC score via SheetSage2."""

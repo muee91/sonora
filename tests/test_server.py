@@ -5892,3 +5892,51 @@ class BatchFourHardeningTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lora_utils.validate_ace_step_lora(str(d), scale=1.0)
 
+    def test_abc_transpose_and_endpoint(self):
+        import abc_transpose
+        from fastapi.testclient import TestClient
+
+        sample = (
+            "X:1\nT:Test\nM:4/4\nL:1/8\nK:C\n"
+            "V:vocal name=\"Vocal\"\n"
+            "\"C\"C2 E2 G2 c2 | \"Am\"A2 G2 E4 |\n"
+            "V:chords\n"
+            "C4 G4 | A4 E4 |\n"
+        )
+        # Vocal octave shift keeps key, chords and second voice untouched
+        up_oct = abc_transpose.shift_vocal(sample, 1)
+        self.assertIn("K:C\n", up_oct)
+        self.assertIn('"C"c2 e2 g2 c\'2', up_oct)
+        self.assertIn("C4 G4 | A4 E4 |", up_oct)
+
+        # Semitone transposition moves key, notes, and chord symbols
+        up_five = abc_transpose.transpose_abc(sample, 5)
+        self.assertIn("K:F\n", up_five)
+        self.assertIn('"F"F2 A2 c2 f2', up_five)
+        self.assertIn('"Dm"d2 c2 A4', up_five)
+
+        # Round-trip down 5 restores key C
+        back = abc_transpose.transpose_abc(up_five, -5)
+        self.assertIn("K:C\n", back)
+        self.assertIn('"C"C2 E2 G2 c2', back)
+
+        # Slash chord handling
+        slash = "X:1\nM:4/4\nK:C\n\"C/E\"C2 G2 |\n"
+        slash_up = abc_transpose.transpose_abc(slash, 2)
+        self.assertIn('"D/F#"', slash_up)
+
+        # Endpoint preset check
+        client = TestClient(server.app)
+        r = client.post("/api/music/score/transpose", json={"abc": sample, "preset": "s5"})
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["semitones"], 5)
+        self.assertEqual(data["octaves"], 0)
+        self.assertIn("K:F\n", data["abc"])
+
+        r2 = client.post("/api/music/score/transpose", json={"abc": sample, "preset": "o-1"})
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertEqual(r2.json()["octaves"], -1)
+        self.assertIn('"C"C,2 E,2 G,2 C2', r2.json()["abc"])
+
