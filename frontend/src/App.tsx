@@ -3185,14 +3185,6 @@ export function App() {
                     state.activeTab === 'settings' ? 'text-amber-400' : ''
                   }`}
                 />
-                {remoteEnabled && (
-                  <span
-                    data-testid="sidebar-remote-indicator"
-                    title={txt(COPY.remote.statusIndicatorOn, isZh)}
-                    aria-label={txt(COPY.remote.statusIndicatorOn, isZh)}
-                    className="absolute -bottom-0.5 -left-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#0e1017]"
-                  />
-                )}
                 {updateInfo?.has_update ? (
                   <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-[#0e1017]" />
                 ) : (

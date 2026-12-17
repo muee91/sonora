@@ -609,10 +609,8 @@ export function RemoteControlCard({
           </h2>
           <span
             data-testid="remote-status-badge"
-            className={`inline-flex items-center gap-1.5 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full border whitespace-nowrap ${
-              isEnabled
-                ? 'bg-status-emerald-bg border-status-emerald-border text-status-emerald-ink'
-                : 'bg-surface-inner border-border-subtle text-ink-muted'
+            className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
+              isEnabled ? 'text-status-emerald-ink' : 'text-ink-muted'
             }`}
           >
             {isEnabled ? (
@@ -679,7 +677,7 @@ export function RemoteControlCard({
                   soundEnabled={soundEnabled}
                   data-testid="remote-poll-retry-btn"
                   onClick={() => void fetchStatus(false)}
-                  className="border border-status-amber-border"
+                  className="shrink-0"
                 >
                   <RefreshCw className="w-3 h-3" aria-hidden="true" />
                   <span>{txt(COPY.actions.retry, isZh)}</span>
@@ -813,7 +811,7 @@ export function RemoteControlCard({
                 <div
                   role="status"
                   data-testid="remote-vpn-nic-warning"
-                  className="rounded-2xl bg-status-amber-bg/55 border border-status-amber-border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[11.5px] text-status-amber-ink"
+                  className="rounded-xl bg-status-amber-bg/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[11.5px] text-status-amber-ink"
                 >
                   <div className="flex items-start gap-2 min-w-0 flex-1">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
@@ -916,7 +914,7 @@ export function RemoteControlCard({
                   {activePairingCode && (
                     <div
                       data-testid="remote-pairing-code-box"
-                      className="rounded-2xl bg-surface-inner border border-border-default px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+                      className="rounded-xl bg-surface-inner/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
@@ -989,7 +987,7 @@ export function RemoteControlCard({
 
                   <div
                     data-testid="remote-qr-tips"
-                    className="rounded-2xl bg-surface-inner/70 border border-border-subtle px-3.5 py-2.5 space-y-1 text-[11px] text-ink-muted leading-relaxed"
+                    className="space-y-1 pt-0.5 text-[11px] text-ink-muted leading-relaxed"
                   >
                     <div className="font-medium text-ink-secondary">
                       {txt(COPY.remote.qrTipsTitle, isZh)}
@@ -1134,7 +1132,7 @@ export function RemoteControlCard({
                     {sessions.map((sess) => (
                       <li
                         key={sess.session_id}
-                        className="px-3.5 py-2.5 rounded-2xl bg-surface-inner border border-border-subtle flex items-center justify-between gap-3"
+                        className="px-3 py-2 rounded-xl bg-surface-inner/60 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2">
@@ -1191,7 +1189,7 @@ export function RemoteControlCard({
             {/* Row 5: Security & Firewall Notice (always visible) */}
             <div
               data-testid="remote-security-notice"
-              className="px-5 py-3.5 bg-status-amber-bg/35 flex items-start gap-2.5"
+              className="px-5 py-3.5 flex items-start gap-2.5"
             >
               <ShieldAlert
                 className="w-4 h-4 text-status-amber-ink shrink-0 mt-0.5"

@@ -734,20 +734,19 @@ export function VoiceConvertView({
     <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
       <div className="max-w-[1360px] mx-auto flex flex-col gap-4 lg:h-full lg:min-h-0">
         {backend.checked && !vcReady && (
-          <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
+          <div className="shrink-0 flex items-center justify-between gap-3 px-1 text-xs text-ink-muted">
             <span>
               {isZh
-                ? '需要安装 CosyVoice3 口播换声模型 (2.1 GB)'
+                ? '需要安装 CosyVoice3 口播换声模型（2.1 GB）'
                 : 'CosyVoice3 Speech Voice Swap model required (2.1 GB)'}
             </span>
-            <PillButton
-              size="xs"
-              variant="primary"
-              soundEnabled={soundEnabled}
+            <button
+              type="button"
               onClick={() => onOpenSettings('cosyvoice3')}
+              className="shrink-0 text-[12px] font-medium text-amber-600 dark:text-amber-300 hover:text-amber-500 dark:hover:text-amber-200 underline underline-offset-2 cursor-pointer transition-colors"
             >
               {isZh ? '前往引擎与设置下载' : 'Download in Settings'}
-            </PillButton>
+            </button>
           </div>
         )}
 
@@ -787,7 +786,13 @@ export function VoiceConvertView({
                     className="flex-1 min-w-0"
                   >
                     <SelectTrigger
-                      aria-label={isZh ? '选择目标音色' : 'Select Target Voice'}
+                      aria-label={`${isZh ? '选择目标音色' : 'Select Target Voice'}: ${activeTarget.name}${
+                        activeTarget.gender === 'male'
+                          ? isZh ? ' · 男' : ' · M'
+                          : activeTarget.gender === 'female'
+                            ? isZh ? ' · 女' : ' · F'
+                            : ''
+                      } · ${activeTarget.badge}`}
                       className="h-9 px-3.5 bg-[#0b0d12] border-white/[0.09] text-[13.5px] font-medium text-[#f4f5f8]"
                     >
                       <SelectValue />

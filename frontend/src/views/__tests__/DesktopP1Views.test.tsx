@@ -631,13 +631,14 @@ describe('Desktop blind review P1 view behaviors', () => {
     expect(container.textContent).toMatch(/OpenAI \/ Ollama · 未填写模型/)
     expect(container.textContent).not.toContain('OpenAI / Ollama ·  ')
 
-    // LicenseBadge compact: focusable + explicit inline non-commercial short label
+    // LicenseBadge compact: focusable icon-only shield (no inline text label colliding with row titles)
     await act(async () => {
       root.render(<LicenseBadge compact locale="zh" tier="non_commercial" note="研究用途" />)
     })
-    const badge = container.querySelector('[data-testid="license-badge-short-label"]')?.parentElement as HTMLElement | null
+    const badge = container.querySelector('[role="img"]') as HTMLElement | null
     expect(badge?.getAttribute('tabindex')).toBe('0')
-    expect(container.textContent).toContain('仅非商')
+    expect(badge?.getAttribute('aria-label')).toContain('仅非商研究')
+    expect(container.textContent).not.toContain('仅非商')
 
     // About page: Check Updates is the amber primary action, Welcome Guide is secondary
     const onCheckUpdate = vi.fn()

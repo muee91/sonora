@@ -1187,7 +1187,7 @@ export function SfxView({
 
               {/* Quiet 1-line compatibility hint when Small specialist model doesn't match selected TrackType */}
               {modeMismatch && (
-                <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-400/25 text-[11.5px] text-amber-200">
+                <div className="shrink-0 flex items-center justify-between gap-2 px-1 text-xs text-ink-muted">
                   <span className="truncate">
                     {isZh
                       ? `当前为轻量专精版，推荐切至 Medium 全能版以获得最佳${
@@ -1202,7 +1202,7 @@ export function SfxView({
                   <button
                     type="button"
                     onClick={() => onOpenSettings('sfx')}
-                    className="shrink-0 font-medium text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                    className="shrink-0 font-medium text-amber-600 dark:text-amber-300 hover:text-amber-500 dark:hover:text-amber-200 underline underline-offset-2 cursor-pointer transition-colors"
                   >
                     {isZh ? '去切换' : 'Switch'}
                   </button>

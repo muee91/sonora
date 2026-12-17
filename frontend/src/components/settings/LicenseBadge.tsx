@@ -35,9 +35,6 @@ export function LicenseBadge({
           ? 'Community (<$1M)'
           : 'Non-Commercial')
 
-  const isNonCommercial = tier === 'non_commercial'
-  const shortLabel = isNonCommercial ? (isZh ? '仅非商' : 'Non-comm.') : null
-
   const tooltipBody = note ? `${text} · ${note}` : text
 
   const iconColor =
@@ -69,18 +66,9 @@ export function LicenseBadge({
             role="img"
             tabIndex={0}
             aria-label={tooltipBody}
-            className={`inline-flex items-center justify-center gap-1 min-w-4 h-5 shrink-0 cursor-help rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 transition-colors ${iconColor}`}
+            className={`inline-flex items-center justify-center w-4 h-5 shrink-0 cursor-help rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 transition-colors ${iconColor}`}
           >
             <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            {shortLabel && (
-              <span
-                data-testid="license-badge-short-label"
-                aria-hidden="true"
-                className={`text-[10px] leading-none font-medium px-1 py-0.5 rounded-md border whitespace-nowrap ${pillTone}`}
-              >
-                {shortLabel}
-              </span>
-            )}
           </span>
         </TooltipTrigger>
         <TooltipContent

@@ -120,7 +120,7 @@ describe('FloatingAudioDock (#9, #24)', () => {
     expect(onTogglePlayerView).toHaveBeenCalledTimes(1)
   })
 
-  it('P2 #31: volume capsule is always visible and wheel scrolling clamps at 100% unity', async () => {
+  it('P2 #31: volume capsule stays collapsed until hover/focus and wheel scrolling clamps at 100% unity', async () => {
     const onVolumeChange = vi.fn()
     const songTrack: AudioTrack = {
       id: 'song-1',
@@ -150,8 +150,8 @@ describe('FloatingAudioDock (#9, #24)', () => {
     })
     const capsule = container.querySelector('[data-testid="dock-volume-capsule"]') as HTMLElement | null
     expect(capsule).not.toBeNull()
-    expect(capsule?.className).toContain('opacity-100')
-    expect(capsule?.className).not.toContain('opacity-0')
+    expect(capsule?.className).toContain('opacity-0')
+    expect(capsule?.className).not.toContain('opacity-100')
 
     const volSlider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement | null
     expect(volSlider).not.toBeNull()

@@ -87,6 +87,7 @@ export const COPY = {
       name: e('Gemini 云端', 'Gemini Cloud'),
       cloudLabel: e('Gemini 云端', 'Gemini Cloud'),
     },
+    licenseNonCommercialShort: e('仅非商', 'Non-commercial only'),
   },
   actions: {
     cancel: e('取消', 'Cancel'),
@@ -294,7 +295,6 @@ export const COPY = {
     ),
     deviceOnline: e('实时在线', 'Live'),
     devicePaired: e('已配对 · 暂未在线', 'Paired · Idle'),
-    statusIndicatorOn: e('局域网手机访问已开启', 'LAN mobile access on'),
     qrExpiredOverlayHint: e('二维码已失效', 'QR expired'),
     deviceLastSeen: e('最近活跃：{time}', 'Last active: {time}'),
     kickDevice: e('断开', 'Disconnect'),
