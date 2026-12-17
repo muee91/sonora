@@ -110,3 +110,74 @@ npm run a11y:audit -- --theme light --out /tmp/a11y-light.json
 - 依赖（devDependencies）：`playwright-core@^1.66.0`、`axe-core@^4.14.1`、`@types/node@^22`（`playwright-core` 使用系统已装 Chrome，不下载浏览器）
 - 文案字典与规则：`docs/COPY_DICTIONARY.md`、`frontend/src/lib/copy.ts`
 - 最近一次运行数据：`/tmp/a11y-dark-final.json`、`/tmp/a11y-light-final.json`（可由上面的复现命令重新生成）
+
+## 7. 桌面创作页几何审计：底部操作行基线断言（item:55）
+
+> 脚本：`frontend/scripts/deslop-audit.mjs`（`npm run audit:desktop`，默认打 `http://127.0.0.1:4173`，即 `frontend/dist` 的 `npm run preview`）。
+> 回归守卫：`frontend/scripts/deslop-baseline-assertion-test.mjs`（`npm run audit:baseline`）。
+
+### 7.1 要防的回归
+
+`item:51` 修复前，「口播换声」页禁用态「开始换声」按钮下方多出一行 `请先上传或录制一段原音频`，把按钮自身撑高并偏离底栏 `语速` / `换声微调` 的共用基线。人工与两轮盲审均漏检，故把该几何关系写成审计脚本的硬性失败条件。
+
+### 7.2 覆盖的页面与操作行
+
+| 截图 | 页面 | 锚定方式（`⌘↵` 快捷键主按钮 / `role=group`） | 操作行内被比对的可见交互控件 |
+|---|---|---|---|
+| `08-voice-convert-dark.png` | 口播换声 `studio/vc` | 「开始换声」⌘↵（兼 `group:语速` 行） | 语速 `role=group` + 换声微调 + 开始换声（disabled） |
+| `05-quick-dock-playing-dark.png` / `09-…-light.png` | 配音台 `studio/quick` | 「生成语音」⌘↵ | 生成语音（单控件行，仅记录坐标） |
+| `06-song-studio-dark.png` | 歌曲工坊 `song/song` | 「生成歌曲」⌘↵ | 生成歌曲（单控件行，仅记录坐标） |
+| `07-sfx-dark.png` | 音效与配乐 `sfx/sfx` | 「生成音效」⌘↵ | 生成变体数量 `role=group`（1×/2×/4×）+ 生成音效 |
+
+设置页 / 关于页 / 偏好页无底部主操作行，`baseline.rows` 为空（`rowCount=0`）。上述 5 个创作页要求至少检测到 1 行（`BASELINE_REQUIRED_SHOTS`），DOM 重构后若锚点失效会报 `no bottom action row detected` 而不是静默通过。
+
+### 7.3 度量口径与容差
+
+- 对同一操作行内所有可见交互控件（`button`、`[role="group"]` 计为一个复合控件、tab、slider、switch、select、链接）逐个调用 `getBoundingClientRect()`：
+  - `centerY = (rect.top + rect.bottom) / 2`（中心线 Y）
+  - `bottom = rect.bottom`（底边 Y）
+  - 行内偏差：`centerDelta = max(centerY) − min(centerY)`、`bottomDelta = max(bottom) − min(bottom)`。
+- **阈值 `BASELINE_TOLERANCE_PX = 3`**：
+  - `main` 基线实测 `centerDelta` 全为 0（VC 的 h-10 语速组 / 微调按钮与 h-9 开始换声共用中心线 828，底边差 2px 是尺寸差所致）；SFX 的 h-11 变体组与 h-11 主按钮两边完全重合。
+  - DPR / 细边框舍入误差 ≤ 1px，不应触发。
+  - 负向回归（下方 7.4 实测）`centerDelta = 8.8px`、`bottomDelta = 10.8px`，均为阈值 2 倍以上；3px 既不会因高度差误报，又能抓住一行文字的撑偏。
+- **补充：锚点按钮行内换行断言**：锚点按钮的直接子项（图标 / 文字 / kbd）必须落在同一视觉行（`maxTop > minBottom + 0.5` 即视为换行）——Tailwind preflight 给所有元素 `flex-wrap: wrap`，若按钮内多出一行内容（或标签换行）在 `h-*` 固定高度下会撑破行内对齐，此断言与行内偏差互为兜底。
+
+### 7.4 正/反例实机证据（2026-12-17，本机 Chrome + 本地 `main` `b9ae013` 的 `frontend/dist` 预览）
+
+正例（`node scripts/deslop-audit.mjs --url http://127.0.0.1:4173 --out …/audit-report.json --shots …`）：
+
+- 10 张截图全部 `axe=0 overlaps=0 dot=false breezeCollisions=0/na dock=0`；`summary.passed=true`。
+- 各行实测（`centerDelta` / `bottomDelta`）：
+  - VC：「开始换声」行 `0px / 2px`；「语速」行 `0px / 0px`（语速 cy=828 b=848 h=40；换声微调 cy=828 b=848 h=40；开始换声 cy=828 b=846 h=36 disabled）
+  - Quick：「生成语音」`0px / 0px`（cy=826 b=848 h=44；悬停播放 Dock 时中间态 cy=754 b=776）
+  - Song：「生成歌曲」`0px / 0px`（cy=830 b=848 h=36）
+  - Sfx：「生成音效」行 `0px / 0px`（生成变体数量 cy=826 b=848 h=44；生成音效 cy=826 b=848 h=44）
+
+反例 A（`--inject-baseline-regression`，`page.evaluate` 在「开始换声」下方插入 13.75px 提示小字，复现 `item:51` 前布局）：
+
+- 按钮整体上移 `15.7px`（`before cy=828.0 → after cy=812.25`），断言 **FAIL**：
+  - `centerDelta=8.8px > 3px`（low: 开始换声@812.3 | high: 语速@821.1, 换声微调@821.1）
+  - `bottomDelta=10.8px > 3px`（low: 开始换声@830.3 | high: 语速@841.1, 换声微调@841.1）
+
+反例 B（同开关内第二场景：提示行塞进按钮内部、`height:auto` 撑高到 43.5px 并把行底对齐）：
+
+- 按钮 `bottom` 超出同行控件 `20.5px`，断言 **FAIL**（`inline content wrapped onto multiple lines (childrenSameLine=false, box=43.5px tallestChild=19.8px)`）。两路注入均只在页面内存中生效，未改源码。
+- 产物（可重跑生成，位于 `/tmp` 不提交）：`/tmp/sonora-deslop-audit-baseline/audit-report.json`、`/tmp/sonora-deslop-audit-baseline/shots/*.png`。
+
+### 7.5 复现命令
+
+```bash
+# 终端 A：构建产物预览（默认 127.0.0.1:4173）
+cd frontend && npm run preview
+
+# 终端 B：桌面审计（正例；--inject-baseline-regression 额外跑反例并写 negativeControl）
+npm run audit:desktop -- --url http://127.0.0.1:4173 --out /tmp/audit-report.json --shots /tmp/deslop-shots
+npm run audit:desktop -- --url http://127.0.0.1:4173 --only 08-voice-convert-dark.png --inject-baseline-regression --out /tmp/neg.json --shots /tmp/neg-shots
+
+# 独立回归守卫（正例 4 页 PASS + 两路 DOM 注入必须 FAIL + `--only` 未知 shot 名必须非零退出）
+npm run audit:baseline -- --url http://127.0.0.1:4173
+
+# 未知 shot 名必须非零退出并列出已知 shot，不会静默跑 0 张通过
+npm run audit:desktop -- --only nonexistent-shot
+```
