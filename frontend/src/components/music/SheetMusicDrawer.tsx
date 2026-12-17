@@ -3,19 +3,28 @@ import abcjs from 'abcjs'
 import {
   Download,
   FileMusic,
+  Maximize2,
+  Minimize2,
   Music2,
   Sparkles,
+  Upload,
   X,
 } from 'lucide-react'
 import { CopyButton } from '@/components/motion/copy-button'
 import { Drawer } from '@/components/motion/drawer'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
+import {
+  parseAbcNotes,
+  serializeNotesToAbc,
+  type PianoRollNote,
+} from '../../lib/abcPianoRoll'
 import { apiPost, downloadBlob, safeFileStem } from '../../lib/api'
 import type { Locale } from '../../types'
 import { PillButton } from '../beui/PillButton'
 import { SlidingTabs } from '../beui/SlidingTabs'
 import { playUiSound } from '../beui/uiSound'
+import { PianoRollEditor } from './PianoRollEditor'
 
 export interface SheetMusicDrawerProps {
   open: boolean
@@ -64,13 +73,16 @@ export function SheetMusicDrawer({
   onNotify,
 }: SheetMusicDrawerProps) {
   const isZh = locale === 'zh'
-  const [viewMode, setViewMode] = useState<'score' | 'abc'>('score')
+  const [viewMode, setViewMode] = useState<'piano' | 'score' | 'abc'>('piano')
   const [abcText, setAbcText] = useState<string>(initialAbc)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [transposing, setTransposing] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [renderError, setRenderError] = useState('')
   const [elapsed, setElapsed] = useState(0)
   const abortRef = useRef<AbortController | null>(null)
   const paperRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const timerRef = useRef<number | null>(null)
   const sessionKeyRef = useRef<string>('')
   const activeAudioRef = useRef<string | undefined>(audioUrl)
@@ -96,7 +108,7 @@ export function SheetMusicDrawer({
       sessionKeyRef.current = nextKey
       setAbcText(initialAbc || '')
       setRenderError('')
-      setViewMode('score')
+      setViewMode((initialAbc || '').trim() ? 'piano' : 'score')
     }
   }, [open, title, audioUrl, initialAbc])
 
@@ -137,6 +149,75 @@ export function SheetMusicDrawer({
 
   const trimmedAbc = abcText.trim()
   const headerMeta = useMemo(() => parseAbcHeaderSummary(trimmedAbc), [trimmedAbc])
+  const parsedScore = useMemo(() => parseAbcNotes(trimmedAbc), [trimmedAbc])
+
+  const handlePianoRollChange = (nextNotes: PianoRollNote[]) => {
+    const meta = trimmedAbc
+      ? parsedScore.meta
+      : {
+          title: title || 'Untitled',
+          key: 'C',
+          meterNum: 4,
+          meterDen: 4,
+          unitNum: 1,
+          unitDen: 8,
+          bpm: 96,
+        }
+    const nextAbc = serializeNotesToAbc(nextNotes, meta, parsedScore.chords)
+    setAbcText(nextAbc)
+    onSaveAbc?.(nextAbc)
+  }
+
+  const handleTransposePreset = async (preset: '0' | 'o1' | 's5' | 'o-1' | 's-5') => {
+    if (!trimmedAbc || transposing) return
+    if (preset === '0') {
+      if (initialAbc.trim()) {
+        setAbcText(initialAbc.trim())
+        onSaveAbc?.(initialAbc.trim())
+        playUiSound('switch', soundEnabled)
+      }
+      return
+    }
+    setTransposing(true)
+    try {
+      const res = await apiPost<{ ok: boolean; abc: string; semitones: number; octaves: number }>(
+        '/api/music/score/transpose',
+        { abc: trimmedAbc, preset },
+      )
+      if (res.abc?.trim()) {
+        setAbcText(res.abc.trim())
+        onSaveAbc?.(res.abc.trim())
+        playUiSound('switch', soundEnabled)
+        onNotify?.(
+          isZh
+            ? `已移调（${res.octaves ? `人声 ${res.octaves > 0 ? '+' : ''}${res.octaves} 八度` : `全曲 ${res.semitones > 0 ? '+' : ''}${res.semitones} 半音`}）`
+            : `Transposed (${res.octaves ? `${res.octaves} oct` : `${res.semitones} st`})`,
+          'success',
+        )
+      }
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setTransposing(false)
+    }
+  }
+
+  const handleImportAbcFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const text = (await file.text()).trim()
+      if (!text) throw new Error(isZh ? '导入的文件为空' : 'Imported file is empty')
+      setAbcText(text)
+      onSaveAbc?.(text)
+      setViewMode('piano')
+      playUiSound('success', soundEnabled)
+      onNotify?.(isZh ? `已导入乐谱：${file.name}` : `Imported ${file.name}`, 'success')
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }
 
   useEffect(() => {
     if (!open || viewMode !== 'score' || !paperRef.current) return
@@ -241,7 +322,9 @@ export function SheetMusicDrawer({
         onOpenChange(next)
       }}
       side="right"
-      className="w-[680px] max-w-[95vw] bg-surface-card border-l border-border-default flex flex-col"
+      className={`${
+        fullscreen ? 'w-[96vw] max-w-[1440px]' : 'w-[720px] max-w-[95vw]'
+      } bg-surface-card border-l border-border-default flex flex-col transition-[width,max-width] duration-200`}
     >
       {/* Header */}
       <div className="shrink-0 px-5 py-4 border-b border-border-subtle flex items-center justify-between gap-3">
@@ -261,19 +344,29 @@ export function SheetMusicDrawer({
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => onOpenChange(false)}
-          aria-label={isZh ? '关闭乐谱' : 'Close score'}
-          className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setFullscreen((v) => !v)}
+            aria-label={fullscreen ? (isZh ? '还原窗口' : 'Exit fullscreen') : isZh ? '全屏编辑' : 'Fullscreen'}
+            className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
+          >
+            {fullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            aria-label={isZh ? '关闭乐谱' : 'Close score'}
+            className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Controls Strip */}
       <div className="shrink-0 px-5 py-2.5 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2.5 bg-surface-recessed/40">
-        <SlidingTabs<'score' | 'abc'>
+        <SlidingTabs<'piano' | 'score' | 'abc'>
           layoutId="sheet-music-view-mode"
           size="xs"
           soundEnabled={soundEnabled}
@@ -281,8 +374,9 @@ export function SheetMusicDrawer({
           onChange={setViewMode}
           activeTextClassName="text-amber-300"
           options={[
+            { value: 'piano', label: isZh ? '钢琴卷帘' : 'Piano Roll' },
             { value: 'score', label: isZh ? '五线谱' : 'Score' },
-            { value: 'abc', label: isZh ? 'ABC 原文' : 'ABC Source' },
+            { value: 'abc', label: isZh ? 'ABC' : 'ABC' },
           ]}
         />
 
@@ -335,6 +429,34 @@ export function SheetMusicDrawer({
         </div>
       </div>
 
+      {/* 5-preset quick transpose bar */}
+      {trimmedAbc && (
+        <div className="shrink-0 px-5 py-1.5 border-b border-border-subtle flex flex-wrap items-center gap-1.5 bg-surface-recessed/20">
+          <span className="text-[10.5px] text-ink-muted mr-1">
+            {isZh ? '快捷移调' : 'Transpose'}
+          </span>
+          {(
+            [
+              { id: '0', zh: '原调', en: 'Orig' },
+              { id: 'o1', zh: '人声+8度', en: 'Voc +1oct' },
+              { id: 's5', zh: '全曲+5', en: 'Key +5st' },
+              { id: 'o-1', zh: '人声-8度', en: 'Voc -1oct' },
+              { id: 's-5', zh: '全曲-5', en: 'Key -5st' },
+            ] as const
+          ).map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              disabled={transposing}
+              onClick={() => void handleTransposePreset(p.id)}
+              className="h-6 px-2.5 rounded-full bg-surface-inner hover:bg-amber-500/15 border border-border-subtle hover:border-amber-400/35 text-[10.5px] text-ink-secondary hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-40"
+            >
+              {isZh ? p.zh : p.en}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Main Content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 subtle-scroll">
         {renderError && (
@@ -343,7 +465,17 @@ export function SheetMusicDrawer({
           </div>
         )}
 
-        {viewMode === 'score' ? (
+        {viewMode === 'piano' ? (
+          <PianoRollEditor
+            notes={parsedScore.notes}
+            chords={parsedScore.chords}
+            bpm={parsedScore.meta.bpm}
+            meterNum={parsedScore.meta.meterNum}
+            totalBeats={parsedScore.totalBeats}
+            isZh={isZh}
+            onChange={handlePianoRollChange}
+          />
+        ) : viewMode === 'score' ? (
           trimmedAbc ? (
             <div className="rounded-2xl bg-surface-recessed border border-border-subtle p-4 overflow-x-auto">
               <div
@@ -419,6 +551,21 @@ export function SheetMusicDrawer({
             }}
             className="h-8 px-3 bg-surface-inner hover:bg-surface-hover border-border-default text-[12px] text-ink-secondary hover:text-ink-primary cursor-pointer"
           />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".abc,.txt"
+            onChange={(e) => void handleImportAbcFile(e)}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>{isZh ? '导入 .abc' : 'Import .abc'}</span>
+          </button>
           <button
             type="button"
             disabled={!trimmedAbc}
