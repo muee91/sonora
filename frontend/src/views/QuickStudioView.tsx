@@ -1575,7 +1575,7 @@ export function QuickStudioView({
                   )}
 
                   <div
-                    className={`flex items-start gap-2.5 px-3.5 py-2.5 rounded-2xl border transition-colors ${
+                    className={`flex items-start gap-2 px-3 py-1.5 rounded-xl border transition-colors ${
                       cloneConsentPulse
                         ? 'bg-status-amber-bg border-status-amber-border ring-1 ring-amber-400/40'
                         : cloneConsentConfirmed
@@ -1750,7 +1750,7 @@ export function QuickStudioView({
           <ConcentricCard
             level="outer"
             padding="none"
-            className="lg:flex-1 lg:min-h-0 flex flex-col p-4 sm:p-5"
+            className="shrink-0 lg:flex-1 lg:min-h-[300px] flex flex-col p-4 sm:p-5"
           >
             <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 mb-3">
               <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">

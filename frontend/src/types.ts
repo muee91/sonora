@@ -37,7 +37,7 @@ export type AsrModelId = 'qwen3_asr' | 'qwen3_asr_1_7b'
 export type CoverModelId = 'soulx_singer_svc' | 'yingmusic_singer_plus'
 export type QuickVoiceMode = 'preset' | 'clone' | 'design'
 export type EngineId = 'breeze-tts-2' | 'cosyvoice3-tts' | 'gemini-3.8-flash-tts'
-export type AsrEngine = 'auto' | 'qwen3_asr' | 'gemini_transcribe'
+export type AsrEngine = 'auto' | 'qwen3_asr' | 'gemini_transcribe' | 'openai_transcribe'
 export type LicenseTier = 'commercial' | 'community_commercial' | 'non_commercial'
 export type AddonId =
   | 'cosyvoice3_vc'
@@ -294,6 +294,15 @@ export interface BackendHealth {
   github_repo?: string
   has_gemini_key: boolean
   masked_gemini_key?: string
+  has_openai_key?: boolean
+  openai_api_key_masked?: string
+  openai_transcribe_ready?: boolean
+  cover_gen_providers?: Array<'gemini' | 'openai'>
+  cover_models?: {
+    gemini: string[]
+    openai: string[]
+  }
+  openai_llm_models?: string[]
   has_llm_api_key?: boolean
   llm_api_key_masked?: string
   llm_key_hosts?: string[]
@@ -418,7 +427,7 @@ export interface SfxSettings {
 }
 
 export interface LlmConfig {
-  provider: 'local_llm' | 'gemini' | 'openai_compat'
+  provider: 'local_llm' | 'gemini' | 'openai' | 'openai_compat'
   model: string
   base_url: string
   api_key?: string

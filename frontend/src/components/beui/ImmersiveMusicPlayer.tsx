@@ -67,6 +67,9 @@ export interface ImmersiveMusicPlayerProps {
   onNextSong: () => void
   isAligning?: boolean
   defaultCoverUrl?: string
+  coverGenProviders?: Array<'gemini' | 'openai'>
+  coverModels?: { gemini: string[]; openai: string[] }
+  onOpenSettings?: () => void
   onCycleRate?: () => void
   onRequestAlign?: (
     opts: {
@@ -142,6 +145,9 @@ export function ImmersiveMusicPlayer({
   onNextSong,
   isAligning = false,
   defaultCoverUrl,
+  coverGenProviders,
+  coverModels,
+  onOpenSettings,
   onRequestAlign,
   onFixLyrics,
   onUpdateSongMeta,
@@ -1823,10 +1829,15 @@ export function ImmersiveMusicPlayer({
                 genre: matchedSong?.genre ?? track.genre ?? '',
                 comment: matchedSong?.comment ?? track.comment ?? '',
                 coverUrl: matchedSong?.coverUrl ?? track.coverUrl ?? undefined,
+                stylePrompt: matchedSong?.stylePrompt,
+                lyrics: matchedSong?.lyrics ?? track.lyrics,
               }
             : null
         }
         defaultCoverUrl={defaultCoverUrl}
+        coverGenProviders={coverGenProviders}
+        coverModels={coverModels}
+        onOpenSettings={onOpenSettings}
         locale={locale}
         soundEnabled={soundEnabled}
         onSave={(songId, patch) => {

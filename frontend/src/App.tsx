@@ -3762,6 +3762,12 @@ export function App() {
                   locale={state.lang}
                   soundEnabled={soundEnabled}
                   defaultCoverUrl={state.defaultSongMetadata?.coverUrl}
+                  coverGenProviders={backend.cover_gen_providers}
+                  coverModels={backend.cover_models}
+                  onOpenSettings={() => {
+                    setPlayerViewOpen(false)
+                    handleOpenSettings('api')
+                  }}
                   isAligning={Boolean(player.track && aligningTrackIds.includes(player.track.id))}
                   onRequestAlign={requestSongAlignment}
                   onSeek={onSeek}

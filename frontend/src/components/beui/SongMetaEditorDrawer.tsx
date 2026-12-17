@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Disc3, ImagePlus, Loader2, Trash2, X } from 'lucide-react'
+import { Disc3, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react'
 import { Drawer } from '@/components/motion/drawer'
-import { apiPostForm } from '../../lib/api'
+import { apiPost, apiPostForm } from '../../lib/api'
 import { normalizeAudioUrl } from '../../lib/audio'
 import type { Locale } from '../../types'
 import { CoverGalleryPicker } from './CoverGalleryPicker'
@@ -21,6 +21,23 @@ export interface SongMetaPatch {
 
 export interface SongMetaEditorTarget extends SongMetaPatch {
   id: string
+  stylePrompt?: string
+  lyrics?: string
+}
+
+export interface CoverModelsMap {
+  gemini: string[]
+  openai: string[]
+}
+
+const DEFAULT_COVER_MODELS: CoverModelsMap = {
+  gemini: ['gemini-3.1-flash-image-preview', 'gemini-3-pro-image-preview'],
+  openai: [
+    'gpt-image-2.6-flare',
+    'gpt-image-2.6-sunburst',
+    'gpt-image-2.5-flare',
+    'gpt-image-2.5-sunburst',
+  ],
 }
 
 export interface SongMetaEditorDrawerProps {
@@ -28,6 +45,9 @@ export interface SongMetaEditorDrawerProps {
   onOpenChange: (open: boolean) => void
   target: SongMetaEditorTarget | null
   defaultCoverUrl?: string
+  coverGenProviders?: Array<'gemini' | 'openai'>
+  coverModels?: CoverModelsMap
+  onOpenSettings?: () => void
   locale: Locale
   soundEnabled: boolean
   onSave: (songId: string, patch: SongMetaPatch) => void
@@ -39,6 +59,9 @@ export function SongMetaEditorDrawer({
   onOpenChange,
   target,
   defaultCoverUrl,
+  coverGenProviders,
+  coverModels,
+  onOpenSettings,
   locale,
   soundEnabled,
   onSave,
@@ -56,7 +79,16 @@ export function SongMetaEditorDrawer({
   const [coverError, setCoverError] = useState('')
   const [coverLibraryTick, setCoverLibraryTick] = useState(0)
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
+  const [aiCoverOpen, setAiCoverOpen] = useState(false)
+  const [aiCoverGenerating, setAiCoverGenerating] = useState(false)
+  const [aiCoverPrompt, setAiCoverPrompt] = useState('')
+  const [aiCoverProvider, setAiCoverProvider] = useState<'gemini' | 'openai'>('gemini')
+  const [aiCoverModel, setAiCoverModel] = useState(DEFAULT_COVER_MODELS.gemini[0])
   const coverInputRef = useRef<HTMLInputElement>(null)
+
+  const resolvedCoverModels = coverModels ?? DEFAULT_COVER_MODELS
+  const readyProviders = coverGenProviders ?? []
+  const hasAnyCoverProvider = readyProviders.length > 0
 
   useEffect(() => {
     if (!open || !target) return
@@ -69,9 +101,67 @@ export function SongMetaEditorDrawer({
     setMetaCoverUrl(target.coverUrl ?? undefined)
     setCoverError('')
     setCoverPickerOpen(false)
+    setAiCoverOpen(false)
+    setAiCoverPrompt('')
+    const initProvider = readyProviders.includes('gemini')
+      ? 'gemini'
+      : readyProviders.includes('openai')
+        ? 'openai'
+        : 'gemini'
+    setAiCoverProvider(initProvider)
+    setAiCoverModel(
+      resolvedCoverModels[initProvider]?.[0] || DEFAULT_COVER_MODELS[initProvider][0],
+    )
     // Re-sync draft fields whenever the drawer opens or switches song target.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, target?.id])
+
+  const handleSelectAiProvider = (next: 'gemini' | 'openai') => {
+    setAiCoverProvider(next)
+    setAiCoverModel(resolvedCoverModels[next]?.[0] || DEFAULT_COVER_MODELS[next][0])
+    setCoverError('')
+  }
+
+  const handleGenerateAiCover = async () => {
+    if (!target || aiCoverGenerating) return
+    if (!hasAnyCoverProvider) {
+      setCoverError(
+        isZh
+          ? '请先在「引擎与设置」配置 Gemini API Key 或官方 OpenAI API Key'
+          : 'Configure a Gemini or official OpenAI API Key in Settings first',
+      )
+      return
+    }
+    setCoverError('')
+    setAiCoverGenerating(true)
+    try {
+      const res = await apiPost<{
+        ok: boolean
+        cover_url: string
+        provider?: string
+        model?: string
+      }>('/api/music/song/generate-cover', {
+        provider: aiCoverProvider,
+        model: aiCoverModel,
+        title: metaTitle.trim() || target.title || '',
+        style_prompt: target.stylePrompt || '',
+        lyrics: target.lyrics || '',
+        custom_prompt: aiCoverPrompt.trim(),
+      })
+      setMetaCoverUrl(normalizeAudioUrl(res.cover_url))
+      setCoverLibraryTick((n) => n + 1)
+      setAiCoverOpen(false)
+      playUiSound('success', soundEnabled)
+      onNotify?.(
+        isZh ? 'AI 专辑封面已生成（点击保存应用）' : 'AI cover generated (click Save to apply)',
+        'success',
+      )
+    } catch (err) {
+      setCoverError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setAiCoverGenerating(false)
+    }
+  }
 
   const handleUploadCover = async (file: File) => {
     setCoverError('')
@@ -184,7 +274,7 @@ export function SongMetaEditorDrawer({
               ) : (
                 <Disc3 className="w-8 h-8 text-ink-muted/65 group-hover:text-amber-400 transition-colors" />
               )}
-              {!coverUploading && (
+              {!coverUploading && !aiCoverGenerating && (
                 <span
                   aria-hidden
                   className={`pointer-events-none absolute inset-0 bg-black/45 flex items-center justify-center text-[11px] font-medium text-white transition-opacity duration-150 ${
@@ -194,7 +284,7 @@ export function SongMetaEditorDrawer({
                   {coverPickerOpen ? (isZh ? '收起' : 'Close') : isZh ? '挑选封面' : 'Pick Cover'}
                 </span>
               )}
-              {coverUploading && (
+              {(coverUploading || aiCoverGenerating) && (
                 <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
                   <Loader2 className="w-5 h-5 text-white animate-spin" />
                 </div>
@@ -216,12 +306,32 @@ export function SongMetaEditorDrawer({
                 <PillButton
                   size="xs"
                   variant="secondary"
-                  disabled={coverUploading}
+                  disabled={coverUploading || aiCoverGenerating}
                   soundEnabled={soundEnabled}
                   onClick={() => coverInputRef.current?.click()}
                 >
                   <ImagePlus className="w-3.5 h-3.5" />
                   <span>{metaCoverUrl ? (isZh ? '更换封面' : 'Replace') : isZh ? '导入封面' : 'Upload Cover'}</span>
+                </PillButton>
+                <PillButton
+                  size="xs"
+                  variant="ghost"
+                  disabled={coverUploading || aiCoverGenerating}
+                  soundEnabled={soundEnabled}
+                  onClick={() => {
+                    playUiSound('switch', soundEnabled)
+                    setCoverError('')
+                    setCoverPickerOpen(false)
+                    setAiCoverOpen((v) => !v)
+                  }}
+                  className={`border ${
+                    aiCoverOpen
+                      ? 'border-amber-400/55 text-amber-500 dark:text-amber-300 bg-amber-400/10'
+                      : 'border-border-default'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{isZh ? 'AI 生成封面' : 'AI Cover'}</span>
                 </PillButton>
                 {defaultCoverUrl && metaCoverUrl !== defaultCoverUrl && (
                   <PillButton
@@ -260,6 +370,122 @@ export function SongMetaEditorDrawer({
           {coverError && (
             <p className="text-[11.5px] text-rose-500 dark:text-rose-400">{coverError}</p>
           )}
+          <AnimatePresence initial={false}>
+            {aiCoverOpen && (
+              <motion.div
+                key="drawer-ai-cover"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden"
+              >
+                <div className="rounded-xl border border-border-default bg-surface-inner/70 p-3 space-y-2.5">
+                  {hasAnyCoverProvider ? (
+                    <>
+                      <div className="space-y-2">
+                        <div className="inline-flex items-center gap-1 rounded-full bg-surface-canvas/70 border border-border-subtle p-0.5">
+                          {(['gemini', 'openai'] as const).map((prov) => {
+                            const enabled = readyProviders.includes(prov)
+                            const active = aiCoverProvider === prov
+                            return (
+                              <button
+                                key={prov}
+                                type="button"
+                                disabled={!enabled || aiCoverGenerating}
+                                onClick={() => handleSelectAiProvider(prov)}
+                                className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                                  active
+                                    ? 'bg-amber-400/20 text-amber-500 dark:text-amber-300'
+                                    : 'text-ink-muted hover:text-ink-primary'
+                                }`}
+                              >
+                                {prov === 'gemini' ? 'Gemini' : 'OpenAI'}
+                              </button>
+                            )
+                          })}
+                        </div>
+                        <select
+                          value={aiCoverModel}
+                          disabled={aiCoverGenerating}
+                          onChange={(e) => setAiCoverModel(e.target.value)}
+                          aria-label={isZh ? '生图模型' : 'Cover model'}
+                          className="w-full h-8 px-3 rounded-full bg-surface-canvas border border-border-default font-mono-tabular text-[11px] text-ink-secondary focus:outline-none focus:border-amber-400/55"
+                        >
+                          {(resolvedCoverModels[aiCoverProvider] || DEFAULT_COVER_MODELS[aiCoverProvider]).map(
+                            (m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ),
+                          )}
+                        </select>
+                      </div>
+                      <input
+                        type="text"
+                        value={aiCoverPrompt}
+                        disabled={aiCoverGenerating}
+                        onChange={(e) => setAiCoverPrompt(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleGenerateAiCover()
+                        }}
+                        placeholder={
+                          isZh
+                            ? '可选画面描述（留空将自动结合歌名/曲风/歌词）'
+                            : 'Optional visual prompt (blank uses title/style/lyrics)'
+                        }
+                        className="w-full h-8 px-3 rounded-full bg-surface-canvas border border-border-default text-[11.5px] text-ink-primary placeholder:text-ink-muted/65 focus:outline-none focus:border-amber-400/55"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <PillButton
+                          size="xs"
+                          variant="primary"
+                          disabled={aiCoverGenerating}
+                          soundEnabled={soundEnabled}
+                          onClick={() => void handleGenerateAiCover()}
+                        >
+                          {aiCoverGenerating ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-3 h-3" />
+                          )}
+                          <span>
+                            {aiCoverGenerating
+                              ? isZh
+                                ? '生成中…'
+                                : 'Generating…'
+                              : isZh
+                                ? '生成 1:1 封面'
+                                : 'Generate 1:1'}
+                          </span>
+                        </PillButton>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 text-[11.5px] text-ink-muted">
+                      <span>
+                        {isZh
+                          ? '需先配置 Gemini 或官方 OpenAI API Key'
+                          : 'Requires a Gemini or official OpenAI API Key'}
+                      </span>
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenChange(false)
+                            onOpenSettings()
+                          }}
+                          className="shrink-0 text-amber-500 dark:text-amber-300 hover:underline cursor-pointer"
+                        >
+                          {isZh ? '去设置' : 'Settings'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
           <AnimatePresence initial={false}>
             {coverPickerOpen && (
               <motion.div

@@ -42,6 +42,7 @@ import uvicorn
 
 from audiocpp_addons import AudioCppAddonManager, group_qwen3_words_to_segments
 from breeze_engine import BreezeTTSManager, adapt_text_for_breeze
+import cloud_media
 from download_mirrors import get_download_source
 from local_llm_engine import LocalLlmManager
 from paths_config import (
@@ -1584,6 +1585,23 @@ def _resolve_gemini_llm_model(raw_model: Optional[str] = None) -> str:
     return DEFAULT_GEMINI_LLM_MODEL
 
 
+def _resolve_openai_official_key(override: Optional[str] = None) -> str:
+    """Resolve official OpenAI API key strictly from OPENAI_API_KEY (never OPENAI_COMPAT_API_KEY)."""
+    cand = (override or "").strip()
+    if cand:
+        return cand
+    return (os.environ.get("OPENAI_API_KEY") or "").strip()
+
+
+def _resolve_openai_llm_model(raw_model: Optional[str] = None) -> str:
+    """Resolve official OpenAI LLM model, ignoring stale Gemini/3rd-party IDs."""
+    mdl = (raw_model or "").strip()
+    low = mdl.lower()
+    if mdl and (low.startswith("gpt-") or re.match(r"^o\d", low)):
+        return mdl
+    return cloud_media.OPENAI_LLM_MODELS[0]
+
+
 # Built-in preset hosts that are allowed to receive the stored OPENAI_COMPAT_API_KEY when
 # the request does not carry an explicit per-request api_key. Custom hosts must be bound
 # explicitly via POST /api/settings/llm-key {api_key, base_url} (persisted to .env as
@@ -1636,6 +1654,8 @@ def _resolve_llm_provider(cfg: dict) -> str:
     provider = str(cfg.get("provider") or "gemini").strip() or "gemini"
     if provider == "local_llm":
         return "local_llm"
+    if provider == "openai":
+        return "openai"
     if provider == "openai_compat":
         return "openai_compat"
     has_gemini_key = bool(_resolve_gemini_llm_key(cfg.get("api_key")))
@@ -1670,7 +1690,44 @@ def call_llm_json(
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    if provider == "openai_compat":
+    if provider == "openai":
+        api_key = _resolve_openai_official_key(cfg.get("api_key"))
+        if not api_key:
+            raise HTTPException(
+                status_code=400,
+                detail="尚未配置官方 OpenAI API Key。请前往「引擎与设置 → 引擎与模型」填写 OpenAI API Key，或切换其他引擎。",
+            )
+        model = _resolve_openai_llm_model(cfg.get("model"))
+        sys_msg = system_prompt
+        if json_schema:
+            sys_msg = (
+                f"{system_prompt}\nReturn ONLY valid JSON matching this JSON schema:\n"
+                f"{json.dumps(json_schema, ensure_ascii=False)}"
+            )
+        res = http_json(
+            f"{cloud_media.OPENAI_OFFICIAL_BASE}/chat/completions",
+            payload={
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": sys_msg},
+                    {"role": "user", "content": prompt},
+                ],
+                "response_format": {"type": "json_object"},
+            },
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            timeout=90,
+        )
+        choices = res.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise HTTPException(status_code=502, detail="OpenAI LLM returned no choices.")
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        raw_text = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            raise HTTPException(status_code=502, detail="OpenAI LLM returned empty message content.")
+    elif provider == "openai_compat":
         base_url = _validate_openai_compat_url(cfg.get("base_url") or "http://localhost:11434/v1")
         model = cfg.get("model") or "qwen2.5:7b"
         headers = {"Content-Type": "application/json"}
@@ -1755,6 +1812,37 @@ def call_llm_text(
             raise HTTPException(status_code=504, detail=f"内置 Qwen3.5-4B 推理超时：{exc}") from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if provider == "openai":
+        api_key = _resolve_openai_official_key(cfg.get("api_key"))
+        if not api_key:
+            raise HTTPException(
+                status_code=400,
+                detail="尚未配置官方 OpenAI API Key。请前往「引擎与设置 → 引擎与模型」填写 OpenAI API Key，或切换其他引擎。",
+            )
+        model = _resolve_openai_llm_model(cfg.get("model"))
+        messages: List[Dict[str, str]] = []
+        if system_prompt and system_prompt.strip():
+            messages.append({"role": "system", "content": system_prompt.strip()})
+        messages.append({"role": "user", "content": prompt})
+        res = http_json(
+            f"{cloud_media.OPENAI_OFFICIAL_BASE}/chat/completions",
+            payload={"model": model, "messages": messages},
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            timeout=90,
+        )
+        choices = res.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise HTTPException(status_code=502, detail="OpenAI LLM returned no choices.")
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        raw_text = msg.get("content") if isinstance(msg, dict) else None
+        cleaned = re.sub(r"<think>.*?</think>", "", str(raw_text or ""), flags=re.S | re.I).strip()
+        if not cleaned:
+            raise HTTPException(status_code=502, detail="OpenAI LLM returned empty message content.")
+        return cleaned
 
     if provider == "openai_compat":
         base_url = _validate_openai_compat_url(cfg.get("base_url") or "http://localhost:11434/v1")
@@ -2042,6 +2130,26 @@ def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "a
 
     if eff_engine == "gemini_transcribe":
         return transcribe_with_gemini(audio_path, language), "gemini_transcribe"
+
+    if eff_engine == "openai_transcribe":
+        openai_key = _resolve_openai_official_key()
+        if not openai_key:
+            raise HTTPException(
+                status_code=400,
+                detail="尚未配置官方 OpenAI API Key，请前往「引擎与设置 → 引擎与模型」填写后再使用 OpenAI Transcribe。",
+            )
+        try:
+            segs = cloud_media.transcribe_openai_audio(
+                openai_key,
+                audio_path,
+                language=language,
+                duration_hint=probe_duration(audio_path),
+            )
+            return segs, "openai_transcribe"
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     if eff_engine == "qwen3_asr":
         if not has_qwen3:
@@ -2520,7 +2628,10 @@ class MemoryPolicyReq(BaseModel):
 def api_health():
     raw_key = os.environ.get("GEMINI_API_KEY", "").strip()
     has_key = bool(raw_key)
+    raw_openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    has_openai_key = bool(raw_openai_key)
     raw_llm_key = os.environ.get("OPENAI_COMPAT_API_KEY", "").strip()
+    cover_gen_providers = (["gemini"] if has_key else []) + (["openai"] if has_openai_key else [])
     breeze_status = breeze_manager.get_status()
     sfx_status = sfx_manager.get_status()
     addons_status = addon_manager.get_status()
@@ -2532,6 +2643,15 @@ def api_health():
         "github_repo": GITHUB_REPO,
         "has_gemini_key": has_key,
         "masked_gemini_key": _mask_secret(raw_key),
+        "has_openai_key": has_openai_key,
+        "openai_api_key_masked": _mask_secret(raw_openai_key),
+        "openai_transcribe_ready": has_openai_key,
+        "cover_gen_providers": cover_gen_providers,
+        "cover_models": {
+            "gemini": list(cloud_media.GEMINI_IMAGE_MODELS),
+            "openai": list(cloud_media.OPENAI_IMAGE_MODELS),
+        },
+        "openai_llm_models": list(cloud_media.OPENAI_LLM_MODELS),
         "has_llm_api_key": bool(raw_llm_key),
         "llm_api_key_masked": _mask_secret(raw_llm_key),
         # Host allowlist only (never the key) so the UI can warn when the stored key is not
@@ -3207,6 +3327,28 @@ def api_set_gemini_key(req: GeminiKeyReq):
         "ok": True,
         "has_gemini_key": bool(val),
         "masked_gemini_key": _mask_secret(val),
+    }
+
+
+@app.post("/api/settings/openai-key")
+def api_set_openai_key(req: GeminiKeyReq):
+    """Save or clear official OPENAI_API_KEY in local .env (0600); isolated from OPENAI_COMPAT_API_KEY."""
+    val = req.api_key.strip()
+    if val and not re.fullmatch(r"[A-Za-z0-9_\-\.:+/=]+", val):
+        raise HTTPException(
+            status_code=400,
+            detail="API Key 格式不合法（不能包含空格、引号、换行或 Shell 特殊字符）。",
+        )
+    _write_dotenv_key("OPENAI_API_KEY", val)
+    with _ENV_LOCK:
+        if val:
+            os.environ["OPENAI_API_KEY"] = val
+        else:
+            os.environ.pop("OPENAI_API_KEY", None)
+    return {
+        "ok": True,
+        "has_openai_key": bool(val),
+        "openai_api_key_masked": _mask_secret(val),
     }
 
 
@@ -5832,6 +5974,45 @@ def api_llm_models(req: LlmModelsReq):
             "count": len(filtered),
         }
 
+    if provider == "openai":
+        api_key = _resolve_openai_official_key(req.api_key)
+        if not api_key:
+            raise HTTPException(
+                status_code=400,
+                detail="尚未配置官方 OpenAI API Key，请先配置 Key 后再拉取模型列表。",
+            )
+        try:
+            data = _llm_raw_request(
+                f"{cloud_media.OPENAI_OFFICIAL_BASE}/models",
+                method="GET",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "User-Agent": "Sonora/2.0",
+                },
+                timeout=12.0,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise HTTPException(status_code=400, detail="OpenAI API Key 无效或无权限（HTTP 401/403）") from exc
+            if exc.code == 429:
+                raise HTTPException(status_code=502, detail="OpenAI 接口限流或额度不足（HTTP 429）") from exc
+            raise HTTPException(status_code=502, detail=f"拉取 OpenAI 模型列表失败（HTTP {exc.code}）") from exc
+        except Exception as exc:
+            if _is_timeout_exc(exc):
+                raise HTTPException(status_code=502, detail="拉取 OpenAI 模型列表超时，请检查网络或代理设置") from exc
+            raise HTTPException(status_code=502, detail=f"无法连接 OpenAI 接口：{exc}") from exc
+        all_ids = _extract_model_ids(data)
+        ranked = sorted(
+            all_ids,
+            key=lambda s: (0 if s.lower().startswith("gpt-") else (1 if re.match(r"^o\d", s.lower()) else 2), s.lower()),
+        )
+        return {
+            "ok": True,
+            "provider": "openai",
+            "models": ranked,
+            "count": len(ranked),
+        }
+
     if provider != "openai_compat":
         raise HTTPException(status_code=400, detail=f"不支持的 LLM 提供商：{provider}")
 
@@ -5972,6 +6153,53 @@ def api_llm_test(req: LlmTestReq):
         return {
             "ok": True,
             "provider": "gemini",
+            "model": model,
+            "latency_ms": latency_ms,
+            "reply": reply[:60],
+        }
+
+    if provider == "openai":
+        api_key = _resolve_openai_official_key(req.api_key)
+        if not api_key:
+            raise HTTPException(status_code=400, detail="尚未配置官方 OpenAI API Key，请先配置 Key 后再测试连接。")
+        model = _resolve_openai_llm_model(req.model)
+        try:
+            res = _llm_raw_request(
+                f"{cloud_media.OPENAI_OFFICIAL_BASE}/chat/completions",
+                payload={
+                    "model": model,
+                    "messages": [{"role": "user", "content": "Reply with OK only."}],
+                },
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {api_key}",
+                    "User-Agent": "Sonora/2.0",
+                },
+                timeout=30.0,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise HTTPException(status_code=400, detail="OpenAI API Key 无效或无权限（HTTP 401/403）") from exc
+            if exc.code == 404:
+                raise HTTPException(status_code=400, detail=f"模型不存在或无权限（HTTP 404：{model}）") from exc
+            if exc.code == 429:
+                raise HTTPException(status_code=502, detail="OpenAI 额度不足或触发限流（HTTP 429）") from exc
+            err_tail = exc.read().decode("utf-8", errors="ignore")[:200]
+            raise HTTPException(status_code=502, detail=f"OpenAI 返回错误（HTTP {exc.code}）：{err_tail}") from exc
+        except Exception as exc:
+            if _is_timeout_exc(exc):
+                raise HTTPException(status_code=502, detail="连接 OpenAI 超时，请检查网络或代理设置") from exc
+            raise HTTPException(status_code=502, detail=f"无法连接 OpenAI 接口：{exc}") from exc
+        choices = res.get("choices") if isinstance(res, dict) else None
+        if not isinstance(choices, list) or not choices:
+            raise HTTPException(status_code=502, detail="OpenAI 未返回有效回复（choices 为空）")
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        reply = str((msg or {}).get("content") or "").strip() or "OK"
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": True,
+            "provider": "openai",
             "model": model,
             "latency_ms": latency_ms,
             "reply": reply[:60],
@@ -6137,16 +6365,22 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
 
     provider = str(llm_cfg.get("provider") or "gemini").strip()
     has_gemini_key = bool(_resolve_gemini_llm_key(llm_cfg.get("api_key")))
+    has_openai_key = bool(_resolve_openai_official_key(llm_cfg.get("api_key")))
     has_local_llm = local_llm_manager.is_installed()
     if provider == "local_llm" and not has_local_llm:
         raise HTTPException(
             status_code=400,
             detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载（2.6 GB，免 Key 离线可用）。",
         )
-    if provider not in ("openai_compat", "local_llm") and not has_gemini_key and not has_local_llm:
+    if provider == "openai" and not has_openai_key:
         raise HTTPException(
             status_code=400,
-            detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」一键下载内置离线 Qwen3.5-4B（2.6 GB 免 Key），或接入本机 Ollama / DeepSeek / Gemini API Key。",
+            detail="尚未配置官方 OpenAI API Key，请前往「引擎与设置 → 引擎与模型」填写 OpenAI API Key，或切换其他大模型。",
+        )
+    if provider not in ("openai", "openai_compat", "local_llm") and not has_gemini_key and not has_local_llm:
+        raise HTTPException(
+            status_code=400,
+            detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」一键下载内置离线 Qwen3.5-4B（2.6 GB 免 Key），或接入本机 Ollama / DeepSeek / OpenAI / Gemini API Key。",
         )
 
     req_lang = (req.language or "zh").strip().lower() or "zh"
@@ -7144,16 +7378,22 @@ def api_music_song_extend_lyrics(req: SongExtendLyricsReq):
 
     provider = str(llm_cfg.get("provider") or "gemini").strip()
     has_gemini_key = bool(_resolve_gemini_llm_key(llm_cfg.get("api_key")))
+    has_openai_key = bool(_resolve_openai_official_key(llm_cfg.get("api_key")))
     has_local_llm = local_llm_manager.is_installed()
     if provider == "local_llm" and not has_local_llm:
         raise HTTPException(
             status_code=400,
             detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载。",
         )
-    if provider not in ("openai_compat", "local_llm") and not has_gemini_key and not has_local_llm:
+    if provider == "openai" and not has_openai_key:
         raise HTTPException(
             status_code=400,
-            detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」配置 DeepSeek / OpenAI 兼容接口、Gemini API Key 或下载离线 Qwen3.5-4B。",
+            detail="尚未配置官方 OpenAI API Key，请前往「引擎与设置 → 引擎与模型」填写 OpenAI API Key，或切换其他大模型。",
+        )
+    if provider not in ("openai", "openai_compat", "local_llm") and not has_gemini_key and not has_local_llm:
+        raise HTTPException(
+            status_code=400,
+            detail="尚未配置 AI 编曲大模型：请前往「引擎与设置」配置 DeepSeek / OpenAI / OpenAI 兼容接口、Gemini API Key 或下载离线 Qwen3.5-4B。",
         )
     target_new_lines = max(3, min(28, round(added_sec / 3.6)))
     req_lang_low = str(req.language or "").strip().lower()
@@ -7870,15 +8110,20 @@ def api_music_agent_plan(req: MusicAgentPlanReq):
 
     provider = str(llm_cfg.get("provider") or "gemini").strip()
     has_gemini_key = bool(_resolve_gemini_llm_key(llm_cfg.get("api_key")))
+    has_openai_key = bool(_resolve_openai_official_key(llm_cfg.get("api_key")))
     has_local_llm = local_llm_manager.is_installed()
     llm_available = (
         has_local_llm
         if provider == "local_llm"
         else (
-            bool(str(llm_cfg.get("base_url") or "").strip())
-            and bool(str(llm_cfg.get("model") or "").strip())
-            if provider == "openai_compat"
-            else (has_gemini_key or has_local_llm)
+            has_openai_key
+            if provider == "openai"
+            else (
+                bool(str(llm_cfg.get("base_url") or "").strip())
+                and bool(str(llm_cfg.get("model") or "").strip())
+                if provider == "openai_compat"
+                else (has_gemini_key or has_local_llm)
+            )
         )
     )
     if not llm_available:
@@ -10579,6 +10824,39 @@ def _file_sha256_hex(path: Path) -> str:
     return h.hexdigest()
 
 
+def _save_artwork_bytes(raw: bytes) -> Dict[str, Any]:
+    """Validate image magic bytes and persist to ARTWORK_DIR with SHA-256 deduplication."""
+    allowed_exts = {".png", ".jpg", ".jpeg", ".webp"}
+    if not raw:
+        raise HTTPException(status_code=400, detail="封面图片为空。")
+    if len(raw) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="封面图片不能超过 8 MB。")
+    out_ext = cloud_media.validate_image_magic(raw)
+    if not out_ext:
+        raise HTTPException(status_code=400, detail="文件内容不是有效的 PNG / JPG / WebP 图片。")
+    ARTWORK_DIR.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(raw).hexdigest()
+    for existing in ARTWORK_DIR.iterdir():
+        if not existing.is_file() or existing.name.startswith("."):
+            continue
+        if existing.suffix.lower() not in allowed_exts:
+            continue
+        try:
+            if existing.stat().st_size == len(raw) and _file_sha256_hex(existing) == digest:
+                os.utime(existing, None)
+                return {
+                    "ok": True,
+                    "cover_url": f"/workspace_audio/artwork/{existing.name}",
+                    "deduplicated": True,
+                }
+        except OSError:
+            continue
+    fname = f"artwork_{int(time.time())}_{digest[:8]}{out_ext}"
+    out_path = ARTWORK_DIR / fname
+    out_path.write_bytes(raw)
+    return {"ok": True, "cover_url": f"/workspace_audio/artwork/{fname}", "deduplicated": False}
+
+
 @app.post("/api/music/song/upload-cover")
 async def api_music_song_upload_cover(cover: UploadFile = File(...)):
     """Upload PNG/JPEG/WebP album artwork for a song (deduped by SHA-256 so saved slots aren't wasted)."""
@@ -10609,34 +10887,123 @@ async def api_music_song_upload_cover(cover: UploadFile = File(...)):
     raw = b"".join(chunks)
     if not raw:
         raise HTTPException(status_code=400, detail="上传的封面图片为空。")
-    # Minimal magic-byte validation to reject non-image payloads
-    is_png = raw.startswith(b"\x89PNG\r\n\x1a\n")
-    is_jpg = raw.startswith(b"\xff\xd8\xff")
-    is_webp = raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"
-    if not (is_png or is_jpg or is_webp):
-        raise HTTPException(status_code=400, detail="文件内容不是有效的 PNG / JPG / WebP 图片。")
-    ARTWORK_DIR.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(raw).hexdigest()
-    for existing in ARTWORK_DIR.iterdir():
-        if not existing.is_file() or existing.name.startswith("."):
-            continue
-        if existing.suffix.lower() not in allowed_exts:
-            continue
-        try:
-            if existing.stat().st_size == len(raw) and _file_sha256_hex(existing) == digest:
-                os.utime(existing, None)
-                return {
-                    "ok": True,
-                    "cover_url": f"/workspace_audio/artwork/{existing.name}",
-                    "deduplicated": True,
-                }
-        except OSError:
-            continue
-    out_ext = ".png" if is_png else ".webp" if is_webp else ".jpg"
-    fname = f"artwork_{int(time.time())}_{digest[:8]}{out_ext}"
-    out_path = ARTWORK_DIR / fname
-    out_path.write_bytes(raw)
-    return {"ok": True, "cover_url": f"/workspace_audio/artwork/{fname}", "deduplicated": False}
+    return _save_artwork_bytes(raw)
+
+
+class GenerateCoverReq(BaseModel):
+    provider: Optional[Literal["gemini", "openai"]] = None
+    model: Optional[str] = Field(default=None, max_length=120)
+    title: str = Field(default="", max_length=160)
+    style_prompt: str = Field(default="", max_length=800)
+    lyrics: str = Field(default="", max_length=4000)
+    custom_prompt: str = Field(default="", max_length=1200)
+
+
+@app.post("/api/music/song/generate-cover")
+def api_music_song_generate_cover(req: GenerateCoverReq):
+    """Generate a 1:1 album cover via Gemini or official OpenAI and save to ARTWORK_DIR."""
+    gemini_key = _resolve_gemini_llm_key()
+    openai_key = _resolve_openai_official_key()
+    eff_provider = req.provider
+    if not eff_provider:
+        if gemini_key:
+            eff_provider = "gemini"
+        elif openai_key:
+            eff_provider = "openai"
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="尚未配置生图 API Key。请前往「引擎与设置 → 引擎与模型」配置 Gemini API Key 或官方 OpenAI API Key。",
+            )
+    prompt = cloud_media.build_album_cover_prompt(
+        title=req.title,
+        style_prompt=req.style_prompt,
+        lyrics=req.lyrics,
+        custom_prompt=req.custom_prompt,
+    )
+    try:
+        if eff_provider == "gemini":
+            if not gemini_key:
+                raise HTTPException(
+                    status_code=400,
+                    detail="尚未配置 Gemini API Key。请前往「引擎与设置 → 引擎与模型」填写后再试。",
+                )
+            raw, used_model = cloud_media.generate_cover_gemini(
+                gemini_key,
+                prompt,
+                model=(req.model or "").strip() or cloud_media.GEMINI_IMAGE_MODELS[0],
+                http_json_fn=http_json,
+            )
+        else:
+            if not openai_key:
+                raise HTTPException(
+                    status_code=400,
+                    detail="尚未配置官方 OpenAI API Key。请前往「引擎与设置 → 引擎与模型」填写后再试。",
+                )
+            raw, used_model = cloud_media.generate_cover_openai(
+                openai_key,
+                prompt,
+                model=(req.model or "").strip() or cloud_media.OPENAI_IMAGE_MODELS[0],
+                http_json_fn=http_json,
+            )
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    saved = _save_artwork_bytes(raw)
+    return {
+        **saved,
+        "provider": eff_provider,
+        "model": used_model,
+        "prompt": prompt,
+    }
+
+
+class OpenAiTtsReq(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4096)
+    voice: str = Field(default="alloy", max_length=40)
+    instructions: str = Field(default="", max_length=1000)
+    model: str = Field(default=cloud_media.OPENAI_TTS_MODEL, max_length=80)
+    speed: float = Field(default=1.0, ge=0.25, le=4.0)
+
+
+@app.post("/api/tts/openai")
+def api_tts_openai(req: OpenAiTtsReq):
+    """Synthesize speech WAV via official OpenAI gpt-4o-mini-tts (OPENAI_API_KEY only)."""
+    openai_key = _resolve_openai_official_key()
+    if not openai_key:
+        raise HTTPException(
+            status_code=400,
+            detail="尚未配置官方 OpenAI API Key，请前往「引擎与设置 → 引擎与模型」填写。",
+        )
+    try:
+        wav_bytes = cloud_media.synthesize_openai_tts(
+            openai_key,
+            req.text,
+            voice=req.voice,
+            instructions=req.instructions,
+            model=req.model,
+            speed=req.speed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    TAKES_DIR.mkdir(parents=True, exist_ok=True)
+    fname = f"openai_tts_{int(time.time())}_{uuid.uuid4().hex[:6]}.wav"
+    out_path = TAKES_DIR / fname
+    out_path.write_bytes(wav_bytes)
+    dur = probe_duration(out_path)
+    return {
+        "ok": True,
+        "audio_url": f"/workspace_audio/takes/{fname}",
+        "duration": round(dur, 3),
+        "model": req.model.strip() or cloud_media.OPENAI_TTS_MODEL,
+        "voice": req.voice.strip().lower() or "alloy",
+    }
 
 
 @app.get("/api/music/covers")

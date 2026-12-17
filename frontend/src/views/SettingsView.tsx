@@ -804,6 +804,10 @@ export function SettingsView({
   const [showKey, setShowKey] = useState(false)
   const [keyDraft, setKeyDraft] = useState('')
   const [savingKey, setSavingKey] = useState(false)
+  // Official OpenAI API key input (strictly isolated from 3rd-party OPENAI_COMPAT_API_KEY)
+  const [showOpenAiKey, setShowOpenAiKey] = useState(false)
+  const [openAiKeyDraft, setOpenAiKeyDraft] = useState('')
+  const [savingOpenAiKey, setSavingOpenAiKey] = useState(false)
 
   // Live engine status & action state
   const [breezeBusy, setBreezeBusy] = useState(false)
@@ -819,6 +823,10 @@ export function SettingsView({
   const [defaultCoverError, setDefaultCoverError] = useState('')
   const [coverLibraryTick, setCoverLibraryTick] = useState(0)
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
+  const [defaultCoverAiOpen, setDefaultCoverAiOpen] = useState(false)
+  const [defaultCoverAiGenerating, setDefaultCoverAiGenerating] = useState(false)
+  const [defaultCoverAiPrompt, setDefaultCoverAiPrompt] = useState('')
+  const [defaultCoverAiProvider, setDefaultCoverAiProvider] = useState<'gemini' | 'openai'>('gemini')
   const [geminiKeyOpen, setGeminiKeyOpen] = useState(true)
   const [activeFocusTarget, setActiveFocusTarget] = useState<SettingsFocusTarget | null>(null)
   const [highlightedTarget, setHighlightedTarget] = useState<SettingsFocusTarget | null>(null)
@@ -901,6 +909,44 @@ export function SettingsView({
       setDefaultCoverError(err instanceof Error ? err.message : String(err))
     } finally {
       setDefaultCoverUploading(false)
+    }
+  }
+  const handleGenerateDefaultAiCover = async () => {
+    if (defaultCoverAiGenerating) return
+    const readyProviders = backend.cover_gen_providers ?? []
+    if (readyProviders.length === 0) {
+      setDefaultCoverError(
+        isZh
+          ? '请先在「引擎与模型」配置 Gemini API Key 或官方 OpenAI API Key'
+          : 'Configure a Gemini or official OpenAI API Key in Engines first',
+      )
+      return
+    }
+    const effProvider = readyProviders.includes(defaultCoverAiProvider)
+      ? defaultCoverAiProvider
+      : readyProviders[0]
+    setDefaultCoverError('')
+    setDefaultCoverAiGenerating(true)
+    try {
+      const res = await apiPost<{ ok: boolean; cover_url: string }>(
+        '/api/music/song/generate-cover',
+        {
+          provider: effProvider,
+          title: defaultSongMeta.album || 'Sonora Collection',
+          style_prompt: defaultSongMeta.genre || 'editorial minimalist music album cover',
+          custom_prompt: defaultCoverAiPrompt.trim(),
+        },
+      )
+      updateDefaultSongMeta({ coverUrl: normalizeAudioUrl(res.cover_url) })
+      setCoverLibraryTick((n) => n + 1)
+      setDefaultCoverAiOpen(false)
+      setDefaultCoverAiPrompt('')
+      playUiSound('success', soundEnabled)
+      onNotify(isZh ? '已生成默认专辑封面' : 'Default AI cover generated', 'success')
+    } catch (err) {
+      setDefaultCoverError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDefaultCoverAiGenerating(false)
     }
   }
   const [addonUnloading, setAddonUnloading] = useState(false)
@@ -1319,6 +1365,58 @@ export function SettingsView({
       onNotify(isZh ? `保存 Key 失败：${msg}` : `Failed to save key: ${msg}`, 'error')
     } finally {
       setSavingKey(false)
+    }
+  }
+
+  const handleSaveOpenAiKey = async () => {
+    const val = openAiKeyDraft.trim()
+    if (!val) {
+      onNotify(isZh ? '请输入官方 OpenAI API Key' : 'Enter an official OpenAI API Key first', 'warning')
+      return
+    }
+    setSavingOpenAiKey(true)
+    try {
+      await apiPost('/api/settings/openai-key', { api_key: val })
+      setOpenAiKeyDraft('')
+      await refreshHealth()
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh
+          ? '官方 OpenAI API Key 已保存（仅发往 api.openai.com）'
+          : 'Official OpenAI API Key saved (api.openai.com only)',
+        'success',
+      )
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(isZh ? `保存 Key 失败：${msg}` : `Failed to save key: ${msg}`, 'error')
+    } finally {
+      setSavingOpenAiKey(false)
+    }
+  }
+
+  const handleClearOpenAiKey = async () => {
+    const ok = await confirmDialog({
+      title: isZh ? '清除官方 OpenAI API Key' : 'Clear Official OpenAI API Key',
+      message: isZh
+        ? '清除后将从本地 .env 移除 OPENAI_API_KEY，不影响第三方兼容 Key。确认清除？'
+        : 'Removes OPENAI_API_KEY from local .env without affecting your 3rd-party compatible key.',
+      okLabel: isZh ? '确认清除' : 'Clear Key',
+      cancelLabel: isZh ? '取消' : 'Cancel',
+      danger: true,
+    })
+    if (!ok) return
+    setSavingOpenAiKey(true)
+    try {
+      await apiPost('/api/settings/openai-key', { api_key: '' })
+      setOpenAiKeyDraft('')
+      await refreshHealth()
+      playUiSound('tap', soundEnabled)
+      onNotify(isZh ? '已清除官方 OpenAI API Key' : 'Official OpenAI API Key cleared')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(isZh ? `清除 Key 失败：${msg}` : `Failed to clear key: ${msg}`, 'error')
+    } finally {
+      setSavingOpenAiKey(false)
     }
   }
 
@@ -2291,7 +2389,7 @@ export function SettingsView({
                   >
                     <KeyRound className="w-3 h-3" />
                     <span>{isZh ? '管理 API Key' : 'Manage API Key'}</span>
-                    {backend.has_gemini_key && (
+                    {(backend.has_gemini_key || backend.has_openai_key) && (
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
                     )}
                   </button>
@@ -2353,70 +2451,138 @@ export function SettingsView({
                     </Select>
                   </div>
 
-                  {/* Integrated Collapsible Gemini API Key Drawer */}
+                  {/* Integrated Collapsible Cloud API Keys Drawer (Gemini + Isolated Official OpenAI) */}
                   {geminiKeyOpen && (
                     <div
                       data-settings-target="api"
-                      className={`border-t border-white/[0.06] bg-surface-recessed/35 px-5 py-3 flex flex-wrap items-center gap-2 transition-all ${
+                      className={`border-t border-white/[0.06] bg-surface-recessed/35 divide-y divide-white/[0.05] transition-all ${
                         highlightedTarget === 'api' ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.08]' : ''
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 shrink-0 mr-1">
-                        <KeyRound className="w-3.5 h-3.5 text-ink-muted shrink-0" />
-                        <span className="text-[12px] font-medium text-ink-secondary">
-                          Gemini API Key
-                        </span>
-                        {backend.has_gemini_key && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular text-ink-muted">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
-                            {backend.masked_gemini_key || (isZh ? '已配置' : 'Saved')}
+                      <div className="px-5 py-3 flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1.5 shrink-0 sm:w-[216px]">
+                          <KeyRound className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                          <span className="text-[12px] font-medium text-ink-secondary whitespace-nowrap">
+                            Gemini API Key
                           </span>
-                        )}
-                      </div>
-                      <PasswordReveal
-                        id="cfg-gemini-key"
-                        value={keyDraft}
-                        onValueChange={setKeyDraft}
-                        visible={showKey}
-                        onVisibleChange={setShowKey}
-                        autoComplete="off"
-                        labels={{
-                          password: 'Gemini API Key',
-                          show: isZh ? '显示 Key' : 'Show API key',
-                          hide: isZh ? '隐藏 Key' : 'Hide API key',
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleSaveGeminiKey()
-                        }}
-                        placeholder={
-                          backend.has_gemini_key
-                            ? isZh
-                              ? '输入新 Key 覆盖…'
-                              : 'Enter new key to replace…'
-                            : 'AIzaSy••••••••••••••••••••'
-                        }
-                        className="flex-1 min-w-[200px]"
-                        inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
-                      />
-                      <button
-                        type="button"
-                        disabled={savingKey}
-                        onClick={handleSaveGeminiKey}
-                        className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        {savingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                        <span>{isZh ? '保存' : 'Save'}</span>
-                      </button>
-                      {backend.has_gemini_key && (
+                          {backend.has_gemini_key && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-mono-tabular text-ink-muted truncate">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
+                              {backend.masked_gemini_key || (isZh ? '已配置' : 'Saved')}
+                            </span>
+                          )}
+                        </div>
+                        <PasswordReveal
+                          id="cfg-gemini-key"
+                          value={keyDraft}
+                          onValueChange={setKeyDraft}
+                          visible={showKey}
+                          onVisibleChange={setShowKey}
+                          autoComplete="off"
+                          labels={{
+                            password: 'Gemini API Key',
+                            show: isZh ? '显示 Key' : 'Show API key',
+                            hide: isZh ? '隐藏 Key' : 'Hide API key',
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSaveGeminiKey()
+                          }}
+                          placeholder={
+                            backend.has_gemini_key
+                              ? isZh
+                                ? '输入新 Key 覆盖…'
+                                : 'Enter new key to replace…'
+                              : 'AIzaSy••••••••••••••••••••'
+                          }
+                          className="flex-1 min-w-[200px]"
+                          inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
+                        />
                         <button
                           type="button"
                           disabled={savingKey}
-                          onClick={handleClearGeminiKey}
-                          className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                          onClick={handleSaveGeminiKey}
+                          className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
                         >
-                          {isZh ? '清除' : 'Clear'}
+                          {savingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                          <span>{isZh ? '保存' : 'Save'}</span>
                         </button>
-                      )}
+                        {backend.has_gemini_key && (
+                          <button
+                            type="button"
+                            disabled={savingKey}
+                            onClick={handleClearGeminiKey}
+                            className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {isZh ? '清除' : 'Clear'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="px-5 py-3 flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1.5 shrink-0 sm:w-[216px]">
+                          <KeyRound className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                          <span className="text-[12px] font-medium text-ink-secondary whitespace-nowrap">
+                            {isZh ? 'OpenAI 官方 Key' : 'OpenAI Official Key'}
+                          </span>
+                          {backend.has_openai_key && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-mono-tabular text-ink-muted truncate">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
+                              {backend.openai_api_key_masked || (isZh ? '已配置' : 'Saved')}
+                            </span>
+                          )}
+                        </div>
+                        <PasswordReveal
+                          id="cfg-openai-key"
+                          value={openAiKeyDraft}
+                          onValueChange={setOpenAiKeyDraft}
+                          visible={showOpenAiKey}
+                          onVisibleChange={setShowOpenAiKey}
+                          autoComplete="off"
+                          labels={{
+                            password: 'OpenAI Official API Key',
+                            show: isZh ? '显示 Key' : 'Show API key',
+                            hide: isZh ? '隐藏 Key' : 'Hide API key',
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleSaveOpenAiKey()
+                          }}
+                          placeholder={
+                            backend.has_openai_key
+                              ? isZh
+                                ? '输入新 Key 覆盖…'
+                                : 'Enter new key to replace…'
+                              : isZh
+                                ? 'sk-proj-...（仅发往 api.openai.com，与第三方隔离）'
+                                : 'sk-proj-... (api.openai.com only, isolated)'
+                          }
+                          className="flex-1 min-w-[200px]"
+                          inputClassName="h-8 bg-surface-inner border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingOpenAiKey}
+                          onClick={() => void handleSaveOpenAiKey()}
+                          className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-primary transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {savingOpenAiKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                          <span>{isZh ? '保存' : 'Save'}</span>
+                        </button>
+                        {backend.has_openai_key && (
+                          <button
+                            type="button"
+                            disabled={savingOpenAiKey}
+                            onClick={() => void handleClearOpenAiKey()}
+                            className="inline-flex items-center justify-center h-8 px-3 rounded-full text-[12px] font-medium text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {isZh ? '清除' : 'Clear'}
+                          </button>
+                        )}
+                        <p className="w-full text-[10.5px] text-ink-muted leading-snug pl-5">
+                          {isZh
+                            ? '仅发往 api.openai.com（用于官方 LLM、AI 封面生图、OpenAI Transcribe 与 TTS），与下方第三方兼容 Key 完全隔离。'
+                            : 'Sent strictly to api.openai.com (LLM, AI Cover, Transcribe & TTS), isolated from 3rd-party compatible keys.'}
+                        </p>
+                      </div>
                     </div>
                   )}
 
@@ -2462,11 +2628,13 @@ export function SettingsView({
                               }`
                             : state.llm.provider === 'gemini'
                               ? `Gemini · ${state.llm.model.trim() || (isZh ? '未填写模型' : 'No model')}`
-                              : state.llm.model.trim()
-                                ? `OpenAI / Ollama · ${state.llm.model.trim()}`
-                                : isZh
-                                  ? 'OpenAI / Ollama · 未填写模型'
-                                  : 'OpenAI / Ollama · No model'}
+                              : state.llm.provider === 'openai'
+                                ? `OpenAI · ${state.llm.model.trim() || 'gpt-6.2-sol'}`
+                                : state.llm.model.trim()
+                                  ? `OpenAI / Ollama · ${state.llm.model.trim()}`
+                                  : isZh
+                                    ? 'OpenAI / Ollama · 未填写模型'
+                                    : 'OpenAI / Ollama · No model'}
                         </span>
                         <ChevronDown
                           className={`w-4 h-4 text-ink-muted transition-transform duration-200 ${
@@ -2608,7 +2776,7 @@ export function SettingsView({
                               <span className="text-[12.5px] text-[#9aa1b2]">
                                 {isZh ? '服务提供方' : 'Provider'}
                               </span>
-                              <SlidingTabs<'local_llm' | 'gemini' | 'openai_compat'>
+                              <SlidingTabs<'local_llm' | 'gemini' | 'openai' | 'openai_compat'>
                                 layoutId="settings-llm-provider"
                                 ariaLabel={txt(COPY.a11y.providerTabs, isZh)}
                                 size="sm"
@@ -2621,6 +2789,12 @@ export function SettingsView({
                                     if (provider === 'gemini') {
                                       if (!curModel.toLowerCase().startsWith('gemini')) {
                                         nextModel = 'gemini-4-hydrogen'
+                                      }
+                                    } else if (provider === 'openai') {
+                                      const low = curModel.toLowerCase()
+                                      if (!low.startsWith('gpt-') && !/^o\d/.test(low)) {
+                                        nextModel =
+                                          backend.openai_llm_models?.[0] || 'gpt-6.2-sol'
                                       }
                                     } else if (provider === 'openai_compat') {
                                       if (curModel.toLowerCase().startsWith('gemini')) {
@@ -2643,13 +2817,14 @@ export function SettingsView({
                                   {
                                     value: 'local_llm',
                                     label: isZh
-                                      ? '内置本地 Qwen3.5-4B（离线免 Key）'
-                                      : 'Local Qwen3.5-4B (Offline)',
+                                      ? '本地 Qwen3.5-4B'
+                                      : 'Local Qwen3.5-4B',
                                   },
                                   { value: 'gemini', label: isZh ? 'Gemini 云端' : 'Gemini Cloud' },
+                                  { value: 'openai', label: isZh ? 'OpenAI 官方' : 'OpenAI Official' },
                                   {
                                     value: 'openai_compat',
-                                    label: isZh ? 'OpenAI 兼容 / 第三方' : 'OpenAI Compat / 3rd-Party',
+                                    label: isZh ? '兼容 / 第三方' : 'Compat / 3rd-Party',
                                   },
                                 ]}
                               />
@@ -2768,6 +2943,94 @@ export function SettingsView({
                                   </div>
                                 </div>
 
+                                {renderTestAndFetchFeedback()}
+                              </div>
+                            ) : state.llm.provider === 'openai' ? (
+                              <div className="space-y-3">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {(backend.openai_llm_models?.length
+                                    ? backend.openai_llm_models
+                                    : ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.3-astra']
+                                  ).map((mdl) => {
+                                    const active = state.llm.model.trim() === mdl
+                                    return (
+                                      <button
+                                        key={mdl}
+                                        type="button"
+                                        onClick={() => {
+                                          playUiSound('tick', soundEnabled)
+                                          setLlmTestResult(null)
+                                          setState((prev) => ({
+                                            ...prev,
+                                            llm: { ...prev.llm, model: mdl },
+                                          }))
+                                        }}
+                                        className={`h-7 px-2.5 rounded-full border font-mono-tabular text-[11px] transition-colors cursor-pointer ${
+                                          active
+                                            ? 'bg-amber-500/18 border-amber-400/50 text-amber-200'
+                                            : 'bg-white/[0.03] border-white/[0.08] text-[#9aa1b2] hover:text-[#f4f5f8] hover:border-white/[0.16]'
+                                        }`}
+                                      >
+                                        {mdl}
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="text-[11.5px] text-[#7a8296]">
+                                    {isZh ? '模型名称（复用上方「OpenAI 官方 Key」）' : 'Model (uses OpenAI Official Key above)'}
+                                  </label>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <input
+                                      type="text"
+                                      value={state.llm.model}
+                                      onChange={(e) => {
+                                        setLlmTestResult(null)
+                                        setState((prev) => ({
+                                          ...prev,
+                                          llm: { ...prev.llm, model: e.target.value },
+                                        }))
+                                      }}
+                                      placeholder="gpt-6.2-sol"
+                                      className="flex-1 min-w-[200px] h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                                    />
+                                    <PillButton
+                                      variant="secondary"
+                                      size="sm"
+                                      disabled={fetchingModels}
+                                      soundEnabled={soundEnabled}
+                                      onClick={() => void handleFetchLlmModels()}
+                                    >
+                                      {fetchingModels ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
+                                      ) : (
+                                        <RefreshCw className="w-3.5 h-3.5 text-amber-300" />
+                                      )}
+                                      <span>{isZh ? '拉取模型' : 'Fetch Models'}</span>
+                                    </PillButton>
+                                    <PillButton
+                                      variant="secondary"
+                                      size="sm"
+                                      disabled={testingLlm}
+                                      soundEnabled={soundEnabled}
+                                      onClick={() => void handleTestLlmConnection()}
+                                    >
+                                      {testingLlm ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-300" />
+                                      ) : (
+                                        <Plug className="w-3.5 h-3.5 text-emerald-300" />
+                                      )}
+                                      <span>{isZh ? '测试连接' : 'Test'}</span>
+                                    </PillButton>
+                                  </div>
+                                </div>
+                                {!backend.has_openai_key && (
+                                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                                    {isZh
+                                      ? '尚未配置官方 OpenAI API Key，请在上方「管理 API Key → OpenAI 官方 Key」中填写保存。'
+                                      : 'No official OpenAI API Key saved yet — enter it in Manage API Key → OpenAI Official Key above.'}
+                                  </p>
+                                )}
                                 {renderTestAndFetchFeedback()}
                               </div>
                             ) : (
@@ -5015,7 +5278,9 @@ export function SettingsView({
                             ? isZh ? '本地 Qwen3-ASR + 对齐' : 'Local Qwen3-ASR + Aligner'
                             : state.asrEngine === 'gemini_transcribe'
                               ? isZh ? '云端 Gemini Transcribe' : 'Cloud Gemini Transcribe'
-                              : isZh ? '自动（仅本地 Qwen3-ASR；云端需手动开启）' : 'Auto (Local Qwen3-ASR; cloud opt-in only)'
+                              : state.asrEngine === 'openai_transcribe'
+                                ? isZh ? '云端 OpenAI Transcribe' : 'Cloud OpenAI Transcribe'
+                                : isZh ? '自动（仅本地 Qwen3-ASR；云端需手动开启）' : 'Auto (Local Qwen3-ASR; cloud opt-in only)'
                         }`}
                         title={isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}
                         className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default"
@@ -5037,6 +5302,11 @@ export function SettingsView({
                           {isZh
                             ? '云端 Gemini Transcribe'
                             : 'Cloud Gemini Transcribe'}
+                        </SelectItem>
+                        <SelectItem value="openai_transcribe">
+                          {isZh
+                            ? '云端 OpenAI Transcribe (gpt-transcribe)'
+                            : 'Cloud OpenAI Transcribe (gpt-transcribe)'}
                         </SelectItem>
                       </SelectContent>
                     </Select>
@@ -5166,6 +5436,26 @@ export function SettingsView({
                       <PillButton
                         size="xs"
                         variant="ghost"
+                        disabled={defaultCoverUploading || defaultCoverAiGenerating}
+                        soundEnabled={soundEnabled}
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          setDefaultCoverError('')
+                          setCoverPickerOpen(false)
+                          setDefaultCoverAiOpen((v) => !v)
+                        }}
+                        className={`border ${
+                          defaultCoverAiOpen
+                            ? 'border-amber-400/45 text-amber-500 dark:text-amber-300 bg-amber-400/10'
+                            : 'border-border-default'
+                        }`}
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>{isZh ? 'AI 生成封面' : 'AI Cover'}</span>
+                      </PillButton>
+                      <PillButton
+                        size="xs"
+                        variant="ghost"
                         soundEnabled={soundEnabled}
                         onClick={() => {
                           playUiSound('switch', soundEnabled)
@@ -5234,6 +5524,93 @@ export function SettingsView({
                     )}
                   </div>
                 </div>
+
+                <AnimatePresence initial={false}>
+                  {defaultCoverAiOpen && (
+                    <motion.div
+                      key="settings-default-ai-cover"
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                      className="overflow-hidden"
+                    >
+                      <div className="pt-2 flex flex-wrap items-center gap-2">
+                        {(backend.cover_gen_providers?.length ?? 0) > 0 ? (
+                          <>
+                            <div className="inline-flex items-center gap-1 rounded-full bg-surface-inner border border-border-default p-0.5 shrink-0">
+                              {(['gemini', 'openai'] as const).map((prov) => {
+                                const enabled = (backend.cover_gen_providers ?? []).includes(prov)
+                                const active =
+                                  (backend.cover_gen_providers?.includes(defaultCoverAiProvider)
+                                    ? defaultCoverAiProvider
+                                    : backend.cover_gen_providers?.[0]) === prov
+                                return (
+                                  <button
+                                    key={prov}
+                                    type="button"
+                                    disabled={!enabled || defaultCoverAiGenerating}
+                                    onClick={() => setDefaultCoverAiProvider(prov)}
+                                    className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                                      active
+                                        ? 'bg-amber-400/20 text-amber-500 dark:text-amber-300'
+                                        : 'text-ink-muted hover:text-ink-primary'
+                                    }`}
+                                  >
+                                    {prov === 'gemini' ? 'Gemini' : 'OpenAI'}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                            <input
+                              type="text"
+                              value={defaultCoverAiPrompt}
+                              disabled={defaultCoverAiGenerating}
+                              onChange={(e) => setDefaultCoverAiPrompt(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void handleGenerateDefaultAiCover()
+                              }}
+                              placeholder={
+                                isZh
+                                  ? '可选画面描述（留空将自动按专辑/流派生成 1:1 封面）'
+                                  : 'Optional visual prompt (blank uses album/genre)'
+                              }
+                              className="flex-1 min-w-[200px] h-8 px-3 rounded-full bg-surface-inner border border-border-default text-[11.5px] text-ink-primary placeholder:text-ink-muted/60 focus:outline-none focus:border-amber-400/55"
+                            />
+                            <PillButton
+                              size="xs"
+                              variant="primary"
+                              disabled={defaultCoverAiGenerating}
+                              soundEnabled={soundEnabled}
+                              onClick={() => void handleGenerateDefaultAiCover()}
+                            >
+                              {defaultCoverAiGenerating ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Sparkles className="w-3 h-3" />
+                              )}
+                              <span>
+                                {defaultCoverAiGenerating
+                                  ? isZh
+                                    ? '生成中…'
+                                    : 'Generating…'
+                                  : isZh
+                                    ? '生成'
+                                    : 'Generate'}
+                              </span>
+                            </PillButton>
+                          </>
+                        ) : (
+                          <span className="text-[11.5px] text-ink-muted">
+                            {isZh
+                              ? '需先在「引擎与模型 → 管理 API Key」配置 Gemini 或官方 OpenAI API Key。'
+                              : 'Configure a Gemini or official OpenAI API Key under Engines → Manage API Key.'}
+                          </span>
+                        )}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
                 <AnimatePresence initial={false}>
                   {coverPickerOpen && (

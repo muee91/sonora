@@ -1134,7 +1134,7 @@ export function normalizeAppState(savedInput: unknown): AppState {
     activeTab = 'song'
     songSubMode = musicSubMode
   }
-  const validAsr = new Set(['auto', 'qwen3_asr', 'gemini_transcribe'])
+  const validAsr = new Set(['auto', 'qwen3_asr', 'gemini_transcribe', 'openai_transcribe'])
   const rawAsr = String(saved.asrEngine || 'auto')
   const asrEngine: AppState['asrEngine'] =
     rawAsr === 'local_whisper'
@@ -1165,7 +1165,7 @@ export function normalizeAppState(savedInput: unknown): AppState {
       const mergedLlm = { ...base.llm, ...((saved.llm as Partial<AppState['llm']>) || {}) }
       const p = String(mergedLlm.provider || 'gemini')
       mergedLlm.provider =
-        p === 'local_llm' || p === 'openai_compat' || p === 'gemini' ? p : 'gemini'
+        p === 'local_llm' || p === 'openai' || p === 'openai_compat' || p === 'gemini' ? p : 'gemini'
       // P0 #3: Never keep plaintext 3rd-party API keys in normalized client state
       mergedLlm.api_key = ''
       return mergedLlm

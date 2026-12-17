@@ -862,6 +862,7 @@ export function SongStudioView({
   const hasLlm = (() => {
     const provider = state.llm?.provider || 'gemini'
     if (provider === 'local_llm') return Boolean(backend.local_llm_ready)
+    if (provider === 'openai') return Boolean(backend.has_openai_key)
     if (provider === 'gemini') {
       return Boolean(backend.has_gemini_key || backend.local_llm_ready)
     }
@@ -6924,10 +6925,15 @@ export function SongStudioView({
                 genre: metaTarget.genre ?? '',
                 comment: metaTarget.comment ?? '',
                 coverUrl: metaTarget.coverUrl,
+                stylePrompt: metaTarget.stylePrompt,
+                lyrics: metaTarget.lyrics,
               }
             : null
         }
         defaultCoverUrl={state.defaultSongMetadata?.coverUrl}
+        coverGenProviders={backend.cover_gen_providers}
+        coverModels={backend.cover_models}
+        onOpenSettings={() => onOpenSettings('api')}
         locale={locale}
         soundEnabled={soundEnabled}
         onSave={(songId, patch) => {
