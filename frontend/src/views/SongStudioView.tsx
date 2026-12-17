@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AlertTriangle,
+  BookOpen,
   Check,
   ChevronDown,
   Dices,
@@ -76,6 +77,12 @@ import {
   playUiSound,
   type SongMetaPatch,
 } from '../components/beui'
+import { PromptLibraryDrawer } from '../components/music/PromptLibraryDrawer'
+import {
+  buildPortableSongParamsJson,
+  parsePortableSongParamsJson,
+  type SongPromptPreset,
+} from '../data/songPromptLibrary'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { COPY, txt } from '../lib/copy'
 import { formatDesktopError } from '../lib/errors'
@@ -1052,6 +1059,8 @@ export function SongStudioView({
   const [loraScale, setLoraScale] = useState<number>(1.0)
   const [loraOpen, setLoraOpen] = useState<boolean>(false)
   const [loraStatus, setLoraStatus] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [promptLibOpen, setPromptLibOpen] = useState<boolean>(false)
+  const paramsImportRef = useRef<HTMLInputElement>(null)
   const [seed, setSeed] = useState<string>('')
   const [tuneOpen, setTuneOpen] = useState(false)
   const tuneBtnRef = useRef<HTMLButtonElement>(null)
@@ -3085,7 +3094,84 @@ export function SongStudioView({
             </div>
           </div>
       </div>
-      <div className="pt-3 border-t border-border-subtle flex justify-end shrink-0">
+      <div className="pt-3 border-t border-border-subtle flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1.5">
+          <input
+            ref={paramsImportRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={async (e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (!file) return
+              try {
+                const parsed = parsePortableSongParamsJson(await file.text())
+                userPickedModeRef.current = true
+                setComposerMode('custom')
+                setStylePrompt(parsed.stylePrompt)
+                setInstrumental(Boolean(parsed.instrumental))
+                setLyrics(parsed.instrumental ? '' : parsed.lyrics)
+                if (parsed.language && ['zh', 'yue', 'en', 'ja', 'ko', 'auto'].includes(parsed.language)) {
+                  setLanguage(parsed.language as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto')
+                }
+                if (parsed.durationSec != null) setDurationSec(parsed.durationSec)
+                if (parsed.bpm != null) setBpm(String(parsed.bpm))
+                if (parsed.keyscale !== undefined) setKeyscale(parsed.keyscale)
+                if (parsed.timesignature !== undefined) setTimesignature(parsed.timesignature)
+                if (parsed.negativePrompt !== undefined) setNegativePrompt(parsed.negativePrompt)
+                setSeed(parsed.seed != null ? String(parsed.seed) : '')
+                if (parsed.loraPath !== undefined) setLoraPath(parsed.loraPath)
+                if (parsed.loraScale !== undefined) setLoraScale(parsed.loraScale)
+                playUiSound('success', soundEnabled)
+                onNotify(isZh ? `已导入生成参数：${file.name}` : `Imported params from ${file.name}`, 'success')
+              } catch (err) {
+                onNotify(err instanceof Error ? err.message : String(err), 'error')
+              }
+            }}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => paramsImportRef.current?.click()}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[11px] text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
+          >
+            <Upload className="w-3 h-3" />
+            <span>{isZh ? '导入 JSON' : 'Import JSON'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const jsonText = buildPortableSongParamsJson({
+                title: aiDraftTitle || undefined,
+                stylePrompt: stylePrompt.trim(),
+                lyrics: instrumental ? '[Instrumental]' : lyrics.trim(),
+                language,
+                instrumental,
+                durationSec,
+                bpm: bpm.trim() ? Number(bpm) : null,
+                keyscale: keyscale || undefined,
+                timesignature: timesignature || undefined,
+                negativePrompt: negativePrompt.trim() || undefined,
+                seed: seed.trim() ? Number(seed) : null,
+                modelId: effectiveSongModel,
+                loraPath: loraPath.trim() || undefined,
+                loraScale: loraPath.trim() ? loraScale : undefined,
+              })
+              const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' })
+              const url = URL.createObjectURL(blob)
+              const a = document.createElement('a')
+              a.href = url
+              a.download = `${safeFileStem(aiDraftTitle || 'sonora_song_params', 'sonora_song_params')}.json`
+              a.click()
+              URL.revokeObjectURL(url)
+              playUiSound('success', soundEnabled)
+            }}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-surface-inner hover:bg-surface-hover border border-border-default text-[11px] text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
+          >
+            <Download className="w-3 h-3" />
+            <span>{isZh ? '导出 JSON' : 'Export JSON'}</span>
+          </button>
+        </div>
         <PillButton variant="primary" size="sm" soundEnabled={soundEnabled} onClick={() => setTuneOpen(false)}>
           {isZh ? '完成' : 'Done'}
         </PillButton>
@@ -3560,6 +3646,17 @@ export function SongStudioView({
                         >
                           <RefreshCw className="w-3 h-3" />
                           <span>{isZh ? '换一批' : 'More'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playUiSound('switch', soundEnabled)
+                            setPromptLibOpen(true)
+                          }}
+                          className="inline-flex items-center gap-1 h-6.5 px-2.5 rounded-full text-[11px] bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/25 text-amber-300 transition-colors cursor-pointer shrink-0"
+                        >
+                          <BookOpen className="w-3 h-3" />
+                          <span>{isZh ? '灵感库' : 'Library'}</span>
                         </button>
                       </>
                     )}
@@ -6692,6 +6789,34 @@ export function SongStudioView({
           setMetaTarget(null)
         }}
         onNotify={(msg, tone) => onNotify(msg, tone)}
+      />
+      <PromptLibraryDrawer
+        open={promptLibOpen}
+        onOpenChange={setPromptLibOpen}
+        locale={locale}
+        soundEnabled={soundEnabled}
+        currentStylePrompt={stylePrompt}
+        currentLyrics={lyrics}
+        currentLanguage={language}
+        currentInstrumental={instrumental}
+        onNotify={onNotify}
+        onApplyPreset={(preset: SongPromptPreset) => {
+          userPickedModeRef.current = true
+          setComposerMode('custom')
+          setStylePrompt(preset.stylePrompt)
+          setInstrumental(Boolean(preset.instrumental))
+          setLyrics(preset.instrumental ? '' : preset.lyrics)
+          if (preset.language !== 'zxx') {
+            setLanguage(preset.language)
+          }
+          if (preset.bpm != null) setBpm(String(preset.bpm))
+          if (preset.keyscale) setKeyscale(preset.keyscale)
+          if (preset.title) setAiDraftTitle(preset.title)
+          onNotify(
+            isZh ? `已套用灵感范例「${preset.title}」` : `Applied preset "${preset.title}"`,
+            'success',
+          )
+        }}
       />
       <SaveSingerVoiceModal
         open={Boolean(singerModalTarget)}
