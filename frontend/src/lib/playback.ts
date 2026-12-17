@@ -47,7 +47,7 @@ export function isPlayerTrackStillPresent(
     return history.quickHistory.some((t) => t.id === tr.id)
   }
   if (tr.source === 'sfx') {
-    return history.sfxHistory.some((t) => t.id === tr.id)
+    return history.sfxHistory.some((t) => t.id === tr.id || tr.id === `sfx-track-${t.id}`)
   }
   return true
 }
