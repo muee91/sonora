@@ -122,6 +122,7 @@ export function FloatingAudioDock({
   const volTrackRef = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
   const volDraggingRef = useRef(false)
+  const volLeftDuringDragRef = useRef(false)
   const canOpenPlayer = Boolean(
     onTogglePlayerView &&
       track &&
@@ -554,10 +555,14 @@ export function FloatingAudioDock({
               <div
                 ref={volWrapRef}
                 className="relative flex items-center justify-center shrink-0 no-drag"
-                onMouseEnter={() => setVolHover(true)}
+                onMouseEnter={() => {
+                  volLeftDuringDragRef.current = false
+                  setVolHover(true)
+                }}
                 onMouseLeave={() => {
                   // Keep the capsule (and its focus ring) open while keyboard focus is still inside it
                   // or a pointer drag is in progress; otherwise collapse it.
+                  if (volDraggingRef.current) volLeftDuringDragRef.current = true
                   const focusInside = Boolean(volWrapRef.current?.contains(document.activeElement))
                   if (!volDraggingRef.current && !focusInside) setVolHover(false)
                 }}
@@ -640,10 +645,22 @@ export function FloatingAudioDock({
                         } catch {
                           // ignore
                         }
+                        // Pointer was released outside the wrapper (no second mouseout will arrive):
+                        // collapse the capsule unless keyboard focus is still inside it.
+                        const leftDuringDrag = volLeftDuringDragRef.current
+                        volLeftDuringDragRef.current = false
+                        if (leftDuringDrag && !volWrapRef.current?.contains(document.activeElement)) {
+                          setVolHover(false)
+                        }
                       }}
                       onPointerCancel={() => {
                         volDraggingRef.current = false
                         setVolDragging(false)
+                        const leftDuringDrag = volLeftDuringDragRef.current
+                        volLeftDuringDragRef.current = false
+                        if (leftDuringDrag && !volWrapRef.current?.contains(document.activeElement)) {
+                          setVolHover(false)
+                        }
                       }}
                       onDoubleClick={() => {
                         playUiSound('tick', soundEnabled)
