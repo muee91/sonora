@@ -2565,9 +2565,9 @@ export function SongStudioView({
       onOpenChange={setTuneOpen}
       side="right"
       ariaLabel={isZh ? '编曲微调' : 'Arrangement Tuning'}
-      className="w-[400px] max-w-[92vw] bg-surface-card border-l border-border-strong p-5 flex flex-col gap-3 overflow-y-auto subtle-scroll"
+      className="w-[400px] max-w-[92vw] bg-surface-card border-l border-border-strong p-5 flex flex-col gap-3 overflow-hidden"
     >
-      <div className="space-y-2.5 flex-1">
+      <div className="space-y-2.5 flex-1 min-h-0 overflow-y-auto pr-1 subtle-scroll">
           <div className="flex items-center justify-between">
             <div>
               <div className="text-[13px] font-semibold text-[#f4f5f8]">
@@ -3647,23 +3647,13 @@ export function SongStudioView({
                           <RefreshCw className="w-3 h-3" />
                           <span>{isZh ? '换一批' : 'More'}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playUiSound('switch', soundEnabled)
-                            setPromptLibOpen(true)
-                          }}
-                          className="inline-flex items-center gap-1 h-6.5 px-2.5 rounded-full text-[11px] bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/25 text-amber-300 transition-colors cursor-pointer shrink-0"
-                        >
-                          <BookOpen className="w-3 h-3" />
-                          <span>{isZh ? '灵感库' : 'Library'}</span>
-                        </button>
                       </>
                     )}
                   </div>
 
-                  {/* Composer bottom toolbar: Attach Song (left) + AI 润色 (right) */}
+                  {/* Composer bottom toolbar: Attach Song + Prompt Library (left) + Tuning / AI 润色 (right) */}
                   <div className="shrink-0 flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]">
+                    <div className="flex items-center gap-2">
                     <DropdownMenu sound={soundEnabled}>
                       <DropdownMenuTrigger>
                         <button
@@ -3725,6 +3715,18 @@ export function SongStudioView({
                         )}
                       </DropdownMenuContent>
                     </DropdownMenu>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playUiSound('switch', soundEnabled)
+                        setPromptLibOpen(true)
+                      }}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/25 text-[12px] font-medium text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>{isZh ? '灵感库' : 'Library'}</span>
+                    </button>
+                    </div>
 
                     {!attachedSong && (
                       <div className="flex items-center gap-2 shrink-0">

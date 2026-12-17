@@ -129,6 +129,7 @@ export function PianoRollEditor({
   onChange,
 }: PianoRollEditorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const rulerRef = useRef<HTMLCanvasElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const synthRef = useRef<ReturnType<typeof createSynthEngine> | null>(null)
   const dragRef = useRef<DragMode | null>(null)
@@ -155,7 +156,7 @@ export function PianoRollEditor({
   const rowCount = maxMidi - minMidi + 1
   const effBeats = Math.max(meterNum * 4, Math.ceil(totalBeats / meterNum) * meterNum)
   const canvasW = KEY_RAIL_W + effBeats * BEAT_W + 48
-  const canvasH = RULER_H + rowCount * ROW_H
+  const gridH = rowCount * ROW_H
 
   const ensureSynth = () => {
     if (!synthRef.current) synthRef.current = createSynthEngine()
@@ -207,27 +208,76 @@ export function PianoRollEditor({
     playRafRef.current = requestAnimationFrame(tick)
   }, [playing, notes, bpm, stopPlayback])
 
-  // Draw Piano Roll Canvas (Retina crisp)
+  // Draw sticky ruler canvas (bar numbers + chords) and note grid canvas (Retina crisp)
   useEffect(() => {
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const barBeats = Math.max(1, meterNum)
+
+    const ruler = rulerRef.current
+    if (ruler) {
+      ruler.width = Math.round(canvasW * dpr)
+      ruler.height = Math.round(RULER_H * dpr)
+      ruler.style.width = `${canvasW}px`
+      ruler.style.height = `${RULER_H}px`
+      const rctx = ruler.getContext('2d')
+      if (rctx) {
+        rctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        rctx.fillStyle = '#0b0d12'
+        rctx.fillRect(0, 0, canvasW, RULER_H)
+        rctx.strokeStyle = 'rgba(255, 255, 255, 0.09)'
+        rctx.beginPath()
+        rctx.moveTo(0, RULER_H - 0.5)
+        rctx.lineTo(canvasW, RULER_H - 0.5)
+        rctx.stroke()
+        rctx.fillStyle = '#0b0d12'
+        rctx.fillRect(0, 0, KEY_RAIL_W, RULER_H - 1)
+        rctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace'
+        rctx.textBaseline = 'middle'
+        for (let b = 0; b < effBeats; b += barBeats) {
+          const bx = KEY_RAIL_W + b * BEAT_W
+          rctx.strokeStyle = 'rgba(255,255,255,0.12)'
+          rctx.beginPath()
+          rctx.moveTo(bx + 0.5, 0)
+          rctx.lineTo(bx + 0.5, RULER_H)
+          rctx.stroke()
+          rctx.fillStyle = '#8b93a5'
+          rctx.fillText(String(Math.floor(b / barBeats) + 1), bx + 6, RULER_H / 2)
+        }
+        for (const ch of chords) {
+          const cx = KEY_RAIL_W + ch.beat * BEAT_W + 20
+          rctx.font = 'bold 10.5px ui-sans-serif, system-ui, sans-serif'
+          rctx.fillStyle = '#fbbf24'
+          rctx.fillText(ch.symbol, cx, RULER_H / 2)
+        }
+        if (playing || playheadBeat > 0) {
+          const px = KEY_RAIL_W + playheadBeat * BEAT_W + 0.5
+          rctx.strokeStyle = '#fbbf24'
+          rctx.lineWidth = 1.5
+          rctx.beginPath()
+          rctx.moveTo(px, 0)
+          rctx.lineTo(px, RULER_H)
+          rctx.stroke()
+        }
+      }
+    }
+
     const canvas = canvasRef.current
     if (!canvas) return
-    const dpr = Math.min(2, window.devicePixelRatio || 1)
     canvas.width = Math.round(canvasW * dpr)
-    canvas.height = Math.round(canvasH * dpr)
+    canvas.height = Math.round(gridH * dpr)
     canvas.style.width = `${canvasW}px`
-    canvas.style.height = `${canvasH}px`
+    canvas.style.height = `${gridH}px`
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-    // Background
     ctx.fillStyle = '#0e1015'
-    ctx.fillRect(0, 0, canvasW, canvasH)
+    ctx.fillRect(0, 0, canvasW, gridH)
 
     // Note rows (top = maxMidi, bottom = minMidi)
     for (let r = 0; r < rowCount; r += 1) {
       const midi = maxMidi - r
-      const y = RULER_H + r * ROW_H
+      const y = r * ROW_H
       const black = isBlackKey(midi)
       const isC = midi % 12 === 0
       ctx.fillStyle = black ? '#12151c' : '#171a22'
@@ -241,43 +291,21 @@ export function PianoRollEditor({
     }
 
     // Vertical beat & bar lines
-    const barBeats = Math.max(1, meterNum)
     for (let b = 0; b <= effBeats; b += 1) {
       const x = KEY_RAIL_W + b * BEAT_W + 0.5
       const isBar = b % barBeats === 0
       ctx.strokeStyle = isBar ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.05)'
       ctx.beginPath()
-      ctx.moveTo(x, RULER_H)
-      ctx.lineTo(x, canvasH)
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x, gridH)
       ctx.stroke()
-    }
-
-    // Top Ruler + Chord markers
-    ctx.fillStyle = '#0b0d12'
-    ctx.fillRect(0, 0, canvasW, RULER_H)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)'
-    ctx.beginPath()
-    ctx.moveTo(0, RULER_H - 0.5)
-    ctx.lineTo(canvasW, RULER_H - 0.5)
-    ctx.stroke()
-    ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace'
-    ctx.textBaseline = 'middle'
-    for (let b = 0; b < effBeats; b += barBeats) {
-      const x = KEY_RAIL_W + b * BEAT_W + 6
-      ctx.fillStyle = '#7f8798'
-      ctx.fillText(String(Math.floor(b / barBeats) + 1), x, RULER_H / 2)
-    }
-    for (const ch of chords) {
-      const cx = KEY_RAIL_W + ch.beat * BEAT_W + 18
-      ctx.fillStyle = '#fbbf24'
-      ctx.fillText(ch.symbol, cx, RULER_H / 2)
     }
 
     // Notes
     for (const n of notes) {
       if (n.midi < minMidi || n.midi > maxMidi) continue
       const x = KEY_RAIL_W + n.startBeat * BEAT_W + 1
-      const y = RULER_H + (maxMidi - n.midi) * ROW_H + 1.5
+      const y = (maxMidi - n.midi) * ROW_H + 1.5
       const w = Math.max(8, n.durationBeats * BEAT_W - 2)
       const h = ROW_H - 3
       const isSel = n.id === selectedId
@@ -291,17 +319,18 @@ export function PianoRollEditor({
       if (w >= 28) {
         ctx.fillStyle = '#111318'
         ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+        ctx.textBaseline = 'middle'
         ctx.fillText(midiNoteName(n.midi), x + 4, y + h / 2 + 0.5)
       }
-      // Subtle right resize grip
       ctx.fillStyle = 'rgba(255,255,255,0.28)'
       ctx.fillRect(x + w - 4, y + 3, 2, h - 6)
     }
 
     // Left piano keyboard rail
+    ctx.textBaseline = 'middle'
     for (let r = 0; r < rowCount; r += 1) {
       const midi = maxMidi - r
-      const y = RULER_H + r * ROW_H
+      const y = r * ROW_H
       const black = isBlackKey(midi)
       const isC = midi % 12 === 0
       ctx.fillStyle = black ? '#14171f' : '#d8dce5'
@@ -315,20 +344,19 @@ export function PianoRollEditor({
     ctx.strokeStyle = 'rgba(255,255,255,0.12)'
     ctx.beginPath()
     ctx.moveTo(KEY_RAIL_W - 0.5, 0)
-    ctx.lineTo(KEY_RAIL_W - 0.5, canvasH)
+    ctx.lineTo(KEY_RAIL_W - 0.5, gridH)
     ctx.stroke()
 
-    // Playhead
     if (playing || playheadBeat > 0) {
       const px = KEY_RAIL_W + playheadBeat * BEAT_W + 0.5
       ctx.strokeStyle = '#fbbf24'
       ctx.lineWidth = 1.5
       ctx.beginPath()
       ctx.moveTo(px, 0)
-      ctx.lineTo(px, canvasH)
+      ctx.lineTo(px, gridH)
       ctx.stroke()
     }
-  }, [notes, chords, minMidi, maxMidi, rowCount, effBeats, meterNum, canvasW, canvasH, selectedId, playing, playheadBeat])
+  }, [notes, chords, minMidi, maxMidi, rowCount, effBeats, meterNum, canvasW, gridH, selectedId, playing, playheadBeat])
 
   const getPointerPos = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current!.getBoundingClientRect()
@@ -339,7 +367,7 @@ export function PianoRollEditor({
     for (let i = notes.length - 1; i >= 0; i -= 1) {
       const n = notes[i]
       const nx = KEY_RAIL_W + n.startBeat * BEAT_W + 1
-      const ny = RULER_H + (maxMidi - n.midi) * ROW_H + 1.5
+      const ny = (maxMidi - n.midi) * ROW_H + 1.5
       const nw = Math.max(8, n.durationBeats * BEAT_W - 2)
       const nh = ROW_H - 3
       if (x >= nx && x <= nx + nw && y >= ny && y <= ny + nh) {
@@ -351,10 +379,8 @@ export function PianoRollEditor({
 
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     const { x, y } = getPointerPos(ev)
-    if (y < RULER_H) return
-    // Click piano rail to audition pitch
     if (x < KEY_RAIL_W) {
-      const r = Math.floor((y - RULER_H) / ROW_H)
+      const r = Math.floor(y / ROW_H)
       const midi = maxMidi - r
       if (midi >= minMidi && midi <= maxMidi) ensureSynth().playNote(midi, 0.4, 0, 0.16)
       return
@@ -422,14 +448,14 @@ export function PianoRollEditor({
     const rect = canvasRef.current!.getBoundingClientRect()
     const x = ev.clientX - rect.left
     const y = ev.clientY - rect.top
-    if (x <= KEY_RAIL_W || y <= RULER_H) return
+    if (x <= KEY_RAIL_W) return
     const hit = findNoteAt(x, y)
     if (hit) {
       onChange(notes.filter((n) => n.id !== hit.note.id))
       if (selectedId === hit.note.id) setSelectedId(null)
       return
     }
-    const r = Math.floor((y - RULER_H) / ROW_H)
+    const r = Math.floor(y / ROW_H)
     const midi = Math.max(minMidi, Math.min(maxMidi, maxMidi - r))
     const startBeat = Math.max(0, snap((x - KEY_RAIL_W) / BEAT_W, SNAP_BEATS))
     const created: PianoRollNote = {
@@ -509,6 +535,9 @@ export function PianoRollEditor({
         className="relative rounded-2xl border border-border-subtle bg-[#0e1015] overflow-auto subtle-scroll"
         style={{ maxHeight: 420 }}
       >
+        <div className="sticky top-0 z-10 bg-[#0b0d12]" style={{ width: canvasW }}>
+          <canvas ref={rulerRef} className="block" />
+        </div>
         <canvas
           ref={canvasRef}
           onPointerDown={handlePointerDown}
