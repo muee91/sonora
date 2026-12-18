@@ -35,7 +35,6 @@ from download_mirrors import resolve_download_urls
 from breeze_engine import (
     AUDIOCPP_MAC_VERSION,
     AUDIOCPP_VERSION,
-    AUDIOCPP_WIN_VERSION,
     BreezeTTSManager,
     IS_WINDOWS,
     MAX_LOG_BYTES,
