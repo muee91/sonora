@@ -1801,11 +1801,13 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
         self.assertEqual(client_a.get(media_url_a, headers=match_read).status_code, 200)
         self.assertEqual(client_a.get(download_url_a, headers=match_read).status_code, 200)
 
-        r_tts_ok = client_a.post(
-            "/api/remote/generate/tts",
-            json={"voice_id": voice_id, "text": "session binding ok"},
-            headers=match_write,
-        )
+        # CI runners have no local Breeze runtime; advertise it as ready so the TTS task is accepted.
+        with patch.object(server.breeze_manager, "get_status", return_value={"ready": True}):
+            r_tts_ok = client_a.post(
+                "/api/remote/generate/tts",
+                json={"voice_id": voice_id, "text": "session binding ok"},
+                headers=match_write,
+            )
         self.assertEqual(r_tts_ok.status_code, 202)
         task_id_a = r_tts_ok.json()["task_id"]
 

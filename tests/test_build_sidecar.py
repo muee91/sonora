@@ -75,11 +75,12 @@ class TestVerifyMacosStaticBinary(unittest.TestCase):
 
         self.assertEqual(disallowed, [])
         called_cmds = [call.args[0] for call in mock_run.call_args_list]
+        binary = str(Path("/tmp/static/ffmpeg"))  # OS-native separators (Windows CI)
         self.assertEqual(
             called_cmds,
             [
-                ["otool", "-L", "/tmp/static/ffmpeg"],
-                ["otool", "-D", "/tmp/static/ffmpeg"],
+                ["otool", "-L", binary],
+                ["otool", "-D", binary],
             ],
         )
 

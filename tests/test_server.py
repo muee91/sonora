@@ -141,9 +141,13 @@ class ServerUnitTests(unittest.TestCase):
             server.VC_DIR,
         ):
             d.mkdir(parents=True, exist_ok=True)
+        # CI runners have no local Breeze-TTS-2 runtime/model; unit tests mock synthesis itself.
+        cls._breeze_ready_patch = patch.object(server, "_breeze_ready_or_raise", return_value=None)
+        cls._breeze_ready_patch.start()
 
     @classmethod
     def tearDownClass(cls):
+        cls._breeze_ready_patch.stop()
         (
             server.WORK_DIR,
             server.TAKES_DIR,
@@ -5689,10 +5693,19 @@ class BatchFourHardeningTests(unittest.TestCase):
 
     def test_static_audio_blocks_dotfiles_and_sets_nosniff(self):
         client = TestClient(server.app)
-        r_dot = client.get("/workspace_audio/songs/.stem_cache/abc/vocals.wav")
-        self.assertEqual(r_dot.status_code, 403)
-        r_missing = client.get("/workspace_audio/songs/does_not_exist.wav")
-        self.assertEqual(r_missing.headers.get("x-content-type-options"), "nosniff")
+        # The StaticFiles mount is bound at import time; fresh CI runners lack that directory.
+        mount = next(r for r in server.app.routes if getattr(r, "name", None) == "workspace_songs")
+        mount_dir = pathlib.Path(str(mount.app.directory))
+        created_mount_dir = not mount_dir.exists()
+        mount_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            r_dot = client.get("/workspace_audio/songs/.stem_cache/abc/vocals.wav")
+            self.assertEqual(r_dot.status_code, 403)
+            r_missing = client.get("/workspace_audio/songs/does_not_exist.wav")
+            self.assertEqual(r_missing.headers.get("x-content-type-options"), "nosniff")
+        finally:
+            if created_mount_dir:
+                shutil.rmtree(mount_dir, ignore_errors=True)
 
     def test_song_export_trim_and_fade_builds_ffmpeg_args(self):
         src = server.SONGS_DIR / "trim_fade_src.wav"
