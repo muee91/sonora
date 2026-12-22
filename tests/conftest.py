@@ -3,7 +3,12 @@
 import atexit
 import os
 import shutil
+import sys
 import tempfile
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 _TEST_REMOTE_DIR = tempfile.mkdtemp(prefix="sonora-pytest-remote-")
 atexit.register(lambda: shutil.rmtree(_TEST_REMOTE_DIR, ignore_errors=True))
