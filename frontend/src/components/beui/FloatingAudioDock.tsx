@@ -69,20 +69,13 @@ function fmtWholeTime(sec: number): string {
   return `${m}:${String(r).padStart(2, '0')}`
 }
 
-// Piece-wise mapping: 0%..100% gets generous 0%..62% track room; 100%..300% boost gets 62%..100%.
-const VOL_UNITY_PCT = 62
+// Linear 0..1 unity gain -> 0..100% full vertical track travel.
 function volToTrackPct(vol: number): number {
-  const v = Math.max(0, Math.min(3, vol))
-  if (v <= 1) return v * VOL_UNITY_PCT
-  return VOL_UNITY_PCT + ((v - 1) / 2) * (100 - VOL_UNITY_PCT)
+  return Math.max(0, Math.min(1, vol)) * 100
 }
 function trackPctToVol(pct: number): number {
-  // Clamp pointer dragging to the 0–100% unity region; boost above 100% is no longer reachable by drag
-  const p = Math.max(0, Math.min(VOL_UNITY_PCT, pct))
-  let raw = p / VOL_UNITY_PCT
-  // Gentle magnetic snap to exact 100% unity gain
-  if (Math.abs(raw - 1) < 0.05) raw = 1
-  return Math.min(1, Math.max(0, Math.round(raw * 20) / 20))
+  const p = Math.max(0, Math.min(100, pct))
+  return Math.min(1, Math.max(0, Math.round((p / 100) * 20) / 20))
 }
 
 export function FloatingAudioDock({
@@ -133,7 +126,7 @@ export function FloatingAudioDock({
 
   useEffect(() => {
     if (!track?.url) return
-    const cached = getCachedWaveform(track.url)
+    const cached = getCachedWaveform(track.url, 96)
     if (cached && cached.length >= 88) {
       setPeaks(cached)
       return
@@ -597,8 +590,8 @@ export function FloatingAudioDock({
                     className="w-11 py-3 px-2 rounded-full bg-popover/96 backdrop-blur-2xl border border-border-default shadow-[0_14px_38px_-10px_rgba(0,0,0,0.55)] flex flex-col items-center gap-2.5"
                     title={
                       isZh
-                        ? '滚轮或拖动调节（刻度处为 100%，双击重置）'
-                        : 'Scroll or drag (notch = 100%, double-click to reset)'
+                        ? '滚轮或拖动调节音量，双击恢复 100%'
+                        : 'Scroll or drag to adjust volume, double-click for 100%'
                     }
                   >
                     <span
@@ -687,23 +680,8 @@ export function FloatingAudioDock({
                       {/* Vertical track */}
                       <div className="relative h-full w-[3.5px] rounded-full bg-slate-400/30 dark:bg-white/[0.14]">
                         <div
-                          style={{ height: `${Math.min(VOL_UNITY_PCT, volTrackPct)}%` }}
+                          style={{ height: `${volTrackPct}%` }}
                           className="absolute inset-x-0 bottom-0 rounded-full bg-ink-primary transition-[height] duration-75"
-                        />
-                        {volTrackPct > VOL_UNITY_PCT && (
-                          <div
-                            style={{
-                              bottom: `${VOL_UNITY_PCT}%`,
-                              height: `${volTrackPct - VOL_UNITY_PCT}%`,
-                            }}
-                            className="absolute inset-x-0 rounded-t-full bg-amber-500 transition-[height] duration-75"
-                          />
-                        )}
-                        {/* Subtle 100% unity detent tick */}
-                        <span
-                          aria-hidden
-                          style={{ bottom: `${VOL_UNITY_PCT}%` }}
-                          className="absolute left-1/2 -translate-x-1/2 translate-y-1/2 h-[1.5px] w-2.5 rounded-full bg-slate-500/45 dark:bg-white/30"
                         />
                       </div>
                       <span

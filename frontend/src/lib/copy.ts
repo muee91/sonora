@@ -3,7 +3,7 @@
  *
  * 规则：
  * - 每个词条同时提供简体中文与英文（`zh` / `en`），中文字符串使用中文标点。
- * - 菜单路径统一写作「引擎与设置 → 引擎与模型」/「引擎与设置 → 偏好」/「引擎与设置 → 关于」。
+ * - 菜单路径统一写作「引擎与设置」/「引擎与设置 → 偏好」/「引擎与设置 → 关于」。
  * - 产品/模型名保留原名（Breeze-TTS-2、CosyVoice3、Gemini、ModelScope、Hugging Face），不翻译。
  * - 带 `{placeholder}` 的文案用 `fmt()` 填充；占位符必须完整保留。
  * - 可访问名称（aria-label / sr-only / 屏幕阅读器播报）统一放在 `COPY.a11y`，随中英文切换。
@@ -27,6 +27,8 @@ export const COPY = {
     settings: e('引擎与设置', 'Engines & Settings'),
   },
   pages: {
+    library: e('素材库', 'Library'),
+    tasks: e('任务中心', 'Tasks'),
     studio: e('配音台', 'Studio'),
     song: e('歌曲工坊', 'Song Studio'),
     sfx: e('音效与配乐', 'SFX & BGM'),
@@ -60,7 +62,6 @@ export const COPY = {
     about: e('关于', 'About'),
   },
   paths: {
-    enginesModels: e('引擎与设置 → 引擎与模型', 'Engines & Settings → Engines & Models'),
     engines: e('引擎与设置', 'Engines & Settings'),
     prefs: e('引擎与设置 → 偏好', 'Engines & Settings → Preferences'),
     about: e('引擎与设置 → 关于', 'Engines & Settings → About'),
@@ -112,25 +113,7 @@ export const COPY = {
       '① 在左侧输入或粘贴台词  ② 点右下角「生成语音」  ③ 试听后点「导出」可选 WAV / MP3 / FLAC',
       '1) Type or paste your script on the left  2) Click Generate Voice  3) Audition and click Export (WAV / MP3 / FLAC)',
     ),
-    readyMissingBreeze: e(
-      '本机还没有 Breeze-TTS-2 语音模型（约 5.1 GB）。请先到「{path}」下载，或切换到 Gemini 云端。',
-      'Breeze-TTS-2 speech model (~5.1 GB) is not installed. Download it in "{path}", or switch to Gemini Cloud.',
-    ),
-    readyMissingCosy: e(
-      '本机还没有 CosyVoice3 声音模型（约 2.1 GB）。请先到「{path}」下载，或切换到 Breeze-TTS-2 / Gemini 云端。',
-      'CosyVoice3 model (~2.1 GB) is not installed. Download it in "{path}", or switch to Breeze-TTS-2 / Gemini Cloud.',
-    ),
-    readyMissingGemini: e(
-      '尚未配置 Gemini API Key。请到「{path}」填写，或切换到本地 Breeze-TTS-2。',
-      'Gemini API Key is not configured. Add it in "{path}", or switch to local Breeze-TTS-2.',
-    ),
     engineNotReady: e('语音引擎尚未就绪，请先到设置里安装模型或配置 Key。', 'Speech engine is not ready. Install a model or configure a key in Settings first.'),
-    ctaDownloadBreeze: e('还缺 Breeze-TTS-2 语音模型（约 5.1 GB）· 前往「{path}」下载 →', 'Breeze-TTS-2 model missing (~5.1 GB) · Install in {path} →'),
-    ctaDownloadCosy: e('还缺 CosyVoice3 模型（约 2.1 GB）· 前往「{path}」下载 →', 'CosyVoice3 missing (~2.1 GB) · Install in {path} →'),
-    ctaConfigureGemini: e('还未配置 Gemini API Key · 前往「{path}」填写 →', 'Gemini API Key missing · Configure in {path} →'),
-    primaryCtaDownloadBreeze: e('先下载配音模型（约 5.1 GB）', 'Get the speech model (5.1 GB)'),
-    primaryCtaDownloadCosy: e('先下载 CosyVoice3（约 2.1 GB）', 'Get CosyVoice3 (2.1 GB)'),
-    primaryCtaConfigureGemini: e('去配置 Gemini Key', 'Configure Gemini Key'),
     primaryCtaGenerate: e('生成语音', 'Generate Voice'),
     longScriptWarning: e(
       '台词较长（{count} 字），整段合成可能超时或语气变差。',
@@ -172,10 +155,10 @@ export const COPY = {
     noFolderChanges: e('目录未改动', 'No folder changes'),
   },
   settings: {
-    quickBreezeTitle: e('只想做文字转语音？', 'Just need text-to-speech?'),
+    quickBreezeTitle: e('离线配音', 'Offline speech'),
     quickBreezeBody: e(
-      '只需下载 Breeze-TTS-2 语音模型（约 5.1 GB，一次性，之后可离线使用），其它模型都可以跳过。',
-      'Download only Breeze-TTS-2 (~5.1 GB, one-time, then offline). Everything else is optional.',
+      '仅写歌或制作音效可跳过。',
+      'Optional for music and sound effects.',
     ),
     quickBreezeCta: e('下载 Breeze-TTS-2（约 5.1 GB）', 'Download Breeze-TTS-2 (5.1 GB)'),
     quickBreezeDownloading: e('下载中 {percent}%', 'Downloading {percent}%'),
@@ -390,8 +373,8 @@ export const COPY = {
     desktopOnline: e('已连接电脑算力', 'Connected'),
     desktopOffline: e('桌面未打开', 'Desktop Closed'),
     wsDisconnectedBanner: e(
-      '与电脑端实时连接已断开，正在尝试重连…',
-      'Disconnected from computer — attempting to reconnect…',
+      '与电脑端的连接已中断（电脑端可能正在重启），恢复后会自动重连，无需重新扫码…',
+      'Connection to your computer was lost (it may be restarting). Reconnecting automatically — no need to pair again…',
     ),
     reconnectNow: e('立即重连', 'Reconnect'),
     desktopClosedBanner: e(
@@ -487,16 +470,16 @@ export const COPY = {
     createModeSong: e('快捷写歌', 'Quick Song'),
     createUnavailableTitle: e('该引擎当前不可用', 'Engine unavailable'),
     createTtsUnavailable: e(
-      '电脑端尚未就绪可用的语音合成引擎，请在电脑端「引擎与设置 → 引擎与模型」安装或配置。',
-      'No TTS engine is ready on the host computer. Install or configure one in "Engines & Settings → Engines & Models".',
+      '电脑端尚未就绪可用的语音合成引擎，请在电脑端「引擎与设置」安装或配置。',
+      'No TTS engine is ready on the host computer. Install or configure one in "Engines & Settings".',
     ),
     createSfxUnavailable: e(
-      '电脑端尚未安装或就绪本地音效引擎，请在电脑端「引擎与设置 → 引擎与模型」安装。',
-      'Local SFX engine is not ready on the host computer. Install it in "Engines & Settings → Engines & Models".',
+      '电脑端尚未安装或就绪本地音效引擎，请在电脑端「引擎与设置」安装。',
+      'Local SFX engine is not ready on the host computer. Install it in "Engines & Settings".',
     ),
     createSongUnavailable: e(
-      '电脑端尚未安装或就绪本地歌曲引擎，请在电脑端「引擎与设置 → 引擎与模型」安装。',
-      'Local song engine is not ready on the host computer. Install it in "Engines & Settings → Engines & Models".',
+      '电脑端尚未安装或就绪本地歌曲引擎，请在电脑端「引擎与设置」安装。',
+      'Local song engine is not ready on the host computer. Install it in "Engines & Settings".',
     ),
     ttsTextLabel: e('配音台词', 'Script Text'),
     ttsTextPlaceholder: e('输入要合成的旁白或对话台词（最多 900 字）', 'Enter narration or dialogue script (max 900 chars)'),

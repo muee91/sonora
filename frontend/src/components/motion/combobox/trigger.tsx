@@ -26,7 +26,27 @@ export function ComboboxTrigger({ children, className }: ComboboxTriggerProps) {
     <div
       ref={context.triggerRef}
       id={context.triggerId}
+      // The search input only exists while the panel is open, so the closed trigger itself must be
+      // the keyboard tab stop (Enter / Space / ↓ / ↑ open it; the input then takes over focus).
+      role="button"
+      tabIndex={context.disabled ? -1 : 0}
+      aria-haspopup="listbox"
+      aria-expanded={context.open}
+      aria-controls={context.open ? context.listId : undefined}
+      aria-disabled={context.disabled || undefined}
       data-state={context.open ? "open" : "closed"}
+      onKeyDown={(event) => {
+        if (context.disabled || event.target !== event.currentTarget) return;
+        if (
+          event.key === "Enter" ||
+          event.key === " " ||
+          event.key === "ArrowDown" ||
+          event.key === "ArrowUp"
+        ) {
+          event.preventDefault();
+          if (!context.open) context.setOpen(true);
+        }
+      }}
       onPointerDown={(event) => {
         if (context.disabled || event.target === context.inputRef.current) return;
         event.preventDefault();

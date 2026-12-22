@@ -1,10 +1,23 @@
 export { ConcentricCard, type ConcentricCardProps } from './ConcentricCard'
+export { ShortScrollArea, type ShortScrollAreaProps } from './ShortScrollArea'
 export { SlidingTabs, type SlidingTabOption, type SlidingTabsProps } from './SlidingTabs'
 export { PillButton, type PillButtonProps } from './PillButton'
 export { WaveformPlayer, type WaveformPlayerProps } from './WaveformPlayer'
 export { WaveformRangeSelector, type WaveformRangeSelectorProps } from './WaveformRangeSelector'
-export { BreezeTunePopover, type BreezeTunePopoverProps } from './BreezeTunePopover'
-export { VocalCuePicker, StylePresetPicker } from './VocalDirectionPopover'
+export {
+  BreezeTunePanel,
+  BreezeTunePopover,
+  type BreezeTunePanelProps,
+  type BreezeTunePopoverProps,
+} from './BreezeTunePopover'
+export {
+  VocalCuePanel,
+  VocalCuePicker,
+  StylePresetPanel,
+  StylePresetPicker,
+  type VocalCuePanelProps,
+  type StylePresetPanelProps,
+} from './VocalDirectionPopover'
 export { FloatingAudioDock, type ExternalTransportState, type FloatingAudioDockProps } from './FloatingAudioDock'
 export { ImmersiveMusicPlayer, type ImmersiveMusicPlayerProps } from './ImmersiveMusicPlayer'
 export { CommandPalette, type CommandPaletteProps } from './CommandPalette'

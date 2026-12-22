@@ -82,6 +82,77 @@ def _compute_lora_identity(path: Path) -> Tuple[str, Dict[str, Any]]:
     return h.hexdigest(), cfg
 
 
+def validate_ace_music_lm_lora(
+    raw_path: str,
+    scale: float = 1.0,
+    models_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Validate a HoppouAI-format ACE Music Flash LM LoRA for audio.cpp GGUF."""
+    try:
+        eff_scale = float(scale)
+    except Exception as exc:
+        raise ValueError("LoRA 强度必须是数字。") from exc
+    if not math.isfinite(eff_scale) or not (0.0 < eff_scale <= 2.0):
+        raise ValueError("LoRA 强度必须大于 0 且不超过 2.0。")
+
+    txt = str(raw_path or "").strip()
+    if not txt:
+        raise ValueError("请填写本地 ACE Music Flash LM LoRA 文件或目录路径。")
+    path = Path(txt).expanduser()
+    if not path.is_absolute() and models_root is not None:
+        path = Path(models_root) / path
+    try:
+        path = path.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise ValueError(f"找不到指定的 LoRA 路径：{raw_path}") from exc
+    if path.is_dir():
+        picked = path / "hoppouai-flash-lm-lora.safetensors"
+        if not picked.is_file():
+            candidates = sorted(path.glob("*.safetensors"))
+            if len(candidates) != 1:
+                raise ValueError(
+                    "HoppouAI Flash LM LoRA 目录中应包含 hoppouai-flash-lm-lora.safetensors。"
+                )
+            picked = candidates[0]
+        path = picked
+    if path.suffix.lower() != ".safetensors" or not path.is_file() or path.stat().st_size < 9:
+        raise ValueError("LoRA 必须是本地 .safetensors 文件或包含该文件的适配器目录。")
+
+    try:
+        header = _read_safetensors_header(path)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"LoRA 文件无效：{exc}") from exc
+    metadata = header.get("__metadata__") if isinstance(header.get("__metadata__"), dict) else {}
+    tensor_keys = [key for key in header if key != "__metadata__"]
+    if not tensor_keys:
+        raise ValueError("LoRA 文件不包含任何权重张量。")
+    for key in tensor_keys:
+        info = header.get(key)
+        if not isinstance(info, dict):
+            raise ValueError(f"LoRA 张量元数据无效：{key}")
+        dtype = str(info.get("dtype") or "").upper()
+        shape = info.get("shape")
+        if dtype not in _ALLOWED_DTYPES or not isinstance(shape, list) or not shape or any(
+            not isinstance(dim, int) or dim <= 0 for dim in shape
+        ):
+            raise ValueError(f"LoRA 张量 {key} 必须为非空浮点矩阵（BF16/F16/F32）。")
+    target = str(metadata.get("target", "")).lower()
+    if target == "dit":
+        raise ValueError("Flash 需要 LM LoRA，不能使用标记为 dit 的适配器。")
+    base = str(metadata.get("base_model", "")).lower()
+    if "acestep-v15" in base or "yue2" in base:
+        raise ValueError("该 LoRA 不是 ACE Music V1 Flash 适配器，不能用于 Flash GGUF。")
+    return {
+        "path": str(path),
+        "name": path.parent.name
+        if path.name == "hoppouai-flash-lm-lora.safetensors"
+        else path.stem,
+        "scale": round(eff_scale, 3),
+        "tensor_count": len(tensor_keys),
+        "base_model": base,
+    }
+
+
 def validate_ace_step_lora(
     raw_path: str,
     scale: float = 1.0,

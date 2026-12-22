@@ -1,3 +1,5 @@
+import { addonInstall, modelGate, ModelAction, ModelNotice } from '../components/beui/ModelGate'
+import { COSYVOICE3_SPEED_PRESETS, isGeminiTtsModel } from '../lib/model-meta'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -70,8 +72,17 @@ export function AdrView({
   const isZh = locale === 'zh'
   const soundEnabled = state.uiSound
   const adrLang = state.adrLanguage
-  const isGemini = state.model === 'gemini-3.8-flash-tts'
-  const patchModelReady = isGemini ? Boolean(backend.has_gemini_key) : Boolean(backend.breeze_ready)
+  const isGemini = isGeminiTtsModel(state.model)
+  const isCosy = state.model === 'cosyvoice3-tts'
+  const isPureBreeze = state.model === 'breeze-tts-2'
+  const gate = isCosy
+    ? modelGate(isZh, 'cosyvoice3', isZh ? '局部补录需要 CosyVoice3（2.1 GB）' : 'Patching requires CosyVoice3 (2.1 GB)', addonInstall(backend, 'cosyvoice3_vc'))
+    : modelGate(isZh, isGemini ? 'api' : 'breeze', isZh ? '局部补录需要 Breeze-TTS-2（5.1 GB）' : 'Patching requires Breeze-TTS-2 (5.1 GB)', backend.breeze?.install)
+  const patchModelReady = isGemini
+    ? Boolean(backend.has_gemini_key)
+    : isCosy
+      ? Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
+      : Boolean(backend.breeze_ready)
 
   const [monitorMode, setMonitorMode] = useState<AdrMonitorMode>('patched')
   const [isImporting, setIsImporting] = useState(false)
@@ -79,6 +90,32 @@ export function AdrView({
   const [exportingSub, setExportingSub] = useState<'srt' | 'ass' | null>(null)
   const [patchingMap, setPatchingMap] = useState<Record<string, boolean>>({})
   const [patchStyle, setPatchStyle] = useState('')
+  const [adrSpeed, setAdrSpeed] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('sonora_adr_prefs_v1')
+      const parsed = raw ? (JSON.parse(raw) as { speed?: number }) : null
+      const v = Number(parsed?.speed)
+      return Number.isFinite(v) && v >= 0.5 && v <= 2.0 ? v : 1.0
+    } catch {
+      return 1.0
+    }
+  })
+  const [adrTightRhythm, setAdrTightRhythm] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem('sonora_adr_prefs_v1')
+      const parsed = raw ? (JSON.parse(raw) as { tightRhythm?: boolean }) : null
+      return Boolean(parsed?.tightRhythm)
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('sonora_adr_prefs_v1', JSON.stringify({ speed: adrSpeed, tightRhythm: adrTightRhythm }))
+    } catch {
+      // ignore storage failures
+    }
+  }, [adrSpeed, adrTightRhythm])
   const [selectedCloudVoiceId, setSelectedCloudVoiceId] = useState('')
   const [dragOver, setDragOver] = useState(false)
 
@@ -670,9 +707,10 @@ export function AdrView({
     if (isGemini && !selectedCloudVoiceId) {
       onNotify(
         isZh
-          ? 'Gemini 云端补录需要先选择一个云端声优（或在设置切回本地 Breeze）'
-          : 'Select a Gemini cloud voice first (or switch to Breeze Local in Settings)',
+          ? 'Gemini 云端补录需要先选择一个云端声优（或在设置切回本地引擎）'
+          : 'Select a Gemini cloud voice first (or switch to a local engine)',
         'warning',
+        { label: isZh ? '去设置' : 'Settings', onClick: () => onOpenSettings('api') },
       )
       return
     }
@@ -697,9 +735,10 @@ export function AdrView({
         model: state.model,
         voice_id: isGemini ? selectedCloudVoiceId : '',
         style: patchStyle.trim(), // Never inject "calm, natural" when blank
-        seed: Math.floor(1 + Math.random() * 2147483646),
-        tight_rhythm: false,
-        polyphone_fixes: isGemini ? null : getEffectivePolyphoneMap(state.breeze),
+        seed: isPureBreeze ? Math.floor(1 + Math.random() * 2147483646) : null,
+        speed: isCosy ? adrSpeed : null,
+        tight_rhythm: !isGemini ? adrTightRhythm : false,
+        polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
       })
 
       const nextUrl = normalizeAudioUrl(res.stitched_url)
@@ -746,7 +785,7 @@ export function AdrView({
           subtitle: playTarget.text,
           duration: res.duration || adrSession.duration,
           source: 'adr',
-          meta: isGemini ? 'Gemini ADR' : 'Breeze ADR',
+          meta: isGemini ? 'Gemini ADR' : isCosy ? 'CosyVoice3 ADR' : 'Breeze ADR',
           startTime: playTarget.start,
           stopAt: playTarget.end,
         })
@@ -754,8 +793,8 @@ export function AdrView({
 
       onNotify(
         isZh
-          ? `局部补录完成（${isGemini ? 'Gemini 云端' : 'Breeze 本地声纹无缝衔接'}）`
-          : `Line seamlessly patched (${isGemini ? 'Gemini Cloud' : 'Breeze Local'})`,
+          ? `局部补录完成（${isGemini ? 'Gemini 云端' : isCosy ? 'CosyVoice3 本地声纹无缝衔接' : 'Breeze 本地声纹无缝衔接'}）`
+          : `Line seamlessly patched (${isGemini ? 'Gemini Cloud' : isCosy ? 'CosyVoice3 Local' : 'Breeze Local'})`,
         'success',
       )
     } catch (err) {
@@ -880,8 +919,8 @@ export function AdrView({
   }
 
   return (
-    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
-      <div className="max-w-5xl mx-auto space-y-5">
+    <div className="h-full overflow-y-auto px-6 sm:px-8 pt-6 pb-dock">
+      <div className="max-w-[1180px] mx-auto space-y-5">
       <input
         ref={fileInputRef}
         type="file"
@@ -902,7 +941,7 @@ export function AdrView({
             <div className="text-[13px] font-semibold text-status-rose-ink">
               {isZh ? '上次「录音改词」的源音频文件已不存在' : 'Source audio for the last ADR session is missing'}
             </div>
-            <div className="text-[12px] text-ink-secondary mt-0.5 leading-relaxed">
+            <div className="text-[13.5px] text-ink-secondary mt-0.5 leading-relaxed">
               {isZh
                 ? '它可能在此前的存储清理或目录移动中被移除，当前无法播放、补录或导出音频。分句文本仍保留，请重新导入音频或清除这条失效会话。'
                 : 'It may have been removed by an earlier storage cleanup or folder move. Playback, patching and audio export are unavailable — re-import the audio or clear this stale session.'}
@@ -939,27 +978,9 @@ export function AdrView({
       )}
 
       {backend.checked && !patchModelReady && (
-        <div
-          data-testid="adr-model-banner"
-          className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-ink-muted"
-        >
-          <span>
-            {isGemini
-              ? isZh
-                ? '当前为 Gemini 云端引擎，但尚未配置 API Key，无法进行云端补录。'
-                : 'Gemini Cloud engine selected, but no API Key configured for cloud patching.'
-              : isZh
-                ? '尚未下载 Breeze-TTS-2 本地补录模型（约 5.1 GB），无法执行局部补录。'
-                : 'Breeze-TTS-2 local patch model (~5.1 GB) is not installed yet.'}
-          </span>
-          <button
-            type="button"
-            onClick={() => onOpenSettings(isGemini ? 'api' : 'breeze')}
-            className="shrink-0 text-[12px] font-medium text-amber-600 dark:text-amber-300 hover:text-amber-500 dark:hover:text-amber-200 underline underline-offset-2 cursor-pointer transition-colors"
-          >
-            {isZh ? '前往引擎与设置' : 'Open Settings'}
-          </button>
-        </div>
+        <ModelNotice gate={gate} testId="adr-model-banner">
+          <ModelAction gate={gate} open={onOpenSettings} sound={soundEnabled} size="sm" />
+        </ModelNotice>
       )}
 
       <ConcentricCard
@@ -981,12 +1002,12 @@ export function AdrView({
         {/* Top Row: Source / Import Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/14 border border-amber-400/25 flex items-center justify-center text-amber-300 shrink-0">
-              <FileAudio className="w-4.5 h-4.5" />
+            <div className="flex items-center justify-center text-[var(--mod-voice)] shrink-0">
+              <FileAudio className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8] truncate">
+                <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)] truncate">
                   {adrSession
                     ? `${isZh ? '已导入录音' : 'Loaded Track'} · ${formatTimecode(adrSession.duration)}`
                     : isZh
@@ -994,7 +1015,7 @@ export function AdrView({
                       : 'Import Vocal Track'}
                 </h2>
               </div>
-              <p className="text-[12px] text-[#7a8296] mt-0.5">
+              <p className="text-[12px] text-[var(--ink-muted)] mt-0.5">
                 {adrSession
                   ? isZh
                     ? `${segments.length} 句${modifiedCount > 0 ? ` · 待补录 ${modifiedCount} 句` : ''}${patchedCount > 0 ? ` · 已补录 ${patchedCount} 句` : ''}`
@@ -1030,7 +1051,7 @@ export function AdrView({
               disabled={isImporting || isRecording}
               soundEnabled={soundEnabled}
               onClick={() => fileInputRef.current?.click()}
-              className="px-2.5 text-[11.5px] whitespace-nowrap"
+              className="px-2.5 text-[12px] whitespace-nowrap"
             >
               {isImporting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1046,7 +1067,7 @@ export function AdrView({
               disabled={isImporting}
               soundEnabled={soundEnabled}
               onClick={handleToggleMic}
-              className="px-2.5 text-[11.5px] whitespace-nowrap"
+              className="px-2.5 text-[12px] whitespace-nowrap"
             >
               {isRecording ? (
                 <>
@@ -1057,7 +1078,7 @@ export function AdrView({
                 </>
               ) : (
                 <>
-                  <Mic className="w-3.5 h-3.5 text-amber-300" />
+                  <Mic className="w-3.5 h-3.5" />
                   <span>{isZh ? '实时录音' : 'Record'}</span>
                 </>
               )}
@@ -1069,9 +1090,9 @@ export function AdrView({
               disabled={isImporting || isRecording}
               soundEnabled={soundEnabled}
               onClick={() => runAdrImport({ demoPath: '/demo_audio/takes/01_part1.wav' })}
-              className="px-2.5 text-[11.5px] whitespace-nowrap"
+              className="px-2.5 text-[12px] whitespace-nowrap"
             >
-              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+              <Sparkles className="w-3.5 h-3.5" />
               <span>{isZh ? '示例录音' : 'Demo'}</span>
             </PillButton>
 
@@ -1084,9 +1105,9 @@ export function AdrView({
                     disabled={cuttingBusy}
                     soundEnabled={soundEnabled}
                     onClick={handleUndo}
-                    className="px-2.5 text-[11.5px] whitespace-nowrap"
+                    className="px-2.5 text-[12px] whitespace-nowrap"
                   >
-                    <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
+                    <RotateCcw className="w-3.5 h-3.5" />
                     <span>{isZh ? `撤销 (${undoStack.length})` : `Undo (${undoStack.length})`}</span>
                   </PillButton>
                 )}
@@ -1096,12 +1117,12 @@ export function AdrView({
                   disabled={exportingSub !== null || segments.length === 0}
                   soundEnabled={soundEnabled}
                   onClick={() => void handleExportSubtitles('srt')}
-                  className="px-2.5 text-[11.5px] whitespace-nowrap"
+                  className="px-2.5 text-[12px] whitespace-nowrap"
                 >
                   {exportingSub === 'srt' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <FileText className="w-3.5 h-3.5 text-amber-300" />
+                    <FileText className="w-3.5 h-3.5" />
                   )}
                   <span>{isZh ? '导出 SRT' : 'SRT'}</span>
                 </PillButton>
@@ -1116,12 +1137,12 @@ export function AdrView({
                       ? '导出逐字同步高亮字幕（.ass 卡拉 OK 格式）'
                       : 'Export word-synced karaoke subtitles (.ass)'
                   }
-                  className="px-2.5 text-[11.5px] whitespace-nowrap"
+                  className="px-2.5 text-[12px] whitespace-nowrap"
                 >
                   {exportingSub === 'ass' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Subtitles className="w-3.5 h-3.5 text-amber-400" />
+                    <Subtitles className="w-3.5 h-3.5" />
                   )}
                   <span>{isZh ? '导出 ASS' : 'ASS'}</span>
                 </PillButton>
@@ -1133,7 +1154,7 @@ export function AdrView({
                       soundEnabled={soundEnabled}
                       aria-label={`${txt(COPY.actions.export, isZh)} ${adrSession.sourceName || ''}`}
                       title={isZh ? '导出母带 WAV / MP3 / FLAC' : 'Export master WAV / MP3 / FLAC'}
-                      className="px-2.5 text-[11.5px] whitespace-nowrap"
+                      className="px-2.5 text-[12px] whitespace-nowrap"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>{txt(COPY.actions.export, isZh)}</span>
@@ -1187,14 +1208,14 @@ export function AdrView({
               ]}
             />
           ) : (
-            <span className="text-[12px] text-[#7a8296]">
+            <span className="text-[12px] text-[var(--ink-muted)]">
               {isZh ? '导入前请确认识别语种：' : 'Select transcript language before importing:'}
             </span>
           )}
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center gap-1.5">
-              <Languages className="w-3.5 h-3.5 text-[#7a8296]" />
+              <Languages className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
               <SlidingTabs<AdrLangOption>
                 layoutId="adr-lang-selector"
                 ariaLabel={txt(COPY.a11y.adrLangTabs, isZh)}
@@ -1274,7 +1295,7 @@ export function AdrView({
                     ? 'bg-emerald-500/22 border-emerald-400/40 text-emerald-200'
                     : isDirty
                       ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                      : 'bg-white/[0.04] border-white/[0.08] text-[#8d95a7] hover:bg-white/[0.08]'
+                      : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]'
 
                   return (
                     <button
@@ -1285,7 +1306,7 @@ export function AdrView({
                         playUiSound('tick', soundEnabled)
                         handleMasterSeek(seg.start)
                       }}
-                      className={`h-6 px-2.5 rounded-full border text-[10.5px] font-mono-tabular flex items-center justify-between gap-1.5 overflow-hidden transition-colors cursor-pointer ${toneCls}`}
+                      className={`h-6 px-2.5 rounded-full border text-[12px] font-mono-tabular flex items-center justify-between gap-1.5 overflow-hidden transition-colors cursor-pointer ${toneCls}`}
                       title={`${formatTimecode(seg.start)} – ${formatTimecode(seg.end)}`}
                     >
                       <span className="shrink-0">#{String(idx + 1).padStart(2, '0')}</span>
@@ -1304,17 +1325,17 @@ export function AdrView({
           <ConcentricCard
             level="recessed"
             padding="lg"
-            className="text-center py-12 border-dashed border-white/[0.12] space-y-3"
+            className="text-center py-12 border-dashed border-[var(--border-default)] space-y-3"
           >
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/12 border border-amber-400/25 mx-auto flex items-center justify-center text-amber-300">
+            <div className="mx-auto flex items-center justify-center text-[var(--mod-voice)] opacity-85">
               {isImporting ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
+                <Loader2 className="w-7 h-7 animate-spin" />
               ) : (
-                <AudioWaveform className="w-5 h-5" />
+                <AudioWaveform className="w-7 h-7" />
               )}
             </div>
             <div>
-              <p className="text-[14px] font-medium text-[#e6e9f1]">
+              <p className="text-[14px] font-medium text-[var(--ink-primary)]">
                 {isImporting
                   ? isZh
                     ? '正在执行句级时间轴对齐…'
@@ -1323,7 +1344,7 @@ export function AdrView({
                     ? '拖拽 WAV / MP3 / M4A 录音到这里，或点击上方载入示例'
                     : 'Drag & drop WAV / MP3 / M4A here, or load the demo recording above'}
               </p>
-              <p className="text-[12px] text-[#737c91] mt-1">
+              <p className="text-[12px] text-[var(--ink-muted)] mt-1">
                 {isZh
                   ? '自动按句对齐时间轴，修改错词后点击「局部补录」即可无缝衔接替换'
                   : 'Aligns sentence timestamps automatically — edit any line and patch seamlessly'}
@@ -1337,7 +1358,7 @@ export function AdrView({
           <div className="flex flex-wrap items-center gap-3 pt-1">
             {isGemini && (
               <div className="flex items-center gap-2">
-                <span className="text-[11.5px] text-[#8d95a7] shrink-0">
+                <span className="text-[12px] text-[var(--ink-muted)] shrink-0">
                   {isZh ? 'Gemini 补录声优' : 'Gemini Voice'}
                 </span>
                 <Select
@@ -1349,7 +1370,7 @@ export function AdrView({
                 >
                   <SelectTrigger
                     aria-label={isZh ? 'Gemini 补录声优' : 'Gemini Voice'}
-                    className="h-8 px-3 bg-[#0b0d12] border-white/[0.1] text-[12px] text-[#f4f5f8]"
+                    className="h-8 px-3 bg-[var(--surface-recessed)] border-white/[0.1] text-[12px] text-[var(--ink-primary)]"
                   >
                     <SelectValue
                       placeholder={
@@ -1376,7 +1397,7 @@ export function AdrView({
             )}
 
             <div className="flex-1 min-w-[220px] flex items-center gap-2">
-              <span className="text-[11.5px] text-[#8d95a7] shrink-0">
+              <span className="text-[12px] text-[var(--ink-muted)] shrink-0">
                 {isZh ? '补录语气（可选）' : 'Style (optional)'}
               </span>
               <input
@@ -1388,10 +1409,49 @@ export function AdrView({
                     ? '留空自动贴合原录音语气；每次重录自动换新随机效果'
                     : 'Leave blank to match original tone; varies slightly on each retry'
                 }
-                className="flex-1 h-8 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12px] text-[#f4f5f8] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
               />
             </div>
-            <span className="text-[11px] text-ink-muted shrink-0">
+            {isCosy && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[12px] text-[var(--ink-muted)]">{isZh ? '语速' : 'Speed'}</span>
+                <Select
+                  value={String(adrSpeed)}
+                  onValueChange={(v) => setAdrSpeed(Number(v))}
+                  rounded="pill"
+                  className="w-[88px] shrink-0"
+                >
+                  <SelectTrigger
+                    aria-label={isZh ? 'ADR 补录语速' : 'ADR patch speed'}
+                    className="h-8 px-2.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] font-mono-tabular text-[12px] text-amber-200"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="min-w-[84px]">
+                    {COSYVOICE3_SPEED_PRESETS.map((spd) => (
+                      <SelectItem key={spd} value={String(spd)}>
+                        {`${spd}x`}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {!isGemini && (
+              <button
+                type="button"
+                aria-pressed={adrTightRhythm}
+                onClick={() => setAdrTightRhythm((v) => !v)}
+                className={`h-8 px-3 rounded-full text-[12px] border transition-colors cursor-pointer shrink-0 ${
+                  adrTightRhythm
+                    ? 'bg-[var(--status-emerald-bg)] text-[var(--status-emerald-ink)] border-[var(--status-emerald-border)]'
+                    : 'bg-[var(--surface-recessed)] text-[var(--ink-muted)] border-[var(--border-subtle)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                {isZh ? '紧凑节奏' : 'Tight Pacing'}
+              </button>
+            )}
+            <span className="text-[12px] text-ink-muted shrink-0">
               {isZh ? '自动在停顿间隙无缝拼接 · 连点「重新补录」可换不同语气效果' : 'Auto-spliced at natural pauses · Retry for fresh takes'}
             </span>
           </div>
@@ -1403,7 +1463,7 @@ export function AdrView({
         <div className="space-y-3">
           <div className="flex items-center gap-2 px-1">
             <AudioWaveform className="w-4 h-4 text-amber-300" />
-            <h3 className="font-display text-[14px] font-semibold text-[#e6e9f1]">
+            <h3 className="font-display text-[14px] font-semibold text-[var(--ink-primary)]">
               {isZh ? '句级时间轴改词' : 'Sentence Timeline'}
             </h3>
           </div>
@@ -1436,24 +1496,24 @@ export function AdrView({
                     {/* Top Bar: Timecode + Status Badge + Inline Actions */}
                     <div className="flex flex-wrap items-center justify-between gap-2.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono-tabular text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-white/[0.06] text-[#c7cddb]">
+                        <span className="font-mono-tabular text-[12px] font-semibold px-1.5 py-0.5 rounded-md bg-[var(--surface-inner)] text-[var(--ink-secondary)]">
                           #{String(idx + 1).padStart(2, '0')}
                         </span>
                         <span className="font-mono-tabular text-[12px] text-[#d5d9e3]">
                           {formatTimecode(seg.start)} – {formatTimecode(seg.end)}
                         </span>
-                        <span className="font-mono-tabular text-[11px] text-[#757e92]">
+                        <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
                           {segDur.toFixed(1)}s
                         </span>
 
                         {isModified && (
-                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-amber-500/14 border border-amber-400/35 text-amber-300">
+                          <span className="inline-flex items-center gap-1.5 text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-amber-500/14 border border-amber-400/35 text-amber-300">
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
                             {isZh ? '已修改' : 'Modified'}
                           </span>
                         )}
                         {seg.patched && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300">
+                          <span className="inline-flex items-center gap-1 text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300">
                             <Check className="w-3 h-3" />
                             {isZh ? '已补录' : 'Patched'}
                           </span>
@@ -1510,7 +1570,7 @@ export function AdrView({
                         <PillButton
                           variant={isModified ? 'primary' : 'secondary'}
                           size="xs"
-                          disabled={isPatching}
+                          disabled={isPatching || !patchModelReady}
                           soundEnabled={soundEnabled}
                           onClick={() => handlePatchSegment(seg, idx)}
                         >
@@ -1539,7 +1599,7 @@ export function AdrView({
                     {/* Word-Level Karaoke Timeline (strictly gated on Qwen3-ForcedAligner seg.words[]) */}
                     {seg.words && seg.words.length > 0 && (
                       <div className="space-y-1.5 pt-0.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[#757e92] px-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--ink-muted)] px-0.5">
                           <div className="flex items-center gap-2">
                             <span>
                               {wordMode === 'cut'
@@ -1557,7 +1617,7 @@ export function AdrView({
                                 setCutSelection(null)
                                 setWordMode((m) => (m === 'seek' ? 'cut' : 'seek'))
                               }}
-                              className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-medium transition-colors cursor-pointer ${
+                              className={`px-2 py-0.5 rounded-lg border text-[12px] font-medium transition-colors cursor-pointer ${
                                 wordMode === 'cut'
                                   ? 'bg-status-rose-bg border-status-rose-border text-status-rose-ink'
                                   : 'bg-surface-inner border-border-subtle text-ink-muted hover:text-ink-primary'
@@ -1594,7 +1654,7 @@ export function AdrView({
                                           isZh ? '删选定词段' : 'Cut word span',
                                         )
                                       }
-                                      className="px-2.5 py-0.5 rounded-lg bg-status-rose-bg border border-status-rose-border text-status-rose-ink text-[10.5px] font-medium cursor-pointer disabled:opacity-50"
+                                      className="px-2.5 py-0.5 rounded-lg bg-status-rose-bg border border-status-rose-border text-status-rose-ink text-[12px] font-medium cursor-pointer disabled:opacity-50"
                                     >
                                       {cuttingBusy
                                         ? isZh
@@ -1607,7 +1667,7 @@ export function AdrView({
                                     <button
                                       type="button"
                                       onClick={() => setCutSelection(null)}
-                                      className="px-2 py-0.5 rounded-lg bg-surface-inner border border-border-subtle text-ink-muted text-[10.5px] cursor-pointer"
+                                      className="px-2 py-0.5 rounded-lg bg-surface-inner border border-border-subtle text-ink-muted text-[12px] cursor-pointer"
                                     >
                                       {isZh ? '取消' : 'Cancel'}
                                     </button>
@@ -1619,7 +1679,7 @@ export function AdrView({
                             </span>
                           </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1 p-2 rounded-xl bg-[#0b0d12]/70 border border-white/[0.06]">
+                        <div className="flex flex-wrap items-center gap-1 p-2 rounded-xl bg-[var(--surface-recessed)]/70 border border-[var(--border-subtle)]">
                           {seg.words.map((w, wIdx) => {
                             const isWordActive =
                               isSessionAudioActive &&
@@ -1657,7 +1717,7 @@ export function AdrView({
                                     ? 'bg-status-rose-bg border-status-rose-border text-status-rose-ink'
                                     : isWordActive
                                       ? 'bg-amber-400/25 border-amber-400/65 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.22)]'
-                                      : 'bg-white/[0.03] border-white/[0.07] text-[#c7cddb] hover:bg-amber-500/12 hover:border-amber-400/35 hover:text-amber-200'
+                                      : 'bg-white/[0.03] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:bg-amber-500/12 hover:border-amber-400/35 hover:text-amber-200'
                                 }`}
                               >
                                 {w.text}
@@ -1672,12 +1732,13 @@ export function AdrView({
                     <div className="space-y-1.5">
                       <textarea
                         rows={2}
+                        aria-label={isZh ? `第 ${idx + 1} 句台词` : `Line ${idx + 1} transcript`}
                         value={seg.text}
                         onChange={(e) => handleTextChange(seg.id, e.target.value)}
-                        className="w-full rounded-xl bg-[#0b0d12]/95 border border-white/[0.08] px-3.5 py-2.5 text-[14px] leading-relaxed text-[#f4f5f8] focus:outline-none focus:border-amber-400/45 resize-none"
+                        className="w-full rounded-xl bg-[var(--surface-recessed)]/95 border border-[var(--border-subtle)] px-3.5 py-2.5 text-[14px] leading-relaxed text-[var(--ink-primary)] focus:outline-none focus:border-amber-400/45 resize-none"
                       />
                       {seg.text.trim() !== seg.orig_text.trim() && (
-                        <p className="text-[11.5px] text-[#737c91] px-1">
+                        <p className="text-[12px] text-[var(--ink-muted)] px-1">
                           <span className="text-[#5c657a]">{isZh ? '原句：' : 'Original: '}</span>
                           <span className="line-through opacity-75">{seg.orig_text}</span>
                         </p>

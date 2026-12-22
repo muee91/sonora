@@ -52,3 +52,10 @@ workspace_audio/.*.tmp
 
 # Workspace-internal memory / tooling
 .workbuddy/
+
+remote_state.json
+src-tauri/resources/ace-native.tar.gz
+
+# Runtime local agent DB & song project drafts (anchored to repo root so frontend/src/components/agent/ stays tracked)
+/agent/
+/song-projects/

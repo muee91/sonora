@@ -11,6 +11,7 @@ import {
 } from '@/components/motion/select'
 import { Switch } from '@/components/motion/switch'
 import { apiPostForm } from '../../lib/api'
+import { DEFAULT_GEMINI_TTS_MODEL, isGeminiTtsModel } from '../../lib/model-meta'
 import { CONSENT_PHRASES } from '../../lib/storage'
 import type { AudioTrack, Locale } from '../../types'
 import { PillButton } from './PillButton'
@@ -193,7 +194,7 @@ export function ReplicateModal({
       fd.append('language_code', lang)
       fd.append('sample_text', sampleText.trim())
       fd.append('store', 'true')
-      fd.append('model', model === 'gemini-3.8-flash-tts' ? model : 'gemini-3.8-flash-tts')
+      fd.append('model', isGeminiTtsModel(model) ? model : DEFAULT_GEMINI_TTS_MODEL)
       fd.append('denoise', denoise ? 'true' : 'false')
       const srcExt = sourceBlob.type.includes('mp4') ? 'm4a' : sourceBlob.type.includes('wav') ? 'wav' : 'webm'
       const conExt = consentBlob.type.includes('mp4') ? 'm4a' : consentBlob.type.includes('wav') ? 'wav' : 'webm'
@@ -246,18 +247,18 @@ export function ReplicateModal({
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={BEUI_SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto rounded-3xl bg-[#11141c]/98 border border-white/[0.11] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.92)]"
+            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-default)] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.65)]"
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300">
+                <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-400">
                   <ShieldCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-display text-[16px] font-semibold text-[#f8f9fb]">
+                  <h3 className="font-display text-[16px] font-semibold text-[var(--ink-primary)]">
                     {isZh ? 'Gemini 云端授权声音克隆' : 'Gemini Authorized Voice Replication'}
                   </h3>
-                  <p className="text-[12px] text-[#848c9f]">
+                  <p className="text-[12px] text-[var(--ink-muted)]">
                     {isZh
                       ? '需提供清晰参考人声 + 声音本人朗读的授权声明'
                       : 'Requires clean reference audio + spoken consent statement'}
@@ -269,7 +270,7 @@ export function ReplicateModal({
                 disabled={submitting}
                 onClick={onClose}
                 aria-label={txt(COPY.a11y.closeDialog, isZh)}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[#7c8497] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                className="w-8 h-8 rounded-[8px] flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -278,7 +279,7 @@ export function ReplicateModal({
             <div className="space-y-3.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                  <label className="block text-[11.5px] text-[var(--ink-muted)] mb-1.5 px-1">
                     {isZh ? '声优名称' : 'Voice Name'}
                   </label>
                   <input
@@ -286,11 +287,11 @@ export function ReplicateModal({
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder={isZh ? '例如：我的专属云端声线' : 'e.g. Studio Narrator'}
-                    className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                    className="w-full h-9 px-3.5 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--ring)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                  <label className="block text-[11.5px] text-[var(--ink-muted)] mb-1.5 px-1">
                     {isZh ? '语言' : 'Language'}
                   </label>
                   <Select
@@ -299,7 +300,7 @@ export function ReplicateModal({
                     onValueChange={(v) => setLang(v as 'zh-CN' | 'en-US')}
                     className="w-full"
                   >
-                    <SelectTrigger className="h-9 px-3.5 bg-[#0b0d12] border-white/[0.09] text-[13px] text-[#f4f5f8]">
+                    <SelectTrigger className="h-9 px-3.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)]">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -311,9 +312,9 @@ export function ReplicateModal({
               </div>
 
               {/* 1. Reference Vocal */}
-              <div className="p-3.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08]">
+              <div className="p-3.5 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)]">
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-[12.5px] font-medium text-[#e7eaf2]">
+                  <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
                     1. {isZh ? '参考人声样本（10–30 秒）' : 'Reference Vocal Sample (10–30s)'}
                   </span>
                   {sourceBlob && (
@@ -371,9 +372,9 @@ export function ReplicateModal({
               </div>
 
               {/* 2. Spoken Consent */}
-              <div className="p-3.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08]">
+              <div className="p-3.5 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)]">
                 <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <span className="text-[12.5px] font-medium text-[#e7eaf2]">
+                  <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
                     2. {isZh ? '本人朗读授权声明' : 'Spoken Consent Statement'}
                   </span>
                   {consentBlob && (
@@ -457,7 +458,7 @@ export function ReplicateModal({
                     ? '试听句（可选，留空使用默认试听文案）'
                     : 'Preview line (optional)'
                 }
-                className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.08] text-[12.5px] text-[#e7eaf2] focus:outline-none focus:border-amber-400/45"
+                className="w-full h-9 px-3.5 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--ring)]"
               />
             </div>
 

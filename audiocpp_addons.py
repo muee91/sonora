@@ -13,6 +13,7 @@ import binascii
 from collections import deque
 import hashlib
 import http.client
+import io
 import json
 import logging
 import math
@@ -29,9 +30,9 @@ import urllib.request
 import uuid
 import wave
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from download_mirrors import resolve_download_urls
+import model_download
 from breeze_engine import (
     AUDIOCPP_MAC_VERSION,
     AUDIOCPP_VERSION,
@@ -54,28 +55,18 @@ DEFAULT_ASR_MODEL = "qwen3_asr"
 QWEN3_FORCED_ALIGNER_SUPPORTED_LANGS = frozenset({
     "zh", "en", "yue", "fr", "de", "it", "ja", "ko", "pt", "ru", "es",
 })
-ACE_STEP_TURBO_IDS = ("ace_step", "ace_step_q8", "ace_step_xl_turbo_q8dit")
-ACE_STEP_NON_TURBO_IDS = ("ace_step_base_q8", "ace_step_xl_sft_q8dit")
-ACE_STEP_ADDON_IDS = ACE_STEP_TURBO_IDS + ACE_STEP_NON_TURBO_IDS
-ACE_STEP_DIT_MODEL_PATHS: Dict[str, str] = {
-    "ace_step": "acestep-v15-turbo",
-    "ace_step_q8": "acestep-v15-turbo",
-    "ace_step_base_q8": "acestep-v15-base",
-    "ace_step_xl_turbo_q8dit": "acestep-v15-xl-turbo",
-    "ace_step_xl_sft_q8dit": "acestep-v15-xl-sft",
-}
-SONG_MODEL_IDS = (
-    "ace_step",
-    "ace_step_q8",
-    "ace_step_base_q8",
-    "ace_step_xl_turbo_q8dit",
-    "ace_step_xl_sft_q8dit",
-    "ace_music",
-    "ace_music_q4",
-    "yue2",
-    "mulacover",
-    "heartmula",
+# Shared with the studio. The JSON is also bundled by build_sidecar.py.
+SONG_REGISTRY = json.loads(
+    (Path(__file__).parent / "frontend/src/lib/songRegistry.json").read_text(encoding="utf-8")
 )
+STUDIO_ADDONS = tuple(k for k, v in SONG_REGISTRY.items() if v["runtime"] == "audiocpp")
+ACE_STEP_DIT_MODEL_PATHS = {k: SONG_REGISTRY[k]["dit"] for k in STUDIO_ADDONS if SONG_REGISTRY[k]["family"] == "ace_step"}
+ACE_STEP_TURBO_IDS = tuple(k for k in ACE_STEP_DIT_MODEL_PATHS if SONG_REGISTRY[k]["turbo"])
+ACE_STEP_NON_TURBO_IDS = tuple(k for k in ACE_STEP_DIT_MODEL_PATHS if not SONG_REGISTRY[k]["turbo"])
+ACE_STEP_ADDON_IDS = ACE_STEP_TURBO_IDS + ACE_STEP_NON_TURBO_IDS
+FLASH_ADDON_IDS = tuple(k for k in STUDIO_ADDONS if SONG_REGISTRY[k]["family"] == "ace_music")
+# Keep API-only engines out of the studio picker.
+SONG_MODEL_IDS = STUDIO_ADDONS + ("yue2", "mulacover", "heartmula")
 DEFAULT_SONG_MODEL = "ace_step"
 COVER_MODEL_IDS = ("soulx_singer_svc", "yingmusic_singer_plus")
 DEFAULT_COVER_MODEL = "soulx_singer_svc"
@@ -118,13 +109,15 @@ def _detect_host_memory_gb(backend: str) -> Optional[float]:
     return detected
 
 
-def should_use_mem_saver(addon_id: str, backend: str = "metal") -> bool:
+def should_use_mem_saver(addon_id: str, backend: str = "metal", *, long_song: bool = False) -> bool:
     """Return whether `*.mem_saver` should be enabled based on env override and real GPU/unified memory."""
     raw = os.environ.get("SONORA_MEM_SAVER", "").strip().lower()
     if raw in ("1", "true", "yes", "on"):
         return True
     if raw in ("0", "false", "no", "off"):
         return False
+    if long_song:
+        return True
     mem_gb = _detect_host_memory_gb(backend)
     if mem_gb is None:
         return True
@@ -458,6 +451,40 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "id": "magenta_rt2",
+        "family": "magenta_realtime_2",
+        "task": "music",
+        "server_model_id": "addon-magenta-rt2",
+        "label_zh": "Magenta RT2 · 卷帘配器",
+        "label_en": "Magenta RT2 · Piano roll",
+        "desc_zh": "以钢琴卷帘音符引导器乐生成",
+        "desc_en": "Instrumental generation from piano roll notes",
+        "size_gb": 1.24,
+        "files": [{
+            "filename": "magenta-rt2-small-q8_0.gguf",
+            "url": "https://huggingface.co/audio-cpp/Magenta-RealTime-2-GGUF/resolve/16ebc99233e394fdb673ca1de94f1c81b560b5a0/magenta-rt2-small-q8_0.gguf",
+            "size_bytes": 1326277984,
+            "sha256": "0b09d7a32bbb0e389fc204dd7be996a5c908699db34fbf0b3eb42f27ae2d3d99",
+        }],
+    },
+    {
+        "id": "magenta_rt3",
+        "family": "magenta_realtime_3",
+        "task": "music",
+        "server_model_id": "addon-magenta-rt3",
+        "label_zh": "Magenta RT3 · 录音伴奏 Q8",
+        "label_en": "Magenta RT3 · Accompaniment Q8",
+        "desc_zh": "根据录音生成鼓、贝斯等伴奏轨 · Google Magenta / audio.cpp GGUF · CC BY 4.0",
+        "desc_en": "Generate backing parts from audio · Google Magenta / audio.cpp GGUF · CC BY 4.0",
+        "size_gb": 3.35,
+        "files": [{
+            "filename": "magenta-rt3-base-q8_0.gguf",
+            "url": "https://huggingface.co/audio-cpp/Magenta-RealTime-3-GGUF/resolve/fb49737d6362de908cd4528406252ca534791cd1/magenta-rt3-base-q8_0.gguf",
+            "size_bytes": 3594652384,
+            "sha256": "a2446c79d8dac9d6558a8decefbc7f442008caf31c05ee1a744de0980ae5a429",
+        }],
+    },
+    {
         "id": "bs_roformer_6stem",
         "family": "bs_roformer",
         "task": "sep",
@@ -657,6 +684,18 @@ _ADDON_LICENSE_MAP: Dict[str, Dict[str, str]] = {
         "license_label_en": "Community (<$1M)",
         "license_note": "YingMusic-Singer+: CC BY 4.0 · VAE under Stability AI Community License (<$1M/yr) · BS-RoFormer: MIT",
     },
+    "magenta_rt2": {
+        "license_tier": "commercial",
+        "license_label_zh": "CC BY 4.0 需署名",
+        "license_label_en": "CC BY 4.0",
+        "license_note": "Google Magenta RealTime 2 · audio-cpp/Magenta-RealTime-2-GGUF (Q8_0) · https://creativecommons.org/licenses/by/4.0/",
+    },
+    "magenta_rt3": {
+        "license_tier": "commercial",
+        "license_label_zh": "CC BY 4.0 需署名",
+        "license_label_en": "CC BY 4.0",
+        "license_note": "Google Magenta RealTime 3 · audio-cpp/Magenta-RealTime-3-GGUF (Q8_0) · https://creativecommons.org/licenses/by/4.0/",
+    },
     "sheetsage2": {
         "license_tier": "non_commercial",
         "license_label_zh": "CC BY-NC 4.0 非商",
@@ -810,6 +849,8 @@ class AudioCppAddonManager:
         # Cold-start lifecycle lock (spawning audiocpp_server can wait up to 20s).
         # get_status()/shutdown() only take self._lock so status polling stays responsive.
         self._start_lock = threading.Lock()
+        self._backing_lock = threading.Lock()
+        self._backing_job = ""
         self._infer_lock = threading.Lock()
         self._file_dl_locks_guard = threading.Lock()
         self._file_dl_locks: Dict[str, threading.Lock] = {}
@@ -1169,7 +1210,7 @@ class AudioCppAddonManager:
         return (
             f"[0:a]{v_chain}[v];"
             "[1:a]aresample=44100,aformat=channel_layouts=stereo[inst];"
-            "[v][inst]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]"
+            "[v][inst]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=-1.2dB:attack=5:release=50:level=false[out]"
         )
 
     @classmethod
@@ -1184,7 +1225,7 @@ class AudioCppAddonManager:
         *,
         vocal_polish: bool = True,
     ) -> bytes:
-        gain = max(-6.0, min(6.0, float(vocal_gain_db)))
+        gain = max(-9.0, min(9.0, float(vocal_gain_db)))
         fc = cls.build_cover_mix_filter(gain, vocal_polish=vocal_polish)
         cls._run_ffmpeg_helper(
             [
@@ -1460,6 +1501,113 @@ class AudioCppAddonManager:
             if path == "/v1/tasks/run":
                 self.shutdown(fast=True)
             raise
+
+    def _loopback_task_stream(
+        self,
+        payload: dict,
+        *,
+        timeout: float = 900,
+        on_audio_chunk: Optional[Callable[[bytes, float], None]] = None,
+    ) -> Tuple[int, dict]:
+        """POST /v1/tasks/stream with SSE; relay PCM chunks and return the final result."""
+        path = "/v1/tasks/stream"
+        url = f"{self._base_url()}{path}"
+        data = json.dumps(payload).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        total_frames = 0
+        final_result: Optional[dict] = None
+
+        def handle_event(event: Any) -> None:
+            nonlocal total_frames
+            if not isinstance(event, dict):
+                return
+            b64 = event.get("audio") or ""
+            if not b64:
+                return
+            try:
+                wav_bytes = base64.b64decode(b64, validate=False)
+                with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                    if wf.getnchannels() != 2 or wf.getsampwidth() != 2:
+                        raise ValueError("expected stereo PCM16 WAV")
+                    frames = wf.readframes(wf.getnframes())
+            except (binascii.Error, ValueError, wave.Error, EOFError) as exc:
+                raise RuntimeError(f"audio.cpp streaming event 音频格式无效：{exc}") from exc
+            if not frames:
+                return
+            total_frames += len(frames) // 4
+            if on_audio_chunk is not None:
+                on_audio_chunk(frames, total_frames / 48000.0)
+
+        try:
+            with _LOOPBACK_OPENER.open(req, timeout=timeout) as resp:
+                ctype = str(resp.headers.get("Content-Type") or "").lower()
+                if "text/event-stream" in ctype:
+                    for raw_line in resp:
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line or line.startswith(":") or not line.startswith("data:"):
+                            continue
+                        body = line[5:].strip()
+                        if body == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(body)
+                        except ValueError as exc:
+                            raise RuntimeError("audio.cpp 流式响应 JSON 无效") from exc
+                        if not isinstance(obj, dict):
+                            continue
+                        kind = obj.get("type")
+                        if kind == "task.stream.event":
+                            handle_event(obj.get("event"))
+                        elif kind == "task.stream.done":
+                            result = obj.get("result")
+                            if isinstance(result, dict):
+                                final_result = result
+                        elif kind == "error":
+                            err = obj.get("error")
+                            msg = err.get("message") if isinstance(err, dict) else str(err)
+                            raise RuntimeError(f"audio.cpp 流式生成失败：{msg}")
+                else:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    parsed = json.loads(raw) if raw.strip() else {}
+                    if isinstance(parsed, dict) and parsed.get("error"):
+                        err = parsed.get("error")
+                        msg = err.get("message") if isinstance(err, dict) else str(err)
+                        raise RuntimeError(f"audio.cpp 流式生成失败：{msg}")
+                    if isinstance(parsed, dict):
+                        for event in parsed.get("events") or []:
+                            handle_event(event)
+                        result = parsed.get("result")
+                        if isinstance(result, dict):
+                            final_result = result
+                        elif parsed.get("audio"):
+                            final_result = parsed
+                status = resp.status
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="ignore")[:500]
+            try:
+                err_obj = json.loads(body)
+                err_inner = err_obj.get("error")
+                if isinstance(err_inner, dict):
+                    detail = err_inner.get("message") or body
+                else:
+                    detail = err_obj.get("detail") or body
+            except Exception:
+                detail = body
+            raise RuntimeError(f"audio.cpp addon HTTP {e.code}: {detail}") from e
+        except (urllib.error.URLError, http.client.HTTPException, ConnectionError) as e:
+            if isinstance(getattr(e, "reason", None), TimeoutError):
+                self.shutdown(fast=True)
+                raise TimeoutError(str(e)) from e
+            raise RuntimeError(f"audio.cpp addon connection error: {e}") from e
+        except TimeoutError:
+            self.shutdown(fast=True)
+            raise
+        if final_result is None or not (
+            final_result.get("audio") or final_result.get("named_audio_outputs")
+        ):
+            raise RuntimeError("audio.cpp 流式响应未返回最终音频结果")
+        return status, final_result
 
     def _loopback_multipart(
         self,
@@ -1764,9 +1912,12 @@ class AudioCppAddonManager:
         speed_mbps: Optional[float] = None,
         eta_sec: Optional[int] = None,
         error: str = "",
+        expected_cancel_ev: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
         aid = (addon_id or "").strip()
         with self._lock:
+            if expected_cancel_ev is not None and self._cancel_events.get(aid) is not expected_cancel_ev:
+                return dict(self._install_states.get(aid) or self._last_install_state)
             prev = self._install_states.get(aid) or self._last_install_state
             entry: Dict[str, Any] = {
                 "state": state,
@@ -1794,10 +1945,23 @@ class AudioCppAddonManager:
         if aid not in ADDON_MAP:
             raise ValueError(f"Unknown audio.cpp addon: {aid}")
         spec = ADDON_MAP[aid]
+        prev_worker: Optional[threading.Thread] = None
         with self._lock:
             existing = self._install_states.get(aid)
             if existing and existing.get("state") in ("running", "queued"):
                 return dict(existing)
+            prev_worker = self._worker_threads.get(aid)
+        if prev_worker is not None and prev_worker.is_alive():
+            prev_worker.join(timeout=1.5)
+            if prev_worker.is_alive():
+                raise RuntimeError("正在停止上一次下载，请稍候。")
+        with self._lock:
+            existing = self._install_states.get(aid)
+            if existing and existing.get("state") in ("running", "queued"):
+                return dict(existing)
+            cur_worker = self._worker_threads.get(aid)
+            if cur_worker is not None and cur_worker.is_alive():
+                raise RuntimeError("正在停止上一次下载，请稍候。")
             tot_mb = round(sum(int(f["size_bytes"]) for f in spec["files"]) / (1024.0 * 1024.0), 1)
             partial_mb = self._addon_partial_mb(aid)
             init_pct = max(0, min(95, int(round((partial_mb / tot_mb) * 100)))) if (partial_mb > 0 and tot_mb > 0) else 0
@@ -1872,15 +2036,21 @@ class AudioCppAddonManager:
         offset_bytes: int,
         grand_total_bytes: int,
         cancel_event: Optional[threading.Event] = None,
-        expected_bytes: int = 0,
+        *,
+        expected_bytes: int,
+        expected_digest: str,
     ) -> int:
+        if expected_bytes <= 0 or not re.fullmatch(r"[a-f0-9]{64}", expected_digest):
+            raise ValueError("模型清单缺少有效的大小或 SHA-256")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest_key = str(dest.resolve())
         with self._file_dl_locks_guard:
             file_lock = self._file_dl_locks.setdefault(dest_key, threading.Lock())
         with file_lock:
-            if dest.is_file() and (expected_bytes <= 0 or dest.stat().st_size >= expected_bytes):
-                return dest.stat().st_size
+            if dest.is_file():
+                current = dest.stat().st_size
+                if current == expected_bytes and file_sha256(dest, cancel_event=cancel_event) == expected_digest:
+                    return current
             return self._download_file_locked(
                 url=url,
                 dest=dest,
@@ -1890,6 +2060,7 @@ class AudioCppAddonManager:
                 grand_total_bytes=grand_total_bytes,
                 cancel_event=cancel_event,
                 expected_bytes=expected_bytes,
+                expected_digest=expected_digest,
             )
 
     def _download_file_locked(
@@ -1902,119 +2073,59 @@ class AudioCppAddonManager:
         offset_bytes: int,
         grand_total_bytes: int,
         cancel_event: Optional[threading.Event] = None,
-        expected_bytes: int = 0,
+        expected_bytes: int,
+        expected_digest: str,
     ) -> int:
         part = dest.with_suffix(dest.suffix + ".part")
-        max_attempts = 3
+        eff_grand_total = max(grand_total_bytes, offset_bytes + expected_bytes)
+        file_total = expected_bytes
+        last_update = 0.0
+        samples = deque([(time.monotonic(), offset_bytes + (part.stat().st_size if part.is_file() else 0))])
 
-        for attempt in range(max_attempts):
-            if cancel_event is not None and cancel_event.is_set():
-                raise _DownloadCancelled()
-
-            existing = part.stat().st_size if part.is_file() else 0
-            if expected_bytes > 0 and existing == expected_bytes:
-                os.replace(part, dest)
-                return existing
-
-            headers = {"User-Agent": "Sonora/2.0"}
-            if existing > 0:
-                headers["Range"] = f"bytes={existing}-"
-            req = urllib.request.Request(
-                (resolve_download_urls(url) or [url])[attempt % max(1, len(resolve_download_urls(url) or [url]))],
-                headers=headers,
+        def report(downloaded: int):
+            nonlocal last_update
+            now = time.monotonic()
+            if (now - last_update) < 0.15 and (file_total <= 0 or downloaded < file_total):
+                return
+            last_update = now
+            cur_total = offset_bytes + downloaded
+            samples.append((now, cur_total))
+            while len(samples) > 2 and (now - samples[0][0]) > 2.5:
+                samples.popleft()
+            speed_mbps = 0.0
+            if len(samples) >= 2:
+                dt = samples[-1][0] - samples[0][0]
+                db = max(0, samples[-1][1] - samples[0][1])
+                if dt >= 0.15:
+                    speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
+            dl_mb = round(cur_total / (1024.0 * 1024.0), 1)
+            tot_bytes_now = max(eff_grand_total, cur_total)
+            tot_mb = round(tot_bytes_now / (1024.0 * 1024.0), 1)
+            pct = int(round(10 + 88 * min(1.0, cur_total / float(max(1, tot_bytes_now)))))
+            pct = max(10, min(98, pct))
+            eta_sec = self._compute_eta_sec(cur_total, tot_bytes_now, speed_mbps)
+            size_str = f"{_fmt_size_mb(dl_mb)} / {_fmt_size_mb(tot_mb)}" if tot_mb > 0.0 else _fmt_size_mb(dl_mb)
+            spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
+            self._set_install(
+                "running",
+                addon_id,
+                pct,
+                f"正在下载 {label}… {size_str}{spd_str}",
+                downloaded_mb=dl_mb,
+                total_mb=tot_mb,
+                speed_mbps=speed_mbps,
+                eta_sec=eta_sec,
+                error="",
+                expected_cancel_ev=cancel_event,
             )
 
-            try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    status = int(getattr(resp, "status", 200) or 200)
-                    content_len = int(resp.headers.get("Content-Length") or 0)
-                    if status == 206 and existing > 0:
-                        open_mode = "ab"
-                        downloaded = existing
-                        cr = resp.headers.get("Content-Range") or ""
-                        m_cr = re.search(r"/(\d+)$", cr.strip())
-                        file_total = int(m_cr.group(1)) if m_cr else (existing + content_len)
-                    else:
-                        open_mode = "wb"
-                        downloaded = 0
-                        file_total = content_len or expected_bytes
-
-                    eff_grand_total = max(grand_total_bytes, offset_bytes + file_total)
-                    samples: Deque[Tuple[float, int]] = deque()
-                    now0 = time.monotonic()
-                    samples.append((now0, offset_bytes + downloaded))
-                    last_update = 0.0
-                    with open(part, open_mode) as fh:
-                        while True:
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise _DownloadCancelled()
-                            chunk = resp.read(1024 * 256)
-                            if not chunk:
-                                break
-                            if cancel_event is not None and cancel_event.is_set():
-                                fh.write(chunk)
-                                fh.flush()
-                                raise _DownloadCancelled()
-                            fh.write(chunk)
-                            downloaded += len(chunk)
-                            now = time.monotonic()
-                            if (now - last_update) < 0.15 and (file_total <= 0 or downloaded < file_total):
-                                continue
-                            last_update = now
-                            cur_total = offset_bytes + downloaded
-                            samples.append((now, cur_total))
-                            while len(samples) > 2 and (now - samples[0][0]) > 2.5:
-                                samples.popleft()
-                            speed_mbps = 0.0
-                            if len(samples) >= 2:
-                                dt = samples[-1][0] - samples[0][0]
-                                db = max(0, samples[-1][1] - samples[0][1])
-                                if dt >= 0.15:
-                                    speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
-                            dl_mb = round(cur_total / (1024.0 * 1024.0), 1)
-                            tot_bytes_now = max(eff_grand_total, cur_total)
-                            tot_mb = round(tot_bytes_now / (1024.0 * 1024.0), 1)
-                            pct = int(round(10 + 88 * min(1.0, cur_total / float(max(1, tot_bytes_now)))))
-                            pct = max(10, min(98, pct))
-                            eta_sec = self._compute_eta_sec(cur_total, tot_bytes_now, speed_mbps)
-                            size_str = f"{_fmt_size_mb(dl_mb)} / {_fmt_size_mb(tot_mb)}" if tot_mb > 0.0 else _fmt_size_mb(dl_mb)
-                            spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
-                            self._set_install(
-                                "running",
-                                addon_id,
-                                pct,
-                                f"正在下载 {label}… {size_str}{spd_str}",
-                                downloaded_mb=dl_mb,
-                                total_mb=tot_mb,
-                                speed_mbps=speed_mbps,
-                                eta_sec=eta_sec,
-                                error="",
-                            )
-                os.replace(part, dest)
-                return downloaded
-            except _DownloadCancelled:
-                raise
-            except urllib.error.HTTPError as exc:
-                if exc.code == 416:
-                    if expected_bytes > 0 and existing == expected_bytes:
-                        os.replace(part, dest)
-                        return existing
-                    part.unlink(missing_ok=True)
-                    if attempt + 1 < max_attempts:
-                        continue
-                raise
-            except (TimeoutError, urllib.error.URLError, http.client.HTTPException, ConnectionError, OSError):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise _DownloadCancelled()
-                if attempt + 1 >= max_attempts:
-                    raise
-                if cancel_event is not None:
-                    if cancel_event.wait(1.5):
-                        raise _DownloadCancelled()
-                else:
-                    time.sleep(1.5)
-
-        raise RuntimeError(f"下载 {label} 失败（重试次数已耗尽）。")
+        try:
+            return model_download.download(
+                url, dest, part, expected_bytes, expected_digest,
+                cancel_event or threading.Event(), report,
+            )
+        except model_download.Paused:
+            raise _DownloadCancelled() from None
 
     def _install_worker(self, addon_id: str, cancel_ev: threading.Event) -> None:
         spec = ADDON_MAP[addon_id]
@@ -2042,6 +2153,7 @@ class AudioCppAddonManager:
                 speed_mbps=0.0,
                 eta_sec=None,
                 error="",
+                expected_cancel_ev=cancel_ev,
             )
 
             # 1. Ensure audiocpp_server >= v0.9.8 (coordinated across concurrent downloads)
@@ -2059,6 +2171,7 @@ class AudioCppAddonManager:
                         speed_mbps=0.0,
                         eta_sec=None,
                         error="",
+                        expected_cancel_ev=cancel_ev,
                     )
                     while not got_bin_lock:
                         if cancel_ev.is_set():
@@ -2077,6 +2190,7 @@ class AudioCppAddonManager:
                                 self._set_install(
                                     "running", addon_id, mapped, msg,
                                     downloaded_mb=dl_mb, total_mb=b_tot_mb, speed_mbps=spd, eta_sec=None, error="",
+                                    expected_cancel_ev=cancel_ev,
                                 )
                             self.breeze_manager.ensure_binary_v098(progress_cb=_bin_cb)
                         else:
@@ -2096,22 +2210,6 @@ class AudioCppAddonManager:
                 expected_sha = str(fspec.get("sha256") or "").strip().lower()
                 expected_size = int(fspec.get("size_bytes") or 0)
 
-                def _dest_valid(path: Path) -> bool:
-                    if not path.is_file() or path.stat().st_size <= 0:
-                        return False
-                    if expected_sha:
-                        if expected_size and path.stat().st_size != expected_size:
-                            return False
-                        return file_sha256(path, cancel_event=cancel_ev) == expected_sha
-                    return True
-
-                if _dest_valid(dest):
-                    offset += dest.stat().st_size
-                    continue
-                if dest.exists():
-                    # Size matched (or hash absent) but content failed integrity check -> re-download.
-                    logger.warning("Model file failed integrity check, re-downloading: %s", dest.name)
-                    dest.unlink(missing_ok=True)
                 got = self._download_file_with_progress(
                     fspec["url"],
                     dest,
@@ -2121,23 +2219,8 @@ class AudioCppAddonManager:
                     grand_total,
                     cancel_event=cancel_ev,
                     expected_bytes=expected_size,
+                    expected_digest=expected_sha,
                 )
-                if expected_sha and file_sha256(dest, cancel_event=cancel_ev) != expected_sha:
-                    dest.unlink(missing_ok=True)
-                    logger.warning("SHA-256 mismatch after download, retrying once: %s", dest.name)
-                    got = self._download_file_with_progress(
-                        fspec["url"],
-                        dest,
-                        addon_id,
-                        label,
-                        offset,
-                        grand_total,
-                        cancel_event=cancel_ev,
-                        expected_bytes=expected_size,
-                    )
-                    if file_sha256(dest, cancel_event=cancel_ev) != expected_sha:
-                        dest.unlink(missing_ok=True)
-                        raise RuntimeError(f"{fspec['filename']} SHA-256 校验失败，文件可能损坏或被替换，请重试。")
                 offset += got
 
             final_mb = self._addon_size_mb(addon_id)
@@ -2151,6 +2234,7 @@ class AudioCppAddonManager:
                 speed_mbps=0.0,
                 eta_sec=None,
                 error="",
+                expected_cancel_ev=cancel_ev,
             )
         except _DownloadCancelled:
             cur_partial = self._addon_partial_mb(addon_id)
@@ -2165,6 +2249,7 @@ class AudioCppAddonManager:
                 speed_mbps=0.0,
                 eta_sec=None,
                 error="",
+                expected_cancel_ev=cancel_ev,
             )
         except Exception as exc:
             if cancel_ev.is_set():
@@ -2180,6 +2265,7 @@ class AudioCppAddonManager:
                     speed_mbps=0.0,
                     eta_sec=None,
                     error="",
+                    expected_cancel_ev=cancel_ev,
                 )
             else:
                 self._set_install(
@@ -2192,10 +2278,16 @@ class AudioCppAddonManager:
                     speed_mbps=0.0,
                     eta_sec=None,
                     error=str(exc),
+                    expected_cancel_ev=cancel_ev,
                 )
         finally:
             if acquired:
                 self._download_sem.release()
+            with self._lock:
+                if self._worker_threads.get(addon_id) is threading.current_thread():
+                    self._worker_threads.pop(addon_id, None)
+                if self._cancel_events.get(addon_id) is cancel_ev:
+                    self._cancel_events.pop(addon_id, None)
 
     def delete_addon(self, addon_id: str) -> dict:
         aid = (addon_id or "").strip()
@@ -2270,6 +2362,8 @@ class AudioCppAddonManager:
 
     def _refresh_model_capabilities(self, model_id: str) -> Dict[str, Any]:
         """Inspect /v1/models?include_params=true&include_spec=true and cache active model schema."""
+        self._loaded_model_params = {}
+        self._loaded_model_session_opts = set()
         try:
             _, res = self._loopback_request(
                 "/v1/models?include_params=true&include_spec=true",
@@ -2278,8 +2372,6 @@ class AudioCppAddonManager:
             )
             items = res.get("data") or []
             target = next((m for m in items if isinstance(m, dict) and m.get("id") == model_id), None)
-            if target is None and items and isinstance(items[0], dict):
-                target = items[0]
             if isinstance(target, dict):
                 params: Dict[str, Any] = {}
                 for p in (target.get("params") or []):
@@ -2393,6 +2485,9 @@ class AudioCppAddonManager:
         timeout: int = 180,
     ) -> str:
         """Ensure the requested model is ready, using dynamic /v1/models/load when available or static restart on 97ec890."""
+        # Both dynamic and static servers use the gen route for music models.
+        if load_payload.get("task") == "music":
+            load_payload = {**load_payload, "task": "gen"}
         model_id = str(load_payload["id"])
         sig = json.dumps(load_payload, sort_keys=True, ensure_ascii=False)
         binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
@@ -2446,8 +2541,6 @@ class AudioCppAddonManager:
             self._backend_name = str(dev_info.get("backend") or "").strip().lower()
             entry = json.loads(json.dumps(load_payload))
             entry.pop("_lora_sha256", None)
-            if entry.get("task") == "music":
-                entry["task"] = "gen"
 
             safe_tag = re.sub(r"[^a-zA-Z0-9._-]+", "_", ver or "unknown")
             cached_override = self.work_dir / "model_specs" / f"ace_music_{safe_tag}.json"
@@ -2531,6 +2624,9 @@ class AudioCppAddonManager:
         addon_id: str,
         *,
         lora_info: Optional[Dict[str, Any]] = None,
+        flash_lora_info: Optional[Dict[str, Any]] = None,
+        long_song: bool = False,
+        mode: str = "offline",
     ) -> str:
         spec = ADDON_MAP[addon_id]
         if not self.is_installed(addon_id):
@@ -2543,7 +2639,7 @@ class AudioCppAddonManager:
             "path": str(files[0].resolve()),
             "family": spec["family"],
             "task": spec["task"],
-            "mode": "offline",
+            "mode": mode if addon_id in FLASH_ADDON_IDS else "offline",
         }
         if addon_id in ASR_MODEL_IDS and len(files) >= 2:
             load_payload["session_options"] = {
@@ -2560,7 +2656,7 @@ class AudioCppAddonManager:
                 "ace_step.dit_model_path": ACE_STEP_DIT_MODEL_PATHS[addon_id],
             }
             sess_opts: Dict[str, Any] = {
-                "ace_step.mem_saver": should_use_mem_saver(addon_id, backend_name),
+                "ace_step.mem_saver": should_use_mem_saver(addon_id, backend_name, long_song=long_song),
             }
             if lora_info and lora_info.get("path"):
                 sess_opts["ace_step.lora"] = str(lora_info["path"])
@@ -2568,20 +2664,30 @@ class AudioCppAddonManager:
                 if lora_info.get("sha256"):
                     load_payload["_lora_sha256"] = str(lora_info["sha256"])
             load_payload["session_options"] = sess_opts
-        elif addon_id in ("ace_music", "ace_music_q4"):
+        elif addon_id in FLASH_ADDON_IDS:
             backend_name = self._resolved_backend_name()
             mem_saver = should_use_mem_saver(addon_id, backend_name)
             binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             bin_ver = probe_binary_version(binary) if binary is not None else ""
             is_vae_naming = "sonora" in bin_ver or "f259fede" in bin_ver
+            streaming = mode == "streaming"
+            if flash_lora_info and flash_lora_info.get("path") and not is_vae_naming:
+                raise RuntimeError(
+                    "当前 audio.cpp 版本不支持 ACE Music Flash LM LoRA，请先在「引擎与设置」更新 audio.cpp 运行时。"
+                )
             if is_vae_naming:
                 opts: Dict[str, Any] = {
                     "mem_saver": mem_saver,
                     "vae_implicit_gemm": True,
-                    "stage_release": True,
                 }
+                # audio.cpp 的 stage_release 与 streaming 模式不兼容（官方 v21 spec 限制）。
+                if not streaming:
+                    opts["stage_release"] = True
                 if not mem_saver:
                     opts["vae_tile_frames"] = 128
+                if flash_lora_info and flash_lora_info.get("path"):
+                    opts["lora"] = str(flash_lora_info["path"])
+                    opts["lora_scale"] = float(flash_lora_info.get("scale", 1.0))
                 if binary is not None:
                     bundled_spec = binary.parent / "model_specs" / "ace_music.json"
                     if bundled_spec.is_file():
@@ -2693,7 +2799,7 @@ class AudioCppAddonManager:
         lora_path: Optional[str] = None,
         lora_scale: Optional[float] = None,
         addon_id: str = "ace_step",
-        timeout: int = 900,
+        timeout: Optional[int] = None,
     ) -> Tuple[bytes, int]:
         eff_route = (route or "text2music").strip().lower()
         if eff_route not in ("text2music", "cover", "repaint"):
@@ -2707,6 +2813,11 @@ class AudioCppAddonManager:
                 raise ValueError("局部重绘（repaint）需要指定起止时间（repainting_start / repainting_end）。")
             if float(repainting_start) < 0.0 or float(repainting_end) <= float(repainting_start):
                 raise ValueError("局部重绘起止时间无效：结束时间必须大于开始时间。")
+        ts_raw = (timesignature or "").strip()
+        if ts_raw and ts_raw.lower() != "auto" and ts_raw not in ("2", "3", "4", "6"):
+            raise ValueError(
+                "ACE-Step 拍号仅支持 2/3/4/6（2/4、3/4、4/4、6/8）或留空自动。"
+            )
 
         eff_addon = addon_id if addon_id in ACE_STEP_ADDON_IDS else "ace_step"
         is_turbo = eff_addon in ACE_STEP_TURBO_IDS
@@ -2742,10 +2853,13 @@ class AudioCppAddonManager:
             try:
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
-                model_id = self._ensure_addon_loaded(eff_addon, lora_info=lora_info)
+                long_song = float(duration_sec) > 360
+                model_id = self._ensure_addon_loaded(
+                    eff_addon, lora_info=lora_info, long_song=long_song
+                )
                 lang_val = (language or "").strip()
                 raw_dur = float(duration_sec)
-                eff_dur: float = -1.0 if raw_dur <= 0 else round(max(10.0, min(360.0, raw_dur)), 2)
+                eff_dur: float = -1.0 if raw_dur <= 0 else round(max(10.0, min(600.0, raw_dur)), 2)
                 eff_prompt = style_prompt.strip()
                 eff_lyrics = lyrics.strip()
                 if instrumental:
@@ -2794,10 +2908,12 @@ class AudioCppAddonManager:
                 if keyscale and keyscale.strip() and keyscale.strip().lower() != "auto":
                     options["keyscale"] = keyscale.strip()
                 ts_val = (timesignature or "").strip()
-                if ts_val in ("2", "3", "4", "6"):
+                if ts_val and ts_val.lower() != "auto":
+                    if ts_val not in ("2", "3", "4", "6"):
+                        raise ValueError(
+                            "ACE-Step 拍号仅支持 2/3/4/6（2/4、3/4、4/4、6/8）或留空自动。"
+                        )
                     options["timesignature"] = ts_val
-                elif keyscale and keyscale.strip() and keyscale.strip().lower() != "auto":
-                    options["timesignature"] = "4"
                 neg_val = (negative_prompt or "").strip()
                 if neg_val:
                     options["negative_prompt"] = neg_val
@@ -2848,6 +2964,8 @@ class AudioCppAddonManager:
                 )
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
+                if timeout is None:
+                    timeout = max(900, int(max(0, eff_dur) * (3 if is_turbo else 6)))
                 payload = {"model": model_id, "request": req_obj}
                 try:
                     _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
@@ -2948,6 +3066,7 @@ class AudioCppAddonManager:
         lyrics: str,
         style_prompt: str,
         duration_sec: float = 60.0,
+        fallback_duration_sec: Optional[float] = None,
         language: str = "auto",
         instrumental: bool = False,
         generate_score: bool = False,
@@ -2955,18 +3074,35 @@ class AudioCppAddonManager:
         num_inference_steps: int = 15,
         sampler_mode: str = "ab3",
         seed: Optional[int] = None,
+        lora_path: Optional[str] = None,
+        lora_scale: float = 1.0,
         addon_id: str = "ace_music",
         out_meta: Optional[Dict[str, Any]] = None,
+        on_audio_chunk: Optional[Callable[[bytes, float], None]] = None,
         timeout: int = 900,
     ) -> Tuple[bytes, int]:
         """Generate 48kHz stereo song or instrumental via ACE Music V1 Flash."""
-        eff_addon = addon_id if addon_id in ("ace_music", "ace_music_q4") else "ace_music"
+        eff_addon = addon_id if addon_id in FLASH_ADDON_IDS else "ace_music"
         cap = (style_prompt or "").strip()
         lyr = "" if instrumental else (lyrics or "").strip()
         if not cap:
             raise ValueError("请填写曲风描述。")
         if not instrumental and not lyr:
             raise ValueError("请填写歌词（或开启纯音乐模式）。")
+        if len(cap) + len(lyr or "[Instrumental]") > 4096:
+            raise ValueError("ACE Music 曲风描述与歌词合计不能超过 4096 字符。")
+        sampler_choice = (sampler_mode or "").strip().lower()
+        if sampler_choice not in ("", "euler", "ab3"):
+            raise ValueError(f"ACE Music 不支持 sampler_mode={sampler_mode}（仅支持 euler/ab3）。")
+        flash_lora: Optional[Dict[str, Any]] = None
+        if (lora_path or "").strip():
+            from lora_utils import validate_ace_music_lm_lora
+
+            flash_lora = validate_ace_music_lm_lora(
+                lora_path,
+                scale=lora_scale if lora_scale is not None else 1.0,
+                models_root=self.models_root,
+            )
         with self._infer_lock:
             self.reset_task_cancel()
             self._set_task_state(
@@ -2981,7 +3117,11 @@ class AudioCppAddonManager:
             try:
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
-                model_id = self._ensure_addon_loaded(eff_addon)
+                model_id = self._ensure_addon_loaded(
+                    eff_addon,
+                    flash_lora_info=flash_lora,
+                    mode="streaming" if on_audio_chunk is not None else "offline",
+                )
                 use_natural_duration = (
                     duration_sec <= 0 and self.supports_ace_music_natural_duration()
                 )
@@ -2996,14 +3136,18 @@ class AudioCppAddonManager:
                 if use_natural_duration:
                     options["natural_duration"] = True
                 else:
+                    if duration_sec > 0:
+                        target_dur = float(duration_sec)
+                    elif (
+                        fallback_duration_sec is not None
+                        and math.isfinite(float(fallback_duration_sec))
+                        and float(fallback_duration_sec) > 0
+                    ):
+                        target_dur = float(fallback_duration_sec)
+                    else:
+                        target_dur = 45.0 if instrumental else 90.0
                     options["duration_sec"] = round(
-                        max(
-                            1.0,
-                            min(
-                                600.0,
-                                float(duration_sec if duration_sec > 0 else (45.0 if instrumental else 90.0)),
-                            ),
-                        ),
+                        max(1.0, min(600.0, target_dur)),
                         2,
                     )
                 if seed is not None:
@@ -3019,19 +3163,46 @@ class AudioCppAddonManager:
                 )
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
-                payload = {
-                    "model": model_id,
-                    "request": {
-                        "text": cap,
-                        "options": options,
-                    },
-                }
-                try:
-                    _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
-                except Exception as exc:
-                    if self.is_task_cancelled():
-                        raise RuntimeError("TASK_CANCELLED") from exc
-                    raise
+                streaming = on_audio_chunk is not None
+                if duration_sec > 0:
+                    est_seconds = float(duration_sec)
+                elif use_natural_duration:
+                    est_seconds = 600.0
+                else:
+                    est_seconds = float(fallback_duration_sec or 90.0)
+                request_timeout = max(float(timeout or 900), min(7200.0, est_seconds * 8.0))
+                if streaming:
+                    options["stream_frames_per_event"] = 256
+                    options["stream_chunk_policy"] = "fixed"
+                    payload = {
+                        "model": model_id,
+                        "stream_format": "sse",
+                        "request": {
+                            "text": cap,
+                            "options": options,
+                        },
+                    }
+                    _, res = self._loopback_task_stream(
+                        payload,
+                        timeout=request_timeout,
+                        on_audio_chunk=on_audio_chunk,
+                    )
+                else:
+                    payload = {
+                        "model": model_id,
+                        "request": {
+                            "text": cap,
+                            "options": options,
+                        },
+                    }
+                    try:
+                        _, res = self._loopback_request(
+                            "/v1/tasks/run", payload=payload, method="POST", timeout=request_timeout
+                        )
+                    except Exception as exc:
+                        if self.is_task_cancelled():
+                            raise RuntimeError("TASK_CANCELLED") from exc
+                        raise
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
                 self._set_task_state(
@@ -3135,6 +3306,9 @@ class AudioCppAddonManager:
         eff_style = (style or "").strip()
         if not eff_style:
             raise ValueError("YuE2 需要填写曲风/乐器描述（style）。")
+        eff_lyrics = (lyrics or "").strip()
+        if len(eff_style) + len(eff_lyrics) > 4096:
+            raise ValueError("YuE2 曲风描述（含 BPM/调性/拍号）与歌词合计不能超过 4096 字符。")
         eff_cot = (cot or "full").strip().lower()
         if eff_cot not in ("off", "melody", "full"):
             eff_cot = "full"
@@ -3220,6 +3394,45 @@ class AudioCppAddonManager:
                     "abc": abc_out or eff_abc,
                 }
             finally:
+                self._clear_task_state()
+
+    def cancel_accompaniment(self, job: str) -> bool:
+        with self._backing_lock:
+            if not job or job != self._backing_job:
+                return False
+            self.cancel_active_task()
+            return True
+
+    def generate_accompaniment(self, source: Path, role: str, style: str, seed: int, job: str = "") -> bytes:
+        request = {"audio": str(source.resolve()), "options": {"target_role": role, "seed": seed}}
+        if style.strip():
+            request["text"] = style.strip()
+        return self.generate_magenta("magenta_rt3", request, job)
+
+    def generate_magenta(self, addon: str, request: dict, job: str) -> bytes:
+        label = ADDON_MAP[addon]["label_zh"]
+        with self._infer_lock:
+            self.reset_task_cancel()
+            with self._backing_lock:
+                self._backing_job = job
+            try:
+                self._set_task_state(active=True, task_type="sfx", model_id=addon,
+                                     step=1, total_steps=2, percent=10, stage=f"加载 {label}…")
+                model = self._ensure_addon_loaded(addon)
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                self._set_task_state(active=True, task_type="sfx", model_id=addon,
+                                     step=2, total_steps=2, percent=40, stage=f"{label} · 生成配乐…")
+                _, result = self._loopback_request(
+                    "/v1/tasks/run", payload={"model": model, "request": request},
+                    method="POST", timeout=900,
+                )
+                if self.is_task_cancelled():
+                    raise RuntimeError("TASK_CANCELLED")
+                return self._extract_wav_bytes(result, label)
+            finally:
+                with self._backing_lock:
+                    self._backing_job = ""
                 self._clear_task_state()
 
     def generate_cover_mulacover(
@@ -3963,37 +4176,58 @@ class AudioCppAddonManager:
         if not clean_text:
             raise ValueError("合成文本不能为空。")
         with self._infer_lock:
-            model_id = self._ensure_addon_loaded("cosyvoice3_vc")
-            clean_instruct = (instruct or "").strip()
-            clean_ref_text = (ref_text or "").strip()
-            if clean_instruct:
-                template_name = "instruct"
-            elif clean_ref_text:
-                template_name = "zero_shot"
-            else:
-                template_name = "cross_lingual"
-            opts: Dict[str, Any] = {
-                "template_name": template_name,
-                "text_chunk_mode": "tag_aware",
-                "speed": f"{max(0.5, min(2.0, float(speed or 1.0))):.2f}",
-                "num_inference_steps": max(4, min(32, int(num_inference_steps or 10))),
-            }
-            if template_name == "zero_shot":
-                opts["reference_text"] = clean_ref_text
-            elif template_name == "instruct":
-                opts["instruct"] = clean_instruct
-            if seed is not None:
-                opts["seed"] = int(seed)
-            payload = {
-                "model": model_id,
-                "request": {
-                    "text": clean_text,
-                    "voice_ref": str(ref_audio_path.resolve()),
-                    "options": opts,
-                },
-            }
-            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
-            return self._extract_wav_bytes(res, "CosyVoice3 TTS")
+            self._set_task_state(
+                active=True,
+                task_type="tts",
+                model_id="cosyvoice3_vc",
+                step=1,
+                total_steps=2,
+                percent=25,
+                stage="1/2 · 加载 CosyVoice3 语音模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("cosyvoice3_vc")
+                clean_instruct = (instruct or "").strip()
+                clean_ref_text = (ref_text or "").strip()
+                if clean_instruct:
+                    template_name = "instruct"
+                elif clean_ref_text:
+                    template_name = "zero_shot"
+                else:
+                    template_name = "cross_lingual"
+                opts: Dict[str, Any] = {
+                    "template_name": template_name,
+                    "text_chunk_mode": "tag_aware",
+                    "speed": f"{max(0.5, min(2.0, float(speed or 1.0))):.2f}",
+                    "num_inference_steps": max(4, min(32, int(num_inference_steps or 10))),
+                }
+                if template_name == "zero_shot":
+                    opts["reference_text"] = clean_ref_text
+                elif template_name == "instruct":
+                    opts["instruct"] = clean_instruct
+                if seed is not None:
+                    opts["seed"] = int(seed)
+                self._set_task_state(
+                    active=True,
+                    task_type="tts",
+                    model_id="cosyvoice3_vc",
+                    step=2,
+                    total_steps=2,
+                    percent=68,
+                    stage="2/2 · 合成语音…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "text": clean_text,
+                        "voice_ref": str(ref_audio_path.resolve()),
+                        "options": opts,
+                    },
+                }
+                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                return self._extract_wav_bytes(res, "CosyVoice3 TTS")
+            finally:
+                self._clear_task_state()
 
     def run_qwen3_asr(
         self,

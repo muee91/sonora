@@ -33,7 +33,7 @@ export function formatDesktopError(err: unknown, isZh: boolean): string {
 
   if (/^HTTP\s*401\b|\b401\b/i.test(msg)) {
     return isZh
-      ? '认证失败或 API Key 无效，请在「引擎与设置 → 引擎与模型」检查配置。'
+      ? '认证失败或 API Key 无效，请在「引擎与设置」检查配置。'
       : 'Authentication failed or invalid API key. Check "Engines & Settings → Engines & Models".'
   }
 

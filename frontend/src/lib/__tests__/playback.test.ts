@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   computeArrowSeekTarget,
+  waitForMetadata,
   ensureAudioContextRunning,
   isPlayerTrackStillPresent,
   restoreGainNode,
@@ -151,5 +152,23 @@ describe('AudioContext recovery helpers', () => {
     }
     expect(await ensureAudioContextRunning(closedCtx, 200)).toBe(false)
     expect(closedCtx.resume).not.toHaveBeenCalled()
+  })
+})
+
+describe('metadata waits', () => {
+  it.each(['abort', 'error', 'loadedmetadata'])('settles on %s and detaches listeners', async event => {
+    const audio = new EventTarget() as HTMLMediaElement
+    const ctrl = new AbortController()
+    const remove = vi.spyOn(audio, 'removeEventListener')
+    const result = waitForMetadata(audio, ctrl.signal)
+    if (event === 'abort') ctrl.abort()
+    else audio.dispatchEvent(new Event(event))
+    expect(await result).toBe(event === 'loadedmetadata')
+    expect(remove).toHaveBeenCalledTimes(2)
+  })
+  it('does not wait for an already cancelled request', async () => {
+    const ctrl = new AbortController()
+    ctrl.abort()
+    expect(await waitForMetadata(new EventTarget() as HTMLMediaElement, ctrl.signal)).toBe(false)
   })
 })

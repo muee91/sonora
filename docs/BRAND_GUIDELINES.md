@@ -10,21 +10,31 @@
 
 ---
 
-## 2. 色彩系统（Dark Obsidian & Light Alabaster）
+## 2. 色彩系统与设计约束（A · 瑞士黑曜石 Dark & B · 晨光调音台 Light）
 
-Sonora 的视觉色彩围绕「夜间专业混音室（Obsidian Dark）」与「日间暖瓷工作室（Alabaster Light）」双主题构建，所有主题语义令牌统一定义于 [`frontend/src/index.css`](../frontend/src/index.css)：
+Sonora 的视觉色彩围绕「**A · 瑞士黑曜石（Precision Dark）**」与「**B · 晨光调音台（Warm Studio Light）**」双主题构建，所有主题语义令牌统一定义于 [`frontend/src/index.css`](../frontend/src/index.css)：
 
-| 角色 | 深色模式（Dark） | 浅色模式（Light） | 用途说明 |
+| 角色 | 深色模式 A（Dark） | 浅色模式 B（Light） | 用途说明 |
 | :--- | :--- | :--- | :--- |
-| **主画布 Canvas** | `#08090D` | `#F3F4F7` | 工作区底层背景 |
-| **品牌标志底板** | `#0E1118` | `#0E1118` | 桌面图标与侧边栏标志哑光炭底 |
-| **一级卡片 Surface** | `#101218` | `#FFFFFF` | 独立功能区与设置面板 |
-| **凹槽井 Recessed** | `#0B0D12` | `#F6F7FA` | 输入框、试听子卡片、波形底槽 |
-| **主品牌色 Amber → Coral** | `#F59E0B → #FB7144` | `#D97706 → #EA580C` | 主 CTA、焦点状态与流线声波丝带 |
-| **声波焦线 Cream White** | `#F8FAFC` | `#F8FAFC` | 中道谐振脉冲高亮与圆点焦点 |
-| **精密状态色 Studio Emerald** | `#10B981` / `#34D399` | `#059669` / `#047857` | 本地模型就绪、Metal/GPU 加速指示 |
-| **主文字 ink Primary** | `#F4F5F8` | `#111827` | 标题、正文与关键数值 |
-| **次级文字 Secondary** | `#A1A7B5` | `#475569` | 说明副标与元信息 |
+| **主画布 Canvas** | `#0B0C0E` | `#F3F0EA` | 一体齐平工作区底色（无径向氛围光晕） |
+| **侧边栏 Sidebar** | `#0E1013` | `#EFECE5` | 单条 `1px` 分隔线，不做漂浮套娃 |
+| **一级卡片 Surface** | `#131519` | `#FAF8F4` | 主创作区/设置分组（靠明度差与留白分层） |
+| **凹槽井 Recessed** | `#0F1114` | `#EAE6DE` | 分段控件底槽、波形底槽 |
+| **主焦点色 Amber CTA** | `#E59328`（hover `#F0A33C`） | `#C9581F`（hover `#B64E19`） | **仅用于**主行动按钮（生成/开始/修复）、播放进度、当前 Tab 指示线与实时录音点（占比 ≤10%） |
+| **状态色 Emerald** | `#10B981` / `#6EE7B7` | `#2D7A58` / `#256447` | 本地模型就绪、GPU/Metal 运行态 |
+| **主文字 Ink Primary** | `#F2F3F5` | `#1C1B19` | 标题、正文与关键数值 |
+| **次级文字 Secondary** | `#B1B7C3` | `#4E4942` | 副标、工具文字 |
+| **辅助文字 Muted** | `#858C9A` | `#6E6860` | 时间码、元数据、占位提示（WCAG AA） |
+
+### UI 排版与空间硬性约束（全站统一）
+
+1. **4 档字号阶梯**：页面主标题 `22–23px / 600`（`.studio-page-title`，浅色使用衬线）、区块/卡片标题 `14.5–15.5px / 600`、正文与控件 `12.5–13.5px`、辅助标签/等宽时间码 `11–12px`（`tabular-nums`）。禁止同一页面混杂 7+ 种零碎字号。
+2. **圆角克制（拒绝全员胶囊）**：面板 `14px`、内嵌块 `10px`、常规按钮与分段容器 `8px`、紧凑按钮/标签 `6px`。`9999px` 仅保留给圆形播放/头像/开关图标。
+3. **去框降噪（色阶 > 线条）**：禁止「外框 → 卡片框 → 内凹框 → 虚线框」多层嵌套；列表优先用发丝底线扁平行（`.studio-hairline-row`）而非重复套盒子。
+4. **琥珀预算**：琥珀色只给「主生成/开始 CTA、播放头/已播波形、当前激活 Tab 底线、录音/运行指示点」。
+5. **内容页无框分色（工作室搪瓷色）**：内容页（素材库、设置模型库、歌曲操作栏/菜单与空状态）使用 6 枚低饱和语义色（`--mod-voice` 钛青 `#66A9D9`、`--mod-song` 暖琥珀 `#E59A38`、`--mod-sfx` 鼠尾草翠 `#57B88F`、`--mod-cover` 雾紫 `#A88CD9`、`--mod-vc` 柔珊瑚 `#DC828C`、`--mod-voices` 暖铜 `#D4A46A`，浅色模式自动加深）区分同级模块。**图标直接纯着色，禁止给图标套多余方块/边框**；类型标记用 `6px` 圆点 + 文字替代灰底标签框。
+6. **满幅齐平 & 自然动效**：双栏布局顶部与底部齐平（`topDelta: 0px`, `bottomDelta: 0px`），不留无意义大面积黑洞/白洞；交互动画只用 `transform` / `opacity`（`BEUI_SPRING_TACTILE` / `BEUI_SPRING_SNAPPY` / `BEUI_SPRING_SHEET`），全程尊重 `prefers-reduced-motion`。
+7. **右侧抽屉规范（单一来源 `drawer-styles.ts`）**：多区块的参数微调、预设库与动作词表统一采用 `400px` 满高右侧滑出抽屉（`Drawer side="right"`），禁止塞进小号浮动框内出现双向滚动条；统一 `px-5 py-4` 标题区、`pt-5 border-t` 分区线、`.studio-section-label` 小标题、`6px` 圆角输入/按钮与 `var(--surface-recessed)` 输入底色。
 
 ---
 
@@ -60,5 +70,4 @@ Sonora 的视觉色彩围绕「夜间专业混音室（Obsidian Dark）」与「
 * **图标重生成命令**：
   ```bash
   python3 scripts/build_brand_icons.py
-  python3 scripts/build_macos_app.py
   ```

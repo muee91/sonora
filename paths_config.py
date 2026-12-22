@@ -189,14 +189,14 @@ def calc_dir_usage(root: Path, *, skip_names: Optional[Set[str]] = None) -> Tupl
     return count, total
 
 
-def disk_free_bytes(path: Path) -> int:
+def disk_free_bytes(path: Path) -> Optional[int]:
     probe = path.resolve()
     while not probe.exists() and probe.parent != probe:
         probe = probe.parent
     try:
         return int(shutil.disk_usage(probe).free)
     except OSError:
-        return 0
+        return None
 
 
 def copy_directory_verified(
@@ -223,7 +223,7 @@ def copy_directory_verified(
 
     free = disk_free_bytes(dst_r)
     required = int(src_bytes * 1.05) + 16 * 1024 * 1024
-    if free > 0 and free < required:
+    if free is not None and free < required:
         need_gb = required / (1024 ** 3)
         free_gb = free / (1024 ** 3)
         raise ValueError(f"目标磁盘空间不足（迁移{label}约需 {need_gb:.1f} GB，当前可用 {free_gb:.1f} GB）。")

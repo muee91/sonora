@@ -1,3 +1,7 @@
+import { modelGate, ModelAction, ModelNotice, addonInstall } from '../components/beui/ModelGate'
+import { probeDuration } from '../lib/audioMetadata'
+import { formatWaitPhase } from '../lib/waitPhase'
+import { submitKey, overlayOpen } from '@/lib/shortcuts'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -18,6 +22,7 @@ import {
   Square,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react'
 import { InlineSlider } from '@/components/motion/range-slider-inline'
 import {
@@ -30,14 +35,19 @@ import {
 import { StatusIcon } from '@/components/motion/status-icon'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
+import { AgentChat } from '@/components/agent/AgentChat'
+import type { AgentLlmFields, AgentRunResult } from '@/lib/sonoraAgent'
 import {
   BEUI_SPRING_SNAPPY,
   ConcentricCard,
   PillButton,
+  ShortScrollArea,
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
-import { apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { formatDesktopError } from '../lib/errors'
+import { useFocusTrap } from '../lib/hooks/use-focus-trap'
 import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
@@ -68,6 +78,16 @@ interface LocalTargetVoice {
   dur: number
 }
 
+export interface VoiceConvertViewProps extends SharedViewProps {
+  pendingAudio?: { url: string; title: string; duration?: number; nonce: number } | null
+  onConsumePendingAudio?: () => void
+  agentOpen?: boolean
+  onAgentOpenChange?: (open: boolean) => void
+  agentLlm?: AgentLlmFields | null
+  voiceAgentContext?: Record<string, unknown>
+  onVoiceAgentResult?: (res: AgentRunResult) => void
+}
+
 export function VoiceConvertView({
   locale,
   state,
@@ -77,10 +97,17 @@ export function VoiceConvertView({
   onPlayTrack,
   onTogglePlay,
   onSeek,
-  onNotify,
+  onNotify, onTaskResult,
   confirmDialog,
   onOpenSettings,
-}: SharedViewProps) {
+  pendingAudio,
+  onConsumePendingAudio,
+  agentOpen = false,
+  onAgentOpenChange,
+  agentLlm,
+  voiceAgentContext,
+  onVoiceAgentResult,
+}: VoiceConvertViewProps) {
   const isZh = locale === 'zh'
   const soundEnabled = state.uiSound
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -109,7 +136,7 @@ export function VoiceConvertView({
       id: p.id,
       name: isZh ? p.nameZh : p.nameEn,
       code: p.num,
-      badge: 'PRESET',
+      badge: isZh ? '预设' : 'Preset',
       gender: p.gender,
       group: 'preset',
       lang: p.lang,
@@ -139,17 +166,99 @@ export function VoiceConvertView({
   const [sourceName, setSourceName] = useState<string>('')
   const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string>('')
   const [sourceDuration, setSourceDuration] = useState<number>(0)
+  const consumedPendingNonceRef = useRef<number>(0)
+  useEffect(() => {
+    if (!pendingAudio || consumedPendingNonceRef.current === pendingAudio.nonce) return
+    consumedPendingNonceRef.current = pendingAudio.nonce
+    let cancelled = false
+    let createdUrl = ''
+    ;(async () => {
+      try {
+        const res = await fetch(normalizeAudioUrl(pendingAudio.url))
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const blob = await res.blob()
+        if (cancelled) return
+        createdUrl = URL.createObjectURL(blob)
+        const baseName = (pendingAudio.title || 'audio').replace(/[\\/:*?"<>|]+/g, '_')
+        setSourceBlob(blob)
+        setSourceName(`${baseName}.wav`)
+        setSourcePreviewUrl((prev) => {
+          if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev)
+          return createdUrl
+        })
+        if (pendingAudio.duration && Number.isFinite(pendingAudio.duration) && pendingAudio.duration > 0) {
+          setSourceDuration(pendingAudio.duration)
+        } else {
+          probeDuration(createdUrl, (sec) => {
+            if (!cancelled && Number.isFinite(sec) && sec > 0) setSourceDuration(sec)
+          })
+        }
+        onNotify(
+          isZh
+            ? `已载入「${pendingAudio.title}」到口播换声`
+            : `Loaded "${pendingAudio.title}" into Voice Convert`,
+          'default',
+        )
+      } catch (err) {
+        if (!cancelled) {
+          onNotify(
+            isZh
+              ? `载入音频失败：${formatDesktopError(err, isZh)}`
+              : `Failed to load audio: ${formatDesktopError(err, isZh)}`,
+            'error',
+          )
+        }
+      } finally {
+        if (!cancelled) onConsumePendingAudio?.()
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [pendingAudio, isZh, onNotify, onConsumePendingAudio])
   const [dragging, setDragging] = useState(false)
   const [recording, setRecording] = useState(false)
   const [recElapsed, setRecElapsed] = useState(0)
-  const [speed, setSpeed] = useState<number>(1.0)
-  const [numInferenceSteps, setNumInferenceSteps] = useState<number>(10)
+  const [speed, setSpeed] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('sonora_vc_prefs_v1')
+      const parsed = raw ? (JSON.parse(raw) as { speed?: number }) : null
+      const v = Number(parsed?.speed)
+      return Number.isFinite(v) && v >= 0.5 && v <= 2.0 ? v : 1.0
+    } catch {
+      return 1.0
+    }
+  })
+  const [numInferenceSteps, setNumInferenceSteps] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('sonora_vc_prefs_v1')
+      const parsed = raw ? (JSON.parse(raw) as { steps?: number }) : null
+      const v = Number(parsed?.steps)
+      return Number.isFinite(v) && v >= 1 && v <= 30 ? Math.round(v) : 10
+    } catch {
+      return 10
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('sonora_vc_prefs_v1', JSON.stringify({ speed, steps: numInferenceSteps }))
+    } catch {
+      // ignore storage failures
+    }
+  }, [speed, numInferenceSteps])
   const [preclean, setPreclean] = useState<boolean>(false)
   const [seed, setSeed] = useState<string>('')
   const [tuneOpen, setTuneOpen] = useState(false)
-  const [popCoords, setPopCoords] = useState({ top: 0, left: 0, flipped: false })
+  const [popCoords, setPopCoords] = useState<{
+    left: number
+    top?: number
+    bottom?: number
+    maxHeight: number
+    flipped: boolean
+  }>({ left: 12, bottom: 12, maxHeight: VC_POPOVER_H, flipped: true })
   const tuneBtnRef = useRef<HTMLButtonElement>(null)
   const tuneDialogRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(tuneOpen, tuneDialogRef, { onEscape: () => setTuneOpen(false) })
 
   // Conversion request state
   const [converting, setConverting] = useState(false)
@@ -166,6 +275,7 @@ export function VoiceConvertView({
   const mediaStreamRef = useRef<MediaStream | null>(null)
   const recChunksRef = useRef<Blob[]>([])
   const recTimerRef = useRef<number | null>(null)
+  const cancelProbe = useRef<(() => void) | null>(null)
   const previewUrlRef = useRef<string>('')
 
   const vcReady = Boolean(
@@ -207,8 +317,12 @@ export function VoiceConvertView({
   useEffect(() => {
     return () => {
       stopRecording(true)
-      convAbortRef.current?.abort()
+      if (convAbortRef.current) {
+        convAbortRef.current.abort()
+        void apiPost('/api/local/addons/task-cancel?expected=vc', {}).catch(() => {})
+      }
       if (convTimerRef.current) window.clearInterval(convTimerRef.current)
+      cancelProbe.current?.()
       if (previewUrlRef.current) {
         URL.revokeObjectURL(previewUrlRef.current)
         previewUrlRef.current = ''
@@ -216,18 +330,32 @@ export function VoiceConvertView({
     }
   }, [])
 
-  // Portal popover positioning for 换声微调
+  // Portal popover positioning for 换声微调 (anchored strictly above or below trigger so it never overlaps)
   const updatePopPos = useCallback(() => {
     const btn = tuneBtnRef.current
     if (!btn) return
     const rect = btn.getBoundingClientRect()
     const pad = 12
+    const gap = 10
     const left = Math.max(pad, Math.min(window.innerWidth - VC_POPOVER_W - pad, rect.left))
-    const spaceBelow = window.innerHeight - rect.bottom - pad
-    const flipped = spaceBelow < VC_POPOVER_H && rect.top > spaceBelow
-    const rawTop = flipped ? rect.top - VC_POPOVER_H - 8 : rect.bottom + 8
-    const top = Math.max(pad, Math.min(window.innerHeight - VC_POPOVER_H - pad, rawTop))
-    setPopCoords({ top, left, flipped })
+    const spaceBelow = window.innerHeight - rect.bottom - pad - gap
+    const spaceAbove = rect.top - pad - gap
+    const flipped = spaceBelow < Math.min(VC_POPOVER_H, 280) && spaceAbove >= spaceBelow
+    if (flipped) {
+      setPopCoords({
+        left,
+        bottom: Math.max(pad, window.innerHeight - rect.top + gap),
+        maxHeight: Math.max(160, spaceAbove),
+        flipped: true,
+      })
+    } else {
+      setPopCoords({
+        left,
+        top: Math.max(pad, rect.bottom + gap),
+        maxHeight: Math.max(160, spaceBelow),
+        flipped: false,
+      })
+    }
   }, [])
 
   useLayoutEffect(() => {
@@ -248,14 +376,9 @@ export function VoiceConvertView({
       if (tuneBtnRef.current?.contains(target) || tuneDialogRef.current?.contains(target)) return
       setTuneOpen(false)
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTuneOpen(false)
-    }
     window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey)
     }
   }, [tuneOpen])
 
@@ -269,14 +392,11 @@ export function VoiceConvertView({
     setSourceName(name)
     setSourcePreviewUrl(objUrl)
 
-    const probe = new Audio()
-    probe.preload = 'metadata'
-    probe.src = objUrl
-    probe.onloadedmetadata = () => {
-      if (Number.isFinite(probe.duration) && probe.duration > 0) {
-        setSourceDuration(Number(probe.duration.toFixed(2)))
-      }
-    }
+    cancelProbe.current?.()
+    setSourceDuration(0)
+    cancelProbe.current = probeDuration(objUrl, duration => {
+      setSourceDuration(Number(duration.toFixed(2)))
+    })
   }, [])
 
   const handleToggleMic = async () => {
@@ -330,13 +450,14 @@ export function VoiceConvertView({
       cleanupMicStream()
       onNotify(
         isZh
-          ? `麦克风权限或录制失败：${err instanceof Error ? err.message : String(err)}`
-          : `Mic error: ${err instanceof Error ? err.message : String(err)}`,
+          ? `麦克风权限或录制失败：${formatDesktopError(err, isZh)}`
+          : `Mic error: ${formatDesktopError(err, isZh)}`,
         'error',
       )
     }
   }
 
+  const gate = modelGate(isZh, 'cosyvoice3', isZh ? '换声需要 CosyVoice3（2.1 GB）' : 'CosyVoice3 required (2.1 GB)', addonInstall(backend, 'cosyvoice3_vc'))
   const handleConvert = useCallback(
     async (override?: {
       sourceBlob?: Blob
@@ -351,12 +472,7 @@ export function VoiceConvertView({
     }) => {
       if (converting) return
       if (!vcReady) {
-        onNotify(
-          isZh
-            ? '请先在「引擎与模型」下载 CosyVoice3 口播换声模型'
-            : 'Install CosyVoice3 Speech Voice Swap in Settings first',
-          'warning',
-        )
+        onOpenSettings('cosyvoice3')
         return
       }
       const useBlob = override?.sourceBlob ?? sourceBlob
@@ -379,6 +495,8 @@ export function VoiceConvertView({
 
       const ctrl = new AbortController()
       convAbortRef.current = ctrl
+      const job = { kind:'vc' as const, jobId:crypto.randomUUID() }
+      onTaskResult?.({...job,status:'running'})
       setConverting(true)
       const t0 = performance.now()
       setConvElapsed(0)
@@ -443,6 +561,7 @@ export function VoiceConvertView({
           createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         }
 
+        onTaskResult?.({...job,status:'done'})
         setState((prev) => ({
           ...prev,
           vcHistory: [newItem, ...prev.vcHistory].slice(0, HISTORY_LIMITS.vc),
@@ -463,10 +582,16 @@ export function VoiceConvertView({
           'success',
         )
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') {
+        const isAbort = (err as Error)?.name === 'AbortError'
+        onTaskResult?.({
+          ...job,
+          status: isAbort ? 'cancelled' : 'failed',
+          detail: isAbort ? undefined : formatDesktopError(err, isZh),
+        })
+        if (isAbort) {
           onNotify(isZh ? '已取消本次换声' : 'Conversion cancelled')
         } else {
-          onNotify(err instanceof Error ? err.message : String(err), 'error')
+          onNotify(formatDesktopError(err, isZh), 'error')
         }
       } finally {
         if (convTimerRef.current) {
@@ -479,6 +604,7 @@ export function VoiceConvertView({
     },
     [
       converting,
+      onOpenSettings,
       vcReady,
       sourceBlob,
       sourceName,
@@ -493,7 +619,7 @@ export function VoiceConvertView({
       isZh,
       setState,
       onPlayTrack,
-      onNotify,
+      onNotify, onTaskResult,
     ],
   )
 
@@ -528,8 +654,8 @@ export function VoiceConvertView({
       } catch (err) {
         onNotify(
           isZh
-            ? `载入原音频失败：${err instanceof Error ? err.message : String(err)}`
-            : `Failed to reload source audio: ${err instanceof Error ? err.message : String(err)}`,
+            ? `载入原音频失败：${formatDesktopError(err, isZh)}`
+            : `Failed to reload source audio: ${formatDesktopError(err, isZh)}`,
           'error',
         )
       }
@@ -537,11 +663,13 @@ export function VoiceConvertView({
     [converting, targetVoices, activeTarget, handleConvert, numInferenceSteps, preclean, isZh, onNotify],
   )
 
-  // Global ⌘↵ trigger when on Voice Convert view (guarded against open modals/popovers)
+  // Global ⌘↵ trigger when on Voice Convert view (guarded against open modals/popovers and AgentChat)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+      if (submitKey(e)) {
+        if (overlayOpen()) return
+        const target = e.target as HTMLElement | null
+        if (target?.closest?.('[data-agent-chat]')) return
         e.preventDefault()
         handleConvert()
       }
@@ -597,6 +725,7 @@ export function VoiceConvertView({
       {tuneOpen && (
         <motion.div
           ref={tuneDialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-label={isZh ? '换声微调' : 'Voice Swap Tuning'}
           initial={{ opacity: 0, y: popCoords.flipped ? -6 : 6, scale: 0.97 }}
@@ -605,40 +734,56 @@ export function VoiceConvertView({
           transition={BEUI_SPRING_SNAPPY}
           style={{
             position: 'fixed',
-            top: popCoords.top,
             left: popCoords.left,
             width: VC_POPOVER_W,
+            maxHeight: popCoords.maxHeight,
+            ...(popCoords.flipped ? { bottom: popCoords.bottom } : { top: popCoords.top }),
           }}
-          className="z-[80] max-h-[calc(100vh-24px)] overflow-y-auto rounded-3xl bg-[#13161f]/98 backdrop-blur-2xl border border-white/[0.11] p-4 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.88),inset_0_1px_0_0_rgba(255,255,255,0.08)] no-drag space-y-3"
+          className="z-[80] overflow-y-auto rounded-[12px] bg-[var(--popover)] border border-[var(--border-default)] p-4 shadow-[0_18px_42px_-14px_rgba(0,0,0,0.45)] no-drag space-y-3 outline-none"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-start justify-between gap-2">
             <div>
-              <div className="text-[13px] font-semibold text-[#f4f5f8]">
+              <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
                 {isZh ? '换声微调' : 'Voice Swap Tuning'}
               </div>
-              <div className="text-[11px] text-[#7f8798]">
+              <div className="text-[12px] text-[#7f8798]">
                 {isZh ? 'Flow 步数档位、源音频预清理与随机种子' : 'Flow step presets, source pre-clean & seed'}
               </div>
             </div>
-            {hasCustomVcTune && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {hasCustomVcTune && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playUiSound('tap', soundEnabled)
+                    setNumInferenceSteps(10)
+                    setPreclean(false)
+                    setSeed('')
+                  }}
+                  className="text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer transition-colors"
+                >
+                  {isZh ? '重置' : 'Reset'}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => {
-                  playUiSound('tap', soundEnabled)
-                  setNumInferenceSteps(10)
-                  setPreclean(false)
-                  setSeed('')
-                }}
-                className="text-[11px] text-[#8d95a7] hover:text-white cursor-pointer"
+                aria-label={isZh ? '收起换声微调' : 'Close tuning'}
+                onClick={() => setTuneOpen(false)}
+                className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
               >
-                {isZh ? '重置' : 'Reset'}
+                <X className="w-3.5 h-3.5" />
               </button>
-            )}
+            </div>
           </div>
+          {!sourceBlob && (
+            <p className="text-[11.5px] text-[var(--ink-muted)] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] rounded-[8px] px-2.5 py-1.5">
+              {isZh ? '可提前预设参数，导入或录制原音频后生效。' : 'Presets apply automatically once source audio is loaded.'}
+            </p>
+          )}
 
-          <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 space-y-2">
-            <div className="flex items-center justify-between text-[11.5px]">
-              <span className="text-[#8d95a7]">
+          <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 space-y-2">
+            <div className="flex items-center justify-between text-[12px]">
+              <span className="text-[var(--ink-muted)]">
                 {isZh ? '精修步数 (Flow Steps)' : 'Flow Steps'}
               </span>
               <span className="font-mono-tabular font-semibold text-amber-300">
@@ -656,10 +801,10 @@ export function VoiceConvertView({
                       playUiSound('tick', soundEnabled)
                       setNumInferenceSteps(p.steps)
                     }}
-                    className={`h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer truncate ${
+                    className={`h-7 px-2.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer truncate ${
                       active
                         ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
-                        : 'bg-[#141722] border-white/[0.07] text-[#9aa1b2] hover:text-[#e5e8f0]'
+                        : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[#e5e8f0]'
                     }`}
                   >
                     {isZh ? p.labelZh : p.labelEn}
@@ -669,8 +814,8 @@ export function VoiceConvertView({
             </div>
             <InlineSlider
               label={isZh ? '精修步数' : 'Refinement Steps'}
-              min={10}
-              max={25}
+              min={1}
+              max={30}
               step={1}
               value={numInferenceSteps}
               onValueChange={setNumInferenceSteps}
@@ -679,12 +824,12 @@ export function VoiceConvertView({
             />
           </div>
 
-          <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-3 flex items-center justify-between gap-3">
+          <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-[12px] font-medium text-[#e7eaf2]">
+              <div className="text-[12px] font-medium text-[var(--ink-primary)]">
                 {isZh ? '源音频预清理（去静音/降噪）' : 'Pre-Clean Source Audio'}
               </div>
-              <div className="text-[11px] text-[#757e92]">
+              <div className="text-[12px] text-[var(--ink-muted)]">
                 {isZh ? '自动降底噪、切首尾静音并等响度对齐' : 'Denoise, trim silence & loudness-match A/B'}
               </div>
             </div>
@@ -699,8 +844,8 @@ export function VoiceConvertView({
             />
           </div>
 
-          <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] p-2.5">
-            <label className="block text-[11px] text-[#8d95a7] mb-1">
+          <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-2.5">
+            <label className="block text-[12px] text-[var(--ink-muted)] mb-1">
               {isZh ? '随机种子 (Seed)' : 'Random Seed'}
             </label>
             <div className="flex items-center gap-2">
@@ -710,7 +855,7 @@ export function VoiceConvertView({
                 value={seed}
                 onChange={(e) => setSeed(e.target.value)}
                 placeholder={isZh ? '留空随机抽卡' : 'Random each run'}
-                className="flex-1 h-8 px-3.5 rounded-full bg-[#141720] border border-white/[0.08] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[var(--surface-card)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-primary)] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
               />
               <button
                 type="button"
@@ -719,7 +864,7 @@ export function VoiceConvertView({
                   playUiSound('tick', soundEnabled)
                   setSeed(String(Math.floor(10000 + Math.random() * 89999)))
                 }}
-                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[#1b1f2b] border border-white/[0.09] text-[#b4bac8] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer"
+                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[#b4bac8] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer"
               >
                 <Dices className="w-3.5 h-3.5" />
               </button>
@@ -733,22 +878,7 @@ export function VoiceConvertView({
   return (
     <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
       <div className="max-w-[1360px] mx-auto flex flex-col gap-4 lg:h-full lg:min-h-0">
-        {backend.checked && !vcReady && (
-          <div className="shrink-0 flex items-center justify-between gap-3 px-1 text-xs text-ink-muted">
-            <span>
-              {isZh
-                ? '需要安装 CosyVoice3 口播换声模型（2.1 GB）'
-                : 'CosyVoice3 Speech Voice Swap model required (2.1 GB)'}
-            </span>
-            <button
-              type="button"
-              onClick={() => onOpenSettings('cosyvoice3')}
-              className="shrink-0 text-[12px] font-medium text-amber-600 dark:text-amber-300 hover:text-amber-500 dark:hover:text-amber-200 underline underline-offset-2 cursor-pointer transition-colors"
-            >
-              {isZh ? '前往引擎与设置下载' : 'Download in Settings'}
-            </button>
-          </div>
-        )}
+        {backend.checked && backend.ok && !vcReady && <ModelNotice gate={gate} />}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
           {/* ==================== LEFT COLUMN: FLUSH FULL-HEIGHT VC COMPOSER ==================== */}
@@ -757,16 +887,16 @@ export function VoiceConvertView({
           {/* CARD 1: TARGET VOICE */}
           <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5">
             <div className="flex items-center justify-between gap-2.5 mb-3">
-              <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+              <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
                 {isZh ? '目标音色' : 'Target Voice'}
               </h2>
-              <span className="text-[11.5px] text-[#7c8497]">
+              <span className="text-[12px] text-[var(--ink-muted)]">
                 {isZh ? '保留原音频语气、停顿与情绪' : 'Preserves source cadence & emotion'}
               </span>
             </div>
 
             {activeTarget && (
-              <div className="p-3 rounded-2xl bg-[#161922] border border-white/[0.08] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] space-y-2">
+              <div className="p-3 rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] space-y-2">
                 <div className="flex items-center gap-2.5">
                   <div
                     className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-bold text-[#08090d]"
@@ -793,13 +923,13 @@ export function VoiceConvertView({
                             ? isZh ? ' · 女' : ' · F'
                             : ''
                       } · ${activeTarget.badge}`}
-                      className="h-9 px-3.5 bg-[#0b0d12] border-white/[0.09] text-[13.5px] font-medium text-[#f4f5f8]"
+                      className="h-9 px-3.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[13.5px] font-medium text-[var(--ink-primary)]"
                     >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
                       {myGroup.length > 0 && (
-                        <div className="px-2.5 pt-1.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        <div className="px-2.5 pt-1.5 pb-1 text-[12px] font-semibold uppercase tracking-wider text-muted-foreground">
                           {isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}
                         </div>
                       )}
@@ -820,7 +950,7 @@ export function VoiceConvertView({
                           </SelectItem>
                         )
                       })}
-                      <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      <div className="px-2.5 pt-2 pb-1 text-[12px] font-semibold uppercase tracking-wider text-muted-foreground">
                         {isZh ? '内置预设 (01–09)' : 'Built-in Presets'}
                       </div>
                       {presetGroup.map((v) => {
@@ -858,12 +988,12 @@ export function VoiceConvertView({
                       })
                     }
                   >
-                    <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
+                    <Play className="w-3.5 h-3.5 fill-current opacity-85" />
                     <span>{isZh ? '试听' : 'Audition'}</span>
                   </PillButton>
                 </div>
                 {activeTarget.desc && (
-                  <p className="text-[12px] text-[#8d95a7] pl-[46px] line-clamp-1">
+                  <p className="text-[12px] text-[var(--ink-muted)] pl-[46px] line-clamp-1">
                     {activeTarget.desc}
                   </p>
                 )}
@@ -878,10 +1008,10 @@ export function VoiceConvertView({
             className="lg:flex-1 lg:min-h-0 flex flex-col p-4 sm:p-5"
           >
             <div className="shrink-0 flex items-center justify-between gap-2.5 mb-3">
-              <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+              <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
                 {isZh ? '原音频 / 现场念词' : 'Source Audio / Live Read'}
               </h2>
-              <span className="text-[11.5px] text-[#7c8497]">
+              <span className="text-[12px] text-[var(--ink-muted)]">
                 {isZh ? '免写文字 · 支持长音频自动分段' : 'No transcript needed · Auto-chunks long audio'}
               </span>
             </div>
@@ -905,7 +1035,7 @@ export function VoiceConvertView({
               className={`lg:flex-1 lg:min-h-[168px] flex flex-col justify-center rounded-2xl border border-dashed transition-colors p-5 mb-4 ${
                 dragging
                   ? 'bg-amber-500/10 border-amber-400/55'
-                  : 'bg-[#0b0d12] border-white/[0.11]'
+                  : 'bg-[var(--surface-recessed)] border-[var(--border-default)]'
               }`}
             >
               {sourceBlob && sourcePreviewUrl && !recording ? (
@@ -913,11 +1043,11 @@ export function VoiceConvertView({
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                      <span className="text-[13.5px] font-medium text-[#f4f5f8] truncate">
+                      <span className="text-[13.5px] font-medium text-[var(--ink-primary)] truncate">
                         {sourceName}
                       </span>
                       {sourceDuration > 0 && (
-                        <span className="font-mono-tabular text-[11px] text-[#7c8497] shrink-0">
+                        <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)] shrink-0">
                           {sourceDuration.toFixed(1)}s
                         </span>
                       )}
@@ -981,7 +1111,7 @@ export function VoiceConvertView({
                 </div>
               ) : (
                 <div className="text-center space-y-3 py-2">
-                  <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center mx-auto text-amber-400">
+                  <div className="w-11 h-11 rounded-[10px] bg-[var(--surface-inner)] border border-[var(--border-subtle)] flex items-center justify-center mx-auto text-[var(--ink-secondary)]">
                     {recording ? (
                       <span className="w-3 h-3 rounded-full bg-rose-500 animate-ping" />
                     ) : (
@@ -989,7 +1119,7 @@ export function VoiceConvertView({
                     )}
                   </div>
                   <div>
-                    <div className="text-[13.5px] font-medium text-[#e7eaf2] font-mono-tabular">
+                    <div className="text-[13.5px] font-medium text-[var(--ink-primary)] font-mono-tabular">
                       {recording
                         ? isZh
                           ? `正在现场念词录制… ${recElapsed.toFixed(1)}s`
@@ -998,7 +1128,7 @@ export function VoiceConvertView({
                           ? '拖入人声音频文件，或直接按下麦克风现场念词'
                           : 'Drop a vocal file here or record a live read'}
                     </div>
-                    <p className="text-[12px] text-[#757e92] mt-1">
+                    <p className="text-[12px] text-[var(--ink-muted)] mt-1">
                       {isZh
                         ? '支持 WAV / MP3 / M4A / FLAC / OGG 及 MP4 / MOV，完整迁移原声情绪与节奏'
                         : 'Supports WAV / MP3 / M4A / FLAC / OGG & MP4 / MOV video — transfers your exact cadence'}
@@ -1014,7 +1144,7 @@ export function VoiceConvertView({
                       {recording ? (
                         <Square className="w-3.5 h-3.5 fill-current" />
                       ) : (
-                        <Mic className="w-3.5 h-3.5 text-amber-400" />
+                        <Mic className="w-3.5 h-3.5 opacity-80" />
                       )}
                       <span>
                         {recording
@@ -1058,12 +1188,12 @@ export function VoiceConvertView({
             </div>
 
             {/* Uniform h-10 Speed Stepper + Portal 换声微调 + Primary CTA */}
-            <div className="shrink-0 pt-3.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="shrink-0 pt-3.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 flex-wrap">
                 <div
                   role="group"
                   aria-label={isZh ? '语速' : 'Speed'}
-                  className="inline-flex items-center h-10 rounded-full bg-surface-recessed border border-border-subtle px-1 gap-0.5 shrink-0"
+                  className="inline-flex items-center h-10 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-1 gap-0.5 shrink-0"
                 >
                   <span className="pl-2.5 pr-1 text-[12px] font-medium text-ink-secondary select-none">
                     {isZh ? '语速' : 'Speed'}
@@ -1071,10 +1201,10 @@ export function VoiceConvertView({
                   <button
                     type="button"
                     aria-label={isZh ? '减慢语速' : 'Decrease speed'}
-                    disabled={speed <= 0.8 + 1e-6}
+                    disabled={speed <= 0.5 + 1e-6}
                     onClick={() => {
                       playUiSound('tick', soundEnabled)
-                      setSpeed((s) => Math.max(0.8, Number((s - 0.05).toFixed(2))))
+                      setSpeed((s) => Math.max(0.5, Number((s - 0.05).toFixed(2))))
                     }}
                     className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-secondary hover:bg-surface-hover hover:text-ink-primary disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
@@ -1098,10 +1228,10 @@ export function VoiceConvertView({
                   <button
                     type="button"
                     aria-label={isZh ? '加快语速' : 'Increase speed'}
-                    disabled={speed >= 1.2 - 1e-6}
+                    disabled={speed >= 2.0 - 1e-6}
                     onClick={() => {
                       playUiSound('tick', soundEnabled)
-                      setSpeed((s) => Math.min(1.2, Number((s + 0.05).toFixed(2))))
+                      setSpeed((s) => Math.min(2.0, Number((s + 0.05).toFixed(2))))
                     }}
                     className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-secondary hover:bg-surface-hover hover:text-ink-primary disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
@@ -1116,18 +1246,19 @@ export function VoiceConvertView({
                   aria-expanded={tuneOpen}
                   onClick={() => {
                     playUiSound('tap', soundEnabled)
+                    if (!tuneOpen) updatePopPos()
                     setTuneOpen((v) => !v)
                   }}
-                  className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-full text-[12.5px] font-medium border transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 h-10 px-3 rounded-[8px] text-[12.5px] font-medium border transition-colors cursor-pointer ${
                     tuneOpen || hasCustomVcTune
-                      ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
-                      : 'bg-surface-recessed text-ink-secondary border-border-subtle hover:bg-surface-hover hover:text-ink-primary'
+                      ? 'bg-[var(--surface-hover)] text-[var(--ink-primary)] border-[var(--border-strong)]'
+                      : 'bg-[var(--surface-recessed)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400/90" />
+                  <SlidersHorizontal className="w-3.5 h-3.5 opacity-80" />
                   <span>{isZh ? '换声微调' : 'Tuning'}</span>
                   {numInferenceSteps > 10 && (
-                    <span className="font-mono-tabular text-[11px] text-amber-300">
+                    <span className="font-mono-tabular text-[12px] text-amber-300">
                       {numInferenceSteps}{isZh ? '步' : 'st'}
                     </span>
                   )}
@@ -1143,20 +1274,20 @@ export function VoiceConvertView({
                 <div className="ml-auto flex items-center gap-2.5 h-10 pl-3 pr-2 rounded-full bg-status-amber-bg border border-status-amber-border min-w-0 max-w-full">
                   <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                   <div className="flex flex-col min-w-[120px] max-w-[210px] flex-1 pr-1">
-                    <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] font-medium text-status-amber-ink leading-tight min-w-0">
+                    <div className="flex items-center justify-between gap-2 font-mono-tabular text-[12px] font-medium text-status-amber-ink leading-tight min-w-0">
                       <span
                         className="min-w-0 flex-1"
-                        title={vcTask.stage || (isZh ? '换声中' : 'Converting')}
+                        title={vcTask.stage || formatWaitPhase('vc', convElapsed, isZh)}
                       >
-                        <TextShimmer className="block max-w-full truncate text-[11px] leading-tight">
-                          {vcTask.stage || (isZh ? '换声中' : 'Converting')}
+                        <TextShimmer className="block max-w-full truncate text-[12px] leading-tight">
+                          {vcTask.stage || formatWaitPhase('vc', convElapsed, isZh)}
                         </TextShimmer>
                       </span>
                       <span className="shrink-0">{convElapsed.toFixed(1)}s</span>
                     </div>
-                    <div className="w-full h-1 mt-1 rounded-full bg-black/10 dark:bg-white/[0.08] overflow-hidden">
+                    <div className="w-full h-1 mt-1 rounded-full bg-black/10 dark:bg-[var(--surface-inner)] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                        className="h-full rounded-full bg-amber-400 transition-[width] duration-300"
                         style={{
                           width: `${Math.max(8, Math.min(100, vcTask.percent || 14))}%`,
                         }}
@@ -1167,60 +1298,67 @@ export function VoiceConvertView({
                     size="xs"
                     variant="danger"
                     soundEnabled={soundEnabled}
-                    onClick={() => convAbortRef.current?.abort()}
+                    onClick={() => {
+                      convAbortRef.current?.abort()
+                      void apiPost('/api/local/addons/task-cancel?expected=vc', {}).catch(() => {})
+                    }}
                   >
                     {isZh ? '取消' : 'Cancel'}
                   </PillButton>
                 </div>
               ) : (
                 <div className="ml-auto flex items-center">
-                  <PillButton
-                    variant="primary"
-                    size="md"
-                    sound="spark"
-                    soundEnabled={soundEnabled}
-                    disabled={!sourceBlob || !activeTarget || recording}
-                    title={
-                      recording
-                        ? isZh
-                          ? '正在录音，请先停止录音再开始换声'
-                          : 'Stop recording before swapping'
-                        : !sourceBlob
+                  {backend.checked && backend.ok && !vcReady && !converting ? (
+                    <ModelAction gate={gate} open={onOpenSettings} sound={soundEnabled} size="lg" disabled={recording} />
+                  ) : (
+                    <PillButton
+                      variant="primary"
+                      size="lg"
+                      sound="spark"
+                      soundEnabled={soundEnabled}
+                      disabled={!vcReady || !sourceBlob || !activeTarget || recording}
+                      title={
+                        recording
                           ? isZh
-                            ? '请先上传或录制一段原音频'
-                            : 'Upload or record source audio first'
-                          : !activeTarget
+                            ? '正在录音，请先停止录音再开始换声'
+                            : 'Stop recording before swapping'
+                          : !sourceBlob
                             ? isZh
-                              ? '请先选择一个目标音色'
-                              : 'Select a target voice first'
-                            : undefined
-                    }
-                    aria-label={
-                      !sourceBlob || !activeTarget || recording
-                        ? `${isZh ? '开始换声' : 'Swap Voice'} — ${
-                            recording
+                              ? '请先上传或录制一段原音频'
+                              : 'Upload or record source audio first'
+                            : !activeTarget
                               ? isZh
-                                ? '正在录音，请先停止录音再开始换声'
-                                : 'Stop recording before swapping'
-                              : !sourceBlob
+                                ? '请先选择一个目标音色'
+                                : 'Select a target voice first'
+                              : undefined
+                      }
+                      aria-label={
+                        !sourceBlob || !activeTarget || recording
+                          ? `${isZh ? '开始换声' : 'Swap Voice'} — ${
+                              recording
                                 ? isZh
-                                  ? '请先上传或录制一段原音频'
-                                  : 'Upload or record source audio first'
-                                : isZh
-                                  ? '请先选择一个目标音色'
-                                  : 'Select a target voice first'
-                          }`
-                        : undefined
-                    }
-                    onClick={() => handleConvert()}
-                    className="h-9 px-4 text-[12.5px]"
-                  >
-                    <ArrowLeftRight className="w-3.5 h-3.5" />
-                    <span>{isZh ? '开始换声' : 'Swap Voice'}</span>
-                    <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                      {modEnterShortcutLabel()}
-                    </kbd>
-                  </PillButton>
+                                  ? '正在录音，请先停止录音再开始换声'
+                                  : 'Stop recording before swapping'
+                                : !sourceBlob
+                                  ? isZh
+                                    ? '请先上传或录制一段原音频'
+                                    : 'Upload or record source audio first'
+                                  : isZh
+                                    ? '请先选择一个目标音色'
+                                    : 'Select a target voice first'
+                            }`
+                          : undefined
+                      }
+                      onClick={() => handleConvert()}
+                      className="px-4 text-[13px]"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                      <span>{isZh ? '开始换声' : 'Swap Voice'}</span>
+                      <kbd className="font-mono-tabular text-[12px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                        {modEnterShortcutLabel()}
+                      </kbd>
+                    </PillButton>
+                  )}
                 </div>
               )}
             </div>
@@ -1234,13 +1372,49 @@ export function VoiceConvertView({
             padding="none"
             className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
           >
-            <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-white/[0.06]">
+            <AnimatePresence mode="wait" initial={false}>
+              {agentOpen ? (
+                <motion.div
+                  key="vc-panel-agent"
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 12 }}
+                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
+                >
+                  <AgentChat
+                    profile="voice"
+                    variant="panel"
+                    isZh={isZh}
+                    context={{
+                      ...(voiceAgentContext || {}),
+                      board: 'vc',
+                      target_voice_id: targetVoiceId,
+                      voice_id: targetVoiceId,
+                    }}
+                    llm={agentLlm}
+                    active={agentOpen}
+                    onResult={onVoiceAgentResult}
+                    onPlayTrack={onPlayTrack}
+                    onClose={() => onAgentOpenChange?.(false)}
+                  />
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="vc-panel-takes"
+                  initial={{ opacity: 0, x: -12 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -12 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                  className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
+                >
+            <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--border-subtle)]">
               <div className="flex items-center gap-2.5">
-                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
                   {isZh ? '换声试听' : 'Swapped Takes'}
                 </h2>
                 {state.vcHistory.length > 0 && (
-                  <span className="font-mono-tabular text-[11.5px] text-ink-muted">
+                  <span className="font-mono-tabular text-[12px] text-ink-muted">
                     {state.vcHistory.length}
                   </span>
                 )}
@@ -1258,14 +1432,14 @@ export function VoiceConvertView({
               )}
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3 subtle-scroll">
+            <ShortScrollArea className="flex-1 min-h-0" gutterClassName="pr-3.5" contentClassName="px-4 py-4 space-y-3">
               {state.vcHistory.length === 0 ? (
-                <div className="py-12 px-5 rounded-2xl bg-[#0b0d12] border border-dashed border-white/[0.09] text-center">
+                <div className="py-12 px-5 rounded-2xl bg-[var(--surface-recessed)] border border-dashed border-[var(--border-subtle)] text-center">
                   <ArrowLeftRight className="w-7 h-7 text-amber-400/60 mx-auto mb-2.5" />
-                  <div className="text-[13.5px] font-medium text-[#d5dae6]">
+                  <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
                     {isZh ? '还没有换声记录' : 'No voice swaps yet'}
                   </div>
-                  <p className="text-[12px] text-[#767f92] mt-1.5 leading-relaxed">
+                  <p className="text-[13.5px] text-[var(--ink-muted)] mt-1.5 leading-relaxed">
                     {isZh
                       ? `上传一段人声或现场念词，选定目标音色后按 ${modEnterShortcutLabel()}，即可无缝换声并 A/B 对比原声。`
                       : `Upload or record a vocal, pick a target voice, and press ${modEnterShortcutLabel()} to swap with instant A/B comparison.`}
@@ -1292,37 +1466,37 @@ export function VoiceConvertView({
                         transition={BEUI_SPRING_SNAPPY}
                         className={`p-4 rounded-2xl border transition-colors ${
                           isThisActive
-                            ? 'bg-[#171b26] border-amber-400/35 ring-1 ring-amber-400/15'
-                            : 'bg-[#141720] border-white/[0.07] hover:border-white/[0.12]'
+                            ? 'bg-[var(--surface-inner)] border-amber-400/35 ring-1 ring-amber-400/15'
+                            : 'bg-[var(--surface-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 mb-2.5">
                           <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                            <span className="text-[13px] font-semibold text-[#f4f5f8] truncate">
+                            <span className="text-[13px] font-semibold text-[var(--ink-primary)] truncate">
                               {item.targetVoiceName}
                             </span>
                             {idx === 0 && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-white/[0.06] text-ink-secondary">
+                              <span className="text-[12px] px-1.5 py-0.5 rounded-lg bg-[var(--surface-inner)] text-ink-secondary">
                                 {isZh ? '最新' : 'Latest'}
                               </span>
                             )}
                             {item.speed !== 1 && (
-                              <span className="font-mono-tabular text-[10.5px] text-[#7c8497]">
+                              <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
                                 {item.speed.toFixed(2).replace(/0$/, '')}x
                               </span>
                             )}
                             {item.steps != null && item.steps > 10 && (
-                              <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded-lg bg-white/[0.06] text-[#b4bac9] border border-white/[0.08]">
+                              <span className="font-mono-tabular text-[12px] px-1.5 py-0.5 rounded-lg bg-[var(--surface-inner)] text-[var(--ink-secondary)] border border-[var(--border-subtle)]">
                                 {item.steps} {isZh ? '步' : 'steps'}
                               </span>
                             )}
                             {item.preclean && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-300 border border-emerald-400/25">
+                              <span className="text-[12px] px-1.5 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-300 border border-emerald-400/25">
                                 {isZh ? '预清理' : 'Clean'}
                               </span>
                             )}
                             {item.seed != null && (
-                              <span className="font-mono-tabular text-[10px] text-[#7c8497]">
+                              <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
                                 #{item.seed}
                               </span>
                             )}
@@ -1330,7 +1504,7 @@ export function VoiceConvertView({
 
                           {/* Inline A/B Toggle (原声 A / 换声 B) with Seamless Playhead Sync */}
                           {item.sourceAudioUrl && (
-                            <div className="inline-flex items-center rounded-full bg-[#0b0d12] p-0.5 border border-white/[0.08] shrink-0">
+                            <div className="inline-flex items-center gap-0.5 rounded-[8px] bg-[var(--surface-recessed)] p-0.5 border border-[var(--border-subtle)] shrink-0">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1357,10 +1531,10 @@ export function VoiceConvertView({
                                     )
                                   }
                                 }}
-                                className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                                className={`h-6 px-2.5 rounded-[6px] text-[12px] font-medium transition-colors cursor-pointer ${
                                   abMode === 'source'
-                                    ? 'bg-white/[0.12] text-white'
-                                    : 'text-[#7c8497] hover:text-[#cfd5e2]'
+                                    ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] border border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)]'
+                                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] border border-transparent'
                                 }`}
                               >
                                 {isZh ? '原声 A' : 'Orig A'}
@@ -1391,10 +1565,10 @@ export function VoiceConvertView({
                                     )
                                   }
                                 }}
-                                className={`h-6 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                                className={`h-6 px-2.5 rounded-[6px] text-[12px] font-medium transition-colors cursor-pointer ${
                                   abMode === 'converted'
-                                    ? 'bg-amber-400/20 text-amber-200'
-                                    : 'text-[#7c8497] hover:text-[#cfd5e2]'
+                                    ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] border border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)]'
+                                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] border border-transparent'
                                 }`}
                               >
                                 {isZh ? '换声 B' : 'Swap B'}
@@ -1448,7 +1622,7 @@ export function VoiceConvertView({
                           }
                         />
 
-                        <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-white/[0.06]">
+                        <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-[var(--border-subtle)]">
                           <div className="flex items-center gap-1 flex-wrap">
                             {item.sourceAudioUrl && (
                               <PillButton
@@ -1512,10 +1686,7 @@ export function VoiceConvertView({
                                             label: revealInFolderLabel(isZh),
                                             onClick: () => {
                                               revealExportedPath(res.savedPath).catch((err) =>
-                                                onNotify(
-                                                  err instanceof Error ? err.message : String(err),
-                                                  'error',
-                                                ),
+                                                onNotify(formatDesktopError(err, isZh), 'error'),
                                               )
                                             },
                                           }
@@ -1523,7 +1694,7 @@ export function VoiceConvertView({
                                     ),
                                   )
                                   .catch((err) =>
-                                    onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                    onNotify(formatDesktopError(err, isZh), 'error'),
                                   )
                               }}
                             >
@@ -1534,7 +1705,7 @@ export function VoiceConvertView({
 
                           <div className="flex items-center gap-2">
                             {item.createdAt && (
-                              <span className="font-mono-tabular text-[11px] text-[#687082]">
+                              <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
                                 {item.createdAt}
                               </span>
                             )}
@@ -1548,7 +1719,7 @@ export function VoiceConvertView({
                                 }))
                               }}
                               aria-label={txt(COPY.a11y.deleteTake, isZh)}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-[#687082] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1559,7 +1730,10 @@ export function VoiceConvertView({
                   })}
                 </AnimatePresence>
               )}
-            </div>
+            </ShortScrollArea>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </ConcentricCard>
         </div>
         </div>

@@ -1,3 +1,4 @@
+import { validStoragePaths } from '../../lib/storagePaths'
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, FolderOpen, FolderSearch, HardDrive, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
 import { Checkbox } from '@/components/motion/checkbox'
@@ -58,7 +59,7 @@ export function StoragePathsCard({
     setLoadError(null)
     try {
       const res = await apiGet<StoragePathsInfo & { detail?: string; error?: string }>('/api/storage/paths')
-      if (res?.ok) {
+      if (validStoragePaths(res, true)) {
         applyServerInfo(res)
         setLoadError(null)
       } else {
@@ -106,7 +107,7 @@ export function StoragePathsCard({
         '/api/storage/pick-folder',
         { target },
       )
-      if (!res.cancelled && res.path) {
+      if (!res.cancelled && typeof res.path === 'string' && res.path.trim()) {
         if (target === 'models') setModelsDraft(res.path)
         else if (target === 'workspace') setWorkspaceDraft(res.path)
         else setExportDraft(res.path)
@@ -127,7 +128,7 @@ export function StoragePathsCard({
         auto_save_to_export_dir: next,
         migrate: false,
       })
-      if (res?.ok) {
+      if (validStoragePaths(res, true)) {
         applyServerInfo(res)
       } else {
         setInfo((prev) => (prev ? { ...prev, auto_save_to_export_dir: !next } : prev))
@@ -154,7 +155,7 @@ export function StoragePathsCard({
       if (workspaceDirty) payload.workspace_dir = workspaceDraft.trim()
       if (exportDirty) payload.export_dir = exportDraft.trim()
       const res = await apiPost<StoragePathsInfo & { detail?: string; error?: string }>('/api/storage/paths', payload)
-      if (res?.ok) {
+      if (validStoragePaths(res, true)) {
         applyServerInfo(res)
         playUiSound('success', soundEnabled)
         const parts: string[] = []
@@ -255,12 +256,12 @@ export function StoragePathsCard({
             {isZh ? '存储与目录' : 'Storage & Folders'}
           </h2>
           {info?.restart_required && (
-            <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-status-amber-bg border border-status-amber-border text-status-amber-ink whitespace-nowrap">
+            <span className="text-[12px] px-2 py-0.5 rounded-full bg-status-amber-bg border border-status-amber-border text-status-amber-ink whitespace-nowrap">
               {isZh ? '重启后生效' : 'Restart required'}
             </span>
           )}
         </div>
-        <span className="text-[11px] text-ink-muted whitespace-nowrap">
+        <span className="text-[12px] text-ink-muted whitespace-nowrap">
           {isZh ? '模型 / 作品 / 导出独立配置' : 'Separated paths'}
         </span>
       </div>
@@ -356,7 +357,7 @@ export function StoragePathsCard({
                   <div className="text-[13.5px] font-medium text-ink-primary">
                     {isZh ? '导出时直存上述目录' : 'Save exports directly to folder'}
                   </div>
-                  <div className="text-[11.5px] text-ink-muted mt-0.5">
+                  <div className="text-[12px] text-ink-muted mt-0.5">
                     {isZh ? '开启后导出 WAV / MP3 / FLAC 不再弹出保存框' : 'Skip save dialog on export'}
                   </div>
                 </div>

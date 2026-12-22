@@ -73,7 +73,7 @@ export function LicenseBadge({
         </TooltipTrigger>
         <TooltipContent
           side="top"
-          className="max-w-xs px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-strong text-[11.5px] leading-snug text-ink-primary shadow-xl z-[120]"
+          className="max-w-xs px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-strong text-[13.5px] leading-snug text-ink-primary shadow-xl z-[120]"
         >
           {tooltipBody}
         </TooltipContent>
@@ -88,7 +88,7 @@ export function LicenseBadge({
           role="img"
           tabIndex={0}
           aria-label={tooltipBody}
-          className={`inline-flex items-center gap-1 rounded-full border font-medium whitespace-nowrap shrink-0 px-2 py-0.5 text-[11.5px] leading-tight cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 ${pillTone}`}
+          className={`inline-flex items-center gap-1 rounded-full border font-medium whitespace-nowrap shrink-0 px-2 py-0.5 text-[12px] leading-tight cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 ${pillTone}`}
         >
           <Icon className="w-3 h-3" aria-hidden="true" />
           <span aria-hidden="true">{text}</span>
@@ -96,7 +96,7 @@ export function LicenseBadge({
       </TooltipTrigger>
       <TooltipContent
         side="top"
-        className="max-w-xs px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-strong text-[11.5px] leading-snug text-ink-primary shadow-xl z-[120]"
+        className="max-w-xs px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-strong text-[13.5px] leading-snug text-ink-primary shadow-xl z-[120]"
       >
         {tooltipBody}
       </TooltipContent>

@@ -10,7 +10,66 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify version consistency across all manifests
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, re
+          ver = pathlib.Path("VERSION").read_text(encoding="utf-8").strip()
+          pkg = json.loads(pathlib.Path("frontend/package.json").read_text(encoding="utf-8"))["version"]
+          tauri = json.loads(pathlib.Path("src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"]
+          cargo_txt = pathlib.Path("src-tauri/Cargo.toml").read_text(encoding="utf-8")
+          m = re.search(r'^version\s*=\s*"([^"]+)"', cargo_txt, re.M)
+          cargo = m.group(1) if m else ""
+          print(f"VERSION={ver} package.json={pkg} tauri.conf.json={tauri} Cargo.toml={cargo}")
+          assert len({ver, pkg, tauri, cargo}) == 1, "Version mismatch across manifests!"
+          if os.environ.get("GITHUB_REF", "").startswith("refs/tags/v"):
+              tag_ver = os.environ["GITHUB_REF_NAME"].lstrip("v")
+              assert tag_ver == ver, f"Tag {tag_ver} != VERSION {ver}"
+          PY
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install FFmpeg (Ubuntu)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install Python test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt ruff pytest
+
+      - name: Frontend test & build gate
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Backend lint, static audit & unit tests
+        shell: bash
+        run: |
+          ruff check --select E4,E7,E9,F *.py scripts/build_sidecar.py scripts/audit_health.py scripts/flash/*.py
+          python -m py_compile *.py scripts/build_sidecar.py scripts/audit_health.py scripts/flash/*.py
+          python scripts/audit_health.py --static-only
+          pytest -q tests/
+
   build-desktop:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -49,61 +108,7 @@ jobs:
       - name: Install Python runtime & PyInstaller
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt "pyinstaller>=6.10.0"
-
-      - name: Download static FFmpeg (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg-essentials.zip"
-          $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
-          curl.exe -fsSL --retry 3 --retry-delay 5 -o $zipPath "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download static FFmpeg archive" }
-          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-          $ffmpegExe = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
-          if (-not $ffmpegExe) { throw "Failed to locate ffmpeg.exe in downloaded archive" }
-          $ffmpegDir = Split-Path -Parent $ffmpegExe.FullName
-          $ffmpegDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "SONORA_FFMPEG_BIN=$($ffmpegExe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Prepared static FFmpeg at $($ffmpegExe.FullName)"
-
-      - name: Download static FFmpeg (macOS arm64)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          FF_DIR="${RUNNER_TEMP}/ffmpeg-static"
-          mkdir -p "${FF_DIR}"
-          curl -fsSL --retry 3 --retry-delay 5 "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-arm64" -o "${FF_DIR}/ffmpeg"
-          chmod +x "${FF_DIR}/ffmpeg"
-          "${FF_DIR}/ffmpeg" -version | sed -n '1,2p'
-          if otool -L "${FF_DIR}/ffmpeg" | grep -E '(/opt/homebrew|/usr/local/opt|/usr/local/Cellar)'; then
-            echo "ERROR: Downloaded macOS ffmpeg has non-system dylib dependencies!" >&2
-            otool -L "${FF_DIR}/ffmpeg" >&2
-            exit 1
-          fi
-          echo "${FF_DIR}" >> "${GITHUB_PATH}"
-          echo "SONORA_FFMPEG_BIN=${FF_DIR}/ffmpeg" >> "${GITHUB_ENV}"
-
-      - name: Build Python sidecar & bundle FFmpeg
-        run: python scripts/build_sidecar.py --target ${{ matrix.target }} --bundle-ffmpeg
-
-      - name: Verify bundled FFmpeg resources
-        shell: bash
-        run: |
-          mkdir -p src-tauri/resources
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            test -f "src-tauri/resources/ffmpeg.exe"
-          else
-            test -f "src-tauri/resources/ffmpeg"
-            chmod +x "src-tauri/resources/ffmpeg"
-            # Guard against bundling any dynamically-linked Homebrew ffprobe on macOS
-            if [[ -f "src-tauri/resources/ffprobe" ]] && otool -L "src-tauri/resources/ffprobe" | grep -E '(/opt/homebrew|/usr/local/opt|/usr/local/Cellar)'; then
-              echo "Removing non-static Homebrew ffprobe from resources"
-              rm -f "src-tauri/resources/ffprobe"
-            fi
-          fi
-          ls -lh src-tauri/binaries/ src-tauri/resources/
+          pip install -r requirements.txt "pyinstaller>=6.10.0,<7.0" uv
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -114,6 +119,131 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+
+      - name: Download & verify static FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg-essentials.zip"
+          $shaPath = Join-Path $env:RUNNER_TEMP "ffmpeg-essentials.zip.sha256"
+          $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
+          curl.exe -fsSL --retry 3 --retry-delay 5 -o $zipPath "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download static FFmpeg archive" }
+          curl.exe -fsSL --retry 3 --retry-delay 5 -o $shaPath "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download FFmpeg SHA-256 checksum" }
+          $expected = (Get-Content $shaPath -Raw).Trim().Split()[0].ToLower()
+          $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "FFmpeg SHA-256 mismatch: expected $expected, got $actual" }
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $ffmpegExe = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+          if (-not $ffmpegExe) { throw "Failed to locate ffmpeg.exe in downloaded archive" }
+          $ffmpegDir = Split-Path -Parent $ffmpegExe.FullName
+          $ffmpegDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "SONORA_FFMPEG_BIN=$($ffmpegExe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Prepared & verified static FFmpeg ($actual) at $($ffmpegExe.FullName)"
+
+      - name: Download & verify pinned static FFmpeg (macOS arm64, b6.1.1)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          FF_DIR="${RUNNER_TEMP}/ffmpeg-static"
+          FF_TAG="b6.1.1"
+          FFMPEG_SHA256="a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584"
+          FFPROBE_SHA256="bb2db6f5d8cef919da12fbf592119a987202a8c060a886f3cab091f9cab90b64"
+          mkdir -p "${FF_DIR}"
+          curl -fsSL --retry 3 --retry-delay 5 "https://github.com/eugeneware/ffmpeg-static/releases/download/${FF_TAG}/ffmpeg-darwin-arm64" -o "${FF_DIR}/ffmpeg"
+          echo "${FFMPEG_SHA256}  ${FF_DIR}/ffmpeg" | shasum -a 256 -c -
+          chmod +x "${FF_DIR}/ffmpeg"
+          "${FF_DIR}/ffmpeg" -version | sed -n '1,2p'
+          if otool -L "${FF_DIR}/ffmpeg" | grep -E '(/opt/homebrew|/usr/local/opt|/usr/local/Cellar)'; then
+            echo "ERROR: Downloaded macOS ffmpeg has non-system dylib dependencies!" >&2
+            otool -L "${FF_DIR}/ffmpeg" >&2
+            exit 1
+          fi
+          if curl -fsSL --retry 3 --retry-delay 5 "https://github.com/eugeneware/ffmpeg-static/releases/download/${FF_TAG}/ffprobe-darwin-arm64" -o "${FF_DIR}/ffprobe"; then
+            echo "${FFPROBE_SHA256}  ${FF_DIR}/ffprobe" | shasum -a 256 -c -
+            chmod +x "${FF_DIR}/ffprobe"
+            "${FF_DIR}/ffprobe" -version | sed -n '1,2p'
+            if otool -L "${FF_DIR}/ffprobe" | grep -E '(/opt/homebrew|/usr/local/opt|/usr/local/Cellar)'; then
+              echo "WARNING: Downloaded macOS ffprobe has non-system dylib dependencies; skipping." >&2
+              rm -f "${FF_DIR}/ffprobe"
+            fi
+          else
+            echo "WARNING: Failed to download static macOS ffprobe; continuing without ffprobe." >&2
+            rm -f "${FF_DIR}/ffprobe"
+          fi
+          echo "${FF_DIR}" >> "${GITHUB_PATH}"
+          echo "SONORA_FFMPEG_BIN=${FF_DIR}/ffmpeg" >> "${GITHUB_ENV}"
+
+      - name: Build Python sidecar, stage legal notices & bundle FFmpeg
+        run: python scripts/build_sidecar.py --target ${{ matrix.target }} --bundle-ffmpeg
+
+      - name: Verify bundled resources & legal notices
+        shell: bash
+        run: |
+          mkdir -p src-tauri/resources
+          test -s "src-tauri/resources/LICENSE"
+          test -s "src-tauri/resources/THIRD_PARTY_NOTICES.md"
+          test -s "src-tauri/resources/GPL-3.0.txt"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            test -f "src-tauri/resources/ffmpeg.exe"
+          else
+            test -f "src-tauri/resources/ffmpeg"
+            chmod +x "src-tauri/resources/ffmpeg"
+            if [[ -f "src-tauri/resources/ffprobe" ]] && otool -L "src-tauri/resources/ffprobe" | grep -E '(/opt/homebrew|/usr/local/opt|/usr/local/Cellar)'; then
+              echo "Removing non-static Homebrew ffprobe from resources"
+              rm -f "src-tauri/resources/ffprobe"
+            fi
+          fi
+          ls -lh src-tauri/binaries/ src-tauri/resources/
+
+      - name: Smoke-test built sidecar (/api/health & frontend)
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            SIDE_BIN="src-tauri/binaries/sonora-backend-${{ matrix.target }}.exe"
+          else
+            SIDE_BIN="src-tauri/binaries/sonora-backend-${{ matrix.target }}"
+          fi
+          python - "$SIDE_BIN" <<'PY'
+          import json, os, pathlib, socket, subprocess, sys, tempfile, time, urllib.request
+          bin_path = pathlib.Path(sys.argv[1]).resolve()
+          expected_ver = pathlib.Path("VERSION").read_text(encoding="utf-8").strip()
+          with socket.socket() as s:
+              s.bind(("127.0.0.1", 0))
+              port = s.getsockname()[1]
+          with tempfile.TemporaryDirectory() as td:
+              env = dict(os.environ, HOST="127.0.0.1", PORT=str(port), SONORA_DATA_DIR=td, SONORA_DISABLE_UPDATE_CHECK="1")
+              proc = subprocess.Popen([str(bin_path)], cwd=td, env=env)
+              try:
+                  url = f"http://127.0.0.1:{port}"
+                  for _ in range(120):
+                      if proc.poll() is not None:
+                          raise RuntimeError(f"Sidecar exited early with code {proc.returncode}")
+                      try:
+                          with urllib.request.urlopen(url + "/api/health", timeout=2) as r:
+                              data = json.load(r)
+                          break
+                      except OSError:
+                          time.sleep(0.25)
+                  else:
+                      raise TimeoutError("Sidecar /api/health timed out")
+                  assert data.get("ok") is True, data
+                  assert data.get("version") == expected_ver, f"{data.get('version')} != {expected_ver}"
+                  with urllib.request.urlopen(url + "/", timeout=5) as r:
+                      assert r.status == 200 and b"<html" in r.read(4096).lower()
+                  print(f"Sidecar smoke OK: version={data.get('version')} ffmpeg_ready={data.get('ffmpeg_ready')}")
+              finally:
+                  proc.terminate()
+                  try:
+                      proc.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+          PY
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            python scripts/flash/smoke_release.py "$SIDE_BIN"
+          fi
 
       - name: Install cargo-binstall
         uses: taiki-e/install-action@cargo-binstall
@@ -135,6 +265,7 @@ jobs:
           mkdir -p release-artifacts
           BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
           find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.dmg" \) -exec cp -v {} release-artifacts/ \;
+          cp -v THIRD_PARTY_NOTICES.md LICENSES/GPL-3.0.txt release-artifacts/
           test -n "$(ls -A release-artifacts)"
           ls -lh release-artifacts/
 
@@ -156,14 +287,25 @@ jobs:
           path: all-artifacts
           merge-multiple: true
 
-      - name: List release assets
-        run: ls -lh all-artifacts/
+      - name: Generate and verify installer checksums
+        working-directory: all-artifacts
+        run: |
+          set -euo pipefail
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          test -s SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release (unsigned community preview)
         uses: softprops/action-gh-release@v2
         with:
           draft: false
-          prerelease: false
+          prerelease: true
           fail_on_unmatched_files: true
           generate_release_notes: true
+          body: |
+            > **Community Preview Build (Unsigned / Not Notarized)**
+            > - **macOS (Apple Silicon)**: On first open, right-click `Sonora.app` → **Open**, or run `xattr -cr /Applications/Sonora.app` once.
+            > - **Windows (x64)**: SmartScreen may warn for unsigned builds (`More info` → `Run anyway`).
+            > - **Validated Matrix**: End-to-end validated on Apple Silicon macOS. Clean-machine Windows installer smoke & manual VoiceOver audit are pending. Native MLX music engines (`Flash / Step / YuE2`) are macOS Apple Silicon only.
+            > - **Third-Party Notices**: Bundled FFmpeg is licensed under GPL-3.0-or-later. See `THIRD_PARTY_NOTICES.md` included in the release assets and installer resources.
           files: all-artifacts/*

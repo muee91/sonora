@@ -663,6 +663,21 @@ function RemoteAppInner({
     }
   }, [clearSensitiveState, historyOverride, hydrateAuthenticatedData, locationOverride])
 
+  // Auto-retry offline session verification when network returns or page wakes up.
+  useEffect(() => {
+    if (authPhase !== 'offline') return
+    const retry = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void verifyExistingSession()
+    }
+    window.addEventListener('online', retry)
+    document.addEventListener('visibilitychange', retry)
+    return () => {
+      window.removeEventListener('online', retry)
+      document.removeEventListener('visibilitychange', retry)
+    }
+  }, [authPhase, verifyExistingSession])
+
   // Manage authenticated same-origin WebSocket connection (tasks & library updates only)
   useEffect(() => {
     if (authPhase !== 'authenticated') {
@@ -673,6 +688,9 @@ function RemoteAppInner({
     }
 
     let wsSessionConfirmed = false
+    // Counts confirmed `sync` frames on this effect's socket(s): >1 means we RE-connected (e.g. desktop restarted),
+    // when previously issued media handles are gone and the library must be re-fetched.
+    let wsSyncCount = 0
 
     const handleWsMessage = (msg: RemoteWsIncomingMessage) => {
       // Only pure heartbeat `pong` is allowed before the socket's initial `sync` confirms session_id
@@ -695,6 +713,10 @@ function RemoteAppInner({
           return
         }
         wsSessionConfirmed = true
+        wsSyncCount += 1
+        if (wsSyncCount > 1) {
+          void loadLibrary()
+        }
         if (typeof msg.desktop_connected === 'boolean') {
           setDesktopConnected(msg.desktop_connected)
         }
@@ -810,9 +832,9 @@ function RemoteAppInner({
         wsSessionConfirmed = false
         handleSessionRevoked(txt(COPY.remote.sessionRevokedTitle, isZhRef.current))
       },
-      onUnexpectedClose: () => {
+      onUnexpectedClose: (code) => {
         wsSessionConfirmed = false
-        probeSessionAfterWsClose()
+        if (code !== 1001) probeSessionAfterWsClose()
       },
       onStatusChange: (status) => {
         if (status !== 'connected') {

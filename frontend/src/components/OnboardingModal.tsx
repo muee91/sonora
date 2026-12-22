@@ -1,3 +1,6 @@
+import { validStoragePaths } from '../lib/storagePaths'
+import { shortcuts } from '../lib/shortcuts'
+import { useFlashStatus } from './music/useFlash'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -77,19 +80,32 @@ export function OnboardingModal({
         exportDraft.trim() !== paths.export_dir),
   )
 
-  const loadPaths = useCallback(async () => {
-    try {
-      const res = await apiGet<StoragePathsInfo>('/api/storage/paths')
-      if (res?.ok) {
+  const [pathError, setPathError] = useState(false)
+  const [attempt, retry] = useState(0)
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    setPathError(false)
+    setPaths(null)
+    setModelsDraft('')
+    setWorkspaceDraft('')
+    setExportDraft('')
+    const loadPaths = async () => {
+      try {
+        const res = await apiGet<StoragePathsInfo>('/api/storage/paths', {signal:controller.signal})
+        if (controller.signal.aborted) return
+        if (!validStoragePaths(res)) throw Error()
         setPaths(res)
         setModelsDraft(res.models_dir)
         setWorkspaceDraft(res.workspace_dir)
         setExportDraft(res.export_dir)
+      } catch {
+        if (!controller.signal.aborted) setPathError(true)
       }
-    } catch {
-      // ignore; user can still continue and configure later in Settings
     }
-  }, [])
+    void loadPaths()
+    return () => controller.abort()
+  }, [open, attempt])
 
   const completeFinish = useCallback(
     (
@@ -103,6 +119,8 @@ export function OnboardingModal({
         ...prev,
         onboardingCompleted: true,
         ...(switchTab && !openEngines ? { activeTab: switchTab } : {}),
+        ...(!openEngines && switchTab === 'studio' ? {studioMode:'quick' as const} : {}),
+        ...(!openEngines && switchTab === 'song' ? {songSubMode:'song' as const} : {}),
       }))
       onFinish()
       if (openEngines) onOpenEnginesSettings(target)
@@ -128,18 +146,25 @@ export function OnboardingModal({
 
   useEffect(() => {
     if (!open) return
+    setDlSource((backend.download_source as 'auto' | 'cn' | 'official') || 'auto')
+  }, [open, backend.download_source])
+  useEffect(() => {
+    if (!open) return
     setShowAdvanced(false)
     setShowWorkspace(false)
     setPendingClose(null)
-    setDlSource((backend.download_source as 'auto' | 'cn' | 'official') || 'auto')
-    void loadPaths()
-    const t = window.setTimeout(() => primaryRef.current?.focus(), 60)
+    const t = window.setTimeout(() => primaryRef.current?.focus({ preventScroll: true }), 60)
     return () => window.clearTimeout(t)
-  }, [open, loadPaths, backend.download_source])
+  }, [open])
 
   // Trap Tab / Shift+Tab inside the dialog, close on Escape and restore focus on close.
-  // Keeping Escape inside the focus trap avoids double handling and matches confirm dialogs.
-  useFocusTrap(open, panelRef, { onEscape: () => finish(false) })
+  // If dirty-path confirmation is already open, a second Escape cancels the confirmation cleanly.
+  useFocusTrap(open, panelRef, {
+    onEscape: () => {
+      if (pendingClose) setPendingClose(null)
+      else finish(false)
+    },
+  })
 
   const handlePick = async (target: PathTarget) => {
     if (picking) return
@@ -150,13 +175,13 @@ export function OnboardingModal({
         '/api/storage/pick-folder',
         { target },
       )
-      if (!res.cancelled && res.path) {
+      if (!res.cancelled && typeof res.path === 'string' && res.path.trim()) {
         if (target === 'models') setModelsDraft(res.path)
         else if (target === 'workspace') setWorkspaceDraft(res.path)
         else setExportDraft(res.path)
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setPicking(null)
     }
@@ -181,7 +206,7 @@ export function OnboardingModal({
       }
     } catch (err) {
       setDlSource(prev)
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setDlSaving(false)
     }
@@ -206,7 +231,7 @@ export function OnboardingModal({
       if (wsChanged) payload.workspace_dir = workspaceDraft.trim()
       if (expChanged) payload.export_dir = exportDraft.trim()
       const res = await apiPost<StoragePathsInfo>('/api/storage/paths', payload)
-      if (res?.ok) {
+      if (validStoragePaths(res)) {
         setPaths(res)
         setModelsDraft(res.models_dir)
         setWorkspaceDraft(res.workspace_dir)
@@ -232,7 +257,8 @@ export function OnboardingModal({
   const speechReady = Boolean(
     backend.breeze_ready || backend.cosyvoice3_tts_ready || backend.vc_ready || backend.has_gemini_key,
   )
-  const songReady = Boolean(backend.song_ready || backend.ace_step_ready)
+  const native = useFlashStatus(false, open)
+  const songReady = Boolean((native?.anyModelReady ?? native?.installed) || backend.song_ready || backend.ace_step_ready)
   const sfxReady = Boolean(backend.sfx_ready)
   const activeGoalReady =
     selectedGoal === 'voice' ? speechReady : selectedGoal === 'song' ? songReady : sfxReady
@@ -253,7 +279,7 @@ export function OnboardingModal({
       <div className="flex items-baseline justify-between gap-2 px-0.5">
         <div className="flex items-baseline gap-2 min-w-0">
           <span className="text-[13px] font-medium text-ink-primary">{label}</span>
-          <span className="text-[11.5px] text-ink-muted truncate">{hint}</span>
+          <span className="text-[12px] text-ink-muted truncate">{hint}</span>
         </div>
         {typeof freeGb === 'number' && (
           <span className="font-mono-tabular text-[11px] text-ink-muted shrink-0">
@@ -265,7 +291,7 @@ export function OnboardingModal({
         <input
           type="text"
           value={value}
-          disabled={locked || savingPaths}
+          disabled={!paths || locked || savingPaths}
           onChange={(e) => onChange(e.target.value)}
           aria-label={label}
           className="min-w-0 flex-1 h-9 px-3.5 rounded-full bg-surface-inner/80 border border-border-default font-mono-tabular text-[11.5px] text-ink-primary disabled:opacity-55 focus:outline-none focus:border-amber-400/55 transition-colors"
@@ -273,7 +299,7 @@ export function OnboardingModal({
         <PillButton
           size="xs"
           variant="secondary"
-          disabled={locked || savingPaths || picking !== null}
+          disabled={!paths || locked || savingPaths || picking !== null}
           soundEnabled={soundEnabled}
           onClick={() => void handlePick(target)}
           className="h-9 px-3.5 shrink-0"
@@ -358,10 +384,18 @@ export function OnboardingModal({
                     opt.id === 'voice' ? speechReady : opt.id === 'song' ? songReady : sfxReady
                   const active = selectedGoal === opt.id
                   const subText = isZh ? opt.subZh : opt.subEn
-                  const noteText = isZh ? opt.noteZh : opt.noteEn
+                  // The lyric-LLM note is only true while that model is actually missing; once it is
+                  // downloaded the note would contradict the settings page, so hide it.
+                  const noteText =
+                    opt.id === 'song' && Boolean(backend.local_llm_ready)
+                      ? undefined
+                      : isZh
+                        ? opt.noteZh
+                        : opt.noteEn
                   return (
                     <button
                       key={opt.id}
+                      aria-pressed={active}
                       type="button"
                       onClick={() => {
                         playUiSound('tick', soundEnabled)
@@ -397,11 +431,11 @@ export function OnboardingModal({
                           <div className="text-[13px] font-semibold text-ink-primary truncate">
                             {isZh ? opt.titleZh : opt.titleEn}
                           </div>
-                          <div className="text-[11.5px] text-ink-secondary leading-snug mt-0.5">
+                          <div className="text-[13.5px] text-ink-secondary leading-snug mt-0.5">
                             {subText}
                           </div>
                           {noteText && (
-                            <div className="text-[11px] text-amber-600 dark:text-amber-300/90 leading-snug mt-0.5">
+                            <div className="text-[12px] text-amber-600 dark:text-amber-300/90 leading-snug mt-0.5">
                               {noteText}
                             </div>
                           )}
@@ -424,7 +458,7 @@ export function OnboardingModal({
                   <div className="text-[12.5px] font-semibold text-ink-primary">
                     {txt(COPY.onboarding.dirtyPathsTitle, isZh)}
                   </div>
-                  <p className="text-[11.5px] text-ink-secondary">
+                  <p className="text-[12px] text-ink-secondary">
                     {txt(COPY.onboarding.dirtyPathsDesc, isZh)}
                   </p>
                   <div className="flex flex-wrap items-center justify-end gap-2">
@@ -510,12 +544,15 @@ export function OnboardingModal({
                   size="md"
                   variant="secondary"
                   soundEnabled={soundEnabled}
-                  onClick={() => finish(false)}
+                  onClick={() => finish(false, undefined, activeGoalTab)}
                   className="w-full justify-center h-9.5 text-[12.5px]"
                 >
                   <span>{txt(COPY.onboarding.exploreWorkspace, isZh)}</span>
                 </PillButton>
 
+                <p className="text-center text-xs text-ink-muted">
+                  {shortcuts.palette} {isZh ? '搜索命令和素材' : 'Find commands and assets'}　·　{shortcuts.help} {isZh ? '快捷键' : 'Shortcuts'}
+                </p>
                 <div className="flex justify-center">
                   <button
                     type="button"
@@ -546,6 +583,10 @@ export function OnboardingModal({
                     className="overflow-hidden"
                   >
                     <div className="space-y-4 pt-1">
+                      {pathError && <div role="alert" className="text-xs text-ink-secondary">
+                        {isZh ? '无法读取保存位置。' : 'Cannot load folders. '}
+                        <PillButton size="xs" variant="ghost" onClick={() => retry(n=>n+1)}>{isZh ? '重试' : 'Retry'}</PillButton>
+                      </div>}
                       {pathRow(
                         'models',
                         isZh ? '模型目录' : 'Models',
@@ -654,7 +695,7 @@ export function OnboardingModal({
                                   <div className="text-[13px] font-medium text-ink-primary leading-snug">
                                     {title}
                                   </div>
-                                  <div className="text-[11.5px] text-ink-muted leading-snug mt-0.5">
+                                  <div className="text-[13.5px] text-ink-muted leading-snug mt-0.5">
                                     {desc}
                                   </div>
                                 </div>

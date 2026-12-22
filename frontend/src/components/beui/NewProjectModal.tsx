@@ -10,6 +10,8 @@ import {
   SelectValue,
 } from '@/components/motion/select'
 import { CASTING_POOL, ROLE_COLORS } from '../../lib/storage'
+import { useFocusTrap } from '../../lib/hooks/use-focus-trap'
+import { isGeminiTtsModel } from '../../lib/model-meta'
 import type { CloudVoice, EngineId, Locale, Project, ProjectRole, ProjectSegment } from '../../types'
 import { PillButton } from './PillButton'
 import { BEUI_SPRING_SNAPPY } from './springs'
@@ -159,6 +161,8 @@ export function NewProjectModal({
   const [importedLines, setImportedLines] = useState<ParsedLine[] | null>(null)
   const [importedName, setImportedName] = useState('')
   const importInputRef = useRef<HTMLInputElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(open, panelRef, { onEscape: onClose })
 
   useEffect(() => {
     if (!open) {
@@ -169,16 +173,11 @@ export function NewProjectModal({
       return
     }
     setLang(locale === 'en' ? 'en-US' : 'zh-CN')
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose, locale])
+  }, [open, locale])
 
   const handleSubmit = () => {
     const cleanTitle = title.trim() || (isZh ? '未命名配音剧本' : 'Untitled Script')
-    const isGemini = model === 'gemini-3.8-flash-tts'
+    const isGemini = isGeminiTtsModel(model)
     const firstCloud = cloudVoices[0]
     const secondCloud = cloudVoices[1] || cloudVoices[0]
     const defaultPreset = CASTING_POOL[0]
@@ -308,32 +307,35 @@ export function NewProjectModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={onClose}
-                aria-label={txt(COPY.a11y.closeDialog, isZh)}
           className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
         >
           <motion.div
+            ref={panelRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
+            aria-label={isZh ? '新建长篇剧本' : 'New Script Project'}
             initial={{ opacity: 0, scale: 0.95, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={BEUI_SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[500px] rounded-3xl bg-[#11141c]/98 border border-white/[0.11] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.92)]"
+            className="w-full max-w-[500px] rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-default)] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.65)] outline-none"
           >
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300">
+                <div className="w-9 h-9 rounded-xl bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] flex items-center justify-center text-[var(--status-amber-ink)]">
                   <BookOpenText className="w-5 h-5" />
                 </div>
-                <h3 className="font-display text-[16px] font-semibold text-[#f8f9fb]">
+                <h3 className="font-display text-[16px] font-semibold text-[var(--ink-primary)]">
                   {isZh ? '新建长篇剧本' : 'New Script Project'}
                 </h3>
               </div>
               <button
                 type="button"
+                aria-label={txt(COPY.a11y.closeDialog, isZh)}
                 onClick={onClose}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[#7c8497] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                className="w-8 h-8 rounded-[8px] flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -341,7 +343,7 @@ export function NewProjectModal({
 
             <div className="space-y-3.5">
               <div>
-                <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                <label className="block text-[11.5px] text-[var(--ink-muted)] mb-1.5 px-1">
                   {isZh ? '项目名称' : 'Project Name'}
                 </label>
                 <input
@@ -349,13 +351,13 @@ export function NewProjectModal({
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder={isZh ? '例如：纪录片《深海》第一集旁白' : 'e.g. Documentary Ep.01'}
-                  className="w-full h-9 px-3.5 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                  className="w-full h-9 px-3.5 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--ring)]"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                  <label className="block text-[11.5px] text-[var(--ink-muted)] mb-1.5 px-1">
                     {isZh ? '剧本类型' : 'Mode'}
                   </label>
                   <Select
@@ -364,7 +366,7 @@ export function NewProjectModal({
                     onValueChange={(v) => setType(v as 'narration' | 'dialogue')}
                     className="w-full"
                   >
-                    <SelectTrigger className="h-9 px-3.5 bg-[#0b0d12] border-white/[0.09] text-[13px] text-[#f4f5f8]">
+                    <SelectTrigger className="h-9 px-3.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)]">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -374,7 +376,7 @@ export function NewProjectModal({
                   </Select>
                 </div>
                 <div>
-                  <label className="block text-[11.5px] text-[#8d95a7] mb-1.5 px-1">
+                  <label className="block text-[11.5px] text-[var(--ink-muted)] mb-1.5 px-1">
                     {isZh ? '默认语种' : 'Language'}
                   </label>
                   <Select
@@ -383,7 +385,7 @@ export function NewProjectModal({
                     onValueChange={(v) => setLang(v as 'zh-CN' | 'en-US')}
                     className="w-full"
                   >
-                    <SelectTrigger className="h-9 px-3.5 bg-[#0b0d12] border-white/[0.09] text-[13px] text-[#f4f5f8]">
+                    <SelectTrigger className="h-9 px-3.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)]">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -459,7 +461,7 @@ export function NewProjectModal({
                     setRawScript(e.target.value)
                   }}
                   placeholder={isZh ? '每行一句台词，或「角色名：台词」…' : 'One line per segment, or "Speaker: Line"…'}
-                  className="w-full px-3.5 py-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#e7eaf2] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45 resize-none"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--ring)] resize-none"
                 />
               </div>
             </div>

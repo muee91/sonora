@@ -74,6 +74,14 @@ UVICORN_GRACEFUL_SHUTDOWN_SEC = 1.2
 TASK_THREAD_DRAIN_TIMEOUT_SEC = 30.0
 SHUTDOWN_THREAD_DRAIN_TIMEOUT_SEC = 1.0
 
+# Persisted remote state (survives desktop restarts so paired phones keep working).
+REMOTE_STATE_VERSION = 1
+REMOTE_STATE_TOUCH_INTERVAL_SEC = 60.0
+REMOTE_RESTORE_RETRY_INTERVAL_SEC = 10.0
+REMOTE_RESTORE_MAX_ATTEMPTS = 18
+_TOKEN_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+_SESSION_ID_RE = re.compile(r"^rem_[0-9a-f]{12}$")
+
 PAIR_FAIL_THRESHOLD = 5
 PAIR_BASE_LOCKOUT_SEC = 60.0
 PAIR_MAX_LOCKOUT_SEC = 3600.0
@@ -240,14 +248,14 @@ _BUILTIN_CLOUD_VOICES: Tuple[Dict[str, str], ...] = (
     {"id": "Aoede", "name": "Aoede", "lang": "multilingual", "gender": "female", "source": "cloud"},
 )
 
-_INTERNAL_PORTS = ("8788", "17868", "17869", "17871", "17872")
+_INTERNAL_PORTS = ("8788", "17868", "17869", "17871", "17872", "23861")
 
 _PATH_LEAK_RE = re.compile(
     r"(?:[A-Za-z]:\\[^\s\"'<>|]+|/(?:Users|home|var|tmp|private|opt|etc|Volumes|mnt|srv|root|Library|Applications)[^\s\"'<>|,;]*)"
 )
 _LOCAL_URL_RE = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(?::\d+)?[^\s\"'<>]*", re.IGNORECASE)
 _SECRET_LIKE_RE = re.compile(r"\b(?:AIza[0-9A-Za-z_\-]{12,}|sk-[0-9A-Za-z_\-]{12,})\b")
-_INTERNAL_PORT_RE = re.compile(r"(?::|\bport\s*[=:]?\s*)(?:8788|17868|17869|17871|17872)\b", re.IGNORECASE)
+_INTERNAL_PORT_RE = re.compile(r"(?::|\bport\s*[=:]?\s*)(?:8788|17868|17869|17871|17872|23861)\b", re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -1515,6 +1523,7 @@ class ServerBackendBridge:
 
         allowed_audio_roots = (
             self._srv.DEMO_DIR.resolve(),
+            (self._srv.WORK_DIR / "assets").resolve(),
             self._srv.TAKES_DIR.resolve(),
             self._srv.VOICES_DIR.resolve(),
             self._srv.ADR_DIR.resolve(),
@@ -1542,6 +1551,53 @@ class ServerBackendBridge:
             except Exception:
                 return {}
 
+    def _song_addon_ids(self) -> Set[str]:
+        ids: Set[str] = {str(x) for x in (getattr(self._srv, "SONG_MODEL_IDS", ()) or ()) if x}
+        registry = getattr(self._srv, "SONG_REGISTRY", {}) or {}
+        for mid, spec in registry.items():
+            if isinstance(spec, dict) and spec.get("runtime") == "audiocpp":
+                ids.add(str(mid))
+        return ids
+
+    def _native_song_models(self) -> List[Dict[str, Any]]:
+        fn = getattr(self._srv, "flash_native", None)
+        if fn is None:
+            return []
+        try:
+            root = fn.worker.root
+            if not fn.runtime_present(root):
+                return []
+        except Exception:
+            return []
+        from agent_server_backend import SonoraAgentBackend
+
+        registry = getattr(self._srv, "SONG_REGISTRY", {}) or {}
+        checks = (
+            ("flash_native", lambda: bool(fn.FlashRecipe().inspect(root).get("ready"))),
+            ("step_native", lambda: SonoraAgentBackend._find_ready_step_recipe(fn, root) is not None),
+            ("yue2_native", lambda: bool(fn.YueRecipe(model="yue2").inspect(root).get("ready"))),
+        )
+        models: List[Dict[str, Any]] = []
+        for mid, probe in checks:
+            try:
+                is_ready = bool(probe())
+            except Exception:
+                is_ready = False
+            if not is_ready:
+                continue
+            spec = registry.get(mid) if isinstance(registry.get(mid), dict) else {}
+            labels = spec.get("labels") if isinstance(spec.get("labels"), list) else []
+            label = str(labels[0] if labels else mid)
+            models.append(
+                {
+                    "id": mid,
+                    "label_zh": sanitize_remote_text(label, max_len=64, fallback=mid),
+                    "label_en": sanitize_remote_text(label, max_len=64, fallback=mid),
+                    "ready": True,
+                }
+            )
+        return models
+
     def get_capabilities(self) -> Dict[str, Any]:
         breeze_st = self._srv.breeze_manager.get_status()
         sfx_st = self._srv.sfx_manager.get_status()
@@ -1555,26 +1611,36 @@ class ServerBackendBridge:
             tts_engines.append("cosyvoice3-tts")
         if has_gemini:
             tts_engines.extend([self._srv.DEFAULT_GEMINI_TTS_MODEL, self._srv.DEFAULT_GEMINI_TTS_LITE_MODEL])
-        song_models = [
+        song_addon_ids = self._song_addon_ids()
+        addons_list = [a for a in (addons_st.get("addons") or []) if isinstance(a, dict)]
+        gguf_song_models = [
             {
                 "id": str(a.get("id") or ""),
                 "label_zh": sanitize_remote_text(a.get("label_zh"), max_len=64),
                 "label_en": sanitize_remote_text(a.get("label_en"), max_len=64),
                 "ready": bool(a.get("ready")),
             }
-            for a in (addons_st.get("addons") or [])
-            if isinstance(a, dict) and a.get("task") == "song" and a.get("ready")
+            for a in addons_list
+            if str(a.get("id") or "") in song_addon_ids and bool(a.get("ready"))
         ]
+        native_song_models = self._native_song_models()
+        song_models = gguf_song_models + native_song_models
+        song_ready = bool(song_models) or (not addons_list and bool(addons_st.get("song_ready")))
+        active_model = str(addons_st.get("song_model") or "ace_step")
+        ready_ids = {m["id"] for m in song_models}
+        if ready_ids and active_model not in ready_ids:
+            active_model = song_models[0]["id"]
         return {
             "tts": bool(tts_engines),
             "tts_engines": tts_engines,
+            "default_cloud_tts_model": str(getattr(self._srv, "DEFAULT_GEMINI_TTS_MODEL", "gemini-3.8-flash-tts")),
             "has_cloud_tts": has_gemini,
             "breeze_ready": bool(breeze_st.get("ready")),
             "cosyvoice3_ready": cosy_ready,
             "sfx": bool(sfx_st.get("ready")),
             "sfx_max_duration": float(sfx_st.get("max_duration") or 60.0),
-            "song": bool(addons_st.get("song_ready")),
-            "song_active_model": str(addons_st.get("song_model") or "ace_step"),
+            "song": song_ready,
+            "song_active_model": active_model,
             "song_models": song_models,
         }
 
@@ -1600,6 +1666,39 @@ class ServerBackendBridge:
             "was_busy": bool(res.get("was_busy", False)),
         }
 
+    def cancel_tts_task(self) -> Dict[str, Any]:
+        cancelled = False
+        was_busy = False
+        breeze_mgr = getattr(self._srv, "breeze_manager", None)
+        if breeze_mgr is not None and getattr(breeze_mgr, "is_busy", lambda: False)():
+            was_busy = True
+            try:
+                breeze_mgr.shutdown(fast=True)
+                cancelled = True
+            except (OSError, RuntimeError) as exc:
+                logger.warning("Failed shutting down Breeze engine during remote cancel: %s", exc)
+        addon_mgr = getattr(self._srv, "addon_manager", None)
+        if addon_mgr is not None:
+            task = addon_mgr.get_task_status()
+            if task.get("active") and task.get("task_type") == "tts":
+                was_busy = True
+                res = addon_mgr.cancel_active_task()
+                if isinstance(res, dict) and res.get("cancelled"):
+                    cancelled = True
+        return {"ok": True, "cancelled": cancelled, "was_busy": was_busy}
+
+    def cancel_sfx_task(self) -> Dict[str, Any]:
+        fn = getattr(self._srv, "api_sfx_cancel", None)
+        if callable(fn):
+            res = fn()
+            if isinstance(res, dict):
+                return {
+                    "ok": bool(res.get("ok", True)),
+                    "cancelled": bool(res.get("cancelled", False)),
+                    "was_busy": bool(res.get("was_busy", False)),
+                }
+        return {"ok": True, "cancelled": False, "was_busy": False}
+
     async def execute_tts(
         self,
         req_kwargs: Dict[str, Any],
@@ -1621,6 +1720,31 @@ class ServerBackendBridge:
         return await runner(self._srv.api_sfx_generate, sfx_req)
 
     async def execute_song(self, req_kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        model_id = str(req_kwargs.get("model_id") or "auto").strip()
+        native_ids = [m["id"] for m in self._native_song_models()]
+        addons_st = self._srv.addon_manager.get_status()
+        song_addon_ids = self._song_addon_ids()
+        addons_list = [a for a in (addons_st.get("addons") or []) if isinstance(a, dict)]
+        gguf_ready = any(
+            str(a.get("id") or "") in song_addon_ids and bool(a.get("ready"))
+            for a in addons_list
+        ) or (not addons_list and bool(addons_st.get("song_ready")))
+
+        if model_id in {"flash_native", "step_native", "yue2_native"}:
+            if model_id not in native_ids:
+                raise HTTPException(status_code=503, detail="所选原生歌曲引擎尚未安装或未就绪。")
+            from agent_server_backend import SonoraAgentBackend
+
+            backend = SonoraAgentBackend(self._srv)
+            return await asyncio.to_thread(backend.generate, payload=dict(req_kwargs))
+        if model_id == "auto" and not gguf_ready and native_ids:
+            from agent_server_backend import SonoraAgentBackend
+
+            backend = SonoraAgentBackend(self._srv)
+            routed = dict(req_kwargs)
+            routed["model_id"] = native_ids[0]
+            return await asyncio.to_thread(backend.generate, payload=routed)
+
         song_req = self._srv.MusicSongReq(**req_kwargs)
         return await self._srv.api_music_song(song_req)
 
@@ -1644,9 +1768,7 @@ class RemoteGenerateTtsReq(BaseModel):
     text: str = Field(..., min_length=1, max_length=900)
     voice_id: str = Field(default="breeze_preset_06", min_length=1, max_length=128)
     style: str = Field(default="", max_length=300)
-    model: Optional[
-        Literal["breeze-tts-2", "cosyvoice3-tts", "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
-    ] = None
+    model: Optional[str] = Field(default=None, max_length=64)
     language: str = Field(default="zh-CN", max_length=24)
     speed: Optional[float] = Field(default=None, ge=0.5, le=2.0)
 
@@ -1672,6 +1794,9 @@ class RemoteGenerateSongReq(BaseModel):
     language: str = Field(default="zh", max_length=16)
     model_id: Literal[
         "auto",
+        "flash_native",
+        "step_native",
+        "yue2_native",
         "ace_step",
         "ace_step_q8",
         "ace_step_base_q8",
@@ -1748,6 +1873,13 @@ class _RemoteSecurityMiddleware:
         scope_type = scope.get("type")
         if scope_type not in ("http", "websocket"):
             await self.app(scope, receive, send)
+            return
+
+        if self.manager.shutting_down:
+            if scope_type == "websocket":
+                await send({"type": "websocket.close", "code": 1001})
+                return
+            await self._send_json_error(send, 503, "桌面端正在重启，请稍候重连。")
             return
 
         expected_host = self.manager.expected_host_header
@@ -1845,8 +1977,14 @@ class RemoteControlManager:
         clock: Callable[[], float] = time.monotonic,
         interface_detector: Optional[Callable[[], List[Dict[str, Any]]]] = None,
         rate_limiter: Optional[PairingRateLimiter] = None,
+        state_path: Optional[Path] = None,
     ) -> None:
         self.bridge = bridge
+        # Optional on-disk state (enabled flag + bind address + session token HASHES only).
+        self._state_path: Optional[Path] = Path(state_path) if state_path else None
+        self._persist_lock = threading.Lock()
+        self._last_persist_wall: float = 0.0
+        self._restore_task: Optional[asyncio.Task[Any]] = None
         self.default_port = int(default_port)
         self.pairing_ttl_sec = float(pairing_ttl_sec)
         self.session_idle_ttl_sec = float(session_idle_ttl_sec)
@@ -2009,8 +2147,13 @@ class RemoteControlManager:
         bind_ip: Optional[str] = None,
         port: Optional[int] = None,
         start_server: bool = True,
+        restore_sessions: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        """Enable LAN remote control on a single validated private IPv4 interface."""
+        """Enable LAN remote control on a single validated private IPv4 interface.
+
+        `restore_sessions` (internal, startup-restore only) re-installs previously paired sessions
+        atomically BEFORE the listener starts accepting, so a returning phone never sees a spurious 401.
+        """
         self._assert_not_shutting_down()
         async with self._lifecycle_lock:
             self._assert_not_shutting_down()
@@ -2048,6 +2191,8 @@ class RemoteControlManager:
             # Switching NIC or port: stop old listener -> close all phone WS -> revoke all state
             if self.enabled or self._server_task is not None:
                 await self._disable_locked()
+                # Explicit NIC/port switch revokes sessions: make that durable too.
+                self._persist_state()
             self._assert_not_shutting_down()
 
             sock: Optional[socket.socket] = None
@@ -2090,6 +2235,8 @@ class RemoteControlManager:
                     self._bind_port = actual_port
                     self._last_error = None
                     self._create_pairing_code_locked(chosen_ip, actual_port, epoch)
+                    if restore_sessions:
+                        self._install_restored_sessions_locked(restore_sessions, epoch)
                     self._listening_socket = sock
                     self._uvicorn_server = srv
 
@@ -2140,6 +2287,7 @@ class RemoteControlManager:
                 )
 
             logger.info("Remote control enabled on %s:%s (epoch=%d)", chosen_ip, actual_port, self.epoch)
+            self._persist_state()
             await self._notify_desktop_status()
             return self.get_status(interfaces=interfaces)
 
@@ -2244,14 +2392,23 @@ class RemoteControlManager:
                 pass
 
     async def disable(self) -> Dict[str, Any]:
+        # An explicit user disable also cancels any pending startup auto-restore.
+        self._cancel_restore_task()
         async with self._lifecycle_lock:
             await self._disable_locked()
+        # Durable: after an explicit disable nothing is auto-restored on next launch.
+        self._persist_state()
         logger.info("Remote control disabled and all sessions revoked.")
         await self._notify_desktop_status()
         return await self.get_status_async()
 
     async def shutdown(self, *, timeout_sec: float = SHUTDOWN_TOTAL_TIMEOUT_SEC) -> None:
         """Irreversible bounded shutdown hook invoked from main `_app_lifespan` exit (unified deadline)."""
+        self._cancel_restore_task()
+        # Snapshot BEFORE teardown: app exit is not a user disable, so the enabled flag and paired
+        # sessions must survive. If remote was never (re)enabled this run, leave the file untouched.
+        if self.enabled:
+            self._persist_state()
         with self._lock:
             self._shutting_down = True
         budget = max(0.2, float(timeout_sec))
@@ -2278,6 +2435,193 @@ class RemoteControlManager:
             self._create_pairing_code_locked(self._bind_ip, self._bind_port, self._epoch)
         logger.info("Remote pairing code rotated (epoch=%d)", self.epoch)
         return self.get_status(interfaces=interfaces)
+
+    # -- Persistence (enabled flag + paired sessions survive desktop restarts) --
+
+    def _snapshot_state_locked(self) -> Dict[str, Any]:
+        if not self._enabled or not self._bind_ip or not self._bind_port:
+            return {"version": REMOTE_STATE_VERSION, "enabled": False, "sessions": []}
+        now_mono = self._clock()
+        now_wall = time.time()
+        sessions: List[Dict[str, Any]] = []
+        for s in self._sessions_by_id.values():
+            remaining = s.expires_at_mono - now_mono
+            if remaining <= 0 or s.epoch != self._epoch:
+                continue
+            sessions.append(
+                {
+                    "session_id": s.session_id,
+                    "token_hash": s.token_hash,
+                    "csrf_token": s.csrf_token,
+                    "device_name": s.device_name,
+                    "client_ip": s.client_ip,
+                    "created_at": s.created_at,
+                    "last_seen_at": s.last_seen_at,
+                    "expires_at_wall": now_wall + remaining,
+                }
+            )
+        return {
+            "version": REMOTE_STATE_VERSION,
+            "enabled": True,
+            "bind_ip": self._bind_ip,
+            "port": int(self._bind_port),
+            "sessions": sessions,
+        }
+
+    def _persist_state(self) -> None:
+        """Atomically write remote state (0600). Raw session tokens are never stored — only SHA-256 hashes."""
+        path = self._state_path
+        if path is None:
+            return
+        with self._persist_lock:
+            with self._lock:
+                payload = self._snapshot_state_locked()
+            self._last_persist_wall = time.time()
+            tmp = path.with_name(path.name + ".tmp")
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, ensure_ascii=False)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, path)
+                try:
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
+            except OSError as exc:
+                logger.warning("Failed to persist remote state to %s: %s", path, exc)
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _persist_touch_due_locked(self) -> bool:
+        return self._state_path is not None and (time.time() - self._last_persist_wall) >= REMOTE_STATE_TOUCH_INTERVAL_SEC
+
+    def _load_persisted_state(self) -> Optional[Dict[str, Any]]:
+        path = self._state_path
+        if path is None:
+            return None
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:
+            logger.warning("Ignoring unreadable remote state %s: %s", path, exc)
+            return None
+        if not isinstance(raw, dict) or raw.get("version") != REMOTE_STATE_VERSION:
+            return None
+        return raw
+
+    def _install_restored_sessions_locked(self, raw_sessions: Sequence[Dict[str, Any]], epoch: int) -> int:
+        now_mono = self._clock()
+        now_wall = time.time()
+        restored = 0
+        for item in list(raw_sessions)[:MAX_SESSIONS]:
+            try:
+                token_hash = str(item["token_hash"])
+                session_id = str(item["session_id"])
+                csrf_token = str(item["csrf_token"])
+                remaining = float(item["expires_at_wall"]) - now_wall
+                created_at = float(item.get("created_at") or now_wall)
+                last_seen_at = float(item.get("last_seen_at") or now_wall)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not _TOKEN_HASH_RE.match(token_hash) or not _SESSION_ID_RE.match(session_id) or not csrf_token:
+                continue
+            if remaining <= 0 or session_id in self._sessions_by_id or token_hash in self._sessions_by_hash:
+                continue
+            session = RemoteSession(
+                session_id=session_id,
+                token_hash=token_hash,
+                csrf_token=csrf_token[:128],
+                device_name=_sanitize_device_name(str(item.get("device_name") or "")),
+                client_ip=(str(item.get("client_ip") or "unknown").strip() or "unknown")[:64],
+                epoch=epoch,
+                created_at=created_at,
+                last_seen_at=last_seen_at,
+                expires_at_mono=now_mono + min(remaining, self.session_idle_ttl_sec),
+            )
+            self._sessions_by_hash[token_hash] = session
+            self._sessions_by_id[session_id] = session
+            restored += 1
+        return restored
+
+    async def restore_from_disk(self, *, start_server: bool = True) -> bool:
+        """Re-enable remote control (and paired sessions) from persisted state.
+
+        Returns True when there was nothing to restore or restore succeeded; False when it should be retried
+        (e.g. Wi-Fi not up yet / previous LAN address not present).
+        """
+        state = self._load_persisted_state()
+        if not state or not state.get("enabled"):
+            return True
+        bind_ip = str(state.get("bind_ip") or "").strip()
+        try:
+            port = int(state.get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        if not bind_ip or not (1024 <= port <= 65535):
+            return True
+        sessions = state.get("sessions")
+        try:
+            await self.enable(
+                bind_ip=bind_ip,
+                port=port,
+                start_server=start_server,
+                restore_sessions=sessions if isinstance(sessions, list) else None,
+            )
+        except HTTPException as exc:
+            if exc.status_code == 503 and self.shutting_down:
+                return True
+            logger.warning("Remote auto-restore deferred: %s", exc.detail)
+            return False
+        except (ValueError, OSError) as exc:
+            logger.warning("Remote auto-restore deferred: %s", exc)
+            return False
+        with self._lock:
+            n = len(self._sessions_by_id)
+        logger.info("Remote control auto-restored on %s:%s with %d paired session(s)", bind_ip, port, n)
+        return True
+
+    async def _restore_with_retry(self, attempts: int, interval: float) -> bool:
+        for attempt in range(max(1, attempts)):
+            if self.shutting_down:
+                return False
+            if self.enabled:
+                return True
+            if await self.restore_from_disk():
+                return True
+            if attempt + 1 < attempts:
+                await asyncio.sleep(interval)
+        with self._lock:
+            self._last_error = "上次开启的局域网手机访问未能自动恢复（网络地址已变化或端口被占用），请在设置中重新开启。"
+        return False
+
+    def schedule_restore(
+        self,
+        *,
+        attempts: int = REMOTE_RESTORE_MAX_ATTEMPTS,
+        interval: float = REMOTE_RESTORE_RETRY_INTERVAL_SEC,
+    ) -> bool:
+        """Kick off non-blocking startup auto-restore (call from a running event loop). No-op if nothing persisted."""
+        state = self._load_persisted_state()
+        if not state or not state.get("enabled") or self.enabled:
+            return False
+        if self._restore_task is not None and not self._restore_task.done():
+            return False
+        self._restore_task = asyncio.get_running_loop().create_task(
+            self._restore_with_retry(attempts, interval), name="sonora-remote-restore"
+        )
+        return True
+
+    def _cancel_restore_task(self) -> None:
+        task = self._restore_task
+        self._restore_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
 
     # -- Session & Pairing Operations ----------------------------------------
 
@@ -2373,6 +2717,7 @@ class RemoteControlManager:
         self.rate_limiter.record_success(client_ip)
         # Never log pairing code, raw session token, or CSRF token
         logger.info("Remote pairing succeeded for session=%s from %s", session.session_id, session.client_ip)
+        self._persist_state()
         return session, raw_token
 
     def authenticate_cookie(
@@ -2388,6 +2733,8 @@ class RemoteControlManager:
         token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
         now = self._clock()
         with self._lock:
+            if self._shutting_down:
+                raise HTTPException(status_code=503, detail="桌面端正在重启，请稍候重连。")
             if not self._enabled:
                 raise HTTPException(status_code=401, detail=ERR_AUTH_REQUIRED)
             sess = self._sessions_by_hash.get(token_hash)
@@ -2406,7 +2753,11 @@ class RemoteControlManager:
             # Sliding idle expiration (only after session binding matches)
             sess.last_seen_at = time.time()
             sess.expires_at_mono = now + self.session_idle_ttl_sec
-            return sess
+            persist_due = self._persist_touch_due_locked()
+        if persist_due:
+            # Throttled (>= once per minute) so the sliding 12h expiry also survives restarts.
+            self._persist_state()
+        return sess
 
     def require_session(self, request: Request, *, require_csrf: bool = False) -> RemoteSession:
         has_session_header = SESSION_ID_HEADER_NAME in request.headers
@@ -2431,6 +2782,7 @@ class RemoteControlManager:
                 return False
             self._sessions_by_hash.pop(sess.token_hash, None)
         self.handles.revoke_session(session_id)
+        self._persist_state()
         await self.hub.close_session_phones(session_id, code=4001, reason="Session revoked")
         await self.tasks.cancel_and_purge_session(session_id)
         logger.info("Remote session revoked: session=%s", session_id)
@@ -2443,6 +2795,7 @@ class RemoteControlManager:
             self._sessions_by_id.clear()
             self._sessions_by_hash.clear()
         self.handles.revoke_all()
+        self._persist_state()
         await self.hub.close_all_phones(code=4001, reason="All sessions revoked")
         await self.tasks.cancel_and_clear_all()
         logger.info("Revoked all remote sessions (count=%d)", count)
@@ -2543,6 +2896,20 @@ class RemoteControlManager:
         if rec.kind == "song":
             try:
                 self.bridge.cancel_addon_task()
+            except Exception:
+                pass
+        elif rec.kind == "tts":
+            try:
+                fn = getattr(self.bridge, "cancel_tts_task", None)
+                if callable(fn):
+                    fn()
+            except Exception:
+                pass
+        elif rec.kind == "sfx":
+            try:
+                fn = getattr(self.bridge, "cancel_sfx_task", None)
+                if callable(fn):
+                    fn()
             except Exception:
                 pass
 
@@ -3227,23 +3594,24 @@ class RemoteControlManager:
                 raise HTTPException(status_code=503, detail="本机尚未就绪任何可用的语音合成引擎。")
 
             voice = mgr._resolve_trusted_voice(req.voice_id)
+            default_cloud_tts = str(caps.get("default_cloud_tts_model") or "gemini-3.8-flash-tts")
             chosen_model = req.model
             if chosen_model is None:
                 if voice["is_cloud"] and caps.get("has_cloud_tts"):
-                    chosen_model = "gemini-3.8-flash-tts"
+                    chosen_model = default_cloud_tts
                 elif caps.get("breeze_ready"):
                     chosen_model = "breeze-tts-2"
                 elif caps.get("cosyvoice3_ready"):
                     chosen_model = "cosyvoice3-tts"
                 elif caps.get("has_cloud_tts"):
-                    chosen_model = "gemini-3.8-flash-tts"
+                    chosen_model = default_cloud_tts
                 else:
                     raise HTTPException(status_code=503, detail="当前无可用的语音合成引擎。")
             elif chosen_model not in (caps.get("tts_engines") or []):
                 raise HTTPException(status_code=503, detail="所选语音引擎尚未安装或未配置。")
 
-            if chosen_model == "breeze-tts-2" and voice["is_cloud"]:
-                raise HTTPException(status_code=400, detail="Breeze 本地引擎不支持云端音色，请选择本地预设或自定义音色。")
+            if chosen_model in ("breeze-tts-2", "cosyvoice3-tts") and voice["is_cloud"]:
+                raise HTTPException(status_code=400, detail=f"{chosen_model} 本地引擎不支持云端音色，请选择本地预设或自定义音色。")
             if chosen_model.startswith("gemini-") and not voice["is_cloud"]:
                 raise HTTPException(status_code=400, detail="云端引擎仅支持标准云端音色。")
 

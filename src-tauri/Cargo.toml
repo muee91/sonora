@@ -1,6 +1,6 @@
 [package]
 name = "sonora"
-version = "2.0.1"
+version = "2.1.0"
 description = "Sonora (声澜) — Cross-platform Local + Cloud Voice & SFX Studio"
 authors = ["Sonora Contributors"]
 edition = "2021"

@@ -14,6 +14,7 @@ import argparse
 import os
 import platform
 import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -56,12 +57,29 @@ HIDDEN_IMPORTS: Tuple[str, ...] = (
     "huggingface_hub",
     "numpy",
     "audiocpp_addons",
+    "flash_native",
+    "ace_native",
+    "model_download",
+    "song_dispatch",
+    "song_projects",
+    "media_assets",
+    "cloud_media",
+    "native_audio",
+    "native_install",
+    "native_lifecycle",
+    "native_storage",
+    "agent_runtime",
+    "agent_server_backend",
+    "agent_store",
+    "agent_tools",
+    "agent_verifier",
     "breeze_engine",
     "download_mirrors",
     "local_llm_engine",
     "paths_config",
     "remote_control",
     "sfx_engine",
+    "sfx_worker",
     "email.mime.multipart",
     "email.mime.text",
 )
@@ -93,7 +111,8 @@ def resolve_ffmpeg_pair() -> tuple[Optional[Path], Optional[Path]]:
     ff_name = "ffmpeg.exe" if is_win else "ffmpeg"
     fp_name = "ffprobe.exe" if is_win else "ffprobe"
     ff_env = os.environ.get("SONORA_FFMPEG_BIN", "").strip()
-    ff_path: Optional[Path] = Path(ff_env) if ff_env and Path(ff_env).is_file() else None
+    explicit_ff = bool(ff_env and Path(ff_env).is_file())
+    ff_path: Optional[Path] = Path(ff_env) if explicit_ff else None
     if ff_path is None:
         which_ff = shutil.which(ff_name) or shutil.which("ffmpeg")
         if which_ff:
@@ -108,10 +127,16 @@ def resolve_ffmpeg_pair() -> tuple[Optional[Path], Optional[Path]]:
         sib = ff_path.resolve().parent / fp_name
         if sib.is_file():
             fp_path = sib
-    if fp_path is None:
+    if fp_path is None and not explicit_ff:
         which_fp = shutil.which(fp_name) or shutil.which("ffprobe")
         if which_fp:
             fp_path = Path(which_fp)
+    if explicit_ff and fp_path is None:
+        print(
+            f"[WARNING] SONORA_FFMPEG_BIN is set to '{ff_path}', and no sibling '{fp_name}' "
+            "was found; skipping PATH ffprobe fallback to avoid bundling a dynamic binary.",
+            file=sys.stderr,
+        )
     return ff_path, fp_path
 
 
@@ -477,6 +502,20 @@ def verify_macos_static_binary(
     return []
 
 
+def stage_legal_resources() -> None:
+    RESOURCES_DIR.mkdir(parents=True, exist_ok=True)
+    for src_rel, dst_name in (
+        ("LICENSE", "LICENSE"),
+        ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
+        ("LICENSES/GPL-3.0.txt", "GPL-3.0.txt"),
+    ):
+        src = PROJECT_DIR / src_rel
+        if src.is_file():
+            dst = RESOURCES_DIR / dst_name
+            shutil.copy2(src, dst)
+            print(f"Staged legal resource: {dst}")
+
+
 def stage_ffmpeg_resources(allow_dynamic_ffmpeg: bool = False) -> None:
     ff_path, fp_path = resolve_ffmpeg_pair()
     if ff_path is None:
@@ -543,7 +582,11 @@ def build_sidecar(
     data_items = [
         (str(Path("frontend") / "dist"), "frontend/dist"),
         ("VERSION", "."),
+        ("frontend/src/lib/songRegistry.json", "frontend/src/lib"),
         ("sfx_worker.py", "."),
+        ("scripts/flash/step_edit.py", "scripts/flash"),
+        ("scripts/flash/flash_warmup.py", "scripts/flash"),
+        ("scripts/flash/native_models.json", "scripts/flash"),
         ("demo_audio", "demo_audio"),
     ]
 
@@ -571,8 +614,25 @@ def build_sidecar(
             "--paths",
             str(PROJECT_DIR),
         ]
+        if target_triple == "aarch64-apple-darwin":
+            import hashlib
+
+            archive = PROJECT_DIR / "src-tauri/resources/ace-native.tar.gz"
+            if not archive.is_file():
+                subprocess.run(["/bin/bash", "scripts/flash/install.sh"], cwd=PROJECT_DIR, check=True)
+            digest = tmp_dir / "ace-native.sha256"
+            with archive.open("rb") as stream:
+                digest.write_text(hashlib.file_digest(stream, "sha256").hexdigest())
+            cmd += ["--add-data", f"{digest}{sep}."]
         for src_rel, dst_rel in data_items:
             src_abs = PROJECT_DIR / src_rel
+            if dst_rel == "frontend/dist":
+                # Vite replaces hashed assets on rebuild. Freeze PyInstaller's inputs.
+                src_abs = shutil.copytree(src_abs, tmp_dir / "frontend-snapshot")
+                html = (src_abs / "index.html").read_text(encoding="utf-8")
+                for asset in re.findall(r'(?:src|href)="(?:\./|/)?(assets/[^"]+)"', html):
+                    if not (src_abs / asset).is_file():
+                        raise RuntimeError(f"Incomplete frontend build: {asset}")
             if src_abs.exists():
                 cmd += ["--add-data", f"{src_abs}{sep}{dst_rel}"]
         for mod in HIDDEN_IMPORTS:
@@ -595,6 +655,7 @@ def build_sidecar(
     size_mb = round(final_path.stat().st_size / (1024 * 1024), 1)
     print(f"Built sidecar: {final_path} ({size_mb} MB)")
 
+    stage_legal_resources()
     if bundle_ffmpeg:
         stage_ffmpeg_resources(allow_dynamic_ffmpeg=allow_dynamic_ffmpeg)
 

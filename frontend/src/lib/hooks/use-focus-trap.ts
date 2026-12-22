@@ -57,6 +57,7 @@ export function useFocusTrap(
       focusFirstIn(panel.current);
     };
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         if (!escapeRef.current || !ownsEscape(layer, event)) return;
         event.preventDefault();

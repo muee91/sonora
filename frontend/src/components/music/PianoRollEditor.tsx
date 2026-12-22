@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Pause, Play, Trash2 } from 'lucide-react'
+import { PillButton } from '../beui/PillButton'
+import { Pause, Play, Trash2, Volume2, VolumeX } from 'lucide-react'
+import { registerAudioShutdownHook } from '../../lib/audio-shutdown'
+import { STORAGE_KEY } from '../../lib/storage'
 import {
   isBlackKey,
   midiNoteName,
@@ -9,6 +12,8 @@ import {
 } from '../../lib/abcPianoRoll'
 
 export interface PianoRollEditorProps {
+  layers: { notes: PianoRollNote[] }[]
+  audible: PianoRollNote[]
   notes: PianoRollNote[]
   chords?: PianoRollChord[]
   bpm: number
@@ -21,8 +26,6 @@ export interface PianoRollEditorProps {
 const KEY_RAIL_W = 54
 const RULER_H = 26
 const ROW_H = 18
-const BEAT_W = 48
-const SNAP_BEATS = 0.25
 const RESIZE_HANDLE_PX = 8
 
 type DragMode =
@@ -45,7 +48,35 @@ function snap(v: number, step: number): number {
   return Math.round(v / step) * step
 }
 
-function createSynthEngine() {
+function readGlobalAudioGain(): number {
+  if (typeof window === 'undefined') return 1
+  try {
+    const rawMute =
+      window.localStorage.getItem('sonora_audio_muted') ??
+      window.localStorage.getItem('sonora_playback_muted')
+    if (rawMute === 'true' || rawMute === '1') return 0
+    const rawState = window.localStorage.getItem(STORAGE_KEY)
+    if (!rawState) return 1
+    const parsed = JSON.parse(rawState) as {
+      playbackVolume?: unknown
+      muted?: unknown
+      playbackMuted?: unknown
+    }
+    if (parsed.muted === true || parsed.playbackMuted === true) return 0
+    const vol = Number(parsed.playbackVolume)
+    if (!Number.isFinite(vol)) return 1
+    return Math.max(0, Math.min(1.5, vol))
+  } catch {
+    return 1
+  }
+}
+
+function pauseMainAudioBeforeAudition(): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new Event('sonora:pause-main-audio'))
+}
+
+function createSynthEngine(getGainScale: () => number) {
   let ctx: AudioContext | null = null
   const active = new Set<OscillatorNode>()
 
@@ -61,6 +92,9 @@ function createSynthEngine() {
   }
 
   const playNote = (midi: number, durationSec = 0.35, delaySec = 0, gainPeak = 0.16) => {
+    const scale = Math.max(0, Math.min(1.5, getGainScale()))
+    const scaledPeak = Math.min(0.35, gainPeak * scale)
+    if (scaledPeak <= 0.0005) return
     const audio = ensureCtx()
     if (!audio) return
     const now = audio.currentTime + Math.max(0, delaySec)
@@ -75,8 +109,8 @@ function createSynthEngine() {
     sub.frequency.setValueAtTime(freq, now)
 
     gain.gain.setValueAtTime(0.0001, now)
-    gain.gain.linearRampToValueAtTime(gainPeak, now + 0.015)
-    gain.gain.exponentialRampToValueAtTime(gainPeak * 0.55, now + Math.min(0.12, dur * 0.5))
+    gain.gain.linearRampToValueAtTime(scaledPeak, now + 0.015)
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, scaledPeak * 0.55), now + Math.min(0.12, dur * 0.5))
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur)
 
     const subGain = audio.createGain()
@@ -120,7 +154,7 @@ function createSynthEngine() {
 }
 
 export function PianoRollEditor({
-  notes,
+  notes, layers, audible,
   chords = [],
   bpm,
   meterNum,
@@ -128,6 +162,13 @@ export function PianoRollEditor({
   isZh,
   onChange,
 }: PianoRollEditorProps) {
+  const [zoom, setZoom] = useState(48)
+  const [SNAP_BEATS, setSnap] = useState(0.25)
+  const BEAT_W = Math.min(zoom, 15000 / Math.max(1, totalBeats))
+  const [draft, setDraft] = useState<PianoRollNote[] | null>(null)
+  const previewRef = useRef<PianoRollNote[] | null>(null)
+  const [start, setStart] = useState(0)
+  const [loopEnd, setLoopEnd] = useState(0)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rulerRef = useRef<HTMLCanvasElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -138,12 +179,19 @@ export function PianoRollEditor({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [playing, setPlaying] = useState(false)
   const [playheadBeat, setPlayheadBeat] = useState<number>(0)
+  const [localVolume, setLocalVolume] = useState<number>(() => {
+    const g = readGlobalAudioGain()
+    return g <= 0.001 ? 1 : Math.min(1, g)
+  })
+  const [localMuted, setLocalMuted] = useState<boolean>(() => readGlobalAudioGain() <= 0.001)
+  const gainRef = useRef(localMuted ? 0 : localVolume)
+  gainRef.current = localMuted ? 0 : Math.min(1, Math.max(0, localVolume))
 
   const { minMidi, maxMidi } = useMemo(() => {
-    if (notes.length === 0) return { minMidi: 48, maxMidi: 84 } // C3..C6
+    if (!notes.length && !layers.length) return { minMidi: 48, maxMidi: 84 } // C3..C6
     let lo = 127
     let hi = 0
-    for (const n of notes) {
+    for (const n of [...notes, ...layers.flatMap(t => t.notes)]) {
       if (n.midi < lo) lo = n.midi
       if (n.midi > hi) hi = n.midi
     }
@@ -151,7 +199,7 @@ export function PianoRollEditor({
       minMidi: Math.max(24, Math.min(48, lo - 4)),
       maxMidi: Math.min(96, Math.max(84, hi + 4)),
     }
-  }, [notes])
+  }, [notes, layers])
 
   const rowCount = maxMidi - minMidi + 1
   const effBeats = Math.max(meterNum * 4, Math.ceil(totalBeats / meterNum) * meterNum)
@@ -159,12 +207,23 @@ export function PianoRollEditor({
   const gridH = rowCount * ROW_H
 
   const ensureSynth = () => {
-    if (!synthRef.current) synthRef.current = createSynthEngine()
+    if (!synthRef.current) {
+      synthRef.current = createSynthEngine(() => (readGlobalAudioGain() <= 0.001 ? 0 : gainRef.current))
+    }
     return synthRef.current
   }
 
   useEffect(() => {
+    const unregister = registerAudioShutdownHook(() => {
+      if (playRafRef.current != null) {
+        cancelAnimationFrame(playRafRef.current)
+        playRafRef.current = null
+      }
+      synthRef.current?.stopAll()
+      setPlaying(false)
+    })
     return () => {
+      unregister()
       if (playRafRef.current != null) cancelAnimationFrame(playRafRef.current)
       synthRef.current?.dispose()
       synthRef.current = null
@@ -181,36 +240,49 @@ export function PianoRollEditor({
     setPlayheadBeat(0)
   }, [])
 
-  const togglePlayback = useCallback(() => {
+  useEffect(() => {
+    stopPlayback()
+    setPlayheadBeat(start)
+  }, [audible, start, loopEnd, stopPlayback])
+
+  const togglePlayback = () => {
     if (playing) {
       stopPlayback()
+      setPlayheadBeat(start)
       return
     }
-    if (notes.length === 0) return
+    pauseMainAudioBeforeAudition()
     const synth = ensureSynth()
-    const secPerBeat = 60 / Math.max(30, Math.min(240, bpm || 96))
-    const endBeat = notes.reduce((m, n) => Math.max(m, n.startBeat + n.durationBeats), 0)
+    const sec = 60 / Math.max(30, Math.min(240, bpm || 96))
+    const end = loopEnd > start ? loopEnd : audible.reduce((m,n) => Math.max(m, n.startBeat + n.durationBeats), 0)
+    if (end <= start) return
+    const queue = audible.filter(n => n.startBeat < end && n.startBeat + n.durationBeats > start)
+      .sort((a,b) => a.startBeat - b.startBeat)
+    let cursor = 0
     playStartRef.current = performance.now()
     setPlaying(true)
-    for (const n of notes) {
-      synth.playNote(n.midi, n.durationBeats * secPerBeat, n.startBeat * secPerBeat, 0.14)
-    }
     const tick = () => {
-      const elapsedSec = (performance.now() - playStartRef.current) / 1000
-      const curBeat = elapsedSec / secPerBeat
-      if (curBeat >= endBeat + 0.15) {
-        stopPlayback()
-        return
+      let beat = start + (performance.now() - playStartRef.current) / 1000 / sec
+      if (beat >= end) {
+        if (loopEnd <= start) { stopPlayback(); setPlayheadBeat(start); return }
+        playStartRef.current = performance.now()
+        cursor = 0
+        beat = start
       }
-      setPlayheadBeat(curBeat)
+      while (cursor < queue.length && queue[cursor].startBeat < beat + 0.3 / sec) {
+        const n = queue[cursor++]
+        const at = Math.max(beat, n.startBeat)
+        const duration = Math.min(end, n.startBeat + n.durationBeats) - at
+        if (duration > 0) synth.playNote(n.midi, duration * sec, (at - beat) * sec, 0.12)
+      }
+      setPlayheadBeat(beat)
       playRafRef.current = requestAnimationFrame(tick)
     }
-    playRafRef.current = requestAnimationFrame(tick)
-  }, [playing, notes, bpm, stopPlayback])
+    tick()
+  }
 
-  // Draw sticky ruler canvas (bar numbers + chords) and note grid canvas (Retina crisp)
   useEffect(() => {
-    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const dpr = Math.min(2, window.devicePixelRatio || 1, 16000 / canvasW, Math.sqrt(15000000 / (canvasW * gridH)))
     const barBeats = Math.max(1, meterNum)
 
     const ruler = rulerRef.current
@@ -249,15 +321,7 @@ export function PianoRollEditor({
           rctx.fillStyle = '#fbbf24'
           rctx.fillText(ch.symbol, cx, RULER_H / 2)
         }
-        if (playing || playheadBeat > 0) {
-          const px = KEY_RAIL_W + playheadBeat * BEAT_W + 0.5
-          rctx.strokeStyle = '#fbbf24'
-          rctx.lineWidth = 1.5
-          rctx.beginPath()
-          rctx.moveTo(px, 0)
-          rctx.lineTo(px, RULER_H)
-          rctx.stroke()
-        }
+
       }
     }
 
@@ -301,8 +365,18 @@ export function PianoRollEditor({
       ctx.stroke()
     }
 
-    // Notes
-    for (const n of notes) {
+    if (loopEnd > start) {
+      ctx.fillStyle = 'rgba(251,191,36,.06)'
+      ctx.fillRect(KEY_RAIL_W + start * BEAT_W, 0, (loopEnd-start)*BEAT_W, gridH)
+    }
+    for (const [i, layer] of layers.entries()) {
+      ctx.fillStyle = ['#38bdf866', '#34d39966', '#a78bfa66'][i % 3]
+      for (const n of layer.notes) {
+        ctx.fillRect(KEY_RAIL_W + n.startBeat*BEAT_W, (maxMidi-n.midi)*ROW_H+2,
+          Math.max(2, n.durationBeats*BEAT_W-1), ROW_H-4)
+      }
+    }
+    for (const n of draft ?? notes) {
       if (n.midi < minMidi || n.midi > maxMidi) continue
       const x = KEY_RAIL_W + n.startBeat * BEAT_W + 1
       const y = (maxMidi - n.midi) * ROW_H + 1.5
@@ -347,16 +421,7 @@ export function PianoRollEditor({
     ctx.lineTo(KEY_RAIL_W - 0.5, gridH)
     ctx.stroke()
 
-    if (playing || playheadBeat > 0) {
-      const px = KEY_RAIL_W + playheadBeat * BEAT_W + 0.5
-      ctx.strokeStyle = '#fbbf24'
-      ctx.lineWidth = 1.5
-      ctx.beginPath()
-      ctx.moveTo(px, 0)
-      ctx.lineTo(px, gridH)
-      ctx.stroke()
-    }
-  }, [notes, chords, minMidi, maxMidi, rowCount, effBeats, meterNum, canvasW, gridH, selectedId, playing, playheadBeat])
+  }, [draft, layers, start, loopEnd, BEAT_W, notes, chords, minMidi, maxMidi, rowCount, effBeats, meterNum, canvasW, gridH, selectedId])
 
   const getPointerPos = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current!.getBoundingClientRect()
@@ -382,12 +447,16 @@ export function PianoRollEditor({
     if (x < KEY_RAIL_W) {
       const r = Math.floor(y / ROW_H)
       const midi = maxMidi - r
-      if (midi >= minMidi && midi <= maxMidi) ensureSynth().playNote(midi, 0.4, 0, 0.16)
+      if (midi >= minMidi && midi <= maxMidi) {
+        pauseMainAudioBeforeAudition()
+        ensureSynth().playNote(midi, 0.4, 0, 0.16)
+      }
       return
     }
     const hit = findNoteAt(x, y)
     if (hit) {
       setSelectedId(hit.note.id)
+      pauseMainAudioBeforeAudition()
       ensureSynth().playNote(hit.note.midi, 0.25, 0, 0.14)
       dragRef.current = hit.isResize
         ? {
@@ -410,22 +479,26 @@ export function PianoRollEditor({
     }
   }
 
+  const preview = (next: PianoRollNote[] | null) => {
+    previewRef.current = next
+    setDraft(next)
+  }
   const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     const drag = dragRef.current
     if (!drag) return
     const { x, y } = getPointerPos(ev)
     if (drag.kind === 'resize') {
       const deltaBeats = (x - drag.startX) / BEAT_W
-      const nextDur = Math.max(SNAP_BEATS, snap(drag.origDuration + deltaBeats, SNAP_BEATS))
-      onChange(
+      const nextDur = Math.max(Math.min(SNAP_BEATS, drag.origDuration), drag.origDuration + snap(deltaBeats, SNAP_BEATS))
+      preview(
         notes.map((n) => (n.id === drag.noteId ? { ...n, durationBeats: nextDur } : n)),
       )
     } else {
       const deltaBeats = (x - drag.startX) / BEAT_W
       const deltaRows = Math.round((y - drag.startY) / ROW_H)
-      const nextStart = Math.max(0, snap(drag.origStartBeat + deltaBeats, SNAP_BEATS))
+      const nextStart = drag.origStartBeat + Math.max(-drag.origStartBeat, snap(deltaBeats, SNAP_BEATS))
       const nextMidi = Math.max(minMidi, Math.min(maxMidi, drag.origMidi - deltaRows))
-      onChange(
+      preview(
         notes.map((n) =>
           n.id === drag.noteId ? { ...n, startBeat: nextStart, midi: nextMidi } : n,
         ),
@@ -436,6 +509,10 @@ export function PianoRollEditor({
   const handlePointerUp = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     if (dragRef.current) {
       dragRef.current = null
+      const next = previewRef.current
+      preview(null)
+      if (next && next.some((n,i) => n.midi !== notes[i]?.midi || n.startBeat !== notes[i]?.startBeat || n.durationBeats !== notes[i]?.durationBeats))
+        onChange(next)
       try {
         ev.currentTarget.releasePointerCapture(ev.pointerId)
       } catch {
@@ -466,6 +543,7 @@ export function PianoRollEditor({
     }
     onChange([...notes, created])
     setSelectedId(created.id)
+    pauseMainAudioBeforeAudition()
     ensureSynth().playNote(midi, 0.3, 0, 0.15)
   }
 
@@ -498,11 +576,22 @@ export function PianoRollEditor({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2 px-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div className="flex items-center gap-1">
+          <PillButton size="xs" variant="ghost" onClick={() => setSnap(v => v === .25 ? .5 : v === .5 ? 1 : .25)}>
+            {isZh ? '吸附' : 'Snap'} 1/{4/SNAP_BEATS}
+          </PillButton>
+          <PillButton size="xs" variant="ghost" aria-label={isZh ? '缩小' : 'Zoom out'} disabled={zoom <= 12} onClick={() => setZoom(zoom/2)}>−</PillButton>
+          <PillButton size="xs" variant="ghost" aria-label={isZh ? '放大' : 'Zoom in'} disabled={zoom >= 96 || BEAT_W < zoom} onClick={() => setZoom(zoom*2)}>+</PillButton>
+          <PillButton size="xs" variant="ghost" aria-pressed={loopEnd > start}
+            onClick={() => setLoopEnd(loopEnd > start ? 0 : Math.min(start+meterNum,effBeats))}>
+            {loopEnd > start ? (isZh ? '结束循环' : 'Loop off') : (isZh ? '循环一小节' : 'Loop bar')}
+          </PillButton>
+        </div>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={notes.length === 0}
+            disabled={!audible.length}
             onClick={togglePlayback}
             className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[11.5px] font-medium text-amber-300 transition-colors cursor-pointer disabled:opacity-40"
           >
@@ -512,6 +601,35 @@ export function PianoRollEditor({
           <span className="text-[11px] font-mono-tabular text-ink-muted">
             {bpm} BPM · {notes.length} {isZh ? '音符' : 'notes'}
           </span>
+          <div className="flex items-center gap-1 pl-1">
+            <button
+              type="button"
+              onClick={() => setLocalMuted((m) => {
+                const next = !m
+                if (next) synthRef.current?.stopAll()
+                return next
+              })}
+              aria-label={localMuted ? (isZh ? '取消静音' : 'Unmute audition') : isZh ? '静音试听' : 'Mute audition'}
+              title={localMuted ? (isZh ? '取消静音' : 'Unmute') : isZh ? '静音' : 'Mute'}
+              className="w-6 h-6 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer"
+            >
+              {localMuted || localVolume <= 0.001 ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={localMuted ? 0 : localVolume}
+              aria-label={isZh ? '试听音量' : 'Audition volume'}
+              onChange={(e) => {
+                const v = Number(e.target.value)
+                setLocalVolume(v)
+                if (v > 0 && localMuted) setLocalMuted(false)
+              }}
+              className="w-14 h-1 accent-amber-500 cursor-pointer"
+            />
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <span className="hidden sm:inline text-[10.5px] text-ink-muted">
@@ -535,18 +653,28 @@ export function PianoRollEditor({
         className="relative rounded-2xl border border-border-subtle bg-[#0e1015] overflow-auto subtle-scroll"
         style={{ maxHeight: 420 }}
       >
+        {(playing || playheadBeat > 0) && <div aria-hidden className="absolute z-20 top-0 w-px pointer-events-none bg-amber-400"
+          style={{ height: gridH+RULER_H, transform: 'translateX('+(KEY_RAIL_W+playheadBeat*BEAT_W)+'px)' }} />}
         <div className="sticky top-0 z-10 bg-[#0b0d12]" style={{ width: canvasW }}>
-          <canvas ref={rulerRef} className="block" />
+          <canvas ref={rulerRef} className="block cursor-pointer"
+            title={isZh ? '点击定位，Shift 点击选择循环终点' : 'Click to seek, Shift-click to set loop end'}
+            onClick={e => {
+              const beat = Math.min(effBeats, Math.max(0, snap((e.clientX-e.currentTarget.getBoundingClientRect().left-KEY_RAIL_W)/BEAT_W, SNAP_BEATS)))
+              if (e.shiftKey && beat > start) setLoopEnd(beat)
+              else { setStart(beat); setLoopEnd(0); setPlayheadBeat(beat) }
+            }} />
         </div>
         <canvas
           ref={canvasRef}
-          onPointerDown={handlePointerDown}
+          tabIndex={0}
+          onPointerDown={e => { e.currentTarget.focus({preventScroll:true}); handlePointerDown(e) }}
+          onLostPointerCapture={() => { dragRef.current = null; preview(null) }}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onDoubleClick={handleDoubleClick}
           className="block cursor-crosshair select-none touch-none"
         />
-        {notes.length === 0 && (
+        {!notes.length && !layers.length && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <span className="px-3.5 py-1.5 rounded-full bg-black/55 border border-white/[0.08] text-[12px] text-[#9ea6b6]">
               {isZh ? '生成或导入乐谱，或双击网格写入音符' : 'Transcribe or import ABC, or double-click grid to add notes'}

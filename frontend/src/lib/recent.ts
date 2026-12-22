@@ -11,9 +11,10 @@ export function pushRecentItem(
   limit: number = HISTORY_LIMITS.recent,
 ): RecentEntry[] {
   const usedAt = next.usedAt ?? Date.now()
-  const key = `${next.kind}:${next.id}`
+  const id = next.kind === 'sfx' ? next.id.replace(/^sfx-track-/, '') : next.id
+  const key = `${next.kind}:${id}`
   const cleaned = (Array.isArray(existing) ? existing : []).filter(
-    (item) => `${item.kind}:${item.id}` !== key,
+    (item) => `${item.kind}:${item.kind === 'sfx' ? item.id.replace(/^sfx-track-/, '') : item.id}` !== key,
   )
-  return [{ ...next, usedAt }, ...cleaned].slice(0, Math.max(1, limit))
+  return [{ ...next, id, usedAt }, ...cleaned].slice(0, Math.max(1, limit))
 }

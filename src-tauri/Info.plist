@@ -4,6 +4,8 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Sonora 需要访问麦克风以录制参考干声与授权声明录音。</string>
+  <key>NSAppSleepDisabled</key>
+  <true/>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

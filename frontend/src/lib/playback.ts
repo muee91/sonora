@@ -158,3 +158,21 @@ export async function ensureAudioContextRunning(
   }
   return (ctx.state as string) === 'running'
 }
+
+// A replaced source may never emit loadedmetadata. Settle every waiter and
+// detach all three listeners before the same element is reused.
+export function waitForMetadata(audio: HTMLMediaElement, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted || audio.error) return Promise.resolve(false)
+  if (audio.readyState >= 1) return Promise.resolve(true)
+  return new Promise(resolve => {
+    const finish = (event: Event) => {
+      audio.removeEventListener('loadedmetadata', finish)
+      audio.removeEventListener('error', finish)
+      signal.removeEventListener('abort', finish)
+      resolve(event.type === 'loadedmetadata' && !signal.aborted)
+    }
+    audio.addEventListener('loadedmetadata', finish)
+    audio.addEventListener('error', finish)
+    signal.addEventListener('abort', finish)
+  })
+}

@@ -61,7 +61,12 @@ export function placeVertical(
         ? "top"
         : "bottom";
   const maxHeight = Math.max(used === "bottom" ? roomBelow : roomAbove, 0);
-  const height = Math.min(size.height, maxHeight);
+  const fullViewportMax = Math.max(viewHeight - VIEWPORT_PADDING * 2, 0);
+  // If neither vertical side fits the menu alone, let it float inside the full
+  // viewport height instead of clipping the last item behind a needless scrollbar.
+  const useViewportFit = size.height > maxHeight && size.height <= fullViewportMax;
+  const effectiveMaxHeight = useViewportFit ? fullViewportMax : maxHeight;
+  const height = Math.min(size.height, effectiveMaxHeight);
   const start =
     align === "start"
       ? trigger.left
@@ -69,7 +74,10 @@ export function placeVertical(
         ? trigger.left + trigger.width - size.width
         : trigger.left + trigger.width / 2 - size.width / 2;
   const x = clamp(start, VIEWPORT_PADDING, viewWidth - size.width - VIEWPORT_PADDING);
-  const y = used === "bottom" ? below : trigger.top - offset - height;
+  const rawY = used === "bottom" ? below : trigger.top - offset - height;
+  const y = useViewportFit
+    ? clamp(rawY, VIEWPORT_PADDING, viewHeight - height - VIEWPORT_PADDING)
+    : rawY;
   // Grow from the aligned edge, so that edge holds still while the panel
   // scales in instead of sliding sideways into place.
   const anchorX =
@@ -84,7 +92,7 @@ export function placeVertical(
     top: y,
     side: used,
     origin: `${originX}px ${used === "bottom" ? 0 : height}px`,
-    maxHeight,
+    maxHeight: effectiveMaxHeight,
   };
 }
 

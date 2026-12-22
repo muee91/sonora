@@ -64,24 +64,24 @@ export function SlidingTabs<T extends string>({
   variant = 'pill',
   soundEnabled = true,
   className = '',
-  activeTextClassName = 'text-[#f8f9fb]',
+  activeTextClassName = 'text-[var(--ink-primary)]',
 }: SlidingTabsProps<T>) {
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const isUnderline = variant === 'underline'
   const heightCls = isUnderline
     ? size === 'xs'
-      ? 'h-8 text-[12px] px-1'
-      : 'h-9 text-[13px] px-1'
+      ? 'h-8 text-[12px] px-0.5'
+      : 'h-10 text-[13px] px-0.5'
     : size === 'xs'
-      ? 'h-7 text-[11.5px] px-2.5'
+      ? 'h-full text-[12px] px-2.5'
       : size === 'sm'
-        ? 'h-8 text-[12px] px-3'
+        ? 'h-7.5 text-[12px] px-3'
         : size === 'lg'
-          ? 'h-8 text-[12px] px-3'
-          : 'h-9 text-[13px] px-3.5'
-  const padCls = size === 'lg' ? 'p-1 h-10' : 'p-0.5'
-  const outerRadius = variant === 'segmented' ? 'rounded-lg' : 'rounded-full'
-  const itemRadius = variant === 'segmented' ? 'rounded-md' : 'rounded-full'
+          ? 'h-8 text-[12.5px] px-3'
+          : 'h-8.5 text-[13px] px-3.5'
+  const padCls = size === 'lg' ? 'p-1 h-10' : size === 'xs' ? 'p-0.5 h-8' : 'p-0.5'
+  const outerRadius = 'rounded-[8px]'
+  const itemRadius = 'rounded-[6px]'
 
   if (isUnderline) {
     return (
@@ -89,7 +89,7 @@ export function SlidingTabs<T extends string>({
         ref={listRef}
         role="tablist"
         aria-label={ariaLabel}
-        className={`inline-flex items-center gap-5 ${className}`.trim()}
+        className={`inline-flex items-center gap-6 ${className}`.trim()}
       >
         {options.map((opt) => {
           const active = opt.value === value
@@ -108,12 +108,12 @@ export function SlidingTabs<T extends string>({
                 }
               }}
               onKeyDown={(e) => handleTabArrowKey(e, options, value, onChange, soundEnabled, listRef)}
-              className={`relative inline-flex items-center justify-center gap-1.5 font-medium transition-colors select-none whitespace-nowrap rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400/80 ${heightCls} ${
+              className={`relative inline-flex items-center justify-center gap-1.5 font-medium transition-colors select-none whitespace-nowrap rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)] ${heightCls} ${
                 disabled
-                  ? 'opacity-45 cursor-not-allowed text-ink-muted'
+                  ? 'opacity-45 cursor-not-allowed text-[var(--ink-muted)]'
                   : active
-                    ? 'text-ink-primary cursor-pointer'
-                    : 'text-ink-muted hover:text-ink-primary cursor-pointer'
+                    ? 'text-[var(--ink-primary)] cursor-pointer'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer'
               }`}
             >
               <span className="inline-flex items-center gap-1.5">
@@ -122,7 +122,7 @@ export function SlidingTabs<T extends string>({
                 {opt.badge !== undefined && (
                   <span
                     className={`font-mono-tabular text-[11px] ${
-                      active ? 'text-amber-500 dark:text-amber-400' : 'text-ink-muted'
+                      active ? 'text-[var(--ink-secondary)]' : 'text-[var(--ink-muted)]'
                     }`}
                   >
                     {opt.badge}
@@ -133,7 +133,8 @@ export function SlidingTabs<T extends string>({
                 <motion.span
                   layoutId={layoutId}
                   transition={BEUI_SPRING_SNAPPY}
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-amber-500 dark:bg-amber-400"
+                  style={{ backgroundColor: 'var(--tab-indicator)' }}
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px]"
                 />
               )}
             </button>
@@ -148,7 +149,7 @@ export function SlidingTabs<T extends string>({
       ref={listRef}
       role="tablist"
       aria-label={ariaLabel}
-      className={`inline-flex items-center gap-0.5 ${outerRadius} bg-[#0b0d12]/90 ${padCls} border border-white/[0.07] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] ${className}`.trim()}
+      className={`inline-flex items-center gap-0.5 ${outerRadius} bg-[var(--surface-recessed)] ${padCls} border border-[var(--border-subtle)] ${className}`.trim()}
     >
       {options.map((opt) => {
         const active = opt.value === value
@@ -167,26 +168,26 @@ export function SlidingTabs<T extends string>({
               }
             }}
             onKeyDown={(e) => handleTabArrowKey(e, options, value, onChange, soundEnabled, listRef)}
-            className={`relative inline-flex items-center justify-center gap-1.5 ${itemRadius} font-medium transition-colors select-none whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400/80 ${heightCls} ${
+            className={`relative inline-flex items-center justify-center gap-1.5 ${itemRadius} font-medium transition-colors select-none whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)] ${heightCls} ${
               disabled
-                ? 'opacity-45 cursor-not-allowed text-[#8c93a4]'
+                ? 'opacity-45 cursor-not-allowed text-[var(--ink-muted)]'
                 : active
                   ? `${activeTextClassName} cursor-pointer`
-                  : 'text-[#8c93a4] hover:text-[#d5d9e3] cursor-pointer'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer'
             }`}
           >
             {active && (
               <motion.span
                 layoutId={layoutId}
                 transition={BEUI_SPRING_SNAPPY}
-                className={`absolute inset-0 ${itemRadius} bg-[#1e222e] border border-white/[0.11] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08),0_1px_4px_rgba(0,0,0,0.35)]`}
+                className={`absolute inset-0 ${itemRadius} bg-[var(--seg-active-bg)] border border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)] pointer-events-none`}
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5">
               {opt.icon}
               <span>{opt.label}</span>
               {opt.badge !== undefined && (
-                <span className="font-mono-tabular text-[10.5px] text-[#9ea5b6]">
+                <span className="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
                   {opt.badge}
                 </span>
               )}

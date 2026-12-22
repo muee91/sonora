@@ -21,3 +21,9 @@ describe('pushRecentItem', () => {
     expect(list.map((x) => `${x.kind}:${x.id}`)).toEqual(['quick:q1', 'sfx:x'])
   })
 })
+
+it('merges legacy SFX playback IDs with history IDs', () => {
+  const first = pushRecentItem([], {kind:'sfx',id:'sfx-track-t1',label:'rain'})
+  expect(pushRecentItem(first,{kind:'sfx',id:'t1',label:'rain'})).toHaveLength(1)
+  expect(first[0].id).toBe('t1')
+})

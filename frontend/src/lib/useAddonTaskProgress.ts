@@ -23,15 +23,22 @@ export function useAddonTaskProgress(active: boolean, expectedTaskType?: string)
       return
     }
     let alive = true
+    let pending = false
     const poll = async () => {
+      if (pending) return
+      pending = true
       try {
         const res = await apiGet<AddonTaskStatus & { ok?: boolean }>('/api/local/addons/task-status')
         if (!alive || !res) return
         if (res.active && (!expectedTaskType || res.task_type === expectedTaskType)) {
           setStatus(res)
+        } else {
+          setStatus(EMPTY_TASK)
         }
       } catch {
-        // transient poll error
+        // Keep the last snapshot on a temporary disconnect.
+      } finally {
+        pending = false
       }
     }
     void poll()

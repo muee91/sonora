@@ -1,350 +1,168 @@
 "use client";
-// beui.dev/components/motion/range-slider/inline
+// Compact continuous studio slider (replaces chunky 40px 10-stop pill with BubbleSlider-style precision track)
 
 import {
-  animate,
+  AnimatePresence,
   motion,
+  useMotionTemplate,
   useMotionValue,
   useReducedMotion,
+  useSpring,
   useTransform,
+  useVelocity,
 } from "motion/react";
-import {
-  type PointerEvent,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useEffect } from "react";
 
-import { SPRING_GLIDE } from "@/lib/ease";
-import { type SliderOptions, snapSliderValue, useSlider } from "@/lib/hooks/use-slider";
-import { capturePointer, releasePointer, TOUCH_GESTURE_CLASS } from "@/lib/touch";
+import { SPRING_GLIDE, SPRING_PANEL, SPRING_PRESS } from "@/lib/ease";
+import { type SliderOptions, useSlider } from "@/lib/hooks/use-slider";
+import { TOUCH_GESTURE_CLASS } from "@/lib/touch";
 import { cn } from "@/lib/utils";
 
-const STOP_COUNT = 10;
-const HANDLE_START = 8;
-const HANDLE_END_INSET = 12;
-const TEXT_INSET = 16;
-// Matches RangeSlider's bouncy grab and release feedback.
-const SPRING_BOUNCY = { type: "spring", stiffness: 500, damping: 14, mass: 0.7 } as const;
-
-type Stop = { value: number; x: number };
-
-function mapBetweenStops(
-  stops: Stop[],
-  point: number,
-  from: keyof Stop,
-  to: keyof Stop,
-) {
-  const upperIndex = stops.findIndex((stop) => stop[from] >= point);
-  const upper = stops[upperIndex < 0 ? stops.length - 1 : upperIndex];
-  const lower = stops[Math.max(0, upperIndex - 1)];
-  if (lower[from] === upper[from]) return upper[to];
-  return lower[to] +
-    ((point - lower[from]) / (upper[from] - lower[from])) * (upper[to] - lower[to]);
-}
-
-function nearestStop(stops: Stop[], x: number) {
-  return stops.reduce((nearest, stop) =>
-    Math.abs(stop.x - x) < Math.abs(nearest.x - x) ? stop : nearest,
-  );
-}
+const SPRING_TILT = { stiffness: 300, damping: 26, mass: 0.35 } as const;
+const FULL_TILT = 360;
 
 export interface InlineSliderProps extends SliderOptions {
-  /** Rounds snap-stop values. While dragging, the readout keeps this step's decimal precision. */
+  /** Exact step size used for continuous snapping and keyboard increments. */
   step?: number;
-  /** Compact label inside the left edge of the track. */
+  /** Compact label shown on the left above the track (or omitted if empty). */
   label: string;
-  /** Formats the inline value without changing its precision. */
+  /** Formats the numeric readout without changing precision. */
   format?: (value: number) => string;
-  /** Show markers for the ten evenly spaced snap stops, except where they overlap inline text. */
+  /** Retained for API compatibility with previous pill ticks. */
   showTicks?: boolean;
-  /** Classes merged onto the track element. */
+  /** Classes merged onto the root element. */
   className?: string;
 }
 
-/** An always-visible inline slider with an inset fill and a thumb that parts
- * around its labels, keeping their text readable as the handle passes them. */
+/**
+ * Slim continuous slider with BubbleSlider-style spring feel and floating drag bubble.
+ * Follows the exact `step` prop without coarse 10-stop quantization.
+ */
 export function InlineSlider({
   label,
   format = String,
-  showTicks = true,
+  showTicks: _showTicks,
   className,
   ...options
 }: InlineSliderProps) {
   const reduce = useReducedMotion();
   const step = options.step && options.step > 0 ? options.step : 1;
-  const precision = step.toFixed(6).replace(/0+$/, "").split(".")[1]?.length ?? 0;
-  const { current, min, max, commit, trackProps, sliderProps } = useSlider({
+  const { percent, current, dragging, trackProps, sliderProps } = useSlider({
     ...options,
-    step: 10 ** -precision,
+    step,
     "aria-label": options["aria-label"] ?? label,
     formatValueText: options.formatValueText ?? format,
   });
-  const labelRef = useRef<HTMLSpanElement>(null);
-  const readoutRef = useRef<HTMLSpanElement>(null);
-  const [geometry, setGeometry] = useState({
-    width: 292,
-    labelWidth: 22,
-    readoutWidth: 24,
-  });
-  const [dragging, setDragging] = useState(false);
-  const dragFrame = useRef<number | null>(null);
-  const pendingDragValue = useRef<number | null>(null);
-  const gesture = useRef<{
-    id: number;
-    left: number;
-    offset: number;
-    x: number;
-  } | null>(null);
 
-  useLayoutEffect(() => {
-    const track = trackProps.ref.current;
-    const labelElement = labelRef.current;
-    const readout = readoutRef.current;
-    if (!track || !labelElement || !readout) return;
-    const measure = () => {
-      const width = track.getBoundingClientRect().width;
-      if (!width) return;
-      const next = {
-        width,
-        labelWidth: labelElement.getBoundingClientRect().width,
-        readoutWidth: readout.getBoundingClientRect().width,
-      };
-      setGeometry((previous) =>
-        previous.width === next.width && previous.labelWidth === next.labelWidth &&
-        previous.readoutWidth === next.readoutWidth ? previous : next,
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(track);
-    observer.observe(labelElement);
-    observer.observe(readout);
-    return () => observer.disconnect();
-  }, [trackProps.ref]);
+  const readout = format(current);
+  const hasLabel = label.trim().length > 0;
 
-  // Each stop owns both a value and a physical position. As in RangeSlider,
-  // the stops span the entire track at even intervals; text only affects
-  // whether a marker is painted, never whether its stop remains interactive.
-  const endX = Math.max(HANDLE_START, geometry.width - HANDLE_END_INSET);
-  const stops = useMemo(() => {
-    const values = [...new Set(Array.from({ length: STOP_COUNT }, (_, index) =>
-      snapSliderValue(min + (index / (STOP_COUNT - 1)) * (max - min), min, max, step),
-    ))];
-    return values.map((value, index) => ({
-      value,
-      x: values.length === 1
-        ? HANDLE_START
-        : HANDLE_START + (index / (values.length - 1)) * (endX - HANDLE_START),
-    }));
-  }, [min, max, step, endX]);
-  const restingX = mapBetweenStops(stops, current, "value", "x");
-  // One motion value owns the thumb for the entire gesture. Pointer movement
-  // writes pixels directly; only release/click/keyboard changes use a spring.
-  // Never derive dragging pixels from a rounded value or swap to a lagging spring.
-  const handleX = useMotionValue(restingX);
-  const restingTarget = useRef(restingX);
-  const settleTo = useCallback((x: number) => {
-    restingTarget.current = x;
-    handleX.jump(handleX.get());
-    if (reduce) handleX.jump(x);
-    else animate(handleX, x, { type: "spring", ...SPRING_GLIDE });
-  }, [handleX, reduce]);
-  useLayoutEffect(() => {
-    if (gesture.current || restingTarget.current === restingX) return;
-    settleTo(restingX);
-  }, [restingX, settleTo]);
-  useEffect(() => () => {
-    handleX.stop();
-    if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
-  }, [handleX]);
-  const fillRight = useTransform(handleX, (x) =>
-    x >= endX ? geometry.width - 2 : x + 8,
+  const target = useMotionValue(percent);
+  useEffect(() => {
+    target.set(percent);
+  }, [percent, target]);
+
+  const smooth = useSpring(target, SPRING_GLIDE);
+  const pos = reduce || dragging ? target : smooth;
+  const left = useMotionTemplate`${pos}%`;
+
+  const velocity = useVelocity(pos);
+  const lean = useSpring(
+    useTransform(velocity, [-FULL_TILT, 0, FULL_TILT], [1, 0, -1], { clamp: true }),
+    SPRING_TILT,
   );
-  // Slide a fixed-size fill inside the inset clipping window. The labels and
-  // dots stay above it, and only transforms animate.
-  const fillX = useTransform(fillRight, (right) => right - geometry.width + 2);
-  // Part progressively over six pixels at each text edge instead of
-  // toggling the stem on/off in a single pointer frame. The thumb uses the
-  // same two-dot treatment across both the label and numeric readout.
-  const split = useTransform(handleX, (x) => {
-    const overlap = (start: number, end: number) => Math.max(0, Math.min(
-      1,
-      (x + 4 - start) / 6,
-      (end - x) / 6,
-    ));
-    return Math.max(
-      overlap(TEXT_INSET, TEXT_INSET + geometry.labelWidth),
-      overlap(
-        geometry.width - TEXT_INSET - geometry.readoutWidth,
-        geometry.width - TEXT_INSET,
-      ),
-    );
-  });
-  const stemOpacity = useTransform(split, (amount) => 1 - amount);
-  const thumbOpacity = useTransform(split, (amount) => Math.max(0, 1 - amount));
-  const capTop = useTransform(split, (amount) => -amount);
-  const capBottom = useTransform(split, (amount) => amount);
-  const labelBounds = { start: TEXT_INSET, end: TEXT_INSET + geometry.labelWidth };
-  const readoutBounds = {
-    start: geometry.width - TEXT_INSET - geometry.readoutWidth,
-    end: geometry.width - TEXT_INSET,
-  };
-  const overlapsText = (x: number, bounds: { start: number; end: number }) =>
-    x + 2 >= bounds.start && x - 2 <= bounds.end;
-  const ticks = showTicks
-    ? stops
-      .map((stop) => stop.x)
-      .filter((x) => !overlapsText(x, labelBounds) && !overlapsText(x, readoutBounds))
-    : [];
-
-  const queueDragCommit = (value: number) => {
-    pendingDragValue.current = value;
-    if (dragFrame.current !== null) return;
-    dragFrame.current = requestAnimationFrame(() => {
-      dragFrame.current = null;
-      if (pendingDragValue.current !== null) commit(pendingDragValue.current);
-      pendingDragValue.current = null;
-    });
-  };
-
-  const cancelDragCommit = () => {
-    if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
-    dragFrame.current = null;
-    pendingDragValue.current = null;
-  };
-
-  const endGesture = (event: PointerEvent<HTMLDivElement>) => {
-    const active = gesture.current;
-    if (!active || active.id !== event.pointerId) return;
-    // Clear before releasing capture: its lost-capture event must not commit twice.
-    gesture.current = null;
-    cancelDragCommit();
-    setDragging(false);
-    if (!options.disabled && geometry.width > 0) {
-      const x = event.type === "pointerup"
-        ? event.clientX - active.left - active.offset
-        : active.x;
-      const stop = nearestStop(stops, x);
-      commit(stop.value);
-      settleTo(options.value === undefined ? stop.x : restingX);
-    } else {
-      settleTo(restingX);
-    }
-    releasePointer(event.currentTarget, event.pointerId);
-  };
+  const tilt = useTransform(lean, (v) => v * 12);
 
   return (
     <div
-      {...trackProps}
-      onPointerDown={(event) => {
-        if (options.disabled || event.button !== 0 || gesture.current) return;
-        const rect = event.currentTarget.getBoundingClientRect();
-        if (!rect.width) return;
-        event.preventDefault();
-        const pointerX = event.clientX - rect.left;
-        const thumbX = handleX.get();
-        // Grabbing the thumb preserves the exact grab point. A track click
-        // waits for release, so it glides to a dot without an intermediate jump.
-        const offset = Math.abs(pointerX - thumbX - 2) <= 12 ? pointerX - thumbX : 2;
-        gesture.current = { id: event.pointerId, left: rect.left, offset, x: thumbX };
-        setDragging(true);
-        handleX.stop();
-        cancelDragCommit();
-        capturePointer(event.currentTarget, event.pointerId);
-        event.currentTarget.querySelector<HTMLButtonElement>("[role=slider]")?.focus({ preventScroll: true });
-      }}
-      onPointerMove={(event) => {
-        const active = gesture.current;
-        if (!active || active.id !== event.pointerId || options.disabled) return;
-        const x = Math.min(
-          endX,
-          Math.max(HANDLE_START, event.clientX - active.left - active.offset),
-        );
-        active.x = x;
-        handleX.set(x);
-        // Use the same piecewise map as the resting stops, so value and
-        // position agree throughout the drag.
-        queueDragCommit(mapBetweenStops(stops, x, "x", "value"));
-      }}
-      onPointerUp={endGesture}
-      onPointerCancel={endGesture}
-      onLostPointerCapture={endGesture}
       className={cn(
-        "relative h-10 w-full touch-none select-none overflow-hidden rounded-full bg-muted",
-        TOUCH_GESTURE_CLASS,
-        options.disabled
-          ? "pointer-events-none opacity-50"
-          : "cursor-grab active:cursor-grabbing",
+        "relative w-full select-none",
+        hasLabel ? "space-y-1.5 py-0.5" : "flex items-center gap-3 py-1",
+        options.disabled ? "pointer-events-none opacity-50" : undefined,
         className,
       )}
     >
+      {hasLabel && (
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <span className="text-[12px] font-medium leading-4 text-ink-secondary truncate">
+            {label}
+          </span>
+          <span className="font-mono-tabular text-[12px] font-medium leading-4 text-ink-primary shrink-0">
+            {readout}
+          </span>
+        </div>
+      )}
+
       <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-[2px] inset-y-0 overflow-hidden rounded-full"
+        className={cn(
+          "relative flex h-5 items-center",
+          hasLabel ? "w-full px-2" : "min-w-0 flex-1 px-2",
+        )}
       >
-        <motion.div
-          className="absolute inset-0 rounded-full border-r border-primary/45 bg-primary/15"
-          style={{ x: fillX }}
-        />
-      </div>
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 text-foreground">
-        <span
-          ref={labelRef}
-          className="absolute left-4 top-1/2 max-w-[60%] -translate-y-1/2 truncate text-[12px] font-medium leading-5 text-ink-secondary"
+        <div
+          {...trackProps}
+          className={cn(
+            "relative h-1.5 w-full touch-none rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)]",
+            TOUCH_GESTURE_CLASS,
+            options.disabled ? undefined : "cursor-pointer active:cursor-grabbing",
+          )}
         >
-          {label}
-        </span>
-        <span
-          ref={readoutRef}
-          className="absolute right-4 top-1/2 max-w-[34%] -translate-y-1/2 truncate text-[12px] font-medium leading-5 tracking-tight tabular-nums text-foreground"
-        >
-          {format(current)}
-        </span>
-        {ticks.map((left) => (
-          <span
-            key={left}
-            className="absolute top-1/2 size-1 -translate-y-1/2 rounded-full bg-foreground/25"
-            style={{ left }}
+          {/* Active fill */}
+          <motion.div
+            aria-hidden="true"
+            className="absolute inset-y-0 left-0 rounded-full bg-[var(--primary)]"
+            style={{ width: left }}
           />
-        ))}
+
+          {/* Crisp thumb */}
+          <motion.div
+            aria-hidden="true"
+            className="absolute top-1/2 size-3.5 rounded-full border-2 border-[var(--primary)] bg-[var(--surface-card)] shadow-[0_1px_3px_rgba(0,0,0,0.35)]"
+            style={{ left, x: "-50%", y: "-50%" }}
+            animate={reduce ? undefined : { scale: dragging ? 1.2 : 1 }}
+            transition={SPRING_PRESS}
+          />
+
+          {/* Floating drag bubble */}
+          <motion.div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-4.5 z-20"
+            style={{ left, x: "-50%" }}
+          >
+            <AnimatePresence>
+              {dragging && (
+                <motion.div
+                  initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.65, y: 6 }}
+                  animate={reduce ? { opacity: 1 } : { opacity: 1, scale: 1, y: 0 }}
+                  exit={
+                    reduce
+                      ? { opacity: 0, transition: { duration: 0.1 } }
+                      : { opacity: 0, scale: 0.75, y: 4, transition: { duration: 0.1 } }
+                  }
+                  transition={reduce ? { duration: 0.1 } : SPRING_PANEL}
+                  style={reduce ? undefined : { rotate: tilt, originY: 1 }}
+                  className="rounded-md bg-[var(--ink-primary)] px-1.5 py-0.5 font-mono-tabular text-[11px] font-semibold leading-4 text-[var(--surface-canvas)] shadow-md whitespace-nowrap"
+                >
+                  {readout}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+
+          {/* Accessible interactive hit layer */}
+          <button
+            type="button"
+            {...sliderProps}
+            className="absolute -inset-x-2 -inset-y-2.5 touch-none rounded-full border-0 bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-0"
+          />
+        </div>
       </div>
-      <motion.div
-        aria-hidden="true"
-        animate={reduce ? undefined : { scaleY: dragging ? 1.35 : 1 }}
-        transition={SPRING_BOUNCY}
-        className="pointer-events-none absolute left-0 top-2 h-6 w-1 text-primary"
-        style={{ x: handleX, opacity: thumbOpacity }}
-      >
-        <motion.span className="absolute top-0 size-1 rounded-full bg-current" style={{ y: reduce ? 0 : capTop }} />
-        <motion.span className="absolute inset-y-0 w-1 rounded-full bg-current" style={{ opacity: stemOpacity }} />
-        <motion.span className="absolute bottom-0 size-1 rounded-full bg-current" style={{ y: reduce ? 0 : capBottom }} />
-      </motion.div>
-      <button
-        type="button"
-        {...sliderProps}
-        onKeyDown={(event) => {
-          if (options.disabled) return;
-          const next = {
-            ArrowRight: stops.find((stop) => stop.value > current)?.value ?? max,
-            ArrowUp: stops.find((stop) => stop.value > current)?.value ?? max,
-            ArrowLeft: stops.findLast((stop) => stop.value < current)?.value ?? min,
-            ArrowDown: stops.findLast((stop) => stop.value < current)?.value ?? min,
-            Home: min,
-            End: max,
-            PageUp: max,
-            PageDown: min,
-          }[event.key];
-          if (next !== undefined) {
-            event.preventDefault();
-            commit(next);
-          }
-        }}
-        className="absolute inset-0 cursor-inherit touch-none rounded-full border-0 outline-none"
-      />
+
+      {!hasLabel && (
+        <span className="w-12 text-right font-mono-tabular text-[12px] font-medium leading-4 text-ink-primary shrink-0">
+          {readout}
+        </span>
+      )}
     </div>
   );
 }

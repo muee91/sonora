@@ -223,7 +223,7 @@ export function DeleteButton({
               type="button"
               aria-label={t("confirm")}
               onClick={() => void confirm()}
-              className={cn(round, "bg-destructive text-white hover:bg-destructive/90")}
+              className={cn(round, "bg-destructive text-destructive-foreground hover:bg-destructive/90")}
               {...side(-SPREAD)}
             >
               <Check aria-hidden="true" className="size-4" strokeWidth={2.5} />

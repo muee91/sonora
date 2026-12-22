@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
@@ -9,6 +9,7 @@ import {
   Filter,
   ListPlus,
   Loader2,
+  MoreHorizontal,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -32,12 +33,29 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiDelete, apiGet, apiPost, apiPostBlob, apiPostForm, downloadBlob } from '../lib/api'
+import { formatDesktopError } from '../lib/errors'
+import { useFocusTrap } from '../lib/hooks/use-focus-trap'
 import { decodeVoiceShareCode, encodeVoiceShareCode } from '../lib/voice-share'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/motion/select'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL, HISTORY_LIMITS, getEffectivePolyphoneMap } from '../lib/storage'
+import { COSYVOICE3_SPEED_PRESETS, isGeminiTtsModel, resolveDefaultCloudTtsModel } from '../lib/model-meta'
 import type { AudioTrack, LocalVoice, VoicesViewProps } from '../types'
 
 type RemixAge = 'same' | 'younger' | 'older'
@@ -129,6 +147,9 @@ export function VoicesView({
   const [importConsent, setImportConsent] = useState(false)
   const [importingPack, setImportingPack] = useState(false)
   const packInputRef = useRef<HTMLInputElement>(null)
+  const remixPanelRef = useRef<HTMLDivElement>(null)
+  const sharePanelRef = useRef<HTMLDivElement>(null)
+  const importPanelRef = useRef<HTMLDivElement>(null)
   const [remixName, setRemixName] = useState('')
   const [remixAge, setRemixAge] = useState<RemixAge>('same')
   const [remixWarmth, setRemixWarmth] = useState<RemixWarmth>('warmer')
@@ -142,10 +163,19 @@ export function VoicesView({
     null,
   )
   const [remixCompare, setRemixCompare] = useState<'original' | 'remixed'>('original')
+  const [cosySpeed, setCosySpeed] = useState<number>(1.0)
 
-  const isCompatible = (compat: UnifiedVoiceCard['compatibility']): boolean => {
-    if (engine === 'breeze-tts-2' || engine === 'cosyvoice3-tts') return compat === 'breeze' || compat === 'both'
+  const isCompatible = (compat: UnifiedVoiceCard['compatibility'], refAudio?: string): boolean => {
+    if (engine === 'cosyvoice3-tts') return (compat === 'breeze' || compat === 'both') && Boolean(refAudio)
+    if (engine === 'breeze-tts-2') return compat === 'breeze' || compat === 'both'
     return compat === 'gemini' || compat === 'both'
+  }
+
+  // Pick the model that can actually synthesize this voice when the active engine is incompatible.
+  const resolveVoiceModel = (voice: UnifiedVoiceCard): string => {
+    if (isCompatible(voice.compatibility, voice.refAudio)) return state.model
+    if (voice.compatibility === 'gemini') return resolveDefaultCloudTtsModel(backend)
+    return 'breeze-tts-2'
   }
 
   // Build unified voice catalog from real local saved voices, local presets, recipes, and cloud voices
@@ -249,7 +279,7 @@ export function VoicesView({
     }
 
     // 3. Built-in CASTING_POOL presets (real demo_audio/casting/v01..v09.wav) & persona recipes
-    for (const preset of CASTING_POOL) {
+    for (const preset of [...CASTING_POOL].sort((a, b) => Number(a.num) - Number(b.num))) {
       const isLocalPreset = Boolean(preset.hasRealAudio && preset.isLocalPreset)
       list.push({
         id: preset.id,
@@ -271,7 +301,7 @@ export function VoicesView({
         persona: preset.persona,
         canRename: false,
         canDelete: false,
-        canRemix: isLocalPreset || engine === 'breeze-tts-2' || engine === 'cosyvoice3-tts',
+        canRemix: isLocalPreset || engine === 'breeze-tts-2' || (engine === 'cosyvoice3-tts' && Boolean(preset.audio)),
       })
     }
 
@@ -297,7 +327,7 @@ export function VoicesView({
     () =>
       allVoices.filter((v) => {
         if (v.category !== category) return false
-        if (onlyCurrentEngine && !isCompatible(v.compatibility)) return false
+        if (onlyCurrentEngine && !isCompatible(v.compatibility, v.refAudio)) return false
         if (category === 'mine' && selectedGroup !== 'all' && (v.group || '').trim() !== selectedGroup) {
           return false
         }
@@ -326,11 +356,11 @@ export function VoicesView({
     const sampleText = voice.lang.toLowerCase().startsWith('zh')
       ? '有些故事，不需要大声宣讲，时间会替它说话。'
       : 'Every great story begins with a voice that feels unmistakably real.'
-    const effModel = voice.compatibility === 'both'
-      ? state.model
-      : state.model === 'cosyvoice3-tts'
-        ? 'cosyvoice3-tts'
-        : 'breeze-tts-2'
+    const effModel = resolveVoiceModel(voice)
+    if (effModel === 'cosyvoice3-tts' && !voice.refAudio) {
+      throw new Error(isZh ? 'CosyVoice3 需要带参考音频的音色，文字配方音色暂不支持 CosyVoice3 实时试听' : 'CosyVoice3 requires a voice with reference audio')
+    }
+    const isPureBreeze = effModel === 'breeze-tts-2'
     const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
       '/api/tts/synthesize',
       {
@@ -338,11 +368,14 @@ export function VoicesView({
         voice_id: voice.id,
         text: sampleText,
         style: '',
-        voice_persona: voice.persona || '',
+        ref_audio: voice.refAudio || null,
+        ref_text: voice.refText || '',
+        voice_persona: voice.refAudio ? '' : voice.persona || '',
         language: voice.lang,
-        guidance_scale: effModel === 'breeze-tts-2' ? state.breeze.guidanceScale : null,
-        tight_rhythm: Boolean(state.breeze.tightRhythm),
-        polyphone_fixes: effModel === 'breeze-tts-2' ? getEffectivePolyphoneMap(state.breeze) : null,
+        guidance_scale: isPureBreeze ? state.breeze.guidanceScale : null,
+        tight_rhythm: isPureBreeze ? Boolean(state.breeze.tightRhythm) : false,
+        polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
+        speed: effModel === 'cosyvoice3-tts' ? cosySpeed : null,
       },
     )
     const hit = { url: normalizeAudioUrl(res.audio_url), dur: res.duration || 5.0 }
@@ -389,11 +422,11 @@ export function VoicesView({
           audioUrl = normalizeAudioUrl(res.audio_url)
           dur = res.duration || 5.0
         } else {
-          const effModel = voice.compatibility === 'both'
-      ? state.model
-      : state.model === 'cosyvoice3-tts'
-        ? 'cosyvoice3-tts'
-        : 'breeze-tts-2'
+          const effModel = resolveVoiceModel(voice)
+          if (effModel === 'cosyvoice3-tts' && !voice.refAudio) {
+            throw new Error(isZh ? 'CosyVoice3 需要带参考音频的音色，请切换 Breeze 或选择克隆/预设音色' : 'CosyVoice3 requires a voice with reference audio')
+          }
+          const isPureBreeze = effModel === 'breeze-tts-2'
           const parsedSeed = Number.parseInt(state.breeze.seed.trim(), 10)
           const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
             '/api/tts/synthesize',
@@ -402,17 +435,18 @@ export function VoicesView({
               text: customText,
               style: '',
               voice_id: voice.id,
-              ref_audio: effModel === 'breeze-tts-2' ? voice.refAudio || null : null,
-              ref_text: effModel === 'breeze-tts-2' ? voice.refText || '' : '',
+              ref_audio: voice.refAudio || null,
+              ref_text: voice.refText || '',
               voice_persona: voice.refAudio ? '' : voice.persona || '',
               language: voice.lang,
-              guidance_scale: effModel === 'breeze-tts-2' ? state.breeze.guidanceScale : null,
+              guidance_scale: isPureBreeze ? state.breeze.guidanceScale : null,
               seed:
-                effModel === 'breeze-tts-2' && Number.isFinite(parsedSeed) && parsedSeed >= 0
+                isPureBreeze && Number.isFinite(parsedSeed) && parsedSeed >= 0
                   ? parsedSeed
                   : null,
-              tight_rhythm: Boolean(state.breeze.tightRhythm),
-              polyphone_fixes: effModel === 'breeze-tts-2' ? getEffectivePolyphoneMap(state.breeze) : null,
+              tight_rhythm: isPureBreeze ? Boolean(state.breeze.tightRhythm) : false,
+              polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
+              speed: effModel === 'cosyvoice3-tts' ? cosySpeed : null,
             },
           )
           if (auditionTokenRef.current !== token) return
@@ -434,7 +468,7 @@ export function VoicesView({
       onPlayTrack(track, seekTime)
     } catch (err) {
       if (auditionTokenRef.current !== token) return
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = formatDesktopError(err, isZh)
       onNotify(isZh ? `试听失败：${msg}` : `Audition failed: ${msg}`, 'error')
     } finally {
       if (auditionTokenRef.current === token) {
@@ -527,7 +561,7 @@ export function VoicesView({
         'success',
       )
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = formatDesktopError(err, isZh)
       onNotify(isZh ? `删除失败：${msg}` : `Delete failed: ${msg}`, 'error')
     }
   }
@@ -575,7 +609,7 @@ export function VoicesView({
         'success',
       )
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setShareExporting(false)
     }
@@ -613,7 +647,7 @@ export function VoicesView({
         'success',
       )
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'warning')
+      onNotify(formatDesktopError(err, isZh), 'warning')
     }
   }
 
@@ -641,7 +675,7 @@ export function VoicesView({
         'success',
       )
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setImportingPack(false)
     }
@@ -672,17 +706,21 @@ export function VoicesView({
     setRemixSaving(false)
   }
 
-  useEffect(() => {
-    if (!remixSource) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !remixSaving && !remixPreviewing) {
-        e.preventDefault()
-        closeRemixModal()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [remixSource, remixSaving, remixPreviewing])
+  useFocusTrap(Boolean(remixSource), remixPanelRef, {
+    onEscape: () => {
+      if (!remixSaving && !remixPreviewing) closeRemixModal()
+    },
+  })
+  useFocusTrap(Boolean(shareTarget), sharePanelRef, {
+    onEscape: () => {
+      if (!shareExporting) setShareTarget(null)
+    },
+  })
+  useFocusTrap(importOpen, importPanelRef, {
+    onEscape: () => {
+      if (!importingPack) setImportOpen(false)
+    },
+  })
 
   const markRemixDirty = () => {
     if (remixPreviewAudio) setRemixPreviewAudio(null)
@@ -706,7 +744,7 @@ export function VoicesView({
       pace_shift: remixPace,
       note: remixNote.trim(),
       audition_text: remixAuditionText.trim(),
-      model: isBreeze ? (state.model === 'cosyvoice3-tts' ? 'cosyvoice3-tts' : 'breeze-tts-2') : 'gemini-3.8-flash-tts',
+      model: isBreeze ? (state.model === 'cosyvoice3-tts' ? 'cosyvoice3-tts' : 'breeze-tts-2') : resolveDefaultCloudTtsModel(backend),
       ref_audio: remixSource.refAudio || null,
       ref_text: remixSource.refText || '',
       preview_only: previewOnly,
@@ -747,7 +785,7 @@ export function VoicesView({
         meta: 'REMIX PREVIEW',
       })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = formatDesktopError(err, isZh)
       onNotify(isZh ? `微调试听失败：${msg}` : `Remix preview failed: ${msg}`, 'error')
     } finally {
       setRemixPreviewing(false)
@@ -814,7 +852,7 @@ export function VoicesView({
       )
       closeRemixModal()
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = formatDesktopError(err, isZh)
       onNotify(isZh ? `保存微调失败：${msg}` : `Save remix failed: ${msg}`, 'error')
     } finally {
       setRemixSaving(false)
@@ -851,7 +889,7 @@ export function VoicesView({
     : ''
 
   return (
-    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-dock">
+    <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-24">
       <div className="max-w-[1360px] mx-auto space-y-5">
       {/* Header Control Bar — primary category tabs live in #studio-topbar; keep group chips & filters flush here */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -864,7 +902,7 @@ export function VoicesView({
                   playUiSound('tick', soundEnabled)
                   setSelectedGroup('all')
                 }}
-                className={`px-3 py-1 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`px-3 py-1 rounded-full border text-[12px] font-medium transition-colors cursor-pointer ${
                   selectedGroup === 'all'
                     ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
                     : 'bg-surface-inner border-border-subtle text-ink-muted hover:text-ink-primary'
@@ -880,7 +918,7 @@ export function VoicesView({
                     playUiSound('tick', soundEnabled)
                     setSelectedGroup(g)
                   }}
-                  className={`px-3 py-1 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                  className={`px-3 py-1 rounded-full border text-[12px] font-medium transition-colors cursor-pointer ${
                     selectedGroup === g
                       ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
                       : 'bg-surface-inner border-border-subtle text-ink-muted hover:text-ink-primary'
@@ -895,7 +933,7 @@ export function VoicesView({
 
         <div className="flex flex-wrap items-center gap-2 ml-auto">
           {/* Cloud-only actions when Gemini Cloud is active */}
-          {engine === 'gemini-3.8-flash-tts' && (
+          {isGeminiTtsModel(engine) && (
             <>
               <PillButton
                 variant="secondary"
@@ -933,7 +971,7 @@ export function VoicesView({
               }
             }}
           >
-            <Upload className="w-3.5 h-3.5 text-amber-400" />
+            <Upload className="w-3.5 h-3.5 opacity-80" />
             <span>{isZh ? '导入音色' : 'Import'}</span>
           </PillButton>
 
@@ -956,8 +994,8 @@ export function VoicesView({
       {/* Full-width Tactile Custom Audition Line Bar */}
       <ConcentricCard level="outer" padding="sm">
         <div className="flex items-center gap-3 px-1">
-          <div className="w-8 h-8 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-amber-400 shrink-0">
-            <AudioLines className="w-4 h-4" />
+          <div className="w-6 flex items-center justify-center text-[var(--mod-voices)] shrink-0">
+            <AudioLines className="w-4.5 h-4.5" />
           </div>
           <div className="flex-1 min-w-0">
             <input
@@ -970,12 +1008,34 @@ export function VoicesView({
                   ? '输入任意试听句后点下方声优实时合成试听（留空则直接播放样音）…'
                   : 'Type a custom audition line to synthesize on click (leave empty for instant sample)…'
               }
-              className="w-full bg-transparent text-[13.5px] text-[#f4f5f8] placeholder:text-[#5d6577] focus:outline-none"
+              className="w-full bg-transparent text-[13.5px] text-[var(--ink-primary)] placeholder:text-[#5d6577] focus:outline-none"
             />
           </div>
+          {engine === 'cosyvoice3-tts' && (
+            <Select
+              value={String(cosySpeed)}
+              onValueChange={(v) => setCosySpeed(Number(v))}
+              rounded="sm"
+              className="w-[84px] shrink-0"
+            >
+              <SelectTrigger
+                aria-label={isZh ? 'CosyVoice3 试听语速' : 'CosyVoice3 audition speed'}
+                className="h-7 px-2 bg-[var(--surface-inner)] border-[var(--border-subtle)] font-mono-tabular text-[11.5px] text-amber-200"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="min-w-[80px]">
+                {COSYVOICE3_SPEED_PRESETS.map((spd) => (
+                  <SelectItem key={spd} value={String(spd)}>
+                    {`${spd}x`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           {auditionLine.trim().length > 0 && (
             <>
-              <span className="hidden sm:inline-flex font-mono-tabular text-[11px] text-amber-300 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-400/25">
+              <span className="hidden sm:inline-flex font-mono-tabular text-[12px] text-[var(--ink-secondary)] px-2.5 py-1 rounded-[6px] bg-[var(--surface-inner)] border border-[var(--border-subtle)]">
                 {isZh ? '实时试听模式' : 'Live Custom Line'}
               </span>
               <PillButton
@@ -993,7 +1053,7 @@ export function VoicesView({
       </ConcentricCard>
 
       {/* Cloud hint banner if on Gemini without key */}
-      {engine === 'gemini-3.8-flash-tts' && !backend.has_gemini_key && (
+      {isGeminiTtsModel(engine) && !backend.has_gemini_key && (
         <ConcentricCard level="inner" accent="amber" padding="sm">
           <div className="flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
             <div className="flex items-center gap-2 text-amber-200">
@@ -1019,8 +1079,8 @@ export function VoicesView({
       {/* Voice Cards Grid */}
       {visibleVoices.length === 0 ? (
         <ConcentricCard level="outer" padding="lg" className="text-center py-14">
-          <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/[0.08] mx-auto flex items-center justify-center text-[#788094] mb-3">
-            <AudioLines className="w-5 h-5" />
+          <div className="mx-auto flex items-center justify-center text-[var(--mod-voices)] opacity-75 mb-3">
+            <AudioLines className="w-7 h-7" />
           </div>
           <p className="text-[14px] font-medium text-[#d6dbe6]">
             {category === 'mine'
@@ -1083,7 +1143,7 @@ export function VoicesView({
         <motion.div layout className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           <AnimatePresence mode="popLayout">
             {visibleVoices.map((voice) => {
-              const compatible = isCompatible(voice.compatibility)
+              const compatible = isCompatible(voice.compatibility, voice.refAudio)
               const trackId = auditionLine.trim()
                 ? `voice-custom-${voice.id}`
                 : `voice-audition-${voice.id}`
@@ -1126,18 +1186,20 @@ export function VoicesView({
                                   <input
                                     type="text"
                                     autoFocus
+                                    aria-label={isZh ? '声优名称' : 'Voice name'}
                                     value={editingName}
                                     onChange={(e) => setEditingName(e.target.value)}
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter') commitInlineRename(voice.id)
                                       if (e.key === 'Escape') setEditingId(null)
                                     }}
-                                    className="w-full h-7 px-3 rounded-full bg-[#0b0d12] border border-amber-400/50 text-[13px] text-[#f4f5f8] focus:outline-none"
+                                    className="w-full h-7 px-3 rounded-full bg-[var(--surface-recessed)] border border-amber-400/50 text-[13px] text-[var(--ink-primary)] focus:outline-none"
                                   />
                                   <button
                                     type="button"
+                                    aria-label={isZh ? '保存声优信息' : 'Save voice details'}
                                     onClick={() => commitInlineRename(voice.id)}
-                                    className="h-7 px-3 rounded-full bg-status-emerald-bg border border-status-emerald-border text-status-emerald-ink text-[11px] font-medium cursor-pointer shrink-0"
+                                    className="h-7 px-3 rounded-full bg-status-emerald-bg border border-status-emerald-border text-status-emerald-ink text-[12px] font-medium cursor-pointer shrink-0"
                                   >
                                     {isZh ? '保存' : 'Save'}
                                   </button>
@@ -1145,6 +1207,7 @@ export function VoicesView({
                                 <div className="grid grid-cols-2 gap-1">
                                   <input
                                     type="text"
+                                    aria-label={isZh ? '角色分组' : 'Character group'}
                                     value={editingGroup}
                                     onChange={(e) => setEditingGroup(e.target.value)}
                                     onKeyDown={(e) => {
@@ -1152,10 +1215,11 @@ export function VoicesView({
                                       if (e.key === 'Escape') setEditingId(null)
                                     }}
                                     placeholder={isZh ? '角色分组(可选)' : 'Group (opt)'}
-                                    className="w-full h-6.5 px-2.5 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[11px] text-[#cfd5e2] focus:outline-none"
+                                    className="w-full h-6.5 px-2.5 rounded-full bg-[var(--surface-recessed)] border border-white/[0.1] text-[12px] text-[#cfd5e2] focus:outline-none"
                                   />
                                   <input
                                     type="text"
+                                    aria-label={isZh ? '情绪标签' : 'Mood tag'}
                                     value={editingMood}
                                     onChange={(e) => setEditingMood(e.target.value)}
                                     onKeyDown={(e) => {
@@ -1163,20 +1227,21 @@ export function VoicesView({
                                       if (e.key === 'Escape') setEditingId(null)
                                     }}
                                     placeholder={isZh ? '情绪标签(可选)' : 'Mood (opt)'}
-                                    className="w-full h-6.5 px-2.5 rounded-full bg-[#0b0d12] border border-white/[0.1] text-[11px] text-[#cfd5e2] focus:outline-none"
+                                    className="w-full h-6.5 px-2.5 rounded-full bg-[var(--surface-recessed)] border border-white/[0.1] text-[12px] text-[#cfd5e2] focus:outline-none"
                                   />
                                 </div>
                               </div>
                             ) : (
                               <div className="flex items-center gap-1.5">
-                                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8] truncate">
+                                <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)] truncate">
                                   {voice.name}
                                 </h2>
                                 {voice.canRename && (
                                   <button
                                     type="button"
+                                    aria-label={isZh ? `重命名 ${voice.name}` : `Rename ${voice.name}`}
                                     onClick={() => startInlineRename(voice)}
-                                    className="text-[#6d7588] hover:text-amber-300 cursor-pointer shrink-0 transition-colors"
+                                    className="text-[var(--ink-muted)] hover:text-amber-300 cursor-pointer shrink-0 transition-colors"
                                     title={isZh ? '重命名' : 'Rename'}
                                   >
                                     <Pencil className="w-3 h-3" />
@@ -1184,7 +1249,7 @@ export function VoicesView({
                                 )}
                               </div>
                             )}
-                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-[#7a8296] font-mono-tabular">
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[12px] text-[var(--ink-muted)] font-mono-tabular">
                               <span className="truncate">{voice.lang}</span>
                               {voice.badge && (
                                 <>
@@ -1206,22 +1271,107 @@ export function VoicesView({
                           </div>
                         </div>
 
-                        {!compatible ? (
-                          <span className="shrink-0 text-[10.5px] font-medium px-2 py-0.5 rounded-lg border bg-rose-500/10 border-rose-400/25 text-rose-300">
-                            {isZh ? '需切换引擎' : 'Switch engine'}
-                          </span>
-                        ) : voice.compatibility === 'gemini' ? (
-                          <span
-                            className={`shrink-0 text-[10.5px] font-medium px-2 py-0.5 rounded-full border ${badge.cls}`}
-                          >
-                            {badge.label}
-                          </span>
-                        ) : null}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {!compatible ? (() => {
+                            const targetModel =
+                              voice.compatibility === 'gemini'
+                                ? backend.has_gemini_key
+                                  ? resolveDefaultCloudTtsModel(backend)
+                                  : null
+                                : !voice.refAudio
+                                  ? backend.breeze_ready
+                                    ? 'breeze-tts-2'
+                                    : null
+                                  : backend.breeze_ready
+                                    ? 'breeze-tts-2'
+                                    : backend.cosyvoice3_tts_ready || backend.vc_ready
+                                      ? 'cosyvoice3-tts'
+                                      : null
+                            if (!targetModel) {
+                              return (
+                                <span className="shrink-0 text-[12px] font-medium px-2 py-0.5 rounded-lg border bg-rose-500/10 border-rose-400/25 text-rose-300">
+                                  {isZh ? '需切换引擎' : 'Switch engine'}
+                                </span>
+                              )
+                            }
+                            const readableModel = isGeminiTtsModel(targetModel)
+                              ? 'Gemini'
+                              : targetModel === 'cosyvoice3-tts'
+                                ? 'CosyVoice3'
+                                : 'Breeze-TTS-2'
+                            const labelZh = isGeminiTtsModel(targetModel)
+                              ? '切至 Gemini'
+                              : targetModel === 'cosyvoice3-tts'
+                                ? '切至 CosyVoice3'
+                                : '切至 Breeze'
+                            const labelEn = isGeminiTtsModel(targetModel)
+                              ? 'Use Gemini'
+                              : targetModel === 'cosyvoice3-tts'
+                                ? 'Use CosyVoice3'
+                                : 'Use Breeze'
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playUiSound('switch', soundEnabled)
+                                  setState((prev) => ({ ...prev, model: targetModel }))
+                                  onNotify(
+                                    isZh
+                                      ? `已切换至 ${readableModel}，现在可以直接使用该声优`
+                                      : `Switched to ${readableModel} — voice is ready`,
+                                    'success',
+                                  )
+                                }}
+                                className="shrink-0 text-[12px] font-medium px-2 py-0.5 rounded-lg border bg-amber-500/12 border-amber-400/35 text-amber-200 hover:bg-amber-500/20 transition-colors cursor-pointer"
+                              >
+                                {isZh ? labelZh : labelEn}
+                              </button>
+                            )
+                          })() : voice.compatibility === 'gemini' ? (
+                            <span
+                              className={`shrink-0 text-[12px] font-medium px-2 py-0.5 rounded-full border ${badge.cls}`}
+                            >
+                              {badge.label}
+                            </span>
+                          ) : null}
+
+                          {(voice.kind === 'local_saved' || voice.canDelete) && (
+                            <DropdownMenu sound={soundEnabled}>
+                              <DropdownMenuTrigger>
+                                <button
+                                  type="button"
+                                  aria-label={isZh ? `更多操作 ${voice.name}` : `More actions for ${voice.name}`}
+                                  className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-[var(--surface-hover)] transition-colors cursor-pointer shrink-0"
+                                >
+                                  <MoreHorizontal className="w-4 h-4" />
+                                </button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-44 bg-surface-card border border-border-strong">
+                                {voice.kind === 'local_saved' && (
+                                  <DropdownMenuItem onSelect={() => openShareModal(voice)}>
+                                    <Share2 className="w-3.5 h-3.5 mr-2 text-amber-400" />
+                                    <span>{isZh ? '分享 / 导出音色包' : 'Share / Export'}</span>
+                                  </DropdownMenuItem>
+                                )}
+                                {voice.kind === 'local_saved' && voice.canDelete && <DropdownMenuSeparator />}
+                                {voice.canDelete && (
+                                  <DropdownMenuItem
+                                    onSelect={() => handleDeleteVoice(voice)}
+                                    className="text-rose-400 focus:text-rose-300"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 mr-2" />
+                                    <span>{isZh ? '删除声优' : 'Delete voice'}</span>
+                                  </DropdownMenuItem>
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          )}
+                        </div>
                       </div>
 
                       {/* Concise 1-line Description (only when non-empty) */}
                       {voice.desc && (
-                        <p className="text-[12.5px] leading-relaxed text-[#9ca3b5] line-clamp-1">
+                        <p className="text-[13.5px] leading-relaxed text-[#9ca3b5] line-clamp-1">
                           {voice.desc}
                         </p>
                       )}
@@ -1229,8 +1379,8 @@ export function VoicesView({
                       {/* Airy borderless mini waveform (removes nested card-in-card box noise) */}
                       <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.03] px-2.5 py-1.5 space-y-1">
                         {isLoadingAudio && (
-                          <div className="flex items-center gap-1.5 text-[11px] text-amber-300">
-                            <TextShimmer className="text-[11px]">
+                          <div className="flex items-center gap-1.5 text-[12px] text-amber-300">
+                            <TextShimmer className="text-[12px]">
                               {isZh ? '正在合成试听…' : 'Synthesizing audition…'}
                             </TextShimmer>
                           </div>
@@ -1252,9 +1402,9 @@ export function VoicesView({
                       </div>
                     </div>
 
-                    {/* Card Actions — clean, subtle divider */}
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/[0.04]">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Card Actions — single clean row matching built-in cards */}
+                    <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/[0.04]">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <PillButton
                           variant="secondary"
                           size="xs"
@@ -1269,7 +1419,7 @@ export function VoicesView({
                               : undefined
                           }
                         >
-                          <Wand2 className="w-3 h-3 text-amber-300" />
+                          <Wand2 className="w-3 h-3 opacity-75" />
                           <span>{isZh ? '去配音' : 'Use'}</span>
                         </PillButton>
 
@@ -1296,7 +1446,7 @@ export function VoicesView({
                         </PillButton>
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 shrink-0">
                         {voice.canRemix && (
                           <PillButton
                             variant="ghost"
@@ -1312,33 +1462,9 @@ export function VoicesView({
                                 : undefined
                             }
                           >
-                            <SlidersHorizontal className="w-3 h-3 text-amber-300" />
+                            <SlidersHorizontal className="w-3 h-3 opacity-75" />
                             <span>{isZh ? '微调' : 'Remix'}</span>
                           </PillButton>
-                        )}
-
-                        {voice.kind === 'local_saved' && (
-                          <button
-                            type="button"
-                            onClick={() => openShareModal(voice)}
-                            aria-label={isZh ? '分享音色' : 'Share voice'}
-                            title={isZh ? '分享码 / 导出音色包' : 'Share code / export pack'}
-                            className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer shrink-0"
-                          >
-                            <Share2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-
-                        {voice.canDelete && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteVoice(voice)}
-                            aria-label={isZh ? '删除声优' : 'Delete voice'}
-                            title={isZh ? '删除声优' : 'Delete voice'}
-                            className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-rose-400 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/25 transition-colors cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
                         )}
                       </div>
                     </div>
@@ -1359,17 +1485,22 @@ export function VoicesView({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
-            onClick={closeRemixModal}
+            onClick={() => { if (!remixSaving && !remixPreviewing) closeRemixModal() }}
           >
             <motion.div
+              ref={remixPanelRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-modal="true"
+              aria-label={isZh ? '音色微调' : 'Voice Remix'}
               initial={{ opacity: 0, y: 20, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 14, scale: 0.97 }}
               transition={BEUI_SPRING_SHEET}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-xl max-h-[90vh] overflow-y-auto"
+              className="w-full max-w-xl max-h-[90vh] overflow-y-auto outline-none"
             >
-              <ConcentricCard level="outer" padding="lg" className="space-y-4 border-white/[0.11]">
+              <ConcentricCard level="outer" padding="lg" className="space-y-4 border-[var(--border-default)]">
                 {/* Modal Header */}
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
@@ -1384,10 +1515,10 @@ export function VoicesView({
                       {remixSource.code}
                     </div>
                     <div>
-                      <h2 className="font-display text-[17px] font-semibold text-[#f4f5f8]">
+                      <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)]">
                         {isZh ? '音色微调 · Remix' : 'Voice Remix'}
                       </h2>
-                      <p className="text-[12px] text-[#8d95a7]">
+                      <p className="text-[12px] text-[var(--ink-muted)]">
                         {isZh
                           ? `母版音色：${remixSource.name} · 真实合成 A/B 对比，满意后再保存`
                           : `Source: ${remixSource.name} · Audition real A/B synthesis before saving`}
@@ -1396,8 +1527,9 @@ export function VoicesView({
                   </div>
                   <button
                     type="button"
+                    disabled={remixSaving || remixPreviewing}
                     onClick={closeRemixModal}
-                    className="w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] flex items-center justify-center text-[#9ca3b5] hover:text-white cursor-pointer transition-colors"
+                    className="w-8 h-8 rounded-lg bg-[var(--surface-recessed)] hover:bg-white/[0.1] border border-[var(--border-subtle)] flex items-center justify-center text-[#9ca3b5] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                     aria-label={txt(COPY.a11y.closeDialog, isZh)}
                   >
                     <X className="w-4 h-4" />
@@ -1407,18 +1539,18 @@ export function VoicesView({
                 {/* New Name + Custom Note */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <label className="text-[11.5px] font-medium text-[#8d95a7]">
+                    <label className="text-[12px] font-medium text-[var(--ink-muted)]">
                       {isZh ? '新音色名称' : 'Remixed Voice Name'}
                     </label>
                     <input
                       type="text"
                       value={remixName}
                       onChange={(e) => setRemixName(e.target.value)}
-                      className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                      className="w-full h-9 px-3 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)] focus:outline-none focus:border-amber-400/45"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-[11.5px] font-medium text-[#8d95a7]">
+                    <label className="text-[12px] font-medium text-[var(--ink-muted)]">
                       {isZh ? '微调补充说明（可选）' : 'Extra Direction (Optional)'}
                     </label>
                     <input
@@ -1429,7 +1561,7 @@ export function VoicesView({
                         markRemixDirty()
                       }}
                       placeholder={isZh ? '例如：略带气声、更贴近话筒' : 'e.g. slightly airy, close mic'}
-                      className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#f4f5f8] placeholder:text-[#586073] focus:outline-none focus:border-amber-400/45"
+                      className="w-full h-9 px-3 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)] placeholder:text-[#586073] focus:outline-none focus:border-amber-400/45"
                     />
                   </div>
                 </div>
@@ -1437,7 +1569,7 @@ export function VoicesView({
                 {/* 4 Tactile Acoustic Control Pill Groups mapped to real server.py enums */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <span className="text-[11.5px] text-[#8d95a7] block">
+                    <span className="text-[12px] text-[var(--ink-muted)] block">
                       {isZh ? '年龄感' : 'Age Shift'}
                     </span>
                     <SlidingTabs<RemixAge>
@@ -1459,7 +1591,7 @@ export function VoicesView({
                   </div>
 
                   <div className="space-y-1.5">
-                    <span className="text-[11.5px] text-[#8d95a7] block">
+                    <span className="text-[12px] text-[var(--ink-muted)] block">
                       {isZh ? '温暖度' : 'Warmth'}
                     </span>
                     <SlidingTabs<RemixWarmth>
@@ -1481,7 +1613,7 @@ export function VoicesView({
                   </div>
 
                   <div className="space-y-1.5">
-                    <span className="text-[11.5px] text-[#8d95a7] block">
+                    <span className="text-[12px] text-[var(--ink-muted)] block">
                       {isZh ? '音高偏移' : 'Pitch'}
                     </span>
                     <SlidingTabs<RemixPitch>
@@ -1503,7 +1635,7 @@ export function VoicesView({
                   </div>
 
                   <div className="space-y-1.5">
-                    <span className="text-[11.5px] text-[#8d95a7] block">
+                    <span className="text-[12px] text-[var(--ink-muted)] block">
                       {isZh ? '语速基调' : 'Pacing'}
                     </span>
                     <SlidingTabs<RemixPace>
@@ -1527,14 +1659,14 @@ export function VoicesView({
 
                 {/* Audition Text for Remix */}
                 <div className="space-y-1.5">
-                  <label className="text-[11.5px] font-medium text-[#8d95a7]">
+                  <label className="text-[12px] font-medium text-[var(--ink-muted)]">
                     {isZh ? '微调试听台词' : 'Remix Audition Line'}
                   </label>
                   <input
                     type="text"
                     value={remixAuditionText}
                     onChange={(e) => setRemixAuditionText(e.target.value)}
-                    className="w-full h-9 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45"
+                    className="w-full h-9 px-3 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)] focus:outline-none focus:border-amber-400/45"
                   />
                 </div>
 
@@ -1551,7 +1683,7 @@ export function VoicesView({
                         {isZh ? 'A/B 真实听感对比' : 'A/B Live Audition'}
                       </span>
                       {remixPreviewAudio && (
-                        <span className="inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+                        <span className="inline-flex items-center gap-1 text-[12px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
                           <Check className="w-3 h-3" />
                           {isZh ? '微调预览就绪' : 'Preview ready'}
                         </span>
@@ -1675,7 +1807,7 @@ export function VoicesView({
 
                 {/* Modal Footer */}
                 <div className="flex items-center justify-between gap-3 pt-1">
-                  <span className="text-[11.5px] text-[#767f94]">
+                  <span className="text-[12px] text-[#767f94]">
                     {remixPreviewAudio
                       ? isZh
                         ? '已听过微调预览，可直接保存为新音色'
@@ -1730,15 +1862,20 @@ export function VoicesView({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setShareTarget(null)}
+            onClick={() => { if (!shareExporting) setShareTarget(null) }}
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
           >
             <motion.div
+              ref={sharePanelRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-modal="true"
+              aria-label={isZh ? `分享「${shareTarget.name}」` : `Share "${shareTarget.name}"`}
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md"
+              className="w-full max-w-md outline-none"
             >
               <ConcentricCard className="p-5 space-y-4 bg-surface-card border border-border-strong shadow-2xl">
                 <div className="flex items-start justify-between gap-3">
@@ -1746,7 +1883,7 @@ export function VoicesView({
                     <h3 className="font-display text-[15px] font-semibold text-ink-primary">
                       {isZh ? `分享「${shareTarget.name}」` : `Share "${shareTarget.name}"`}
                     </h3>
-                    <p className="text-[11.5px] text-ink-muted mt-0.5">
+                    <p className="text-[12px] text-ink-muted mt-0.5">
                       {isZh
                         ? '文字分享码适合设计/参数；克隆音色推荐导出 .sonora-voice 音色包'
                         : 'Text codes share parameters; .sonora-voice packs bundle lossless audio'}
@@ -1754,9 +1891,10 @@ export function VoicesView({
                   </div>
                   <button
                     type="button"
+                    disabled={shareExporting}
                     onClick={() => setShareTarget(null)}
                     aria-label={isZh ? '关闭' : 'Close'}
-                    className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer"
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1770,7 +1908,7 @@ export function VoicesView({
                     readOnly
                     rows={3}
                     value={shareCodeText}
-                    className="w-full p-2.5 rounded-xl bg-surface-inner border border-border-default font-mono-tabular text-[11px] text-ink-secondary break-all resize-none focus:outline-none"
+                    className="w-full p-2.5 rounded-xl bg-surface-inner border border-border-default font-mono-tabular text-[12px] text-ink-secondary break-all resize-none focus:outline-none"
                   />
                   <div className="flex items-center gap-2">
                     <PillButton
@@ -1817,15 +1955,20 @@ export function VoicesView({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setImportOpen(false)}
+            onClick={() => { if (!importingPack) setImportOpen(false) }}
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
           >
             <motion.div
+              ref={importPanelRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-modal="true"
+              aria-label={isZh ? '导入音色' : 'Import Voice'}
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md"
+              className="w-full max-w-md outline-none"
             >
               <ConcentricCard className="p-5 space-y-4 bg-surface-card border border-border-strong shadow-2xl">
                 <div className="flex items-start justify-between gap-3">
@@ -1833,15 +1976,16 @@ export function VoicesView({
                     <h3 className="font-display text-[15px] font-semibold text-ink-primary">
                       {isZh ? '导入音色' : 'Import Voice'}
                     </h3>
-                    <p className="text-[11.5px] text-ink-muted mt-0.5">
+                    <p className="text-[12px] text-ink-muted mt-0.5">
                       {isZh ? '支持 SONORA-V1 短分享码或离线 .sonora-voice 音色包' : 'Paste a SONORA-V1 code or load a .sonora-voice pack'}
                     </p>
                   </div>
                   <button
                     type="button"
+                    disabled={importingPack}
                     onClick={() => setImportOpen(false)}
                     aria-label={isZh ? '关闭' : 'Close'}
-                    className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer"
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1879,10 +2023,10 @@ export function VoicesView({
                       value={importCodeInput}
                       onChange={(e) => setImportCodeInput(e.target.value)}
                       placeholder={isZh ? '粘贴以 SONORA-V1. 开头的分享码…' : 'Paste SONORA-V1. share code…'}
-                      className="w-full p-3 rounded-xl bg-surface-inner border border-border-default font-mono-tabular text-[11.5px] text-ink-primary placeholder:text-ink-muted/60 resize-none focus:outline-none focus:border-amber-400/55"
+                      className="w-full p-3 rounded-xl bg-surface-inner border border-border-default font-mono-tabular text-[12px] text-ink-primary placeholder:text-ink-muted/60 resize-none focus:outline-none focus:border-amber-400/55"
                     />
                     <div className="flex justify-end gap-2">
-                      <PillButton size="sm" variant="ghost" soundEnabled={soundEnabled} onClick={() => setImportOpen(false)}>
+                      <PillButton size="sm" variant="ghost" disabled={importingPack} soundEnabled={soundEnabled} onClick={() => setImportOpen(false)}>
                         {isZh ? '取消' : 'Cancel'}
                       </PillButton>
                       <PillButton size="sm" variant="primary" soundEnabled={soundEnabled} onClick={handleImportShareCode}>
@@ -1904,7 +2048,7 @@ export function VoicesView({
                         e.target.value = ''
                       }}
                     />
-                    <label className="flex items-start gap-2.5 text-[11.5px] text-ink-secondary cursor-pointer select-none">
+                    <label className="flex items-start gap-2.5 text-[12px] text-ink-secondary cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={importConsent}
@@ -1918,7 +2062,7 @@ export function VoicesView({
                       </span>
                     </label>
                     <div className="flex justify-end gap-2 pt-1">
-                      <PillButton size="sm" variant="ghost" soundEnabled={soundEnabled} onClick={() => setImportOpen(false)}>
+                      <PillButton size="sm" variant="ghost" disabled={importingPack} soundEnabled={soundEnabled} onClick={() => setImportOpen(false)}>
                         {isZh ? '取消' : 'Cancel'}
                       </PillButton>
                       <PillButton

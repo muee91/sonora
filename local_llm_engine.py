@@ -9,8 +9,6 @@ work 100% offline with zero API keys while keeping `Breeze-TTS-2` (`:17868`) and
 from __future__ import annotations
 
 import atexit
-from collections import deque
-import hashlib
 import http.client
 import json
 import os
@@ -25,9 +23,9 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from download_mirrors import resolve_download_urls
+import model_download
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from breeze_engine import IS_WINDOWS, MAX_LOG_BYTES, _subprocess_kwargs
 
@@ -58,7 +56,7 @@ LLAMA_WIN_CPU_SHA256 = "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c398
 LOCAL_LLM_MODEL_ID = "qwen3.5-4b"
 LOCAL_LLM_MODEL_FILENAME = "Qwen3.5-4B-Q4_K_M.gguf"
 LOCAL_LLM_MODEL_URL = (
-    "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
+    "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf"
 )
 LOCAL_LLM_MODEL_SIZE_BYTES = 2740937888
 LOCAL_LLM_MODEL_SHA256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
@@ -595,8 +593,11 @@ class LocalLlmManager:
         speed_mbps: Optional[float] = None,
         eta_sec: Optional[int] = None,
         error: str = "",
+        expected_cancel_ev: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
         with self._lock:
+            if expected_cancel_ev is not None and self._cancel_event is not expected_cancel_ev:
+                return dict(self._install_state)
             prev = self._install_state
             entry: Dict[str, Any] = {
                 "state": state,
@@ -618,9 +619,20 @@ class LocalLlmManager:
             return dict(entry)
 
     def start_install(self) -> dict:
+        prev_worker: Optional[threading.Thread] = None
         with self._lock:
             if self._install_state.get("state") in ("running", "queued"):
                 return dict(self._install_state)
+            prev_worker = self._worker_thread
+        if prev_worker is not None and prev_worker.is_alive():
+            prev_worker.join(timeout=1.5)
+            if prev_worker.is_alive():
+                raise RuntimeError("正在停止上一次下载，请稍候。")
+        with self._lock:
+            if self._install_state.get("state") in ("running", "queued"):
+                return dict(self._install_state)
+            if self._worker_thread is not None and self._worker_thread.is_alive():
+                raise RuntimeError("正在停止上一次下载，请稍候。")
             tot_mb = round(LOCAL_LLM_MODEL_SIZE_BYTES / (1024.0 * 1024.0), 1)
             partial_mb = self._partial_mb()
             init_pct = (
@@ -686,129 +698,44 @@ class LocalLlmManager:
         pct_min: int,
         pct_max: int,
         cancel_event: Optional[threading.Event] = None,
-        expected_bytes: int = 0,
+        *,
+        expected_bytes: int,
+        expected_digest: str,
     ) -> int:
-        dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_suffix(dest.suffix + ".part")
-        max_attempts = 3
 
-        for attempt in range(max_attempts):
-            if cancel_event is not None and cancel_event.is_set():
-                raise _DownloadCancelled()
+        def report(downloaded, file_total, speed_mbps):
+            tot_bytes = max(file_total, downloaded)
+            dl_mb = round(downloaded / (1024.0 * 1024.0), 1)
+            tot_mb = round(tot_bytes / (1024.0 * 1024.0), 1)
+            frac = min(1.0, downloaded / float(max(1, tot_bytes)))
+            pct = int(round(pct_min + (pct_max - pct_min) * frac))
+            eta_sec = self._compute_eta_sec(downloaded, tot_bytes, speed_mbps)
+            size_str = (
+                f"{_fmt_size_mb(dl_mb)} / {_fmt_size_mb(tot_mb)}"
+                if tot_mb > 0.0
+                else _fmt_size_mb(dl_mb)
+            )
+            spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
+            self._set_install(
+                "running",
+                pct,
+                f"正在下载 {label}… {size_str}{spd_str}",
+                downloaded_mb=dl_mb,
+                total_mb=tot_mb,
+                speed_mbps=speed_mbps,
+                eta_sec=eta_sec,
+                error="",
+                expected_cancel_ev=cancel_event,
+            )
 
-            existing = part.stat().st_size if part.is_file() else 0
-            if expected_bytes > 0 and existing == expected_bytes:
-                os.replace(part, dest)
-                return existing
-
-            headers = {"User-Agent": "Sonora/2.0"}
-            if existing > 0:
-                headers["Range"] = f"bytes={existing}-"
-            candidates = resolve_download_urls(url) or [url]
-            req = urllib.request.Request(candidates[attempt % len(candidates)], headers=headers)
-
-            try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    status = int(getattr(resp, "status", 200) or 200)
-                    content_len = int(resp.headers.get("Content-Length") or 0)
-                    if status == 206 and existing > 0:
-                        open_mode = "ab"
-                        downloaded = existing
-                        cr = resp.headers.get("Content-Range") or ""
-                        m_cr = re.search(r"/(\d+)$", cr.strip())
-                        file_total = int(m_cr.group(1)) if m_cr else (existing + content_len)
-                    else:
-                        open_mode = "wb"
-                        downloaded = 0
-                        file_total = content_len or expected_bytes
-
-                    samples: Deque[Tuple[float, int]] = deque()
-                    samples.append((time.monotonic(), downloaded))
-                    last_update = 0.0
-                    with open(part, open_mode) as fh:
-                        while True:
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise _DownloadCancelled()
-                            chunk = resp.read(1024 * 256)
-                            if not chunk:
-                                break
-                            if cancel_event is not None and cancel_event.is_set():
-                                fh.write(chunk)
-                                fh.flush()
-                                raise _DownloadCancelled()
-                            fh.write(chunk)
-                            downloaded += len(chunk)
-                            now = time.monotonic()
-                            if (now - last_update) < 0.15 and (file_total <= 0 or downloaded < file_total):
-                                continue
-                            last_update = now
-                            samples.append((now, downloaded))
-                            while len(samples) > 2 and (now - samples[0][0]) > 2.5:
-                                samples.popleft()
-                            speed_mbps = 0.0
-                            if len(samples) >= 2:
-                                dt = samples[-1][0] - samples[0][0]
-                                db = max(0, samples[-1][1] - samples[0][1])
-                                if dt >= 0.15:
-                                    speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
-                            tot_bytes = max(file_total, downloaded)
-                            dl_mb = round(downloaded / (1024.0 * 1024.0), 1)
-                            tot_mb = round(tot_bytes / (1024.0 * 1024.0), 1)
-                            frac = min(1.0, downloaded / float(max(1, tot_bytes)))
-                            pct = int(round(pct_min + (pct_max - pct_min) * frac))
-                            eta_sec = self._compute_eta_sec(downloaded, tot_bytes, speed_mbps)
-                            size_str = (
-                                f"{_fmt_size_mb(dl_mb)} / {_fmt_size_mb(tot_mb)}"
-                                if tot_mb > 0.0
-                                else _fmt_size_mb(dl_mb)
-                            )
-                            spd_str = f" ({speed_mbps:.1f} MB/s)" if speed_mbps > 0.05 else ""
-                            self._set_install(
-                                "running",
-                                pct,
-                                f"正在下载 {label}… {size_str}{spd_str}",
-                                downloaded_mb=dl_mb,
-                                total_mb=tot_mb,
-                                speed_mbps=speed_mbps,
-                                eta_sec=eta_sec,
-                                error="",
-                            )
-                os.replace(part, dest)
-                return downloaded
-            except _DownloadCancelled:
-                raise
-            except urllib.error.HTTPError as exc:
-                if exc.code == 416:
-                    if expected_bytes > 0 and existing == expected_bytes:
-                        os.replace(part, dest)
-                        return existing
-                    part.unlink(missing_ok=True)
-                    if attempt + 1 < max_attempts:
-                        continue
-                raise
-            except (TimeoutError, urllib.error.URLError, http.client.HTTPException, ConnectionError, OSError):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise _DownloadCancelled()
-                if attempt + 1 >= max_attempts:
-                    raise
-                if cancel_event is not None:
-                    if cancel_event.wait(1.5):
-                        raise _DownloadCancelled()
-                else:
-                    time.sleep(1.5)
-
-        raise RuntimeError(f"下载 {label} 失败（重试次数已耗尽）。")
-
-    @staticmethod
-    def _sha256_file(path: Path) -> str:
-        h = hashlib.sha256()
-        with open(path, "rb") as fh:
-            while True:
-                buf = fh.read(1024 * 1024)
-                if not buf:
-                    break
-                h.update(buf)
-        return h.hexdigest()
+        try:
+            return model_download.download(
+                url, dest, part, expected_bytes, expected_digest,
+                cancel_event or threading.Event(), model_download.metered(part, expected_bytes, report),
+            )
+        except model_download.Paused:
+            raise _DownloadCancelled() from None
 
     def _install_llama_binary(self, cancel_ev: threading.Event) -> Path:
         sys_name = platform.system()
@@ -828,12 +755,9 @@ class LocalLlmManager:
                     pct_max=8,
                     cancel_event=cancel_ev,
                     expected_bytes=LLAMA_MAC_ARM64_SIZE,
+                    expected_digest=LLAMA_MAC_ARM64_SHA256,
                 )
-                digest = self._sha256_file(tgz)
-                if digest != LLAMA_MAC_ARM64_SHA256:
-                    tgz.unlink(missing_ok=True)
-                    raise RuntimeError(f"llama-server {LLAMA_CPP_VERSION} SHA-256 校验失败。")
-                self._set_install("running", 9, f"正在解压 llama-server {LLAMA_CPP_VERSION}…")
+                self._set_install("running", 9, f"正在解压 llama-server {LLAMA_CPP_VERSION}…", expected_cancel_ev=cancel_ev)
                 self.shutdown(fast=True)
                 return extract_llama_tarball(tgz, bdir)
             finally:
@@ -877,12 +801,9 @@ class LocalLlmManager:
                         pct_max=8,
                         cancel_event=cancel_ev,
                         expected_bytes=expected_sz,
+                        expected_digest=expected_sha,
                     )
-                    digest = self._sha256_file(zpath)
-                    if digest != expected_sha:
-                        zpath.unlink(missing_ok=True)
-                        raise RuntimeError(f"{label} SHA-256 校验失败。")
-                    self._set_install("running", 9, f"正在解压 {label}…")
+                    self._set_install("running", 9, f"正在解压 {label}…", expected_cancel_ev=cancel_ev)
                     self.shutdown(fast=True)
                     return extract_llama_zip(zpath, bdir)
                 except _DownloadCancelled:
@@ -917,6 +838,7 @@ class LocalLlmManager:
                     pct_max=99,
                     cancel_event=cancel_ev,
                     expected_bytes=LOCAL_LLM_MODEL_SIZE_BYTES,
+                    expected_digest=LOCAL_LLM_MODEL_SHA256,
                 )
 
             final_mb = round(mp.stat().st_size / (1024.0 * 1024.0), 1) if mp.is_file() else tot_mb
@@ -929,6 +851,7 @@ class LocalLlmManager:
                 speed_mbps=0.0,
                 eta_sec=0,
                 error="",
+                expected_cancel_ev=cancel_ev,
             )
         except _DownloadCancelled:
             partial_mb = self._partial_mb()
@@ -946,16 +869,43 @@ class LocalLlmManager:
                 speed_mbps=0.0,
                 eta_sec=None,
                 error="",
+                expected_cancel_ev=cancel_ev,
             )
         except Exception as exc:
-            self._set_install(
-                "error",
-                0,
-                str(exc),
-                speed_mbps=0.0,
-                eta_sec=None,
-                error=str(exc),
-            )
+            if cancel_ev.is_set():
+                partial_mb = self._partial_mb()
+                pct = (
+                    max(0, min(95, int(round((partial_mb / tot_mb) * 100))))
+                    if (partial_mb > 0 and tot_mb > 0)
+                    else 0
+                )
+                self._set_install(
+                    "idle",
+                    pct,
+                    "已暂停下载（已保留断点续传）",
+                    downloaded_mb=partial_mb,
+                    total_mb=tot_mb,
+                    speed_mbps=0.0,
+                    eta_sec=None,
+                    error="",
+                    expected_cancel_ev=cancel_ev,
+                )
+            else:
+                self._set_install(
+                    "error",
+                    0,
+                    str(exc),
+                    speed_mbps=0.0,
+                    eta_sec=None,
+                    error=str(exc),
+                    expected_cancel_ev=cancel_ev,
+                )
+        finally:
+            with self._lock:
+                if self._worker_thread is threading.current_thread():
+                    self._worker_thread = None
+                if self._cancel_event is cancel_ev:
+                    self._cancel_event = None
 
     def _truncate_log_if_large(self, log_path: Path) -> None:
         try:

@@ -817,6 +817,110 @@ describe('RemoteApp mobile local player & security invariants', () => {
     vi.useRealTimers()
   })
 
+  it('survives a desktop restart: stays paired through network errors, reconnects with the same session and re-fetches the library (fresh media handles)', async () => {
+    vi.useFakeTimers()
+    let networkDown = false
+    let libFetchCount = 0
+    const sockets: FakeMobileSocket[] = []
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (networkDown) throw new TypeError('Failed to fetch')
+      if (url === '/api/remote/session') {
+        return jsonResp({
+          ok: true,
+          authenticated: true,
+          desktop_connected: true,
+          session: { session_id: 'rem_restart', device_name: 'Phone', created_at: 1700000000 },
+          csrf_token: 'csrf_restart_123',
+        })
+      }
+      if (url === '/api/remote/presets') return jsonResp(SAMPLE_PRESETS)
+      if (url === '/api/remote/tasks') return jsonResp({ ok: true, addon_task: null, engine_busy: false, tasks: [] })
+      if (url.startsWith('/api/remote/library')) {
+        libFetchCount += 1
+        return jsonResp({ ok: true, items: SAMPLE_LIBRARY, total: SAMPLE_LIBRARY.length })
+      }
+      return jsonResp({ ok: true })
+    })
+    const apiClient = new RemoteApiClient({ fetchImpl: fetchMock as unknown as typeof fetch })
+
+    await act(async () => {
+      root.render(
+        <RemoteApp
+          apiClient={apiClient}
+          locationOverride={{ protocol: 'http:', host: '192.168.1.24:8799', pathname: '/remote', hash: '' }}
+          createWebSocket={(url) => {
+            const s = new FakeMobileSocket(url)
+            sockets.push(s)
+            return s
+          }}
+          initialLang="zh"
+          initialTheme="dark"
+          taskPollMs={0}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(sockets).toHaveLength(1)
+
+    const syncFrame = {
+      type: 'sync',
+      session_id: 'rem_restart',
+      desktop_connected: true,
+      addon_task: null,
+      engine_busy: false,
+      tasks: [],
+    }
+    await act(async () => {
+      sockets[0].emitOpen()
+      sockets[0].emitJson(syncFrame)
+    })
+    await flushMicrotasks()
+    const libAfterFirstSync = libFetchCount
+
+    // Desktop goes down: WS drops (server closing) and every request fails at the network layer.
+    networkDown = true
+    await act(async () => {
+      sockets[0].emitClose(1001, 'Remote control disabled')
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-revoked-banner"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-ws-disconnected-banner"]')).not.toBeNull()
+
+    // Backoff keeps retrying (never gives up, never declares the session revoked) while the desktop is away.
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(16000)
+      })
+      await flushMicrotasks()
+      const last = sockets[sockets.length - 1]
+      await act(async () => {
+        last.emitClose(1006, 'refused')
+      })
+      await flushMicrotasks()
+    }
+    expect(container.querySelector('[data-testid="remote-revoked-banner"]')).toBeNull()
+    expect(apiClient.getCsrfToken()).toBe('csrf_restart_123')
+
+    // Desktop is back with the persisted session: same session_id syncs, library is refreshed.
+    networkDown = false
+    await act(async () => {
+      vi.advanceTimersByTime(16000)
+    })
+    await flushMicrotasks()
+    const reborn = sockets[sockets.length - 1]
+    await act(async () => {
+      reborn.emitOpen()
+      reborn.emitJson(syncFrame)
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-testid="remote-revoked-banner"]')).toBeNull()
+    expect(container.querySelector('[data-testid="remote-ws-disconnected-banner"]')).toBeNull()
+    expect(libFetchCount).toBeGreaterThan(libAfterFirstSync)
+    vi.useRealTimers()
+  })
+
   it('shows retryable offline view on non-401 network failure during checkSession without clearing session', async () => {
     let fail = true
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

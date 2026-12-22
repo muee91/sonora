@@ -22,6 +22,8 @@ from fastapi.testclient import TestClient
 
 import os
 os.environ.setdefault("SONORA_DISABLE_ENGINE_ATEXIT", "1")
+os.environ.setdefault("SONORA_REMOTE_AUTORESTORE", "0")
+os.environ.setdefault("SONORA_REMOTE_STATE_FILE", os.path.join(__import__("tempfile").mkdtemp(prefix="sonora-test-remote-"), "remote_state.json"))
 os.environ.setdefault("BREEZE_PORT", "27868")
 os.environ.setdefault("SFX_PORT", "27869")
 os.environ.setdefault("AUDIOCPP_ADDON_PORT", "27871")
@@ -986,6 +988,7 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
                     return_value={"song_ready": False, "addons": [], "song_model": "ace_step"},
                 ),
                 patch.object(server.addon_manager, "is_installed", return_value=False),
+                patch.object(server.flash_native, "runtime_present", return_value=False),
                 patch.dict(server.os.environ, {"GEMINI_API_KEY": ""}, clear=False),
             ):
                 r_tts = client.post(

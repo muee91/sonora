@@ -622,7 +622,7 @@ export function RemoteControlCard({
           </h2>
           <span
             data-testid="remote-status-badge"
-            className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap ${
               isEnabled ? 'text-status-emerald-ink' : 'text-ink-muted'
             }`}
           >
@@ -675,7 +675,7 @@ export function RemoteControlCard({
               <div
                 role="status"
                 data-testid="remote-poll-error"
-                className="px-5 py-2.5 bg-status-amber-bg/45 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-status-amber-ink"
+                className="px-5 py-2.5 bg-status-amber-bg/45 flex flex-wrap items-center justify-between gap-2 text-[12px] text-status-amber-ink"
               >
                 <span className="flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -699,7 +699,7 @@ export function RemoteControlCard({
               <div
                 role="alert"
                 data-testid="remote-last-error"
-                className="px-5 py-2.5 bg-status-rose-bg/45 flex items-start gap-2 text-[11.5px] text-status-rose-ink"
+                className="px-5 py-2.5 bg-status-rose-bg/45 flex items-start gap-2 text-[12px] text-status-rose-ink"
               >
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
@@ -725,13 +725,13 @@ export function RemoteControlCard({
                     </span>
                   )}
                 </div>
-                <p className="text-[11.5px] text-ink-muted leading-relaxed">
+                <p className="text-[13.5px] text-ink-muted leading-relaxed">
                   {txt(COPY.remote.sectionSubtitle, isZh)}
                 </p>
                 {status && !isEnabled && !canEnable && (
                   <p
                     data-testid="remote-switch-disabled-reason"
-                    className="text-[11px] text-status-amber-ink"
+                    className="text-[12px] text-status-amber-ink"
                   >
                     {txt(COPY.remote.switchDisabledNoNic, isZh)}
                   </p>
@@ -761,7 +761,7 @@ export function RemoteControlCard({
                     {activeInterface && (
                       <span
                         data-testid="remote-interface-kind-badge"
-                        className={`text-[10.5px] px-2 py-0.5 rounded-full border ${
+                        className={`text-[12px] px-2 py-0.5 rounded-full border ${
                           activeInterface.is_vpn || activeInterface.is_cgnat
                             ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
                             : activeInterface.is_virtual
@@ -773,7 +773,7 @@ export function RemoteControlCard({
                       </span>
                     )}
                   </div>
-                  <p className="text-[11.5px] text-ink-muted mt-0.5">
+                  <p className="text-[12px] text-ink-muted mt-0.5">
                     {txt(COPY.remote.interfaceDesc, isZh)}
                   </p>
                 </div>
@@ -810,7 +810,7 @@ export function RemoteControlCard({
                   <span
                     role="status"
                     data-testid="remote-no-interfaces"
-                    className="text-[11.5px] text-status-amber-ink bg-status-amber-bg border border-status-amber-border px-3 py-1 rounded-full"
+                    className="text-[12px] text-status-amber-ink bg-status-amber-bg border border-status-amber-border px-3 py-1 rounded-full"
                   >
                     {txt(COPY.remote.noInterfaces, isZh)}
                   </span>
@@ -821,7 +821,7 @@ export function RemoteControlCard({
                 <div
                   role="status"
                   data-testid="remote-vpn-nic-warning"
-                  className="rounded-xl bg-status-amber-bg/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[11.5px] text-status-amber-ink"
+                  className="rounded-xl bg-status-amber-bg/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[12px] text-status-amber-ink"
                 >
                   <div className="flex items-start gap-2 min-w-0 flex-1">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
@@ -854,7 +854,7 @@ export function RemoteControlCard({
               {interfaces.length > 1 && (
                 <p
                   data-testid="remote-interface-switch-hint"
-                  className="text-[11px] text-ink-muted"
+                  className="text-[12px] text-ink-muted"
                 >
                   {txt(COPY.remote.interfaceSwitchHint, isZh)}
                 </p>
@@ -866,7 +866,7 @@ export function RemoteControlCard({
               <div className="px-5 py-4 flex flex-col sm:flex-row items-start gap-5">
                 {/* High-contrast light QR plate (reliable camera scan in both dark & light themes) */}
                 <div className="shrink-0 flex flex-col items-center gap-2">
-                  <div className="bg-white p-3 rounded-2xl border border-black/10 shadow-sm w-[184px] h-[184px] flex items-center justify-center">
+                  <div className="bg-[#ece8e0] p-3 rounded-xl border border-black/10 w-[176px] h-[176px] flex items-center justify-center">
                     <svg
                       role="img"
                       aria-label={txt(COPY.a11y.remoteQrImage, isZh)}
@@ -902,19 +902,19 @@ export function RemoteControlCard({
                         })}
                       </span>
                     </div>
-                    <p className="text-[11.5px] text-ink-muted leading-relaxed">
+                    <p className="text-[13.5px] text-ink-muted leading-relaxed">
                       {txt(COPY.remote.qrSubtitle, isZh)}
                     </p>
                   </div>
 
                   {boundAddress && (
-                    <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-secondary">
+                    <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary">
                       <span>{txt(COPY.remote.bindAddressLabel, isZh)}:</span>
                       <code className="font-mono-tabular px-2 py-0.5 rounded-lg bg-surface-inner border border-border-subtle text-ink-primary select-all">
                         {`http://${boundAddress}/remote`}
                       </code>
                       {status?.desktop_connected && (
-                        <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-status-emerald-bg border border-status-emerald-border text-status-emerald-ink">
+                        <span className="text-[12px] px-2 py-0.5 rounded-full bg-status-emerald-bg border border-status-emerald-border text-status-emerald-ink">
                           {txt(COPY.remote.desktopBridgeOnline, isZh)}
                         </span>
                       )}
@@ -927,7 +927,7 @@ export function RemoteControlCard({
                       className="rounded-xl bg-surface-inner/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
                     >
                       <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                        <div className="flex items-center gap-1.5 text-[12px] text-ink-muted">
                           <KeyRound className="w-3 h-3 shrink-0" aria-hidden="true" />
                           <span>{txt(COPY.remote.pairCodeTitle, isZh)}</span>
                         </div>
@@ -996,7 +996,7 @@ export function RemoteControlCard({
                   </div>
 
                   {sessions.length > 0 ? (
-                    <div data-testid="remote-qr-tips" className="pt-0.5 text-[11px] text-ink-muted">
+                    <div data-testid="remote-qr-tips" className="pt-0.5 text-[12px] text-ink-muted">
                       <button
                         type="button"
                         aria-expanded={tipsExpanded}
@@ -1020,7 +1020,7 @@ export function RemoteControlCard({
                   ) : (
                     <div
                       data-testid="remote-qr-tips"
-                      className="space-y-1 pt-0.5 text-[11px] text-ink-muted leading-relaxed"
+                      className="space-y-1 pt-0.5 text-[13.5px] text-ink-muted leading-relaxed"
                     >
                       <div className="font-medium text-ink-secondary">
                         {txt(COPY.remote.qrTipsTitle, isZh)}
@@ -1050,7 +1050,7 @@ export function RemoteControlCard({
                     </span>
                     <span
                       data-testid="remote-pairing-expired-badge"
-                      className={`text-[11px] px-2.5 py-0.5 rounded-full border ${
+                      className={`text-[12px] px-2.5 py-0.5 rounded-full border ${
                         pairingUrl && !validPairingUrl
                           ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
                           : sessions.length > 0
@@ -1076,7 +1076,7 @@ export function RemoteControlCard({
                     data-testid="remote-pairing-expired-box"
                     role="status"
                     aria-label={txt(COPY.remote.qrExpiredOverlayHint, isZh)}
-                    className="text-[11.5px] text-ink-muted leading-relaxed"
+                    className="text-[13.5px] text-ink-muted leading-relaxed"
                   >
                     {pairingUrl && !validPairingUrl
                       ? txt(COPY.remote.qrInvalidUrl, isZh)
@@ -1088,13 +1088,13 @@ export function RemoteControlCard({
                   </p>
 
                   {boundAddress && (
-                    <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-secondary">
+                    <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary">
                       <span>{txt(COPY.remote.bindAddressLabel, isZh)}:</span>
                       <code className="font-mono-tabular px-2 py-0.5 rounded-lg bg-surface-inner border border-border-subtle text-ink-primary select-all">
                         {`http://${boundAddress}/remote`}
                       </code>
                       {status?.desktop_connected && (
-                        <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-status-emerald-bg border border-status-emerald-border text-status-emerald-ink">
+                        <span className="text-[12px] px-2 py-0.5 rounded-full bg-status-emerald-bg border border-status-emerald-border text-status-emerald-ink">
                           {txt(COPY.remote.desktopBridgeOnline, isZh)}
                         </span>
                       )}
@@ -1158,7 +1158,7 @@ export function RemoteControlCard({
                 </div>
 
                 {sessions.length === 0 ? (
-                  <p className="text-[11.5px] text-ink-muted">
+                  <p className="text-[12px] text-ink-muted">
                     {txt(COPY.remote.devicesEmpty, isZh)}
                   </p>
                 ) : (
@@ -1177,7 +1177,7 @@ export function RemoteControlCard({
                               {sess.client_ip}
                             </span>
                             <span
-                              className={`text-[10.5px] px-2 py-0.5 rounded-full border ${
+                              className={`text-[12px] px-2 py-0.5 rounded-full border ${
                                 sess.ws_connected
                                   ? 'bg-status-emerald-bg border-status-emerald-border text-status-emerald-ink'
                                   : 'bg-surface-card border-border-subtle text-ink-muted'
@@ -1227,7 +1227,7 @@ export function RemoteControlCard({
                   type="button"
                   aria-expanded={securityExpanded}
                   onClick={() => setSecurityExpanded((v) => !v)}
-                  className="inline-flex items-center gap-2 text-[11.5px] text-ink-muted hover:text-ink-secondary transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-2 text-[12px] text-ink-muted hover:text-ink-secondary transition-colors cursor-pointer"
                 >
                   <ShieldAlert
                     className="w-3.5 h-3.5 text-status-amber-ink shrink-0"
@@ -1240,7 +1240,7 @@ export function RemoteControlCard({
                   />
                 </button>
                 {securityExpanded && (
-                  <div className="min-w-0 space-y-1 text-[11.5px] leading-relaxed mt-2 pl-[22px]">
+                  <div className="min-w-0 space-y-1 text-[12px] leading-relaxed mt-2 pl-[22px]">
                     <p className="text-ink-secondary">
                       {txt(COPY.remote.securityHttpNotice, isZh)}
                     </p>
@@ -1259,7 +1259,7 @@ export function RemoteControlCard({
                   className="w-4 h-4 text-status-amber-ink shrink-0 mt-0.5"
                   aria-hidden="true"
                 />
-                <div className="min-w-0 space-y-1 text-[11.5px] leading-relaxed">
+                <div className="min-w-0 space-y-1 text-[12px] leading-relaxed">
                   <div className="font-medium text-ink-primary">
                     {txt(COPY.remote.securityTitle, isZh)}
                   </div>

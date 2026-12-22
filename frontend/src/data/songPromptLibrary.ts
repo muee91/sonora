@@ -1,9 +1,39 @@
-export type PromptLangFilter = 'all' | 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'zxx' | 'saved'
+export type PromptScope = 'full' | 'style' | 'lyrics'
+
+export function parseFlashExamples(rows: unknown): SongPromptPreset[] {
+  if (!Array.isArray(rows)) throw new Error('Invalid Flash catalog')
+  return rows.map(row => {
+    if (!row || !['id','language','family','style','caption'].every(key =>
+      typeof row[key] === 'string' && row[key].trim()) ||
+      (row.lyrics != null && typeof row.lyrics !== 'string')) throw new Error('Invalid Flash example')
+    const language = row.language.trim().toLowerCase()
+    const instrumental = language === 'instrumental' || language === 'zxx' || !row.lyrics?.trim()
+    return {
+      id: 'flash-' + row.id, title: row.style + ' · ' + row.id,
+      family: row.family, style: row.style, stylePrompt: row.caption,
+      language: instrumental ? 'zxx' : language, instrumental,
+      lyrics: instrumental ? '' : row.lyrics,
+    }
+  })
+}
+
+export function promptChanges(item: SongPromptPreset, scope: PromptScope) {
+  const language = (['zh','yue','en','ja','ko'] as const).find(code => code === item.language) ?? ('auto' as const)
+  const vocals = scope !== 'style' && (scope === 'full' || (!item.instrumental && !!item.lyrics.trim()))
+  return {
+    stylePrompt: scope !== 'lyrics' ? item.stylePrompt : undefined,
+    lyrics: vocals ? (item.instrumental ? '' : item.lyrics) : undefined,
+    instrumental: vocals ? !!item.instrumental : undefined,
+    language: vocals && !item.instrumental ? language : undefined,
+    metadata: scope === 'full' ? item : undefined,
+  }
+}
 
 export interface SongPromptPreset {
   id: string
   title: string
-  language: 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'zxx'
+  language: string
+  style?: string
   family: string
   stylePrompt: string
   lyrics: string
@@ -13,7 +43,49 @@ export interface SongPromptPreset {
   savedAt?: string
 }
 
+export interface AceTuning {
+  enableThinking: boolean
+  lmTemperature: number
+  lmGuidanceScale: number
+  lmTopK: number
+  lmTopP: number
+  lmRepetitionPenalty: number
+  samplerMode: 'euler' | 'heun'
+  aceSteps: number
+  aceCfgSteps: number
+  aceGuidanceScale: number
+  aceShift: number
+  retakeVariance: number
+  retakeSeed: string
+}
+
+function parseAceTuning(raw: unknown): AceTuning | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const obj = raw as Record<string, unknown>
+  function bounded(key: string, min: number, max: number, fallback: number) {
+    const value = obj[key]
+    return typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback
+  }
+  return {
+    enableThinking: obj.enableThinking !== false,
+    lmTemperature: bounded('lmTemperature', .3, 1.5, .85),
+    lmGuidanceScale: bounded('lmGuidanceScale', 1, 4, 2),
+    lmTopK: Math.round(bounded('lmTopK', 0, 500, 0)),
+    lmTopP: bounded('lmTopP', .1, 1, .9),
+    lmRepetitionPenalty: bounded('lmRepetitionPenalty', .8, 1.5, 1),
+    samplerMode: obj.samplerMode === 'heun' ? 'heun' : 'euler',
+    aceSteps: Math.round(bounded('aceSteps', 4, 8, 8)),
+    aceCfgSteps: Math.round(bounded('aceCfgSteps', 8, 60, 32)),
+    aceGuidanceScale: bounded('aceGuidanceScale', 1, 15, 7),
+    aceShift: bounded('aceShift', 1, 5, 3),
+    retakeVariance: bounded('retakeVariance', 0, 1, 0),
+    retakeSeed: /^\d{1,10}$/.test(String(obj.retakeSeed)) && Number(obj.retakeSeed) <= 2147483647
+      ? String(obj.retakeSeed) : '',
+  }
+}
+
 export interface PortableSongParams {
+  aceTuning?: AceTuning
   version: 1
   title?: string
   stylePrompt: string
@@ -371,6 +443,7 @@ export function parsePortableSongParamsJson(raw: string): PortableSongParams {
     timesignature: typeof obj.timesignature === 'string' ? obj.timesignature : undefined,
     negativePrompt: typeof obj.negativePrompt === 'string' ? obj.negativePrompt : undefined,
     seed,
+    aceTuning: parseAceTuning(obj.aceTuning),
     modelId: typeof obj.modelId === 'string' ? obj.modelId : undefined,
     loraPath: typeof obj.loraPath === 'string' ? obj.loraPath : undefined,
     loraScale,

@@ -1,3 +1,4 @@
+import { ignoredKey, overlayOpen } from '../../lib/shortcuts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -32,6 +33,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import { downloadBlob, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../../lib/api'
+import { formatDesktopError } from '../../lib/errors'
 import { revealInFolderLabel } from '../../lib/platform'
 import { AUDIO_SPACE_PRESETS, type AudioSpaceMode } from '../../lib/audio-space'
 import { deriveSongTitle, estimateLyricTimings, formatTimecode, normalizeAudioUrl, stripLyricPronunciationHints } from '../../lib/audio'
@@ -82,7 +84,7 @@ export interface ImmersiveMusicPlayerProps {
       duration?: number
     },
     force?: boolean,
-  ) => Promise<void>
+  ) => Promise<unknown>
   onFixLyrics?: (lineIndex?: number) => void
   onUpdateSongMeta?: (
     songId: string,
@@ -106,7 +108,8 @@ export interface ImmersiveMusicPlayerProps {
   isSeparating?: boolean
   onSeparateSong?: (songId: string, mode: '2stem' | '6stem') => void
   onPauseMainAudio?: () => void
-  onResumeMainAudioAt?: (timeSec: number, shouldPlay: boolean) => void
+  onResumeMainAudioAt?: (timeSec: number, shouldPlay: boolean, expectedTrackId?: string) => void
+  queueLength?: number
   onVisualMetaChange?: (meta: { sections: SongSectionBand[]; accentRgb?: string }) => void
   onExternalTransportChange?: (transport: ExternalTransportState | null) => void
   onNotify?: (
@@ -166,6 +169,7 @@ export function ImmersiveMusicPlayer({
   onSeparateSong,
   onPauseMainAudio,
   onResumeMainAudioAt,
+  queueLength,
   onVisualMetaChange,
   onExternalTransportChange,
   onNotify,
@@ -260,7 +264,7 @@ export function ImmersiveMusicPlayer({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+        if (ignoredKey(e) || overlayOpen()) return
         onClose()
       }
     }
@@ -466,6 +470,7 @@ export function ImmersiveMusicPlayer({
     setMixerLoadProgress({ loaded: 0, total: 0 })
     if (channelMeta.length === 0 || !track?.id) return
 
+    const activeTrackId = track.id
     const ctrl = new AbortController()
     preloadCtrlRef.current = ctrl
     const engine = new StemMixerEngine()
@@ -525,7 +530,7 @@ export function ImmersiveMusicPlayer({
       setMixerLoading(false)
       onExternalTransportChangeRef.current?.(null)
       if (wasActive) {
-        onResumeMainAudioAtRef.current?.(resumeAt, shouldResume)
+        onResumeMainAudioAtRef.current?.(resumeAt, shouldResume, activeTrackId)
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -588,8 +593,8 @@ export function ImmersiveMusicPlayer({
           setMixerLoading(false)
           setMixerLoadError(
             isZh
-              ? `加载分轨失败：${err instanceof Error ? err.message : String(err)}`
-              : `Failed to load stems: ${err instanceof Error ? err.message : String(err)}`,
+              ? `加载分轨失败：${formatDesktopError(err, isZh)}`
+              : `Failed to load stems: ${formatDesktopError(err, isZh)}`,
           )
         })
     }, 280)
@@ -873,14 +878,14 @@ export function ImmersiveMusicPlayer({
               label: revealInFolderLabel(isZh),
               onClick: () => {
                 revealExportedPath(res.savedPath).catch((err) =>
-                  onNotify?.(err instanceof Error ? err.message : String(err), 'error'),
+                  onNotify?.(formatDesktopError(err, isZh), 'error'),
                 )
               },
             }
           : undefined,
       )
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+      onNotify?.(formatDesktopError(err, isZh), 'error')
     } finally {
       setExportingFmt(null)
     }
@@ -898,6 +903,10 @@ export function ImmersiveMusicPlayer({
   }
 
   const activeLyricText = activeLineIdx >= 0 ? singableLines[activeLineIdx] || '' : ''
+  const canStepQueue =
+    typeof queueLength === 'number'
+      ? queueLength > 1
+      : Boolean(player.track?.fromQueue || songs.length > 1)
 
   return (
     <motion.div
@@ -979,12 +988,14 @@ export function ImmersiveMusicPlayer({
               playUiSound('switch', soundEnabled)
               setPlaylistOpen(true)
             }}
-            aria-label={isZh ? '播放列表' : 'Playlist'}
+            aria-label={isZh ? `播放列表 (${songs.length})` : `Playlist (${songs.length})`}
             title={isZh ? `播放列表 (${songs.length})` : `Playlist (${songs.length})`}
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
           >
             <ListMusic className="w-4 h-4" />
-            <span className="font-mono-tabular text-[11px] opacity-75">{songs.length}</span>
+            {songs.length > 0 && (
+              <span className="font-mono-tabular text-[11px] opacity-80">{songs.length}</span>
+            )}
           </button>
 
           <DropdownMenu sound={soundEnabled}>
@@ -1135,7 +1146,7 @@ export function ImmersiveMusicPlayer({
                           }}
                         >
                           <span className={`w-1.5 h-1.5 rounded-full mr-2 shrink-0 ${activeSp ? 'bg-amber-400' : 'bg-transparent border border-border-strong'}`} />
-                          <span className={activeSp ? 'text-amber-400 font-medium' : ''}>
+                          <span className={activeSp ? 'text-status-amber-ink font-medium' : ''}>
                             {isZh ? sp.labelZh : sp.labelEn}
                           </span>
                         </DropdownMenuItem>
@@ -1191,7 +1202,7 @@ export function ImmersiveMusicPlayer({
                   onSelect={() => {
                     playUiSound('tap', soundEnabled)
                     revealExportedPath().catch((err) =>
-                      onNotify?.(err instanceof Error ? err.message : String(err), 'error'),
+                      onNotify?.(formatDesktopError(err, isZh), 'error'),
                     )
                   }}
                 >
@@ -1205,7 +1216,7 @@ export function ImmersiveMusicPlayer({
       </div>
 
       {/* Pure Open Sanctuary Stage (cinema-flush spacing!) */}
-      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-6 sm:px-10 lg:px-12 xl:px-16 pt-10 pb-36 lg:pb-24">
+      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-6 sm:px-10 lg:px-12 xl:px-16 pt-10 pb-44 lg:pb-44">
         <div
           className={`max-w-[1360px] mx-auto h-full min-h-0 ${
             hasLyrics || mixerOpen
@@ -1219,9 +1230,23 @@ export function ImmersiveMusicPlayer({
           >
             {(matchedSong?.coverUrl || track.coverUrl) ? (
               <div
+                role="button"
+                tabIndex={0}
+                aria-pressed={artMode === 'vinyl'}
+                aria-label={
+                  isZh
+                    ? `切换专辑封套与黑胶视图（当前：${artMode === 'vinyl' ? '半抽黑胶' : '专辑封套'}）`
+                    : `Toggle album sleeve and vinyl view (current: ${artMode})`
+                }
                 onClick={toggleArtMode}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    toggleArtMode()
+                  }
+                }}
                 title={isZh ? '点击切换「专辑封套 / 半抽黑胶」' : 'Click to toggle sleeve / vinyl'}
-                className={`group relative shrink-0 cursor-pointer transition-[width,height,transform] duration-500 ${
+                className={`group relative shrink-0 cursor-pointer rounded-[22px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-4 focus-visible:ring-offset-surface-canvas transition-[width,height,transform] duration-500 ${
                   hasLyrics || mixerOpen
                     ? 'w-56 h-56 sm:w-64 sm:h-64 xl:w-[328px] xl:h-[328px]'
                     : 'w-64 h-64 sm:w-72 sm:h-72 xl:w-[360px] xl:h-[360px]'
@@ -1232,7 +1257,7 @@ export function ImmersiveMusicPlayer({
                   style={{
                     background: `radial-gradient(circle, rgba(${coverPalette[0]}, 0.52) 0%, rgba(${coverPalette[1]}, 0.22) 60%, transparent 100%)`,
                   }}
-                  className="absolute inset-2 rounded-3xl blur-3xl translate-y-6 opacity-70 dark:opacity-90 transition-all duration-700"
+                  className="absolute inset-2 rounded-3xl blur-3xl translate-y-6 opacity-70 dark:opacity-90 transition-opacity duration-700"
                 />
                 {/* Sliding custom-labeled obsidian LP emerging from behind the cover sleeve */}
                 <div
@@ -1371,7 +1396,7 @@ export function ImmersiveMusicPlayer({
                       onChangeAudioSpace('studio')
                     }}
                     title={isZh ? '点击恢复原声直出' : 'Click to reset to Studio'}
-                    className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full bg-amber-400/15 border border-amber-400/30 text-[10.5px] font-medium text-amber-400 cursor-pointer"
+                    className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full bg-status-amber-bg border border-status-amber-border text-[10.5px] font-medium text-status-amber-ink cursor-pointer"
                   >
                     <span>
                       {isZh
@@ -1399,7 +1424,7 @@ export function ImmersiveMusicPlayer({
               </button>
               <button
                 type="button"
-                disabled={songs.length <= 1}
+                disabled={!canStepQueue}
                 title={isZh ? '上一首' : 'Previous'}
                 aria-label={isZh ? '上一首' : 'Previous'}
                 onClick={() => {
@@ -1432,7 +1457,7 @@ export function ImmersiveMusicPlayer({
               </motion.button>
               <button
                 type="button"
-                disabled={songs.length <= 1}
+                disabled={!canStepQueue}
                 title={isZh ? '下一首' : 'Next'}
                 aria-label={isZh ? '下一首' : 'Next'}
                 onClick={() => {
@@ -1541,12 +1566,12 @@ export function ImmersiveMusicPlayer({
                     onTouchStart={() => {
                       manualScrollUntilRef.current = Date.now() + 4000
                     }}
-                    className="relative flex-1 min-h-0 lg:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-10 lg:py-[24vh] pl-2 pr-2 sm:pr-4 space-y-6 will-change-transform lg:[mask-image:linear-gradient(to_bottom,transparent_0%,black_16%,black_82%,transparent_100%)]"
+                    className="relative flex-1 min-h-0 lg:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pt-10 pb-24 lg:pt-[18vh] lg:pb-[28vh] pl-2 pr-2 sm:pr-4 space-y-6 will-change-transform lg:[mask-image:linear-gradient(to_bottom,transparent_0%,black_12%,black_74%,transparent_94%)]"
                   >
                 {isInIntro && (
-                  <div className="flex items-center gap-2 text-[12px] text-ink-muted pb-1">
+                  <div className="flex items-center gap-2 text-[12px] text-ink-secondary dark:text-ink-muted pb-1">
                     <span
-                      className={`w-1.5 h-1.5 rounded-full bg-amber-400 ${
+                      className={`w-1.5 h-1.5 rounded-full bg-amber-500 dark:bg-amber-400 ${
                         displayPlaying ? 'animate-pulse' : ''
                       }`}
                     />
@@ -1555,8 +1580,8 @@ export function ImmersiveMusicPlayer({
                 )}
 
                 {hasLyrics && !isAligning && timingMode !== 'asr' && (
-                  <div className="mb-3 inline-flex items-center gap-2 text-[11px] text-ink-muted/85 select-none">
-                    <span className="border-b border-dotted border-ink-muted/50">
+                  <div className="mb-3 inline-flex items-center gap-2 text-[11px] text-ink-secondary dark:text-ink-muted/85 select-none">
+                    <span className="border-b border-dotted border-ink-secondary/60 dark:border-ink-muted/50">
                       {isZh ? '估算时间轴 · 未精确对齐' : 'Estimated timing · not ASR-aligned'}
                     </span>
                     {onRequestAlign && track && (
@@ -1575,7 +1600,7 @@ export function ImmersiveMusicPlayer({
                             true,
                           )
                         }}
-                        className="text-amber-600 dark:text-amber-300/90 hover:underline cursor-pointer"
+                        className="text-status-amber-ink font-medium hover:underline cursor-pointer"
                       >
                         {isZh ? '重新对齐' : 'Retry'}
                       </button>
@@ -1588,7 +1613,7 @@ export function ImmersiveMusicPlayer({
                     return (
                       <div
                         key={`tag-${idx}`}
-                        className="pt-5 pb-0.5 first:pt-0 text-[10.5px] font-medium tracking-[0.26em] uppercase text-ink-muted/65 select-none"
+                        className="pt-5 pb-0.5 first:pt-0 text-[11px] font-semibold tracking-[0.22em] uppercase text-ink-secondary dark:text-ink-muted select-none"
                       >
                         {entry.text}
                       </div>
@@ -1602,12 +1627,12 @@ export function ImmersiveMusicPlayer({
                   const opacityCls = isActive
                     ? 'opacity-100'
                     : activeLineIdx < 0
-                      ? 'opacity-65 hover:opacity-100'
+                      ? 'opacity-80 dark:opacity-65 hover:opacity-100'
                       : dist === 1
-                        ? 'opacity-50 hover:opacity-95'
+                        ? 'opacity-75 dark:opacity-50 hover:opacity-100'
                         : dist === 2
-                          ? 'opacity-32 hover:opacity-90'
-                          : 'opacity-20 hover:opacity-90'
+                          ? 'opacity-58 dark:opacity-32 hover:opacity-95'
+                          : 'opacity-45 dark:opacity-20 hover:opacity-95'
                   const sizeCls =
                     'text-[22px] sm:text-[25px] xl:text-[28px] font-semibold tracking-[-0.02em] text-ink-primary'
                   const rate = Math.max(0.5, player.playbackRate || 1)
@@ -1703,10 +1728,10 @@ export function ImmersiveMusicPlayer({
                                   : 'Estimated timing (ASR unmatched)'
                                 : undefined
                             }
-                            className={`font-mono-tabular text-[11px] w-11 text-right select-none transition-opacity duration-300 ${
+                            className={`font-mono-tabular text-[11px] w-12 whitespace-nowrap text-right select-none transition-opacity duration-300 ${
                               isActive
-                                ? 'text-amber-500/85 dark:text-amber-300/85 opacity-100'
-                                : 'text-ink-muted opacity-25 group-hover:opacity-85'
+                                ? 'text-status-amber-ink font-medium opacity-100'
+                                : 'text-ink-secondary opacity-85 dark:text-ink-muted dark:opacity-45 group-hover:opacity-100'
                             } ${isEstimatedAsrLine ? 'border-b border-dotted border-current/45' : ''}`}
                           >
                             {formatTimecode(timing.start)}
@@ -1717,7 +1742,7 @@ export function ImmersiveMusicPlayer({
                   )
                 })}
 
-                <div className="h-[18vh]" aria-hidden />
+                <div className="h-[22vh]" aria-hidden />
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -1729,7 +1754,7 @@ export function ImmersiveMusicPlayer({
       {/* On-Demand Playlist Drawer (keeps listening canvas pure and spacious!) */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-28 z-10 bg-gradient-to-t from-surface-canvas via-surface-canvas/80 to-transparent"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-36 z-10 bg-gradient-to-t from-surface-canvas via-surface-canvas/90 to-transparent"
       />
       <Drawer
         open={playlistOpen}

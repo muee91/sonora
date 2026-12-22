@@ -73,6 +73,19 @@ describe('CommandPalette (#10)', () => {
       })
     }
 
+    await setQuery('?')
+    expect(container.textContent).toContain('微调 1 秒')
+    await setQuery('手机 局域网')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }))
+    })
+    expect(onOpenSettings).not.toHaveBeenCalled()
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(onOpenSettings).toHaveBeenCalledWith('remote')
+    onOpenSettings.mockClear()
+    onClose.mockClear()
     await setQuery('扫码')
     const phoneOpt = Array.from(container.querySelectorAll('[role="option"]')).find((el) =>
       el.textContent?.includes('局域网手机访问'),

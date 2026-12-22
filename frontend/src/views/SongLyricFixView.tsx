@@ -1,3 +1,4 @@
+import { useVisibleElapsed } from '../lib/useVisibleElapsed'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -37,6 +38,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { formatDesktopError } from '../lib/errors'
 import { revealInFolderLabel } from '../lib/platform'
 import { COPY, fmt, txt } from '../lib/copy'
 import { HISTORY_LIMITS } from '../lib/storage'
@@ -80,6 +82,7 @@ interface FixResult {
 }
 
 export function SongLyricFixView({
+  isActiveView = true,
   locale,
   state,
   setState,
@@ -92,6 +95,7 @@ export function SongLyricFixView({
   onOpenSettings,
   incomingSongFix,
   onClearIncomingSongFix,
+  onTaskResult,
   onFixingChange,
 }: SongLyricFixViewProps) {
   const isZh = locale === 'zh'
@@ -129,14 +133,13 @@ export function SongLyricFixView({
   const [uploading, setUploading] = useState(false)
   const [aligning, setAligning] = useState(false)
   const [fixing, setFixing] = useState(false)
-  const [fixElapsed, setFixElapsed] = useState(0)
+  const fixElapsed = useVisibleElapsed(fixing, isActiveView)
   const [cancelling, setCancelling] = useState(false)
   const [lastStage, setLastStage] = useState('')
   const fixAbortRef = useRef<AbortController | null>(null)
   const alignAbortRef = useRef<AbortController | null>(null)
   const alignSeqRef = useRef(0)
   const selectedLineIdxRef = useRef(0)
-  const fixStartedAtRef = useRef<number>(0)
   const fixTask = useAddonTaskProgress(fixing)
   const [result, setResult] = useState<FixResult | null>(null)
   const [savedToHistory, setSavedToHistory] = useState(false)
@@ -159,18 +162,6 @@ export function SongLyricFixView({
       setLastStage('')
     }
   }, [fixing, fixTask.stage])
-
-  useEffect(() => {
-    if (!fixing) {
-      setFixElapsed(0)
-      return
-    }
-    fixStartedAtRef.current = performance.now()
-    const id = window.setInterval(() => {
-      setFixElapsed((performance.now() - fixStartedAtRef.current) / 1000)
-    }, 100)
-    return () => window.clearInterval(id)
-  }, [fixing])
 
   useEffect(() => {
     selectedLineIdxRef.current = selectedLineIdx
@@ -205,7 +196,7 @@ export function SongLyricFixView({
       if (fixAbortRef.current) {
         fixAbortRef.current.abort()
         fixAbortRef.current = null
-        void apiPost('/api/local/addons/task-cancel', {}).catch(() => {})
+        void apiPost('/api/local/addons/task-cancel?expected=song,separate,cover', {}).catch(() => {})
       }
     }
   }, [])
@@ -330,7 +321,7 @@ export function SongLyricFixView({
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return
         if (ctrl.signal.aborted || alignSeqRef.current !== seq) return
-        onNotify(err instanceof Error ? err.message : String(err), 'warning')
+        onNotify(formatDesktopError(err, isZh), 'warning')
       } finally {
         if (alignSeqRef.current === seq) {
           alignAbortRef.current = null
@@ -438,7 +429,7 @@ export function SongLyricFixView({
       })
       onNotify(isZh ? `已载入「${res.title}」，请粘贴歌词并对齐` : `Loaded "${res.title}"`, 'success')
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setUploading(false)
     }
@@ -557,7 +548,7 @@ export function SongLyricFixView({
     fixAbortRef.current?.abort()
     fixAbortRef.current = null
     try {
-      await apiPost('/api/local/addons/task-cancel')
+      await apiPost('/api/local/addons/task-cancel?expected=song,separate,cover')
     } catch {
       // best-effort backend termination
     } finally {
@@ -576,10 +567,18 @@ export function SongLyricFixView({
       onNotify(isZh ? '请先选择并编辑要修复的歌词行' : 'Select and edit a lyric line first', 'warning')
       return
     }
+    if (!isLineModified && !isBoundaryAdjusted) {
+      onNotify(
+        isZh ? '请先修改该句歌词或微调边界后再开始修复' : 'Edit this line or trim its bounds before fixing',
+        'warning',
+      )
+      return
+    }
     const ctrl = new AbortController()
     fixAbortRef.current = ctrl
     playUiSound('pop', soundEnabled)
     setFixing(true)
+    onTaskResult?.({kind:'fix', status:'running'})
     setCancelling(false)
     setLastStage(
       fixMode === 'lock_accompaniment'
@@ -642,6 +641,7 @@ export function SongLyricFixView({
         accompanimentLocked: res.accompaniment_locked,
         updatedLyrics: payloadLyrics,
       })
+      onTaskResult?.({kind: 'fix', status: 'done'})
       onNotify(
         isZh
           ? `修复完成（${res.engine_label_zh} · ${res.elapsed_sec}s）`
@@ -649,14 +649,18 @@ export function SongLyricFixView({
         'success',
       )
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      if (ctrl.signal.aborted) return
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        onTaskResult?.({kind: 'fix', status: 'cancelled'})
+        return
+      }
+      const msg = formatDesktopError(err, isZh)
+      onTaskResult?.({kind: 'fix', status: 'failed', detail: msg})
+      onNotify(msg, 'error')
     } finally {
       if (fixAbortRef.current === ctrl) {
         fixAbortRef.current = null
+        setFixing(false)
       }
-      setFixing(false)
     }
   }
 
@@ -735,18 +739,35 @@ export function SongLyricFixView({
   const isPlayingResult = Boolean(
     result?.audioUrl && player.track?.url === result.audioUrl && player.isPlaying,
   )
+  const canSubmitLineEdit = isLineModified || isBoundaryAdjusted
+  const strategyReady = fixMode === 'fast_repaint' ? aceReady : lockReady
+  const fixDisabledReason = !sourceAudioUrl
+    ? (isZh ? '请先选择或导入一首歌曲' : 'Select or import a song first')
+    : origLines.length === 0
+      ? (isZh ? '请先粘贴并对齐歌词' : 'Paste and align lyrics first')
+      : !currentEditLine.trim()
+        ? (isZh ? '目标句歌词不能为空' : 'Selected lyric line cannot be empty')
+        : !canSubmitLineEdit
+          ? (isZh ? '请先修改该句歌词或微调边界后再开始修复' : 'Edit this line or trim its bounds before fixing')
+          : !strategyReady
+            ? (isZh ? '请先安装当前修复策略所需的模型' : 'Install the required model for this strategy first')
+            : ''
 
   return (
     <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
-      <div className="max-w-[1360px] mx-auto grid grid-cols-1 lg:grid-cols-[minmax(336px,392px)_minmax(0,1fr)] xl:grid-cols-[minmax(380px,440px)_minmax(0,1fr)] gap-5 items-start lg:items-stretch lg:h-full lg:min-h-0">
-        {/* LEFT COLUMN: Source, Range, Intent Mode & Result */}
-        <div className="space-y-4 flex flex-col min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto subtle-scroll pr-0.5">
-          <ConcentricCard level="outer" padding="md" className="space-y-3">
+      <div className="max-w-[1360px] mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(344px,400px)] xl:grid-cols-[minmax(0,1fr)_minmax(388px,448px)] gap-5 items-start lg:items-stretch lg:h-full lg:min-h-0">
+        {/* LEFT COLUMN: 1. Select Source Song → 2. Select & Edit Target Lyric Line */}
+        <div className="flex flex-col gap-4 min-w-0 lg:h-full lg:min-h-0">
+          {/* STEP 1: SOURCE SONG */}
+          <ConcentricCard level="outer" padding="md" className="shrink-0 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Music2 className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-status-amber-bg border border-status-amber-border font-mono-tabular text-[11px] font-semibold text-status-amber-ink shrink-0">
+                  1
+                </span>
+                <Music2 className="w-4 h-4 text-status-amber-ink shrink-0" />
                 <span className="font-display text-[14px] font-semibold text-ink-primary truncate">
-                  {isZh ? '选择要改词的歌曲' : 'Source Song'}
+                  {isZh ? '选择要改词的歌曲' : 'Select Song to Fix'}
                 </span>
               </div>
               <input
@@ -768,7 +789,7 @@ export function SongLyricFixView({
                 onClick={() => uploadInputRef.current?.click()}
               >
                 {uploading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
-                <span>{isZh ? '导入音频' : 'Upload'}</span>
+                <span>{isZh ? '导入本地音频' : 'Import Audio'}</span>
               </PillButton>
             </div>
 
@@ -814,28 +835,272 @@ export function SongLyricFixView({
                 </SelectContent>
               </Select>
             ) : (
-              <div className="text-[12px] text-ink-muted py-1">
-                {sourceTitle
-                  ? sourceTitle
-                  : isZh
-                    ? '暂无生成歌曲，可点击右上角导入本地音频'
-                    : 'No vocal songs yet — upload local audio above'}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-muted py-0.5">
+                <span className="truncate">
+                  {sourceTitle
+                    ? sourceTitle
+                    : isZh
+                      ? '暂无带人声的作品：请导入本地音频，或先切回「写歌」创作歌曲'
+                      : 'No vocal songs yet — import local audio or create a song in "Write Song" first'}
+                </span>
               </div>
             )}
 
-            {sourceAudioUrl && (
-              origLines.length > 0 ? (
+            {sourceAudioUrl && origLines.length === 0 && (
+              <div className="flex items-center justify-between gap-2 pt-0.5 text-[12px] text-ink-muted">
+                <span>{isZh ? '已载入音频，暂未解析歌词' : 'Audio loaded — no lyrics parsed yet'}</span>
+                <PillButton
+                  size="xs"
+                  variant="secondary"
+                  soundEnabled={soundEnabled}
+                  onClick={() => {
+                    stopAtRef.current = null
+                    playSegment(sourceAudioUrl, sourceTitle || (isZh ? '原曲试听' : 'Original'))
+                  }}
+                >
+                  {isPlayingSource ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  <span>{isPlayingSource ? (isZh ? '暂停' : 'Pause') : isZh ? '试听原曲' : 'Play'}</span>
+                </PillButton>
+              </div>
+            )}
+          </ConcentricCard>
+
+          {/* STEP 2: LINE-BY-LINE INTERACTIVE LYRICS EDITOR */}
+          <ConcentricCard level="outer" padding="md" className="flex flex-col min-w-0 flex-1 lg:min-h-0 min-h-[380px]">
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-border-subtle shrink-0">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-status-amber-bg border border-status-amber-border font-mono-tabular text-[11px] font-semibold text-status-amber-ink shrink-0">
+                    2
+                  </span>
+                  <PenLine className="w-4 h-4 text-status-amber-ink shrink-0" />
+                  <h2 className="font-display text-[15px] font-semibold text-ink-primary whitespace-nowrap">
+                    {isZh ? '点选并编辑目标句歌词' : 'Select & Edit Target Lyric Line'}
+                  </h2>
+                  {sourceAudioUrl && origLines.length > 0 && (
+                    <span
+                      title={
+                        timingMode === 'asr'
+                          ? isZh
+                            ? '已由本地语音识别精确对齐时间轴'
+                            : 'Precisely aligned by local ASR'
+                          : isZh
+                            ? '当前为按字数估算时间轴；在「引擎与设置」安装本地 Qwen3-ASR 后可精准逐句对齐'
+                            : 'Estimated by character length; install local Qwen3-ASR in Settings for exact alignment'
+                      }
+                      className="text-[12px] font-mono-tabular text-ink-muted whitespace-nowrap shrink-0 cursor-help"
+                    >
+                      {timingMode === 'asr'
+                        ? isZh
+                          ? 'ASR 对齐'
+                          : 'ASR Aligned'
+                        : isZh
+                          ? '时长估算'
+                          : 'Estimated'}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[12px] text-ink-muted mt-0.5">
+                  {isZh
+                    ? '点选要修改的那一句，直接改字或加 {同音字} 注音（如 柏{百}油路），其余歌词保持不动。'
+                    : 'Click a line to edit words or add {phonetic} hints; all other lines remain untouched.'}
+                </p>
+              </div>
+              {sourceAudioUrl && origLines.length > 0 && (
+                <PillButton
+                  size="xs"
+                  variant="secondary"
+                  disabled={aligning}
+                  soundEnabled={soundEnabled}
+                  onClick={() =>
+                    void runAlignLyrics(sourceAudioUrl, composedOriginalLyrics, sourceDuration, sourceLanguage)
+                  }
+                >
+                  {aligning ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                  <span>{isZh ? '重新对齐' : 'Re-align'}</span>
+                </PillButton>
+              )}
+            </div>
+
+            {!sourceAudioUrl ? (
+              <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 py-10 px-4">
+                <div className="w-11 h-11 rounded-2xl bg-surface-inner border border-border-default flex items-center justify-center text-ink-muted">
+                  <Music2 className="w-5 h-5" />
+                </div>
+                <div className="space-y-1 max-w-sm">
+                  <p className="text-[13.5px] font-medium text-ink-primary">
+                    {isZh ? '还没有可改词的歌曲' : 'No song selected yet'}
+                  </p>
+                  <p className="text-[12.5px] text-ink-muted leading-relaxed">
+                    {isZh
+                      ? '先导入一首本地人声歌曲，或切回左侧「写歌」创作带人声作品后再来逐句纠音。'
+                      : 'Import a local vocal track to get started, or switch to "Write Song" to generate a vocal song first.'}
+                  </p>
+                </div>
+                <PillButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={uploading}
+                  soundEnabled={soundEnabled}
+                  onClick={() => uploadInputRef.current?.click()}
+                >
+                  {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                  <span>{isZh ? '导入本地音频' : 'Import Local Audio'}</span>
+                </PillButton>
+              </div>
+            ) : origLines.length === 0 ? (
+              <div className="flex-1 flex flex-col justify-center gap-3 py-6">
+                <div className="text-[12.5px] text-ink-secondary">
+                  {isZh
+                    ? '当前已选歌曲暂无歌词文本，请粘贴歌词后点击「解析并对齐时间轴」：'
+                    : 'This song has no lyrics attached yet. Paste lyrics below to align lines:'}
+                </div>
+                <textarea
+                  rows={8}
+                  aria-label={txt(COPY.a11y.lyricsInput, isZh)}
+                  value={pastedLyrics}
+                  onChange={(e) => setPastedLyrics(e.target.value)}
+                  placeholder={isZh ? '[Verse]\n第一句歌词\n第二句歌词' : '[Verse]\nFirst lyric line\nSecond lyric line'}
+                  className="w-full rounded-2xl bg-surface-inner border border-border-default p-3 text-[13px] text-ink-primary focus:outline-none focus:border-amber-400/50"
+                />
+                <div>
+                  <PillButton
+                    variant="primary"
+                    size="sm"
+                    disabled={!pastedLyrics.trim() || !sourceAudioUrl}
+                    soundEnabled={soundEnabled}
+                    onClick={() => {
+                      applyLyricsAndTimings(pastedLyrics, sourceDuration)
+                      void runAlignLyrics(sourceAudioUrl, pastedLyrics, sourceDuration, sourceLanguage)
+                    }}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{isZh ? '解析并对齐时间轴' : 'Parse & Align'}</span>
+                  </PillButton>
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto subtle-scroll pt-3 space-y-1.5 pr-1">
+                {rawTagsLayout.map((item, i) => {
+                  if (item.kind === 'tag') {
+                    return (
+                      <div
+                        key={`tag-${i}`}
+                        className="px-2 pt-2 pb-0.5 text-[12px] font-mono-tabular uppercase tracking-wider text-ink-muted"
+                      >
+                        {item.text}
+                      </div>
+                    )
+                  }
+                  const lIdx = item.lineIdx ?? 0
+                  const t = timings[lIdx]
+                  const isSelected = lIdx === selectedLineIdx
+                  const origVal = origLines[lIdx] ?? ''
+                  const editVal = editedLines[lIdx] ?? ''
+                  const changed = origVal.trim() !== editVal.trim()
+                  return (
+                    <div
+                      key={`line-${lIdx}`}
+                      className={`rounded-xl border transition-colors ${
+                        isSelected
+                          ? 'bg-status-amber-bg border-status-amber-border p-3'
+                          : 'bg-surface-inner/70 border-border-subtle hover:border-border-strong px-3 py-2'
+                      }`}
+                    >
+                    {isSelected ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono-tabular text-[12px] text-status-amber-ink shrink-0">
+                            {t ? `${formatTimecode(t.start)}–${formatTimecode(t.end)}` : `#${lIdx + 1}`}
+                          </span>
+                          <input
+                            type="text"
+                            aria-label={fmt(txt(COPY.a11y.lyricLineEdit, isZh), { index: lIdx + 1 })}
+                            autoFocus
+                            value={editVal}
+                            onChange={(e) => {
+                              const val = e.target.value
+                              setEditedLines((prev) => prev.map((x, idx) => (idx === lIdx ? val : x)))
+                            }}
+                            className="min-w-0 flex-1 h-8 px-3.5 rounded-full bg-surface-card/90 text-[13px] text-ink-primary focus:outline-none focus:bg-surface-card"
+                          />
+                          {changed && (
+                            <PillButton
+                              size="xs"
+                              variant="ghost"
+                              soundEnabled={soundEnabled}
+                              onClick={() => {
+                                setEditedLines((prev) =>
+                                  prev.map((x, idx) => (idx === lIdx ? origVal : x)),
+                                )
+                              }}
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>{isZh ? '还原' : 'Reset'}</span>
+                            </PillButton>
+                          )}
+                        </div>
+                        {isLineModified && (
+                          <div className="text-[12px] text-ink-muted pl-1">
+                            {isZh ? '原句：' : 'Original: '}
+                            <span className="line-through opacity-75">{origVal}</span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectLine(lIdx)}
+                        className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-mono-tabular text-[12px] text-ink-muted shrink-0">
+                            {t ? `${formatTimecode(t.start)}–${formatTimecode(t.end)}` : `#${lIdx + 1}`}
+                          </span>
+                          <span className="text-[13px] text-ink-primary truncate">
+                            {stripLyricPronunciationHints(editVal)}
+                          </span>
+                          {changed && (
+                            <span className="text-[12px] px-1.5 py-0.5 rounded-md bg-status-amber-bg border border-status-amber-border text-status-amber-ink shrink-0">
+                              {isZh ? '已改' : 'Edited'}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </ConcentricCard>
+        </div>
+
+        {/* RIGHT COLUMN: 3. Select Repair Strategy, Trim Bounds & Run Fix + Result */}
+        <div className="space-y-4 flex flex-col min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto subtle-scroll pr-0.5">
+          <ConcentricCard level="outer" padding="md" className="lg:flex-1 flex flex-col justify-between gap-3">
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-status-amber-bg border border-status-amber-border font-mono-tabular text-[11px] font-semibold text-status-amber-ink shrink-0">
+                  3
+                </span>
+                <span className="font-display text-[14px] font-semibold text-ink-primary">
+                  {isZh ? '选择修复策略并修复' : 'Choose Strategy & Fix'}
+                </span>
+              </div>
+
+              {sourceAudioUrl && origLines.length > 0 && (
                 <div className="rounded-xl bg-surface-inner border border-border-subtle p-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-[11.5px] font-medium text-ink-secondary whitespace-nowrap">
+                      <span className="text-[12px] font-medium text-ink-secondary whitespace-nowrap">
                         {isZh ? `第 ${selectedLineIdx + 1} 句` : `Line ${selectedLineIdx + 1}`}
                       </span>
-                      <span className="font-mono-tabular text-[11.5px] text-amber-500 dark:text-amber-400 whitespace-nowrap">
+                      <span className="font-mono-tabular text-[12px] text-status-amber-ink whitespace-nowrap">
                         {formatTimecode(rangeStart)} – {formatTimecode(rangeEnd)}
                       </span>
                       {isBoundaryAdjusted && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 whitespace-nowrap shrink-0">
+                        <span className="text-[11.5px] px-1.5 py-0.5 rounded-full bg-status-amber-bg border border-status-amber-border text-status-amber-ink whitespace-nowrap shrink-0">
                           {isZh ? '已微调' : 'Trimmed'}
                         </span>
                       )}
@@ -865,7 +1130,7 @@ export function SongLyricFixView({
                         playUiSound('tick', soundEnabled)
                         setTrimmerOpen((v) => !v)
                       }}
-                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border border-border-default hover:border-border-strong bg-transparent text-[11.5px] text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border border-border-default hover:border-border-strong bg-transparent text-[12px] text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
                     >
                       <SlidersHorizontal className="w-3 h-3" />
                       <span>{isZh ? '微调边界' : 'Trim Bounds'}</span>
@@ -877,7 +1142,7 @@ export function SongLyricFixView({
                       <button
                         type="button"
                         onClick={resetBoundary}
-                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11.5px] text-ink-muted hover:text-amber-500 dark:hover:text-amber-400 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[12px] text-ink-muted hover:text-status-amber-ink transition-colors cursor-pointer"
                       >
                         <RotateCcw className="w-3 h-3" />
                         <span>{isZh ? '重置对齐' : 'Reset'}</span>
@@ -896,7 +1161,7 @@ export function SongLyricFixView({
                         className="overflow-hidden"
                       >
                         <div className="pt-2.5 mt-1 border-t border-border-subtle space-y-2">
-                          <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                          <div className="flex items-center justify-between text-[12px] text-ink-muted">
                             <span>{isZh ? '当前句前后 ±3s' : 'Line window ±3s'}</span>
                             <span className="font-mono-tabular">
                               {formatTimecode(zoomStart)} – {formatTimecode(zoomEnd)}
@@ -938,7 +1203,7 @@ export function SongLyricFixView({
                             }}
                             isZh={isZh}
                           />
-                          <div className="flex items-center justify-between text-[11px] text-ink-muted font-mono-tabular">
+                          <div className="flex items-center justify-between text-[12px] text-ink-muted font-mono-tabular">
                             <span>
                               {isBoundaryAdjusted
                                 ? isZh
@@ -955,139 +1220,129 @@ export function SongLyricFixView({
                     )}
                   </AnimatePresence>
                 </div>
-              ) : (
-                <div className="flex items-center justify-between gap-2 pt-1 text-[12px] text-ink-muted">
-                  <span>{isZh ? '暂未解析歌词' : 'No lyrics parsed yet'}</span>
-                  <PillButton
-                    size="xs"
-                    variant="secondary"
-                    soundEnabled={soundEnabled}
-                    onClick={() => {
-                      stopAtRef.current = null
-                      playSegment(sourceAudioUrl, sourceTitle || (isZh ? '原曲试听' : 'Original'))
-                    }}
-                  >
-                    {isPlayingSource ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                    <span>{isPlayingSource ? (isZh ? '暂停' : 'Pause') : isZh ? '试听原曲' : 'Play'}</span>
-                  </PillButton>
-                </div>
-              )
-            )}
-          </ConcentricCard>
+              )}
 
-          {/* Intent Mode Selector (grows flush with right column bottom) */}
-          <ConcentricCard level="outer" padding="md" className="lg:flex-1 flex flex-col justify-between gap-3">
-            <div className="space-y-2.5">
-            <div className="text-[12.5px] font-semibold text-ink-primary">
-              {isZh ? '修复策略' : 'Repair Strategy'}
-            </div>
-            <div className="grid grid-cols-1 gap-2">
-              <button
-                type="button"
-                disabled={!aceReady}
-                onClick={() => {
-                  userPickedFixModeRef.current = true
-                  playUiSound('switch', soundEnabled)
-                  setFixMode('fast_repaint')
-                }}
-                className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                  fixMode === 'fast_repaint'
-                    ? 'bg-status-amber-bg border-status-amber-border'
-                    : 'bg-surface-inner border-border-default hover:border-border-strong'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-primary">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    {isZh ? '快速重唱（推荐）' : 'Fast Repaint (Recommended)'}
-                  </span>
-                  <span className="text-[11px] text-ink-muted">
-                    {isZh ? '多语言 · 速度快' : 'Multilingual · Fast'}
-                  </span>
-                </div>
-                <p className="text-[11.5px] text-ink-muted mt-1 leading-relaxed">
-                  {aceReady
-                    ? isZh
-                      ? 'ACE-Step 局部强改词重绘，混音最自然（允许该句伴奏微调）。'
-                      : 'ACE-Step aggressive repaint with natural mix (allows slight backing shift).'
-                    : isZh
-                      ? '需先在「引擎与模型」安装 ACE-Step 1.5。'
-                      : 'Install ACE-Step 1.5 in Settings first.'}
-                </p>
-              </button>
-
-              <button
-                type="button"
-                disabled={!lockReady}
-                onClick={() => {
-                  userPickedFixModeRef.current = true
-                  playUiSound('switch', soundEnabled)
-                  setFixMode('lock_accompaniment')
-                }}
-                className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                  fixMode === 'lock_accompaniment'
-                    ? 'bg-status-amber-bg border-status-amber-border'
-                    : 'bg-surface-inner border-border-default hover:border-border-strong'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-primary">
-                    <ShieldCheck className="w-3.5 h-3.5 text-ink-secondary" />
-                    {isZh ? '锁定原伴奏（仅修人声）' : 'Lock Original Backing'}
-                  </span>
-                  <span className="text-[11px] text-ink-muted">
-                    {isZh ? '伴奏 0 改动' : '0% Backing Change'}
-                  </span>
-                </div>
-                <p className="text-[11.5px] text-ink-muted mt-1 leading-relaxed">
-                  {!bsReady
-                    ? isZh
-                      ? '需安装 BS-RoFormer 分离模型（随 SoulX-Singer / YingMusic 附带）。'
-                      : 'Requires BS-RoFormer (bundled with SoulX / YingMusic).'
-                    : yingReady
+              <div className="grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  disabled={!aceReady}
+                  onClick={() => {
+                    userPickedFixModeRef.current = true
+                    playUiSound('switch', soundEnabled)
+                    setFixMode('fast_repaint')
+                  }}
+                  className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    fixMode === 'fast_repaint'
+                      ? 'bg-status-amber-bg border-status-amber-border'
+                      : 'bg-surface-inner border-border-default hover:border-border-strong'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-primary">
+                      <Sparkles className="w-3.5 h-3.5 text-status-amber-ink" />
+                      {isZh ? '快速重唱（推荐）' : 'Fast Repaint (Recommended)'}
+                    </span>
+                    <span className="text-[12px] text-ink-muted">
+                      {isZh ? '多语言 · 速度快' : 'Multilingual · Fast'}
+                    </span>
+                  </div>
+                  <p className="text-[12.5px] text-ink-muted mt-1 leading-relaxed">
+                    {aceReady
                       ? isZh
-                        ? 'BS-RoFormer 锁伴奏 + YingMusic 干声填词贴回，适合中文精准改字。'
-                        : 'BS-RoFormer + YingMusic vocal patch, 100% untouched backing.'
-                      : aceReady
+                        ? '整体自然重唱该句，混音融合最顺滑（伴奏会随歌声微调）。'
+                        : 'Re-sing the phrase naturally for the smoothest mix (backing may adapt slightly).'
+                      : isZh
+                        ? '需先在「引擎与设置 → 写歌」安装 ACE-Step 1.5。'
+                        : 'Install ACE-Step 1.5 under Settings → Song.'}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!lockReady}
+                  onClick={() => {
+                    userPickedFixModeRef.current = true
+                    playUiSound('switch', soundEnabled)
+                    setFixMode('lock_accompaniment')
+                  }}
+                  className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    fixMode === 'lock_accompaniment'
+                      ? 'bg-status-amber-bg border-status-amber-border'
+                      : 'bg-surface-inner border-border-default hover:border-border-strong'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-primary">
+                      <ShieldCheck className="w-3.5 h-3.5 text-ink-secondary" />
+                      {isZh ? '锁定原伴奏（仅修人声）' : 'Lock Original Backing'}
+                    </span>
+                    <span className="text-[12px] text-ink-muted">
+                      {isZh ? '伴奏 0 改动' : '0% Backing Change'}
+                    </span>
+                  </div>
+                  <p className="text-[12.5px] text-ink-muted mt-1 leading-relaxed">
+                    {!bsReady
+                      ? isZh
+                        ? '需安装 BS-RoFormer 分离模型（随 SoulX-Singer / YingMusic 附带）。'
+                        : 'Requires BS-RoFormer (bundled with SoulX / YingMusic).'
+                      : yingReady
                         ? isZh
-                          ? 'BS-RoFormer 锁伴奏 + ACE-Step 干声微创贴回，100% 保留原伴奏。'
-                          : 'BS-RoFormer + ACE-Step vocal stem surgery, 100% untouched backing.'
-                        : isZh
-                          ? '请先安装 YingMusic-Singer+ 或 ACE-Step 1.5。'
-                          : 'Install YingMusic-Singer+ or ACE-Step 1.5.'}
-                </p>
-              </button>
+                          ? '只替换出错的人声，100% 保留原曲伴奏不变，适合中文精准改字。'
+                          : 'Replaces only the vocal line while keeping 100% of the original backing.'
+                        : aceReady
+                          ? isZh
+                            ? '只替换出错的人声，100% 保留原曲伴奏不变。'
+                            : 'Replaces only the vocal line while keeping 100% of the original backing.'
+                          : isZh
+                            ? '请先安装 YingMusic-Singer+ 或 ACE-Step 1.5。'
+                            : 'Install YingMusic-Singer+ or ACE-Step 1.5.'}
+                  </p>
+                </button>
+              </div>
+
+              {!aceReady && !lockReady && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
+                  <button
+                    type="button"
+                    onClick={() => onOpenSettings('song')}
+                    className="text-status-amber-ink hover:underline cursor-pointer"
+                  >
+                    {isZh ? '安装 ACE-Step 1.5（写歌引擎）→' : 'Install ACE-Step 1.5 (Song) →'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSettings('cover')}
+                    className="text-ink-secondary hover:text-ink-primary hover:underline cursor-pointer"
+                  >
+                    {isZh ? '安装分离/翻唱模型 →' : 'Install vocal/separation models →'}
+                  </button>
+                </div>
+              )}
             </div>
 
-            {!aceReady && !lockReady && (
-              <button
-                type="button"
-                onClick={() => onOpenSettings('cover')}
-                className="text-[11.5px] text-amber-400 hover:underline cursor-pointer"
-              >
-                {isZh ? '前往「引擎与模型」安装模型 →' : 'Install models in Settings →'}
-              </button>
-            )}
-            </div>
-
-            <div className="pt-3 border-t border-border-subtle space-y-2.5 mt-auto">
+            <div className="pt-3 border-t border-border-subtle space-y-2 mt-auto lg:sticky lg:bottom-0 lg:z-10 bg-surface-card">
               {currentEditLine.trim() && (
-                <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-ink-muted font-mono-tabular">
+                <div className="flex items-center justify-between gap-2 px-1 text-[12px] text-ink-muted font-mono-tabular">
                   <span className="truncate">
                     {isZh
                       ? `第 ${selectedLineIdx + 1} 句 · ${isBoundaryAdjusted ? '已微调区间' : '对齐区间'}`
                       : `Line ${selectedLineIdx + 1} · ${isBoundaryAdjusted ? 'Trimmed span' : 'Aligned span'}`}
                   </span>
-                  <span className="shrink-0">
+                  <span className="shrink-0 whitespace-nowrap">
                     {`${formatTimecode(rangeStart)} – ${formatTimecode(rangeEnd)} (${Math.max(0.1, rangeEnd - rangeStart).toFixed(1)}s)`}
                   </span>
                 </div>
+              )}
+              {!fixing && fixDisabledReason && (
+                <p className="text-[11.5px] text-ink-muted px-1">
+                  {fixDisabledReason}
+                </p>
               )}
               {fixing ? (
                 <div className="flex items-center gap-3 min-h-[52px] pl-3.5 pr-2.5 py-2.5 rounded-2xl bg-status-amber-bg border border-status-amber-border">
                   <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-ink-primary leading-tight min-w-0">
+                    <div className="flex items-center justify-between gap-2 text-[13.5px] font-medium text-ink-primary leading-tight min-w-0">
                       <span className="min-w-0 flex-1" title={fixTask.stage || lastStage || undefined}>
                         <TextShimmer className="block max-w-full truncate text-[12px] leading-tight">
                           {fixTask.stage ||
@@ -1095,13 +1350,13 @@ export function SongLyricFixView({
                             (isZh ? '正在执行修复任务…' : 'Repairing vocal line…')}
                         </TextShimmer>
                       </span>
-                      <span className="font-mono-tabular text-[11.5px] text-status-amber-ink shrink-0">
+                      <span className="font-mono-tabular text-[12px] text-status-amber-ink shrink-0">
                         {(fixTask.elapsed_sec > 0 ? fixTask.elapsed_sec : fixElapsed).toFixed(1)}s
                       </span>
                     </div>
                     <div className="w-full h-1.5 mt-1.5 rounded-full bg-black/10 dark:bg-white/[0.1] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-amber-500 transition-all duration-300"
+                        className="h-full rounded-full bg-amber-500 transition-[width] duration-300"
                         style={{
                           width: `${Math.max(10, Math.min(100, fixTask.percent || 14))}%`,
                         }}
@@ -1125,12 +1380,15 @@ export function SongLyricFixView({
                   size="lg"
                   disabled={
                     !sourceAudioUrl ||
+                    origLines.length === 0 ||
                     !currentEditLine.trim() ||
-                    (fixMode === 'fast_repaint' ? !aceReady : !lockReady)
+                    !canSubmitLineEdit ||
+                    !strategyReady
                   }
+                  title={fixDisabledReason || undefined}
                   soundEnabled={soundEnabled}
                   onClick={handleRunFix}
-                  className="w-full justify-center"
+                  className="w-full justify-center disabled:border-[var(--border-default)]"
                 >
                   <Wand2 className="w-4 h-4" />
                   <span>{isZh ? '开始修复该句' : 'Fix Selected Line'}</span>
@@ -1146,7 +1404,7 @@ export function SongLyricFixView({
                 <span className="text-[13px] font-semibold text-ink-primary">
                   {isZh ? '修复完成 · 对比试听' : 'Fixed Result · A/B Compare'}
                 </span>
-                <span className="text-[11px] font-mono-tabular px-2 py-0.5 rounded-md bg-white/[0.06] text-ink-secondary">
+                <span className="text-[12px] font-mono-tabular px-2 py-0.5 rounded-md bg-[var(--surface-inner)] text-ink-secondary">
                   {isZh ? result.engineLabelZh : result.engineLabelEn}
                 </span>
               </div>
@@ -1155,7 +1413,12 @@ export function SongLyricFixView({
                   size="sm"
                   variant="secondary"
                   soundEnabled={soundEnabled}
-                  onClick={() => playSegment(sourceAudioUrl, `${sourceTitle} · 原版`)}
+                  onClick={() =>
+                    playSegment(
+                      sourceAudioUrl,
+                      `${sourceTitle || (isZh ? '未命名歌曲' : 'Untitled')} · ${isZh ? '原版' : 'Original'}`,
+                    )
+                  }
                 >
                   {isPlayingSource ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   <span>{isZh ? '原版' : 'Original'}</span>
@@ -1164,7 +1427,13 @@ export function SongLyricFixView({
                   size="sm"
                   variant="primary"
                   soundEnabled={soundEnabled}
-                  onClick={() => playSegment(result.audioUrl, `${sourceTitle} · 修复版`, result.duration)}
+                  onClick={() =>
+                    playSegment(
+                      result.audioUrl,
+                      `${sourceTitle || (isZh ? '未命名歌曲' : 'Untitled')} · ${isZh ? '修复版' : 'Fixed'}`,
+                      result.duration,
+                    )
+                  }
                 >
                   {isPlayingResult ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   <span>{isZh ? '修复版' : 'Fixed'}</span>
@@ -1176,7 +1445,7 @@ export function SongLyricFixView({
                   soundEnabled={soundEnabled}
                   onClick={handleSaveResultToHistory}
                 >
-                  {savedToHistory ? <Check className="w-3.5 h-3.5 text-amber-400" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  {savedToHistory ? <Check className="w-3.5 h-3.5 text-status-amber-ink" /> : <Sparkles className="w-3.5 h-3.5" />}
                   <span>{savedToHistory ? (isZh ? '已保存' : 'Saved') : isZh ? '存入歌曲列表' : 'Save'}</span>
                 </PillButton>
                 <DropdownMenu sound={soundEnabled}>
@@ -1248,14 +1517,14 @@ export function SongLyricFixView({
                                       label: revealInFolderLabel(isZh),
                                       onClick: () => {
                                         revealExportedPath(res.savedPath).catch((err) =>
-                                          onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                                          onNotify(formatDesktopError(err, isZh), 'error'),
                                         )
                                       },
                                     }
                                   : undefined,
                               ),
                             )
-                            .catch((e) => onNotify(String(e), 'error'))
+                            .catch((e) => onNotify(formatDesktopError(e, isZh), 'error'))
                             .finally(() => setExportingFmt(null))
                         }}
                       >
@@ -1268,7 +1537,7 @@ export function SongLyricFixView({
                       onSelect={() => {
                         playUiSound('tap', soundEnabled)
                         revealExportedPath().catch((err) =>
-                          onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                          onNotify(formatDesktopError(err, isZh), 'error'),
                         )
                       }}
                     >
@@ -1281,185 +1550,6 @@ export function SongLyricFixView({
             </ConcentricCard>
           )}
         </div>
-
-        {/* RIGHT COLUMN: Line-by-Line Interactive Lyrics Editor */}
-        <ConcentricCard level="outer" padding="md" className="flex flex-col min-w-0 lg:h-full lg:min-h-0 min-h-[420px]">
-          <div className="flex items-center justify-between gap-3 pb-3 border-b border-border-subtle shrink-0">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                <PenLine className="w-4 h-4 text-amber-400 shrink-0" />
-                <h2 className="font-display text-[15px] font-semibold text-ink-primary whitespace-nowrap">
-                  {isZh ? '逐句歌词纠音' : 'Line-by-Line Lyric Editor'}
-                </h2>
-                <span
-                  title={
-                    timingMode === 'asr'
-                      ? isZh
-                        ? '已由本地语音识别精确对齐时间轴'
-                        : 'Precisely aligned by local ASR'
-                      : isZh
-                        ? '当前为按字数估算时间轴；在「引擎与设置」安装本地 Qwen3-ASR 后可精准逐句对齐'
-                        : 'Estimated by character length; install local Qwen3-ASR in Settings for exact alignment'
-                  }
-                  className="text-[11px] font-mono-tabular text-ink-muted whitespace-nowrap shrink-0 cursor-help"
-                >
-                  {timingMode === 'asr'
-                    ? isZh
-                      ? 'ASR 对齐'
-                      : 'ASR Aligned'
-                    : isZh
-                      ? '时长估算'
-                      : 'Estimated'}
-                </span>
-              </div>
-              <p className="text-[11.5px] text-ink-muted mt-0.5">
-                {isZh
-                  ? '点选要修改的那一句，直接改字或加 {同音字} 注音（如 柏{百}油路），其余歌词保持不动。'
-                  : 'Click a line to edit words or add {phonetic} hints; all other lines remain untouched.'}
-              </p>
-            </div>
-            {sourceAudioUrl && origLines.length > 0 && (
-              <PillButton
-                size="xs"
-                variant="secondary"
-                disabled={aligning}
-                soundEnabled={soundEnabled}
-                onClick={() =>
-                  void runAlignLyrics(sourceAudioUrl, composedOriginalLyrics, sourceDuration, sourceLanguage)
-                }
-              >
-                {aligning ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
-                <span>{isZh ? '重新对齐' : 'Re-align'}</span>
-              </PillButton>
-            )}
-          </div>
-
-          {origLines.length === 0 ? (
-            <div className="flex-1 flex flex-col justify-center gap-3 py-6">
-              <div className="text-[12.5px] text-ink-secondary">
-                {isZh
-                  ? '当前歌曲暂无歌词文本，请粘贴歌词后点击「解析并对齐时间轴」：'
-                  : 'No lyrics attached yet. Paste lyrics below to align lines:'}
-              </div>
-              <textarea
-                rows={8}
-                aria-label={txt(COPY.a11y.lyricsInput, isZh)}
-                value={pastedLyrics}
-                onChange={(e) => setPastedLyrics(e.target.value)}
-                placeholder={isZh ? '[Verse]\n第一句歌词\n第二句歌词' : '[Verse]\nFirst lyric line\nSecond lyric line'}
-                className="w-full rounded-2xl bg-surface-inner border border-border-default p-3 text-[13px] text-ink-primary focus:outline-none focus:border-amber-400/50"
-              />
-              <div>
-                <PillButton
-                  variant="primary"
-                  size="sm"
-                  disabled={!pastedLyrics.trim() || !sourceAudioUrl}
-                  soundEnabled={soundEnabled}
-                  onClick={() => {
-                    applyLyricsAndTimings(pastedLyrics, sourceDuration)
-                    void runAlignLyrics(sourceAudioUrl, pastedLyrics, sourceDuration, sourceLanguage)
-                  }}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>{isZh ? '解析并对齐时间轴' : 'Parse & Align'}</span>
-                </PillButton>
-              </div>
-            </div>
-          ) : (
-            <div className="flex-1 overflow-y-auto subtle-scroll pt-3 space-y-1.5 pr-1">
-              {rawTagsLayout.map((item, i) => {
-                if (item.kind === 'tag') {
-                  return (
-                    <div
-                      key={`tag-${i}`}
-                      className="px-2 pt-2 pb-0.5 text-[11px] font-mono-tabular uppercase tracking-wider text-ink-muted"
-                    >
-                      {item.text}
-                    </div>
-                  )
-                }
-                const lIdx = item.lineIdx ?? 0
-                const t = timings[lIdx]
-                const isSelected = lIdx === selectedLineIdx
-                const origVal = origLines[lIdx] ?? ''
-                const editVal = editedLines[lIdx] ?? ''
-                const changed = origVal.trim() !== editVal.trim()
-                return (
-                  <div
-                    key={`line-${lIdx}`}
-                    className={`rounded-xl border transition-colors ${
-                      isSelected
-                        ? 'bg-status-amber-bg border-status-amber-border p-3'
-                        : 'bg-surface-inner/70 border-border-subtle hover:border-border-strong px-3 py-2'
-                    }`}
-                  >
-                  {isSelected ? (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono-tabular text-[11px] text-amber-400/85 shrink-0">
-                          {t ? `${formatTimecode(t.start)}–${formatTimecode(t.end)}` : `#${lIdx + 1}`}
-                        </span>
-                        <input
-                          type="text"
-                          aria-label={fmt(txt(COPY.a11y.lyricLineEdit, isZh), { index: lIdx + 1 })}
-                          autoFocus
-                          value={editVal}
-                          onChange={(e) => {
-                            const val = e.target.value
-                            setEditedLines((prev) => prev.map((x, idx) => (idx === lIdx ? val : x)))
-                          }}
-                          className="min-w-0 flex-1 h-8 px-3.5 rounded-full bg-surface-card/70 text-[13px] text-ink-primary focus:outline-none focus:bg-surface-card"
-                        />
-                        {changed && (
-                          <PillButton
-                            size="xs"
-                            variant="ghost"
-                            soundEnabled={soundEnabled}
-                            onClick={() => {
-                              setEditedLines((prev) =>
-                                prev.map((x, idx) => (idx === lIdx ? origVal : x)),
-                              )
-                            }}
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>{isZh ? '还原' : 'Reset'}</span>
-                          </PillButton>
-                        )}
-                      </div>
-                      {isLineModified && (
-                        <div className="text-[11px] text-ink-muted pl-1">
-                          {isZh ? '原句：' : 'Original: '}
-                          <span className="line-through opacity-75">{origVal}</span>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleSelectLine(lIdx)}
-                      className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-mono-tabular text-[11px] text-ink-muted shrink-0">
-                          {t ? `${formatTimecode(t.start)}–${formatTimecode(t.end)}` : `#${lIdx + 1}`}
-                        </span>
-                        <span className="text-[13px] text-ink-primary truncate">
-                          {stripLyricPronunciationHints(editVal)}
-                        </span>
-                        {changed && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 shrink-0">
-                            {isZh ? '已改' : 'Edited'}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </ConcentricCard>
       </div>
     </div>
   )

@@ -301,7 +301,7 @@ export function WaveformPlayer({
       </div>
 
       {showTimecode && (
-        <span className="shrink-0 font-mono-tabular text-[11px] text-ink-secondary tracking-tight">
+        <span className="shrink-0 whitespace-nowrap font-mono-tabular text-[11px] text-ink-secondary tracking-tight">
           {formatTimecode(hoverRatio !== null && duration > 0 ? hoverRatio * duration : displayTime)}
           {!compact && (isActive || scrubRatio !== null) && (
             <span className="text-ink-muted"> / {formatTimecode(duration)}</span>

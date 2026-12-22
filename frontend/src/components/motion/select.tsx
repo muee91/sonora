@@ -100,7 +100,7 @@ interface SelectContextValue {
   triggerId: string;
   listId: string;
   disabled: boolean;
-  rounded: "pill" | "lg";
+  rounded: "sm" | "md" | "lg" | "pill";
   placement: Placement;
   setPlacement: (p: Placement) => void;
 }
@@ -151,8 +151,8 @@ export interface SelectProps {
   disabled?: boolean;
   /** Play open and close swishes and a select on a pick. Off by default; a `SoundProvider` can mute it app-wide. */
   sound?: boolean;
-  /** Corner geometry for trigger and panel. Default: "pill" */
-  rounded?: "pill" | "lg";
+  /** Corner geometry for trigger and panel. Default: "md" */
+  rounded?: "sm" | "md" | "lg" | "pill";
   /** Classes merged onto the root element. */
   className?: string;
   children: ReactNode;
@@ -167,7 +167,7 @@ export function Select({
   onOpenChange,
   disabled = false,
   sound = false,
-  rounded = "pill",
+  rounded = "md",
   className,
   children,
 }: SelectProps) {
@@ -354,7 +354,14 @@ export function SelectTrigger({
 }: SelectTriggerProps) {
   const ctx = useSelectContext("SelectTrigger");
   const isTop = ctx.placement === "top";
-  const triggerRadius = ctx.rounded === "lg" ? 10 : TRIGGER_RADIUS;
+  const triggerRadius =
+    ctx.rounded === "sm"
+      ? 6
+      : ctx.rounded === "md"
+        ? 8
+        : ctx.rounded === "lg"
+          ? 10
+          : TRIGGER_RADIUS;
   // The edge facing the panel flattens while the panel is attached to it and
   // rounds back as the panel pulls away - the two pinch apart - on the same
   // curve the panel moves on. The far edge stays rounded.
@@ -409,7 +416,7 @@ export function SelectTrigger({
         style={{ rotate }}
         className="shrink-0 text-muted-foreground"
       >
-        <ChevronDown className={ctx.rounded === "lg" ? "h-3.5 w-3.5" : "h-4 w-4"} />
+        <ChevronDown className={ctx.rounded === "pill" ? "h-4 w-4" : "h-3.5 w-3.5"} />
       </motion.span>
     </motion.button>
   );
@@ -519,7 +526,14 @@ export function SelectContent({ className, children }: SelectContentProps) {
   }, [open, ctx.triggerId, setPlacement]);
 
   const isTop = ctx.placement === "top";
-  const panelRadius = ctx.rounded === "lg" ? 12 : PANEL_RADIUS;
+  const panelRadius =
+    ctx.rounded === "sm"
+      ? 8
+      : ctx.rounded === "md"
+        ? 10
+        : ctx.rounded === "lg"
+          ? 12
+          : PANEL_RADIUS;
 
   // Reveal a full-size panel from its near edge. No ancestor scales the list,
   // so rows, borders and shadow keep their natural thickness. The clip and

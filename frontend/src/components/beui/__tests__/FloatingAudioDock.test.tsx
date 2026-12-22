@@ -408,6 +408,11 @@ describe('FloatingAudioDock (#9, #24)', () => {
     })
     const slider = container.querySelector('[role="slider"][aria-label="音量"]') as HTMLElement
     expect(slider.getAttribute('aria-valuemax')).toBe('100')
+    // At 100% unity volume, the fill bar and thumb must span the full 100% track height (not capped at 62%)
+    const thumb = slider.querySelector(':scope > span') as HTMLElement
+    expect(thumb?.style.bottom).toBe('100%')
+    const fill = slider.querySelector(':scope > div > div') as HTMLElement
+    expect(fill?.style.height).toBe('100%')
 
     // Pointer drag near the very top of the track must never exceed 1.0 (100%)
     const track = slider

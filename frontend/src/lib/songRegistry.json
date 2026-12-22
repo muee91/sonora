@@ -1,0 +1,12 @@
+{
+  "ace_step": {"family": "ace_step", "runtime": "audiocpp", "maxDuration": 600, "edit": "full", "labels": ["ACE-Step 1.5 Turbo", "ACE-Step 1.5", "Turbo"], "dit": "acestep-v15-turbo", "turbo": true},
+  "ace_step_q8": {"family": "ace_step", "runtime": "audiocpp", "maxDuration": 600, "edit": "full", "labels": ["ACE-Step 1.5 · Q8", "ACE-Step Q8", "Turbo Q8"], "dit": "acestep-v15-turbo", "turbo": true},
+  "ace_step_base_q8": {"family": "ace_step", "runtime": "audiocpp", "maxDuration": 600, "edit": "full", "labels": ["ACE-Step 1.5 · Base Q8", "Base Q8", "Base Q8"], "dit": "acestep-v15-base", "turbo": false},
+  "ace_step_xl_turbo_q8dit": {"family": "ace_step", "runtime": "audiocpp", "maxDuration": 600, "edit": "full", "labels": ["ACE-Step 1.5 · XL Turbo", "XL Turbo", "XL Turbo"], "dit": "acestep-v15-xl-turbo", "turbo": true},
+  "ace_step_xl_sft_q8dit": {"family": "ace_step", "runtime": "audiocpp", "maxDuration": 600, "edit": "full", "labels": ["ACE-Step 1.5 · XL SFT", "XL SFT", "XL SFT"], "dit": "acestep-v15-xl-sft", "turbo": false},
+  "ace_music": {"family": "ace_music", "runtime": "audiocpp", "maxDuration": 600, "edit": "none", "labels": ["ACE Music V1 Flash · Q8", "ACE Music Q8", "Music Q8"]},
+  "ace_music_q4": {"family": "ace_music", "runtime": "audiocpp", "maxDuration": 600, "edit": "none", "labels": ["ACE Music V1 Flash · Q4", "ACE Music Q4", "Music Q4"]},
+  "flash_native": {"family": "ace_music", "runtime": "native", "maxDuration": 600, "edit": "none", "labels": ["Flash MLX", "Flash MLX", "Flash MLX"]},
+  "step_native": {"family": "ace_step", "runtime": "native", "maxDuration": 600, "edit": "runtime", "labels": ["Step MLX", "Step MLX", "Step MLX"]},
+  "yue2_native": {"family": "yue2", "runtime": "native", "maxDuration": 360, "edit": "none", "labels": ["YuE2", "YuE2", "YuE2"]}
+}

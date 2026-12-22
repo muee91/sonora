@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0c0e" />
     <title>Sonora · 声澜 — Studio</title>
     <script>
       ;(function () {
@@ -21,6 +22,8 @@
           root.style.colorScheme = resolved
           root.classList.toggle('dark', resolved === 'dark')
           root.classList.toggle('light', resolved === 'light')
+          var tc = document.querySelector('meta[name="theme-color"]')
+          if (tc) tc.setAttribute('content', resolved === 'light' ? '#f3f0ea' : '#0b0c0e')
         } catch (e) {}
       })()
     </script>

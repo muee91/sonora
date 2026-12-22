@@ -165,3 +165,15 @@ describe('normalizeAppState', () => {
     expect(normalized.coverHistory[0].sourceTitle).toBe('海风原曲')
   })
 })
+
+it('retains individual accompaniment levels and drops invalid gains', () => {
+  const takes = [-12, 4, 99].map((sourceDb,i) => ({
+    id: String(i), audioUrl: '/workspace_audio/takes/backing.wav',
+    accompaniment: {sourceUrl:'/workspace_audio/takes/source.wav',name:'recording',role:'piano',
+      style:'jazz',sourceDb,backingDb:-6},
+  }))
+  const state = normalizeAppState({sfxHistory:takes})
+  const restored = normalizeAppState(sanitizeStateForPersist(state))
+  expect(restored.sfxHistory.map(t => t.accompaniment?.sourceDb)).toEqual([-12,4,undefined])
+  expect(restored.sfxHistory.map(t => t.accompaniment?.backingDb)).toEqual([-6,-6,-6])
+})

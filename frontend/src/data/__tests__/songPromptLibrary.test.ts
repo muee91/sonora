@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildPortableSongParamsJson,
   CURATED_SONG_PROMPTS,
+  parseFlashExamples, promptChanges,
   parsePortableSongParamsJson,
 } from '../songPromptLibrary'
 
@@ -39,5 +40,23 @@ describe('songPromptLibrary', () => {
     expect(parsed.loraScale).toBe(0.75)
 
     expect(() => parsePortableSongParamsJson('{"lyrics":"only lyrics"}')).toThrow()
+  })
+})
+
+describe('Flash prompt application', () => {
+  const example = { id: '001', language: 'es', family: 'Pop', style: 'Latin', caption: 'warm', lyrics: 'hola' }
+  it('recognizes instrumental markers even with nonempty structure tags', () => {
+    const [item] = parseFlashExamples([{ ...example, language: 'instrumental', lyrics: '[Intro]' }])
+    expect(item).toMatchObject({ language: 'zxx', instrumental: true, lyrics: '' })
+    expect(promptChanges(item, 'full').lyrics).toBe('')
+    expect(promptChanges(item, 'lyrics').lyrics).toBeUndefined()
+  })
+  it('keeps catalog language and limits changes to the chosen fields', () => {
+    const [item] = parseFlashExamples([example])
+    expect(item.language).toBe('es')
+    expect(promptChanges(item, 'lyrics')).toMatchObject({ language: 'auto', lyrics: 'hola', stylePrompt: undefined, metadata: undefined })
+    expect(promptChanges(item, 'style')).toMatchObject({ stylePrompt: 'warm', language: undefined, lyrics: undefined, instrumental: undefined, metadata: undefined })
+    expect(promptChanges(CURATED_SONG_PROMPTS[0], 'full').language).toBe('zh')
+    expect(() => parseFlashExamples([{}])).toThrow()
   })
 })

@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Loader2, Mic2, X } from 'lucide-react'
 import { apiPost } from '../../lib/api'
+import { formatDesktopError } from '../../lib/errors'
+import { useFocusTrap } from '../../lib/hooks/use-focus-trap'
 import type { LocalVoice, Locale } from '../../types'
 import { ConcentricCard } from './ConcentricCard'
 import { PillButton } from './PillButton'
@@ -39,6 +41,8 @@ export function SaveSingerVoiceModal({
   const [startSec, setStartSec] = useState('0')
   const [endSec, setEndSec] = useState(duration > 0 ? String(Math.min(18, Math.round(duration))) : '18')
   const [saving, setSaving] = useState(false)
+  const panelRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(open, panelRef, { onEscape: () => { if (!saving) onClose() } })
 
   useEffect(() => {
     if (open) {
@@ -85,7 +89,7 @@ export function SaveSingerVoiceModal({
       onSaved(res.voice, { startSec: res.start_sec, endSec: res.end_sec })
       onClose()
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setSaving(false)
     }
@@ -95,23 +99,25 @@ export function SaveSingerVoiceModal({
     <AnimatePresence>
       {open && (
         <motion.div
-          role="dialog"
-          aria-modal="true"
-          aria-label={isZh ? '提取为声优歌手' : 'Save as Singer Voice'}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          onClick={onClose}
+          onClick={() => { if (!saving) onClose() }}
           className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
         >
           <motion.div
+            ref={panelRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label={isZh ? '提取为声优歌手' : 'Save as Singer Voice'}
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={{ duration: 0.18 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md"
+            className="w-full max-w-md outline-none"
           >
             <ConcentricCard className="p-5 space-y-4 bg-surface-card border border-border-strong shadow-2xl">
               <div className="flex items-start justify-between gap-3">
@@ -132,9 +138,10 @@ export function SaveSingerVoiceModal({
                 </div>
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={onClose}
                   aria-label={isZh ? '关闭' : 'Close'}
-                  className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer"
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -217,7 +224,7 @@ export function SaveSingerVoiceModal({
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
-                <PillButton size="sm" variant="ghost" soundEnabled={soundEnabled} onClick={onClose}>
+                <PillButton size="sm" variant="ghost" disabled={saving} soundEnabled={soundEnabled} onClick={onClose}>
                   {isZh ? '取消' : 'Cancel'}
                 </PillButton>
                 <PillButton

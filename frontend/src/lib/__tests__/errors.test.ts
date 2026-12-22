@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { formatDesktopError } from '../errors'
-import { CANONICAL_MODEL_META, ONBOARDING_GOALS } from '../model-meta'
+import { ONBOARDING_GOALS } from '../model-meta'
 
 describe('formatDesktopError (#8)', () => {
   it('translates raw network / fetch errors into user-friendly bilingual copy', () => {
@@ -39,9 +39,10 @@ describe('canonical model-meta single source of truth (#5)', () => {
   it('aligns onboarding goal sizes and licenses without Chinese text in English mode', () => {
     const song = ONBOARDING_GOALS.find((g) => g.id === 'song')!
     const sfx = ONBOARDING_GOALS.find((g) => g.id === 'sfx')!
-    expect(song.sizeEn).toBe(`${CANONICAL_MODEL_META.ace_music.sizeGb.toFixed(1)} GB`)
-    expect(song.noteZh).toContain('2.6 GB')
-    expect(song.noteEn).toContain('2.6 GB')
+    expect(song.sizeEn).toBe('Varies by model')
+    expect(song.subEn).toContain('Native preferred')
+    expect(song.noteZh).toContain('本地或云端')
+    expect(song.noteEn).toContain('local or cloud')
     expect(sfx.sizeEn).toBe('3.5–5.8 GB')
     expect(sfx.sizeEn).not.toMatch(/[\u4e00-\u9fff]/)
     expect(sfx.subEn).not.toMatch(/[\u4e00-\u9fff]/)

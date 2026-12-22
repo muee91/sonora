@@ -11,7 +11,9 @@ export const FOCUSABLE_SELECTOR = [
 export function focusablesIn(container: Element | null | undefined) {
   return Array.from(
     container?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? [],
-  ).filter((element) => element.tabIndex >= 0 && !element.closest("[inert]"));
+  ).filter((element) => element.tabIndex >= 0 &&
+    !element.closest('[inert], [hidden], [aria-hidden="true"]') &&
+    (element.checkVisibility?.({ visibilityProperty: true }) ?? true));
 }
 
 /** Focuses the first tabbable element in `panel`, or the panel itself. */

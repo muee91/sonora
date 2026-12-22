@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Download, Sparkles, X } from 'lucide-react'
 import { downloadBlob, safeFileStem } from '../../lib/api'
+import { formatDesktopError } from '../../lib/errors'
+import { useFocusTrap } from '../../lib/hooks/use-focus-trap'
 import { makeFallbackWaveform, normalizeAudioUrl } from '../../lib/audio'
 import type { CoverPalette } from '../../lib/player-visuals'
 import type { Locale } from '../../types'
@@ -82,6 +84,8 @@ export function LyricPosterModal({
   const [selected, setSelected] = useState<number[]>([])
   const [coverImg, setCoverImg] = useState<HTMLImageElement | null>(null)
   const [saving, setSaving] = useState(false)
+  const panelRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(open, panelRef, { onEscape: () => { if (!saving) onClose() } })
 
   useEffect(() => {
     if (!open) return
@@ -293,11 +297,11 @@ export function LyricPosterModal({
         canvas.toBlob((b) => resolve(b), 'image/png'),
       )
       if (!blob) throw new Error('Canvas export failed')
-      const fname = `${safeFileStem(title, 'sonora')} - 歌词海报.png`
+      const fname = `${safeFileStem(title, 'sonora')} - ${isZh ? '歌词海报' : 'Lyric Poster'}.png`
       await downloadBlob(blob, fname)
       onNotify?.(isZh ? `已保存海报 ${fname}` : `Saved poster ${fname}`, 'success')
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+      onNotify?.(formatDesktopError(err, isZh), 'error')
     } finally {
       setSaving(false)
     }
@@ -307,21 +311,23 @@ export function LyricPosterModal({
     <AnimatePresence>
       {open && (
         <motion.div
-          role="dialog"
-          aria-modal="true"
-          aria-label={isZh ? '生成金句歌词海报' : 'Lyric Poster Generator'}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          onClick={onClose}
+          onClick={() => { if (!saving) onClose() }}
           className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/72 backdrop-blur-md"
         >
           <motion.div
+            ref={panelRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label={isZh ? '生成金句歌词海报' : 'Lyric Poster Generator'}
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 10 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl"
+            className="w-full max-w-3xl outline-none"
           >
             <ConcentricCard className="p-5 bg-surface-card border border-border-strong shadow-2xl">
               <div className="flex items-start justify-between gap-3 mb-4">
@@ -340,9 +346,10 @@ export function LyricPosterModal({
                 </div>
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={onClose}
                   aria-label={isZh ? '关闭' : 'Close'}
-                  className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover cursor-pointer"
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-ink-primary hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -413,7 +420,7 @@ export function LyricPosterModal({
                   </div>
 
                   <div className="mt-auto pt-3 flex items-center justify-end gap-2 border-t border-border-subtle">
-                    <PillButton size="sm" variant="ghost" soundEnabled={soundEnabled} onClick={onClose}>
+                    <PillButton size="sm" variant="ghost" disabled={saving} soundEnabled={soundEnabled} onClick={onClose}>
                       {isZh ? '取消' : 'Cancel'}
                     </PillButton>
                     <PillButton

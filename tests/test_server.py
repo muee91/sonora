@@ -20,6 +20,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 os.environ.setdefault("SONORA_DISABLE_ENGINE_ATEXIT", "1")
+os.environ.setdefault("SONORA_REMOTE_AUTORESTORE", "0")
+os.environ.setdefault("SONORA_REMOTE_STATE_FILE", os.path.join(__import__("tempfile").mkdtemp(prefix="sonora-test-remote-"), "remote_state.json"))
 os.environ.setdefault("BREEZE_PORT", "27868")
 os.environ.setdefault("SFX_PORT", "27869")
 os.environ.setdefault("AUDIOCPP_ADDON_PORT", "27871")
@@ -51,6 +53,7 @@ def setUpModule():
         server.VC_DIR,
         server.STUDIO_STATE_FILE,
         server.WORKSPACE_TRASH_DIR,
+        server.ENV_FILE,
     )
     server.WORK_DIR = work_root
     server.RUNTIME_DIR = runtime_root
@@ -65,6 +68,7 @@ def setUpModule():
     server.VC_DIR = work_root / "vc"
     server.STUDIO_STATE_FILE = runtime_root / "studio_state.json"
     server.WORKSPACE_TRASH_DIR = runtime_root / "workspace_trash"
+    server.ENV_FILE = runtime_root / ".env"
     for d in (
         server.WORK_DIR,
         server.RUNTIME_DIR,
@@ -98,6 +102,7 @@ def tearDownModule():
             server.VC_DIR,
             server.STUDIO_STATE_FILE,
             server.WORKSPACE_TRASH_DIR,
+            server.ENV_FILE,
         ) = _MOD_ORIG_PATHS
         _MOD_ORIG_PATHS = None
     if _MOD_TMP_WORK is not None:
@@ -643,6 +648,117 @@ class ServerUnitTests(unittest.TestCase):
             self.assertIsNotNone(mean_m2)
             self.assertLessEqual(float(max_m2.group(1)), -1.0)
             self.assertGreater(float(mean_m2.group(1)), -20.0)
+
+            # Verify 24-bit stereo WAV bit depth is preserved and quiet song (~-20 LUFS) lifts to SONG_TARGET_LUFS (-12.0 LUFS)
+            quiet_24 = server.Path(td) / "quiet_24.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-af", "volume=-2dB",
+                    "-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le",
+                    str(quiet_24),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            song_gain = server.normalize_wav_loudness(quiet_24, target_lufs=server.SONG_TARGET_LUFS)
+            self.assertIsNotNone(song_gain)
+            self.assertGreater(song_gain, 5.0)
+            import wave
+            with wave.open(str(quiet_24), "rb") as w:
+                self.assertEqual(w.getsampwidth(), 3)
+            after_metrics = server._measure_wav_loudness_metrics(quiet_24, target_lufs=server.SONG_TARGET_LUFS)
+            self.assertIsNotNone(after_metrics)
+            after_i, after_tp = after_metrics
+            self.assertAlmostEqual(after_i, server.SONG_TARGET_LUFS, delta=1.0)
+            self.assertIsNotNone(after_tp)
+            self.assertLessEqual(after_tp, -1.0)
+
+    def test_rt2_roll_overlaps_rests_and_bounds(self):
+        req = server.RollReq(bpm=120, beats=4, style="piano", notes=[
+            dict(midi=60, startBeat=0, durationBeats=2),
+            dict(midi=60, startBeat=1, durationBeats=0.1),
+            dict(midi=64, startBeat=1, durationBeats=0.001),
+        ])
+        rows = server._roll_frames(req)
+        self.assertEqual(len(rows), 50)
+        self.assertEqual(len(rows[0]), 128)
+        self.assertEqual([rows[i][60] for i in [0, 1, 12, 24, 25]], [2, 1, 2, 1, 0])
+        self.assertEqual([rows[i][64] for i in [11, 12, 13]], [0, 2, 0])
+        with self.assertRaises(HTTPException):
+            server._roll_frames(req.model_copy(update={"beats": 800}))
+
+    def test_backing_mix_keeps_originals(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td).resolve()
+            src, backing = root / "source.wav", root / "bass.wav"
+            for path in (src, backing):
+                with wave.open(str(path), "wb") as w:
+                    w.setparams((2, 2, 48000, 0, "NONE", ""))
+                    w.writeframes(array.array("h", [30000, 30000] * 48000).tobytes())
+            before = src.read_bytes()
+            with (patch.object(server, "resolve_local_audio", side_effect=[src, backing]),
+                  patch.object(server, "SONGS_DIR", root), patch.object(server, "SFX_DIR", root)):
+                res = server.api_sfx_mix(server.BackingMixReq(source_url="src", backing_url="bass",
+                                                           source_db=6, backing_db=6))
+            self.assertEqual(src.read_bytes(), before)
+            self.assertEqual(backing.read_bytes(), before)
+            with wave.open(str(root / (res["id"] + ".wav")), "rb") as w:
+                self.assertEqual(w.getnframes(), 48000)
+                self.assertLess(max(array.array("h", w.readframes(48000))), 32767)
+
+    def test_rt3_partial_frame_and_priming(self):
+        def simulate_codec(path, *_):
+            buf = io.BytesIO()
+            with wave.open(str(path), "rb") as src, wave.open(buf, "wb") as dst:
+                self.assertEqual(src.getnframes(), 3 * 1920)
+                dst.setparams(src.getparams())
+                dst.writeframes(src.readframes(2 * 1920))
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "in.wav"
+            with wave.open(str(path), "wb") as src:
+                src.setparams((2, 2, 48000, 0, "NONE", ""))
+                src.writeframes(bytes(1921 * 4))
+            req = server.AccompanimentReq(source_url="test", role="drums")
+            with patch.object(server.addon_manager, "generate_accompaniment", side_effect=simulate_codec):
+                data = server._render_accompaniment(path, req, 0)
+            with wave.open(io.BytesIO(data), "rb") as result:
+                self.assertEqual(result.getnframes(), 1921)
+
+    def test_accompaniment_keeps_source_timing_and_role(self):
+        manager = server.addon_manager
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            src = root / "input.wav"
+            with wave.open(str(src), "wb") as stream:
+                stream.setparams((2, 2, 48000, 0, "NONE", ""))
+                stream.writeframes(bytes(48000 * 4))
+            req = server.AccompanimentReq(source_url="test", role="bass+drums", seed=0, style=" funk ")
+            with (
+                patch.object(server, "resolve_local_audio", return_value=src),
+                patch.object(server, "SFX_DIR", root),
+                patch.object(manager, "_ensure_addon_loaded", return_value="rt3"),
+                patch.object(manager, "_loopback_request", return_value=(
+                    200, {"audio": base64.b64encode(src.read_bytes()).decode()}
+                )) as run,
+            ):
+                result = server.api_sfx_accompany(req)
+                self.assertEqual(result["duration"], 1)
+                self.assertEqual(result["model_id"], "magenta_rt3")
+                payload = run.call_args.kwargs["payload"]["request"]
+                self.assertFalse(pathlib.Path(payload["audio"]).exists())
+                self.assertEqual(payload, {
+                    "audio": payload["audio"], "text": "funk",
+                    "options": {"target_role": "bass+drums", "seed": 0},
+                })
+                with patch.object(server, "probe_duration", return_value=381), self.assertRaises(HTTPException):
+                    server.api_sfx_accompany(req)
+                self.assertEqual(run.call_count, 1)
+        with self.assertRaises(ValidationError):
+            server.AccompanimentReq(source_url="test", role="vocals")
 
     def test_sfx_status_and_generate_endpoint(self):
         health = server.api_health()
@@ -1423,6 +1539,27 @@ class ServerUnitTests(unittest.TestCase):
         self.assertFalse(r_err["has_update"])
         self.assertIn("Network unreachable", r_err["error"])
 
+    def test_stage_update_preserves_working_assets(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = server.Path(td)
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("old")
+            with patch.object(server, "_run_update_cmd"):
+                with self.assertRaises(RuntimeError):
+                    server._stage_frontend_update(root, "npm")
+            self.assertEqual((dist / "index.html").read_text(), "old")
+
+            def build(cmd, *args, **kwargs):
+                stage = server.Path(cmd[-1])
+                (stage / "assets").mkdir(parents=True)
+                (stage / "assets/app.js").write_text("ok")
+                (stage / "index.html").write_text("new")
+
+            with patch.object(server, "_run_update_cmd", side_effect=build):
+                server._stage_frontend_update(root, "npm")
+            self.assertEqual((dist / "index.html").read_text(), "new")
+
     def test_app_update_guards_and_clean_pull(self):
         # 1. Non-git directory -> 400
         with tempfile.TemporaryDirectory() as td:
@@ -1490,7 +1627,7 @@ class ServerUnitTests(unittest.TestCase):
             self.assertEqual(res["old_version"], "1.0.0")
             self.assertEqual(res["new_version"], "1.1.0")
             self.assertFalse(res["deps_updated"])
-            self.assertFalse(res["app_rebuilt"])
+            self.assertNotIn("app_rebuilt", res)
             self.assertTrue(res["restart_required"])
 
     def test_cross_platform_frozen_paths_concat_and_sfx_windows(self):
@@ -1824,6 +1961,8 @@ class ServerUnitTests(unittest.TestCase):
                         "ace_step_xl_sft_q8dit",
                         "ace_music",
                         "ace_music_q4",
+                        "magenta_rt2",
+                        "magenta_rt3",
                         "bs_roformer_6stem",
                         "sheetsage2",
                         "yue2",
@@ -2258,6 +2397,7 @@ class ServerUnitTests(unittest.TestCase):
                     return FakeRangeResp(second_half, len(first_half), len(first_half) + len(second_half), True)
                 return FakeRangeResp(first_half + second_half, 0, len(first_half) + len(second_half), False)
 
+            import hashlib
             with patch.object(audiocpp_addons.urllib.request, "urlopen", side_effect=fake_urlopen_resume):
                 got = mgr._download_file_with_progress(
                     "https://example.invalid/vi.gguf",
@@ -2268,6 +2408,7 @@ class ServerUnitTests(unittest.TestCase):
                     len(first_half) + len(second_half),
                     cancel_event=threading.Event(),
                     expected_bytes=len(first_half) + len(second_half),
+                    expected_digest=hashlib.sha256(first_half + second_half).hexdigest(),
                 )
             self.assertEqual(seen_range_headers, [f"bytes={len(first_half)}-"])
             self.assertEqual(got, len(first_half) + len(second_half))
@@ -2312,22 +2453,21 @@ class ServerUnitTests(unittest.TestCase):
             ace_dest = mgr.addon_file_paths("ace_step")[0]
             ace_part = ace_dest.with_suffix(ace_dest.suffix + ".part")
 
+            payload = b"Z" * (4 * 256 * 1024)
+            digest = hashlib.sha256(payload).hexdigest()
+            fixtures = {}
+            for aid in ("cosyvoice3_vc", "ace_step"):
+                spec = audiocpp_addons.ADDON_MAP[aid]
+                files = [dict(f, size_bytes=len(payload), sha256=digest) for f in spec["files"]]
+                fixtures[aid] = dict(spec, files=files)
+
             client = TestClient(server.app)
             with (
                 patch.object(server, "addon_manager", mgr),
                 patch.object(breeze_engine, "probe_binary_version", return_value=breeze_engine.AUDIOCPP_VERSION),
                 patch.object(audiocpp_addons, "probe_binary_version", return_value=breeze_engine.AUDIOCPP_VERSION),
                 patch.object(audiocpp_addons.urllib.request, "urlopen", side_effect=fake_urlopen_concurrent),
-                # Fake chunks cannot match real weight hashes; simulate a successful integrity check.
-                patch.object(
-                    audiocpp_addons,
-                    "file_sha256",
-                    side_effect=lambda path, cancel_event=None, chunk_bytes=1024 * 1024: next(
-                        f["sha256"]
-                        for f in audiocpp_addons.ADDON_MAP["cosyvoice3_vc"]["files"]
-                        if f["filename"] == server.Path(path).name
-                    ),
-                ),
+                patch.dict(audiocpp_addons.ADDON_MAP, fixtures),
             ):
                 both_paused_after_chunk1 = False
                 try:
@@ -2723,7 +2863,9 @@ class ServerUnitTests(unittest.TestCase):
                         "route": "text2music",
                         "instrumental": True,
                         "retake_variance": 0.35,
-                        "duration_sec": 90,
+                        "seed": 42,
+                        "lm_top_k": 45,
+                        "duration_sec": 600,
                     },
                 )
                 self.assertEqual(r_inst.status_code, 200, r_inst.text)
@@ -2734,7 +2876,10 @@ class ServerUnitTests(unittest.TestCase):
                 self.assertEqual(ace_run["request"]["options"]["lyrics"], "[Instrumental]")
                 self.assertIn("instrumental", ace_run["request"]["text"].lower())
                 self.assertEqual(ace_run["request"]["options"]["retake_variance"], 0.35)
-                self.assertEqual(ace_run["request"]["options"]["duration_sec"], 90.0)
+                self.assertEqual(ace_run["request"]["options"]["duration_sec"], 600.0)
+                self.assertEqual(ace_run["request"]["options"]["lm_top_k"], 45)
+                self.assertNotEqual(r_inst.json()["retake_seed"], 42)
+                self.assertEqual(ace_run["request"]["options"]["retake_seed"], r_inst.json()["retake_seed"])
 
                 r_rep_timbre = client.post(
                     "/api/music/song",
@@ -2949,6 +3094,7 @@ class ServerUnitTests(unittest.TestCase):
                 return FakeRangeResp(payload_bytes, status=200)
 
             with patch.object(local_llm_engine.urllib.request, "urlopen", side_effect=fake_urlopen):
+                import hashlib
                 n_bytes = mgr._download_file_with_resume(
                     "https://example.test/qwen.gguf",
                     mgr.model_path(),
@@ -2956,6 +3102,7 @@ class ServerUnitTests(unittest.TestCase):
                     pct_min=10,
                     pct_max=99,
                     expected_bytes=len(payload_bytes),
+                    expected_digest=hashlib.sha256(payload_bytes).hexdigest(),
                 )
             self.assertEqual(seen_ranges, [f"bytes={256 * 1024}-"])
             self.assertEqual(n_bytes, len(payload_bytes))
@@ -5047,7 +5194,7 @@ class BlindReviewFixTests(unittest.TestCase):
 
             class FakeResp:
                 status = 206
-                headers = {"Content-Length": "4"}
+                headers = {"Content-Length": "4", "Content-Range": "bytes 4-7/8"}
 
                 def __init__(self):
                     self._buf = io.BytesIO(b"BBBB")
@@ -5349,9 +5496,15 @@ class BlindReviewFixTests(unittest.TestCase):
             with patch.object(addons_mod, "_detect_host_memory_gb", return_value=36.0):
                 self.assertFalse(addons_mod.should_use_mem_saver("ace_step_xl_sft_q8dit", "metal"))
 
+            with patch.dict(os.environ, {"SONORA_MEM_SAVER": "auto"}):
+                self.assertTrue(addons_mod.should_use_mem_saver("ace_step", long_song=True))
+            with patch.dict(os.environ, {"SONORA_MEM_SAVER": "off"}):
+                self.assertFalse(addons_mod.should_use_mem_saver("ace_step", long_song=True))
+
             # Verify load_options.ace_step.dit_model_path & Turbo vs Base/XL SFT inference options
             captured_loads = []
             captured_runs = []
+            deadlines = []
 
             def fake_loopback(path, payload=None, method="GET", timeout=30):
                 if path == "/v1/models/load":
@@ -5359,6 +5512,7 @@ class BlindReviewFixTests(unittest.TestCase):
                     return 200, {"ok": True}
                 if path == "/v1/tasks/run":
                     captured_runs.append(payload)
+                    deadlines.append(timeout)
                     return 200, {"audio_base64": "UklGRg==", "sample_rate": 48000}
                 return 200, {}
 
@@ -5391,12 +5545,14 @@ class BlindReviewFixTests(unittest.TestCase):
                     guidance_scale=8.5,
                     lm_top_k=40,
                     retake_seed=12345,
+                    duration_sec=600,
                 )
 
             self.assertEqual(
                 [p["load_options"]["ace_step.dit_model_path"] for p in captured_loads],
                 ["acestep-v15-turbo", "acestep-v15-base", "acestep-v15-xl-sft"],
             )
+            self.assertEqual(deadlines, [900, 900, 3600])
             turbo_opts = captured_runs[0]["request"]["options"]
             base_opts = captured_runs[1]["request"]["options"]
             xl_opts = captured_runs[2]["request"]["options"]
@@ -5422,6 +5578,26 @@ class BlindReviewFixTests(unittest.TestCase):
         # Style modifiers like "retro Japanese city pop" must NOT override explicit Mandarin/UI language
         self.assertEqual(
             server._infer_song_language_from_idea("retro Japanese city pop, summer night drive, groovy slap bass", "zh"),
+            "zh",
+        )
+        # Refinement turns must ignore English style tags in "Current style:" (e.g. "80s Japanese pop production")
+        # and honor explicit Chinese requests like "用中文唱".
+        self.assertEqual(
+            server._infer_song_language_from_idea(
+                "Original idea: 海边日落 City Pop\n"
+                "Current style: City Pop, 80s Japanese pop production, clean chorus electric guitar\n"
+                "Refinement instruction: Switch to a contrasting vocal gender/timbre",
+                "zh",
+            ),
+            "zh",
+        )
+        self.assertEqual(
+            server._infer_song_language_from_idea(
+                "Original idea: 海边日落 City Pop\n"
+                "Current style: City Pop, 80s Japanese pop production\n"
+                "Refinement instruction: 用中文唱",
+                "ja",
+            ),
             "zh",
         )
         # Explicit allow_language_infer=False (Custom mode "AI 写词") must honor req.language even with language words

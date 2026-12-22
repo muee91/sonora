@@ -751,6 +751,39 @@ class TestStageFfmpegAndCli(unittest.TestCase):
     def test_hidden_imports_includes_remote_control(self) -> None:
         self.assertIn("remote_control", build_sidecar.HIDDEN_IMPORTS)
 
+    def test_hidden_imports_includes_agent_native_and_media_modules(self) -> None:
+        self.assertNotIn("agent_llm", build_sidecar.HIDDEN_IMPORTS)
+        required = (
+            "agent_runtime",
+            "agent_server_backend",
+            "agent_store",
+            "agent_tools",
+            "agent_verifier",
+            "media_assets",
+            "cloud_media",
+            "native_audio",
+            "native_install",
+            "native_lifecycle",
+            "native_storage",
+            "song_projects",
+            "sfx_worker",
+        )
+        for mod in required:
+            self.assertIn(mod, build_sidecar.HIDDEN_IMPORTS, f"missing hidden import: {mod}")
+
+    def test_resolve_ffmpeg_pair_skips_path_ffprobe_when_ffmpeg_env_explicit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ff = Path(td) / "ffmpeg"
+            ff.write_bytes(b"bin")
+            with (
+                patch.dict(build_sidecar.os.environ, {"SONORA_FFMPEG_BIN": str(ff)}, clear=False),
+                patch.object(build_sidecar.shutil, "which", return_value="/opt/homebrew/bin/ffprobe") as mock_which,
+            ):
+                got_ff, got_fp = build_sidecar.resolve_ffmpeg_pair()
+            self.assertEqual(got_ff, ff)
+            self.assertIsNone(got_fp)
+            mock_which.assert_not_called()
+
     def test_workflows_never_enable_allow_dynamic_ffmpeg(self) -> None:
         for rel in (".github/workflows/ci.yml", ".github/workflows/release.yml"):
             wf_path = build_sidecar.PROJECT_DIR / rel

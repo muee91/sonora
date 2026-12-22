@@ -14,7 +14,7 @@
 * **GitHub 仓库**：[https://github.com/muee91/sonora](https://github.com/muee91/sonora)
 * **品牌视觉规范**：[docs/BRAND_GUIDELINES.md](docs/BRAND_GUIDELINES.md) · 全套矢量 SVG 与多平台图标位于 [`assets/brand/`](assets/brand/)（由 [`scripts/build_brand_icons.py`](scripts/build_brand_icons.py) 统一生成）。
 * **开箱即用原生安装包（Tauri 2 + 内置 Python Sidecar + FFmpeg）**：前往 [GitHub Releases](https://github.com/muee91/sonora/releases) 下载 Windows（`.exe` / `.msi`）或 macOS（`.dmg`）安装包，无需手动安装 Python、FFmpeg 或配置命令行。
-* **内置版本检查**：在「引擎与设置 → 关于」卡片可查看当前版本并自动检测 GitHub 新版本；从 Git 源码运行时还支持一键更新代码与本地环境（校验 `origin` 严格指向官方仓库、当前非 detached HEAD、工作区干净且无引擎任务在跑，随后执行 `git fetch/pull --ff-only origin <branch>`，按需更新 Python/前端依赖并原子重建 `/Applications/Sonora.app`；若后续步骤失败会回滚代码提交，并如实提示已变更的依赖或构建产物）。不希望启动时联网检查更新可在 `.env` 设置 `SONORA_DISABLE_UPDATE_CHECK=1`。
+* **内置版本检查**：在「引擎与设置 → 关于」卡片可查看当前版本并自动检测 GitHub 新版本；从 Git 源码运行时支持一键更新代码与本地环境（校验 `origin` 严格指向官方仓库、当前非 detached HEAD、工作区干净且无引擎任务在跑，随后执行 `git fetch/pull --ff-only origin <branch>` 并按需更新 Python/前端依赖；若后续步骤失败会回滚代码提交，并如实提示已变更的依赖或构建产物）。打包版（`.dmg` / `.exe` / `.msi`）会在「关于」页提供「前往 GitHub Releases 下载最新版」入口。不希望启动时联网检查更新可在 `.env` 设置 `SONORA_DISABLE_UPDATE_CHECK=1`。
 
 ### 🚀 只想做文字转语音（最快 3 步）
 
@@ -61,14 +61,16 @@ https://github.com/user-attachments/assets/c361605e-a29a-4ca0-aca9-65fd08358d0b
 
 Sonora 桌面版采用 **Tauri 2（Windows WebView2 / macOS WKWebView）+ 打包后的独立 Python Sidecar (`sonora-backend`) + 内置 `ffmpeg`** 架构，安装包体积轻、冷启动快、关闭即彻底清理后台进程：
 
-* **Windows 10 / 11 (x64)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.0.1_x64-setup.exe`（NSIS 安装包）或 `Sonora_2.0.1_x64_en-US.msi` 双击安装，无需安装 Python 或 FFmpeg。
-* **macOS (Apple Silicon M1/M2/M3/M4)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.0.1_aarch64.dmg`，拖入「应用程序」即可运行。
+* **Windows 10 / 11 (x64)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.1.0_x64-setup.exe`（NSIS 安装包）或 `Sonora_2.1.0_x64_en-US.msi` 双击安装，无需安装 Python 或 FFmpeg。（注：未签名社区预览包可能会触发 SmartScreen 提示）
+* **macOS (Apple Silicon M1/M2/M3/M4)**：从 [Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.1.0_aarch64.dmg`，拖入「应用程序」即可运行。
+  * **首次打开提示（未公证社区预览包）**：若 macOS 提示“无法验证开发者”或“已损坏”，可先右键点击 `Sonora.app` 选择「打开」确认，或在终端执行 `xattr -cr /Applications/Sonora.app` 后再打开（仅需一次）。
+* **已验证范围与已知限制**：端到端功能已于 Apple Silicon macOS 实机验证；干净 Windows 机器安装包冒烟与 VoiceOver 读屏人工抽查待补；原生 MLX 歌曲引擎（Flash / Step / YuE2）仅支持 macOS Apple Silicon（Windows / Linux 使用兼容 GGUF 引擎）。
 
 **数据存放在哪（源码运行 vs 安装包）**——配置文件、运行期状态、模型与作品分属不同目录，卸载/清理前请对照下表：
 
 | 内容 | 源码运行（`python server.py`） | 安装包 / Tauri 桌面版 |
 |---|---|---|
-| `.env`（API Key，界面保存时权限 0600）、日志 | 仓库根 `.env`；`~/Library/Logs/Sonora.log`（Swift 包装） | `~/Library/Application Support/com.local.sonora/`（macOS）、`%LOCALAPPDATA%\com.local.sonora\`（Windows） |
+| `.env`（API Key，界面保存时权限 0600）、日志 | 仓库根 `.env`；后端标准输出 / `logs/sonora-backend.log` | `~/Library/Application Support/com.local.sonora/`（macOS）、`%LOCALAPPDATA%\com.local.sonora\`（Windows） |
 | 运行期状态 `studio_state.json`、引擎日志/配置 | `~/Library/Application Support/Sonora/`（macOS）、`%LOCALAPPDATA%\Sonora\`（Windows）、`~/.local/share/sonora/`（Linux） | 同上（`SONORA_DATA_DIR` 指向的目录） |
 | 本地模型 | `~/Music/Sonora/Models/`（若旧目录 `models/` 已有数据则沿用旧目录） | 同左 |
 | 作品与缓存 | `~/Music/Sonora/Projects/`（旧目录 `workspace_audio/` 有数据时沿用） | 同左 |
@@ -142,11 +144,11 @@ cd src-tauri && cargo tauri build
 SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-> macOS 用户依然可使用轻量 Swift 包装脚本 `scripts/build_macos_app.py` 打包 `/Applications/Sonora.app`，或双击 `scripts/Launch Studio.command` 直接在本地源码目录运行。
+> 桌面端统一使用 Tauri 2 (`src-tauri/`) 打包发布，或双击 `scripts/Launch Studio.command` 直接在本地源码目录运行。
 
 ### 自动发版（GitHub Actions）
 
-推送语义化版本标签（如 `git tag -a v2.0.1 -m "Sonora v2.0.1" && git push origin v2.0.1`）或在 Actions 页面手动触发 **Release Desktop Installers**，CI 将自动在 `windows-latest` 与 `macos-latest` 并行构建 `frontend/dist`、打包 Sidecar 与内置静态 FFmpeg，并生成 Tauri 2 安装包（`.exe` / `.msi` / `.dmg`）发布到 GitHub Release。
+推送语义化版本标签（如 `git tag -a v2.1.0 -m "Sonora v2.1.0" && git push origin v2.1.0`）或在 Actions 页面手动触发 **Release Desktop Installers**，CI 将先执行测试与版本一致性门禁，再于 `windows-latest` 与 `macos-latest` 并行构建 `frontend/dist`、打包 Sidecar 与内置静态 FFmpeg，并生成 Tauri 2 安装包（`.exe` / `.msi` / `.dmg`）及 `THIRD_PARTY_NOTICES.md`、`SHA256SUMS` 发布到 GitHub Release。
 
 ---
 
@@ -156,10 +158,11 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 * **Tauri 2 桌面外壳 (`src-tauri/`)**：启动时自动探测 `127.0.0.1:8788`（若被非 Sonora 进程占用则自动分配空闲本地端口），无黑窗静默拉起 `sonora-backend`，健康检查就绪后平滑切换至主界面；外部链接统一由系统默认浏览器打开，窗口关闭或退出时完整清理子进程树。
 * `127.0.0.1:<port>`（默认 `8788`）— 主 FastAPI 服务 & 严格白名单静态前端（[server.py](server.py)，仅暴露 `frontend/dist/` 静态产物与音频子目录，禁止访问 `.env`、`studio_state.json`、源码及引擎日志）
 * `127.0.0.1:17868` — 托管本地 `audio.cpp` 主配音服务（[breeze_engine.py](breeze_engine.py)，按需启动，可随时一键卸载释放内存）
-* `127.0.0.1:17869` — 本地音效 Worker（[sfx_engine.py](sfx_engine.py) / [sfx_worker.py](sfx_worker.py)，macOS 独立 `uv` MLX 隔离环境，Windows/Linux 自动复用 `audio.cpp v0.9.8` GGUF）
-* `127.0.0.1:17871` — 独立 `audio.cpp v0.9.8` 增强模型槽位服务（[audiocpp_addons.py](audiocpp_addons.py)，单槽位按需切换 17 个扩展模型：CosyVoice3 / Voice Isolator / Qwen3-ASR / ACE Music V1 Flash / ACE-Step 1.5 (Turbo/Base/XL SFT) / HeartMuLa / SoulX-Singer / YingMusic-Singer+ / BS-RoFormer 等，避免多模型常驻挤占内存）
+* `127.0.0.1:17869` — 本地音效 Worker（[sfx_engine.py](sfx_engine.py) / [sfx_worker.py](sfx_worker.py)，macOS 独立 `uv` MLX 隔离环境，Windows/Linux 自动复用 `audio.cpp v0.9.9` GGUF）
+* `127.0.0.1:17871` — 独立 `audio.cpp v0.9.9` 增强模型槽位服务（[audiocpp_addons.py](audiocpp_addons.py)，单槽位按需切换 20 个扩展模型：CosyVoice3 / Voice Isolator / Qwen3-ASR / ACE Music V1 Flash / ACE-Step 1.5 (Turbo/Base/XL SFT/XL Turbo) / HeartMuLa / SoulX-Singer / YingMusic-Singer+ / BS-RoFormer / Magenta RT2 & RT3 等，避免多模型常驻挤占内存）
 * `127.0.0.1:17872` — 独立按需懒加载 `llama-server` 本地离线 LLM 服务（[local_llm_engine.py](local_llm_engine.py)，运行 `Qwen3.5-4B-Q4_K_M`，可随时一键释放内存）
-* `0.0.0.0:8799`（**默认关闭**，需在「引擎与设置」手动开启）— 局域网遥控服务（[remote_control.py](remote_control.py)，手机扫码配对远程操控播放与创作状态，支持会话吊销与来源校验）
+* `127.0.0.1:23861` — macOS 原生 MLX 歌曲推理服务（[flash_native.py](flash_native.py)，按需启动运行 ACE Music V1 Flash / Step MLX / YuE2，支持后台自动保存与离线恢复）
+* `<单一局域网 IPv4>:8799`（**默认关闭**，严格拒绝绑定 `0.0.0.0` 或公网地址，需在「引擎与设置」手动开启）— 局域网伴生创作服务（[remote_control.py](remote_control.py)，手机扫码配对远程创作与试听，支持 HttpOnly Cookie + CSRF + 会话吊销与来源校验）
 * **本地请求防护**：默认只监听 `127.0.0.1`；后端校验 `Host` 必须是回环地址（测试进程 `testserver` 除外）、写请求的 `Origin` 必须精确命中本机允许来源（`null` 与外部来源一律 403）、按路由上限预检 `Content-Length`；前端 HTML 附带 CSP（`script-src 'self' 'unsafe-inline'` 等）。
 * **会联网的时机（透明说明）**：① 启动约 3 秒后默认请求一次 GitHub 检查新版本（可设 `SONORA_DISABLE_UPDATE_CHECK=1` 关闭）；② 仅在配置了 `GEMINI_API_KEY` 时，调用 Gemini TTS/LLM 或显式选择 Gemini 转写/识别引擎才会把文本或音频发往 Google——本地 Qwen3-ASR 识别失败时**默认不会**自动上传云端，需设置 `SONORA_ALLOW_CLOUD_ASR_FALLBACK=1` 才启用回退；③ 下载模型/引擎时访问 HuggingFace、ModelScope、hf-mirror、gh-proxy 或 GitHub Releases（`SONORA_DOWNLOAD_SOURCE=official` 可只用官方源）；④ 一键更新访问 GitHub。
 * **Tauri 备用端口说明**：当 8788 被非 Sonora 进程占用时外壳会改用临时端口运行，此时受 capability 限制，标题栏拖拽/双击最大化不可用并在界面给出提示；释放 8788 后重启即可恢复。
@@ -169,6 +172,7 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 ## 开源协议与第三方模型声明 | License & Third-Party Weights
 
 * **本项目源代码**：采用 [MIT License](LICENSE) 开源；
+* **随安装包内置的第三方二进制**：Desktop 安装包内置独立的 **FFmpeg / FFprobe** 可执行文件（GPL-3.0-or-later），许可全文与对应源码获取方式见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（随安装包及 GitHub Release 资产一并附带）。
 * **第三方模型权重（运行期按需由用户从官方/社区仓库自行下载，不包含在本代码仓中）**：
   * **Breeze-TTS-2**（via `audio.cpp` GGUF）：推理引擎代码为 Apache-2.0，**模型权重仅限研究与非商业用途**，使用前请遵守上游模型卡条款；
   * **Stable Audio 3**（Medium / Small-SFX / Small-Music，via MLX / `audio.cpp` GGUF）：遵循 **Stability AI Community License**（年营收 \$100 万美元以下可免费商用）；
@@ -199,8 +203,8 @@ cd frontend && npm test && cd ..
 .venv/bin/python -m unittest discover -s tests -v
 
 # 后端语法与 Lint 检查（ruff 已加入 requirements-dev.txt：uv pip install --python .venv/bin/python -r requirements-dev.txt）
-.venv/bin/ruff check --select E4,E7,E9,F server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
-.venv/bin/python -m py_compile server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
+.venv/bin/ruff check --select E4,E7,E9,F *.py scripts/build_sidecar.py
+.venv/bin/python -m py_compile *.py scripts/build_sidecar.py
 
 # Rust / Tauri 2 桌面壳编译、静态检查与测试
 # 注意：Tauri 要求 externalBin 对应文件存在才能通过 cargo 校验，需先放一个占位 sidecar（真实打包前由 build_sidecar.py 覆盖）：
@@ -215,7 +219,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
-> 前端 96 个 vitest 用例覆盖纯函数（`state-sync.ts`、`api.ts`、`storage.ts`、`playback.ts`、`llm.ts`、`song-extend.ts`、`audio-shutdown.ts`、`platform.ts`、`copy.ts` 文案字典守卫）以及局域网遥控组件；后端 `tests/test_server.py` 共 104 个单元测试（另有 `tests/test_remote_control.py` 覆盖局域网遥控）。
+> 前端 vitest 测试覆盖（52 个测试文件）包括纯函数（`state-sync.ts`、`api.ts`、`storage.ts`、`playback.ts`、`llm.ts`、`song-extend.ts`、`audio-shutdown.ts`、`platform.ts`、`copy.ts` 文案字典守卫）以及局域网遥控组件；后端单测位于 `tests/`（含 `test_server.py`、`test_flash_native.py`、`test_ace_native.py`、`test_remote_control.py` 等）。
 >
 > 可访问性/读屏自动化实测（axe-core + 真实键盘 Tab/Escape + 对比度计算，覆盖 13 个视图、首次引导与命令面板，深/浅双主题）：
 >

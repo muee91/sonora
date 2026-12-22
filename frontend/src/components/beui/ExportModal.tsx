@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Download, FileText, Loader2, Package, X } from 'lucide-react'
 import { Checkbox } from '@/components/motion/checkbox'
-import { apiPost, apiPostBlob, downloadBlob, safeFileStem } from '../../lib/api'
+import { apiPost, apiPostBlob, downloadBlob, revealExportedPath, safeFileStem } from '../../lib/api'
+import { formatDesktopError } from '../../lib/errors'
+import { useFocusTrap } from '../../lib/hooks/use-focus-trap'
 import type { FxConfig, Locale, Project } from '../../types'
 import { PillButton } from './PillButton'
 import { BEUI_SPRING_SNAPPY } from './springs'
@@ -18,7 +20,11 @@ export interface ExportModalProps {
   defaultGapSec: number
   asrEngine: string
   soundEnabled?: boolean
-  onNotify: (msg: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
+  onNotify: (
+    msg: string,
+    tone?: 'default' | 'success' | 'warning' | 'error',
+    action?: { label: string; onClick: () => void },
+  ) => void
 }
 
 export function ExportModal({
@@ -39,19 +45,13 @@ export function ExportModal({
   const [exporting, setExporting] = useState(false)
   const [srtLoading, setSrtLoading] = useState(false)
   const [srtPreview, setSrtPreview] = useState('')
+  const panelRef = useRef<HTMLDivElement>(null)
+  const busy = exporting || srtLoading
+  useFocusTrap(open, panelRef, { onEscape: () => { if (!busy) onClose() } })
 
   useEffect(() => {
     setSrtPreview('')
   }, [project.id, open])
-
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !exporting) onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, exporting, onClose])
 
   const buildItems = () => {
     return project.segments.map((seg) => {
@@ -104,10 +104,19 @@ export function ExportModal({
             : `${safeProj} - ${isZh ? '交付包' : 'Delivery Pack'}.zip`
       await downloadBlob(blob, filename || fallbackName)
       playUiSound('success', soundEnabled)
-      onNotify(isZh ? `已导出 ${filename || fallbackName}` : `Exported ${filename || fallbackName}`, 'success')
+      onNotify(
+        isZh ? `已导出 ${filename || fallbackName}` : `Exported ${filename || fallbackName}`,
+        'success',
+        {
+          label: isZh ? '打开导出文件夹' : 'Open Export Folder',
+          onClick: () => {
+            void revealExportedPath().catch((err) => onNotify(formatDesktopError(err, isZh), 'error'))
+          },
+        },
+      )
       onClose()
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setExporting(false)
     }
@@ -132,7 +141,7 @@ export function ExportModal({
       setSrtPreview(res.srt || '')
       playUiSound('success', soundEnabled)
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setSrtLoading(false)
     }
@@ -144,7 +153,16 @@ export function ExportModal({
     const projName = (isZh ? project.nameZh : project.nameEn).trim()
     await downloadBlob(blob, `${safeFileStem(projName, project.id)}.srt`)
     playUiSound('success', soundEnabled)
-    onNotify(isZh ? '已保存 SRT 字幕文件' : 'Saved SRT subtitle file', 'success')
+    onNotify(
+      isZh ? '已保存 SRT 字幕文件' : 'Saved SRT subtitle file',
+      'success',
+      {
+        label: isZh ? '打开导出文件夹' : 'Open Export Folder',
+        onClick: () => {
+          void revealExportedPath().catch((err) => onNotify(formatDesktopError(err, isZh), 'error'))
+        },
+      },
+    )
   }
 
   return (
@@ -154,10 +172,12 @@ export function ExportModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          onClick={() => !exporting && onClose()}
+          onClick={() => { if (!busy) onClose() }}
           className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
         >
           <motion.div
+            ref={panelRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="beui-export-title"
@@ -166,7 +186,7 @@ export function ExportModal({
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={BEUI_SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto subtle-scroll rounded-3xl bg-surface-card border border-border-strong p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.75)]"
+            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto subtle-scroll rounded-3xl bg-surface-card border border-border-strong p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.75)] outline-none"
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div className="flex items-center gap-2.5">
@@ -269,9 +289,9 @@ export function ExportModal({
             )}
 
             {/* SRT Preview Section */}
-            <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.07] p-3.5 mb-5">
+            <div className="rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3.5 mb-5">
               <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="text-[12.5px] font-medium text-[#d5dae6] inline-flex items-center gap-1.5">
+                <span className="text-[12.5px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5">
                   <FileText className="w-3.5 h-3.5 text-amber-400" />
                   <span>{isZh ? 'SRT 时间轴字幕' : 'SRT Subtitles'}</span>
                 </span>
@@ -316,7 +336,7 @@ export function ExportModal({
               <PillButton
                 variant="secondary"
                 size="sm"
-                disabled={exporting}
+                disabled={busy}
                 soundEnabled={soundEnabled}
                 onClick={onClose}
               >

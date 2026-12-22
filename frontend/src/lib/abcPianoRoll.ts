@@ -179,7 +179,9 @@ function noteLetterToMidi(
 const TOKEN_RE =
   /"([^"]*)"|![^!\n]*!|\+[^+\n]*\+|\[([A-Za-z]):([^\]\n]*)\]|(\|)|(\^\^|__|\^|_|=)?([A-Ga-gZz])([,']*)(\d*\/+\d*|\d+)?/g
 
-export function parseAbcNotes(abc: string): ParsedAbcScore {
+type RestSpan = { start: number; end: number; beat: number; length: number }
+
+export function parseAbcNotes(abc: string, spans?: [number, number][], voice?: string, rests?: RestSpan[]): ParsedAbcScore {
   const meta: AbcScoreMeta = {
     title: 'Untitled',
     key: 'C',
@@ -209,6 +211,20 @@ export function parseAbcNotes(abc: string): ParsedAbcScore {
     targetVoice = matchLine ? matchLine.match(/^\s*V:\s*(\S+)/)![1] : declaredVoices[0]
   }
 
+  // Instrumental Flash songs can contain an all-rest Vocal track.
+  if (targetVoice && new Set(declaredVoices).size > 1) {
+    let current = declaredVoices[0]
+    const sounding = new Set<string>()
+    for (const line of lines) {
+      const voice = line.match(/^\s*V:\s*(\S+)/)
+      if (voice) current = voice[1]
+      if (/^\s*[A-Za-z]:/.test(line)) continue
+      if (/[A-Ga-g]/.test(line.replace(/%.*|"[^"]*"|![^!]*!/g, ''))) sounding.add(current)
+    }
+    if (!sounding.has(targetVoice)) targetVoice = sounding.values().next().value ?? targetVoice
+  }
+
+  if (voice && declaredVoices.includes(voice)) targetVoice = voice
   let inBody = false
   let curVoice: string | null = null
   let curBeat = 0
@@ -216,7 +232,10 @@ export function parseAbcNotes(abc: string): ParsedAbcScore {
   let barAcc: Record<string, number> = {}
   let idSeq = 0
 
+  let offset = -1
   for (const rawLine of lines) {
+    const lineStart = offset + 1
+    offset = lineStart + rawLine.length
     const vm = rawLine.match(/^\s*V:\s*(\S+)/)
     if (vm) {
       curVoice = vm[1]
@@ -278,10 +297,12 @@ export function parseAbcNotes(abc: string): ParsedAbcScore {
       const mult = parseDurationMult(durRaw || '')
       const durBeats = Math.max(0.125, unitBeats * mult)
       if (sym === 'z' || sym === 'Z') {
-        curBeat += durBeats
+        if (sym === 'z') rests?.push({ start: lineStart + match.index, end: lineStart + TOKEN_RE.lastIndex, beat: curBeat, length: durBeats })
+        curBeat += sym === 'Z' ? mult * meta.meterNum * 4 / meta.meterDen : durBeats
         continue
       }
       const midi = noteLetterToMidi(acc, sym, marks || '', barAcc, sig)
+      spans?.push([lineStart + match.index, lineStart + TOKEN_RE.lastIndex - (durRaw?.length ?? 0)])
       notes.push({
         id: `n${idSeq++}`,
         midi,
@@ -369,6 +390,7 @@ export function serializeNotesToAbc(
   const barStrings: string[] = []
   let chordIdx = 0
   let cursor = 0
+  const altered = new Set<string>()
 
   for (let i = 0; i < sorted.length; i += 1) {
     const n = sorted[i]
@@ -382,13 +404,19 @@ export function serializeNotesToAbc(
       chordPrefix += `"${sortedChords[chordIdx].symbol}"`
       chordIdx += 1
     }
-    const token = midiToAbcToken(n.midi, preferFlats, sig)
+    let token = midiToAbcToken(n.midi, preferFlats, sig)
+    if (/^[=^_]/.test(token)) altered.add(token.slice(1))
+    else if (altered.has(token)) {
+      const shift = sig[token[0].toUpperCase()] ?? 0
+      token = (shift === 1 ? '^' : shift === -1 ? '_' : '=') + token
+    }
     barStrings.push(`${chordPrefix}${token}${formatUnits(n.durationBeats / unitBeats)}`)
     const nextCursor = Math.max(cursor, n.startBeat + n.durationBeats)
     const prevBar = Math.floor(cursor / barBeats)
-    const nextBar = Math.floor((nextCursor - 0.001) / barBeats)
+    const nextBar = Math.floor((nextCursor + 0.00001) / barBeats)
     cursor = nextCursor
     if (nextBar > prevBar && i < sorted.length - 1) {
+      altered.clear()
       barStrings.push('|')
     }
   }
@@ -397,4 +425,73 @@ export function serializeNotesToAbc(
   }
   const bodyTokens = barStrings.join(' ')
   return [...header, `${bodyTokens} |`].join('\n')
+}
+
+
+// Rewrite a single token and adjacent rests only. Keep the length of the voice fixed.
+export function editScorePitch(source: string, next: PianoRollNote[], voice?: string): string | null {
+  if (/\[V:|\[[=_^A-Ga-g]|\(\d|[{}]/.test(source)) return null
+  const text = source.replace(/\r\n/g, '\n')
+  const spans: [number, number][] = []
+  const rests: RestSpan[] = []
+  const { notes, meta } = parseAbcNotes(text, spans, voice, rests)
+  const unit = meta.unitNum * 4 / meta.unitDen
+  const rest = (beats: number) => beats > 0.001 ? 'z' + formatUnits(beats / unit) : ''
+  const { preferFlats } = keySignatureMap(meta.key)
+  function pitch(midi: number) {
+    const token = midiToAbcToken(midi, preferFlats, {})
+    return /^[A-Ga-g]/.test(token) ? '=' + token : token
+  }
+  if (next.length === notes.length + 1 && !/^\s*w:/m.test(text)) {
+    const added = next[next.length-1]
+    const gap = rests.find(r => r.beat <= added.startBeat && r.beat + r.length >= added.startBeat + added.durationBeats)
+    if (!gap) return null
+    const left = added.startBeat - gap.beat
+    const result = text.slice(0, gap.start) + rest(left) + pitch(added.midi) +
+      formatUnits(added.durationBeats / unit) + rest(gap.length - left - added.durationBeats) + text.slice(gap.end)
+    return matches(result, [...next].sort((a,b) => a.startBeat-b.startBeat), voice) ? result : null
+  }
+  if (notes.length === next.length + 1) {
+    const kept = new Set(next.map(n => n.id))
+    const missing = notes.findIndex(n => !kept.has(n.id))
+    if (missing < 0 || /^\s*w:/m.test(text)) return null
+    const [start,end] = spans[missing]
+    const result = text.slice(0,start) + 'z' + text.slice(end)
+    return matches(result, next, voice) ? result : null
+  }
+  if (notes.length !== next.length) return null
+  let result = text
+  for (let i = notes.length - 1; i >= 0; i--) {
+    const a = notes[i], b = next[i]
+    if (a.id !== b.id) return null
+    const [start, end] = spans[i]
+    if (a.startBeat !== b.startBeat || a.durationBeats !== b.durationBeats) {
+      const finish = end + (text.slice(end).match(/^(?:\d*\/+\d*|\d+)/)?.[0].length ?? 0)
+      if (text[finish] === '-' || text[start-1] === '-') return null
+      const before = rests.find(r => r.end === start)
+      const after = rests.find(r => r.start === finish)
+      const left = (before?.length ?? 0) + b.startBeat - a.startBeat
+      const right = (after?.length ?? 0) + a.startBeat + a.durationBeats - b.startBeat - b.durationBeats
+      if (left < -0.001 || right < -0.001) return null
+      const revised = text.slice(0, before?.start ?? start) + rest(left) +
+        (a.midi === b.midi ? text.slice(start,end) : pitch(b.midi)) + formatUnits(b.durationBeats/unit) +
+        rest(right) + text.slice(after?.end ?? finish)
+      return matches(revised, next, voice) ? revised : null
+    }
+    if (a.midi !== b.midi) result = result.slice(0,start) + pitch(b.midi) + result.slice(end)
+  }
+  return matches(result, next, voice) ? result : null
+}
+
+function matches(result: string, next: PianoRollNote[], voice?: string) {
+  const checked = parseAbcNotes(result, undefined, voice).notes
+  return checked.length === next.length && checked.every((n,i) =>
+    n.midi === next[i].midi && n.startBeat === next[i].startBeat && n.durationBeats === next[i].durationBeats)
+}
+
+export function scoreTracks(source: string) {
+  const ids = [...new Set(Array.from(source.matchAll(/^\s*V:\s*(\S+)/gm), m => m[1]))]
+  if (ids.length < 2 || ids.length > 32 || /\[V:/.test(source))
+    return [{ id: '', ...parseAbcNotes(source) }]
+  return ids.map(id => ({ id, ...parseAbcNotes(source, undefined, id) }))
 }

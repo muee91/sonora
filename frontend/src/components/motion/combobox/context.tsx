@@ -174,9 +174,13 @@ export function Combobox({
       }
       if (!next) updateQuery("");
       if (restoreFocus)
-        requestAnimationFrame(() =>
-          inputRef.current?.focus({ preventScroll: true }),
-        );
+        requestAnimationFrame(() => {
+          // The search input unmounts with the panel, so hand focus back to the trigger (keyboard users
+          // would otherwise lose their place after picking a voice).
+          const input = inputRef.current;
+          if (input && input.isConnected && next) input.focus({ preventScroll: true });
+          else triggerRef.current?.focus({ preventScroll: true });
+        });
     },
     [disabled, onOpenChange, open, openControlled, updateQuery, playOpen, playClose],
   );

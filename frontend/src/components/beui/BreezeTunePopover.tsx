@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { AnimatePresence, motion } from 'framer-motion'
-import { BookOpenCheck, ChevronDown, Dices, Plus, SlidersHorizontal, X } from 'lucide-react'
+import { useState } from 'react'
+import { ArrowLeft, BookOpenCheck, ChevronDown, Dices, Plus, SlidersHorizontal, X } from 'lucide-react'
+import { Drawer } from '@/components/motion/drawer'
 import { InlineSlider } from '@/components/motion/range-slider-inline'
 import { DEFAULT_POLYPHONE_RULES } from '../../lib/storage'
 import type { BreezeTuning, Locale } from '../../types'
-import { BEUI_SPRING_SNAPPY } from './springs'
+import {
+  STUDIO_DRAWER_BACKDROP_CLS,
+  STUDIO_DRAWER_BODY_CLS,
+  STUDIO_DRAWER_CLOSE_CLS,
+  STUDIO_DRAWER_HEADER_CLS,
+  STUDIO_DRAWER_INPUT_CLS,
+  STUDIO_DRAWER_PANEL_CLS,
+  STUDIO_DRAWER_SECTION_DIVIDER_CLS,
+  STUDIO_DRAWER_SUBTITLE_CLS,
+  STUDIO_DRAWER_TITLE_CLS,
+} from './drawer-styles'
 import { playUiSound } from './uiSound'
 
 export interface BreezeTunePopoverProps {
@@ -15,38 +24,46 @@ export interface BreezeTunePopoverProps {
   soundEnabled?: boolean
   align?: 'left' | 'right'
   fullWidth?: boolean
+  /** When provided, toggles an in-place inspector panel instead of opening a floating Drawer. */
+  onRequestPanel?: () => void
+  panelActive?: boolean
 }
 
 const CFG_PRESETS = [
-  { labelZh: '自动 (1.2–2.4)', labelEn: 'Auto (1.2–2.4)', mode: 'auto' as const, cfg: 1.3 },
-  { labelZh: '1.2 自然克隆', labelEn: '1.2 Natural', mode: 'custom' as const, cfg: 1.2 },
-  { labelZh: '1.6 情绪均衡', labelEn: '1.6 Balanced', mode: 'custom' as const, cfg: 1.6 },
-  { labelZh: '2.4 造音表现', labelEn: '2.4 Design', mode: 'custom' as const, cfg: 2.4 },
+  { labelZh: '自动 (1.2–2.4)', labelEn: 'Auto (1.2–2.4)', hintZh: '多数场景推荐', hintEn: 'Best default', mode: 'auto' as const, cfg: 1.3 },
+  { labelZh: '1.2 自然克隆', labelEn: '1.2 Natural', hintZh: '播客与纪录片', hintEn: 'Podcast & doc', mode: 'custom' as const, cfg: 1.2 },
+  { labelZh: '1.6 情绪均衡', labelEn: '1.6 Balanced', hintZh: '口播与有声书', hintEn: 'Vlog & stories', mode: 'custom' as const, cfg: 1.6 },
+  { labelZh: '2.4 造音表现', labelEn: '2.4 Design', hintZh: '戏剧与文字造音', hintEn: 'Drama & design', mode: 'custom' as const, cfg: 2.4 },
 ]
 
-const POPOVER_WIDTH = 328
-const POPOVER_EST_HEIGHT = 410
+const QUICK_POLYPHONES: [string, string][] = [
+  ['重新', '崇新'],
+  ['音调', '音掉'],
+  ['同行', '同航'],
+  ['重做', '崇做'],
+  ['配乐', '配月'],
+]
 
-export function BreezeTunePopover({
+export interface BreezeTunePanelProps {
+  tuning: BreezeTuning
+  onChange: (next: BreezeTuning) => void
+  locale: Locale
+  soundEnabled?: boolean
+  onClose: () => void
+  inline?: boolean
+}
+
+export function BreezeTunePanel({
   tuning,
   onChange,
   locale,
   soundEnabled = true,
-  align = 'right',
-  fullWidth = false,
-}: BreezeTunePopoverProps) {
-  const [open, setOpen] = useState(false)
-  const [polyOpen, setPolyOpen] = useState(false)
+  onClose,
+  inline = false,
+}: BreezeTunePanelProps) {
+  const [polyOpen, setPolyOpen] = useState(true)
   const [newSrc, setNewSrc] = useState('')
   const [newDst, setNewDst] = useState('')
-  const [coords, setCoords] = useState<{ top: number; left: number; flipped: boolean; maxH: number }>({
-    top: 0,
-    left: 0,
-    flipped: false,
-    maxH: 520,
-  })
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const dialogRef = useRef<HTMLDivElement>(null)
   const isZh = locale === 'zh'
   const polyEnabled = tuning.polyphoneFixEnabled !== false
   const polyRules =
@@ -54,109 +71,74 @@ export function BreezeTunePopover({
       ? tuning.polyphoneRules
       : DEFAULT_POLYPHONE_RULES
   const polyCount = Object.keys(polyRules).length
+  const availableQuickPolys = QUICK_POLYPHONES.filter(([src]) => !(src in polyRules))
 
-  const updatePosition = useCallback(() => {
-    const btn = triggerRef.current
-    if (!btn) return
-    const rect = btn.getBoundingClientRect()
-    const vw = window.innerWidth
-    const vh = window.innerHeight
-    const pad = 12
-
-    const desiredLeft = align === 'right' ? rect.right - POPOVER_WIDTH : rect.left
-    const left = Math.max(pad, Math.min(vw - POPOVER_WIDTH - pad, desiredLeft))
-
-    const measuredH = dialogRef.current?.scrollHeight || (polyOpen ? 560 : POPOVER_EST_HEIGHT)
-    const estH = Math.min(measuredH, vh - pad * 2)
-    const spaceBelow = vh - rect.bottom - pad - 8
-    const spaceAbove = rect.top - pad - 8
-    const flipped = spaceBelow < estH && spaceAbove > spaceBelow
-    const rawTop = flipped ? rect.top - estH - 8 : rect.bottom + 8
-    const top = Math.max(pad, Math.min(vh - estH - pad, rawTop))
-    const maxH = Math.max(240, vh - top - pad)
-
-    setCoords({ top, left, flipped, maxH })
-  }, [align, polyOpen])
-
-  useLayoutEffect(() => {
-    if (!open) return
-    updatePosition()
-    window.addEventListener('resize', updatePosition)
-    window.addEventListener('scroll', updatePosition, true)
-    return () => {
-      window.removeEventListener('resize', updatePosition)
-      window.removeEventListener('scroll', updatePosition, true)
+  const addPolyRule = (srcRaw = newSrc, dstRaw = newDst) => {
+    const s = srcRaw.trim()
+    const d = dstRaw.trim()
+    if (!s || !d || s === d) return
+    playUiSound('tick', soundEnabled)
+    onChange({
+      ...tuning,
+      polyphoneFixEnabled: true,
+      polyphoneRules: { ...polyRules, [s]: d },
+    })
+    if (srcRaw === newSrc) {
+      setNewSrc('')
+      setNewDst('')
     }
-  }, [open, polyOpen, polyCount, updatePosition])
+  }
 
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node | null
-      if (
-        triggerRef.current?.contains(target) ||
-        dialogRef.current?.contains(target)
-      ) {
-        return
-      }
-      setOpen(false)
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open])
-
-  const triggerLabel =
-    tuning.mode === 'auto'
-      ? isZh
-        ? '语气微调 · 自动'
-        : 'Delivery Tune · Auto'
-      : isZh
-        ? `语气微调 · 表现力 ${tuning.cfg.toFixed(1)}`
-        : `Delivery Tune · Expr. ${tuning.cfg.toFixed(1)}`
-
-  const popoverNode = (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          ref={dialogRef}
-          role="dialog"
-          aria-label={isZh ? 'Breeze 微调参数' : 'Breeze Fine-Tuning'}
-          initial={{ opacity: 0, y: coords.flipped ? -6 : 6, scale: 0.97 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: coords.flipped ? -4 : 4, scale: 0.97 }}
-          transition={BEUI_SPRING_SNAPPY}
-          style={{
-            position: 'fixed',
-            top: coords.top,
-            left: coords.left,
-            width: POPOVER_WIDTH,
-            maxHeight: coords.maxH,
-          }}
-          className="z-[80] overflow-y-auto subtle-scroll rounded-3xl bg-[#13161f]/98 backdrop-blur-2xl border border-white/[0.11] p-4 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.88),inset_0_1px_0_0_rgba(255,255,255,0.08)] no-drag"
-        >
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <div className="text-[13px] font-semibold text-[#f4f5f8]">
-                {isZh ? '语气表现力与复现微调' : 'Delivery & Seed Fine-Tuning'}
-              </div>
-              <div className="text-[11px] text-[#7f8798] mt-0.5">
-                {isZh ? '调节语气贴合程度（CFG）与固定复现编号（Seed）' : 'Control expression strength (CFG) & repeatable seed'}
-              </div>
-            </div>
-            <span className="font-mono-tabular text-[11px] px-2 py-0.5 rounded-full bg-amber-400/12 text-amber-300 border border-amber-400/25">
-              {tuning.mode === 'auto' ? (isZh ? '自动' : 'AUTO') : `CFG ${tuning.cfg.toFixed(1)}`}
-            </span>
+  return (
+    <div className="flex flex-col h-full min-h-0">
+      <div className={STUDIO_DRAWER_HEADER_CLS}>
+        <div className="min-w-0 pr-1">
+          <div className="flex items-center gap-2">
+            {inline && (
+              <button
+                type="button"
+                aria-label={isZh ? '返回生成与试听' : 'Back to Takes'}
+                onClick={() => {
+                  playUiSound('tap', soundEnabled)
+                  onClose()
+                }}
+                className="w-6.5 h-6.5 -ml-1 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer transition-colors shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <h2 className={STUDIO_DRAWER_TITLE_CLS}>
+              {isZh ? '语气表现力与复现微调' : 'Delivery & Seed Fine-Tuning'}
+            </h2>
           </div>
+          <p className={STUDIO_DRAWER_SUBTITLE_CLS}>
+            {isZh ? '调节语气贴合程度（CFG）与固定复现编号（Seed）' : 'Control expression strength (CFG) & repeatable seed'}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="whitespace-nowrap font-mono-tabular text-[11px] px-2 py-0.5 rounded-[5px] bg-[var(--surface-inner)] text-[var(--ink-secondary)] border border-[var(--border-subtle)]">
+            {tuning.mode === 'auto' ? (isZh ? '自动' : 'AUTO') : `CFG ${tuning.cfg.toFixed(1)}`}
+          </span>
+          <button
+            type="button"
+            aria-label={inline ? (isZh ? '返回生成与试听' : 'Close panel') : isZh ? '关闭' : 'Close'}
+            onClick={() => {
+              playUiSound('tap', soundEnabled)
+              onClose()
+            }}
+            className={STUDIO_DRAWER_CLOSE_CLS}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
 
-          {/* 4 Preset Pills */}
-          <div className="grid grid-cols-2 gap-1.5 mb-3.5">
+      <div className={STUDIO_DRAWER_BODY_CLS}>
+        <section className="space-y-2.5">
+          <div className="studio-section-label">
+            {isZh ? '快捷档位' : 'Presets'}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
             {CFG_PRESETS.map((preset) => {
               const isSelected =
                 preset.mode === 'auto'
@@ -174,287 +156,316 @@ export function BreezeTunePopover({
                       cfg: preset.cfg,
                     })
                   }}
-                  className={`h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                  className={`px-3 py-2 rounded-[6px] text-left border transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-amber-400/18 text-amber-200 border-amber-400/45'
-                      : 'bg-[#0b0d12] text-[#9ea5b6] border-white/[0.07] hover:border-white/[0.15] hover:text-white'
+                      ? 'bg-[var(--surface-hover)] text-[var(--ink-primary)] border-[var(--border-strong)]'
+                      : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
-                  {isZh ? preset.labelZh : preset.labelEn}
+                  <div className="text-[12.5px] font-medium leading-4">
+                    {isZh ? preset.labelZh : preset.labelEn}
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)] mt-1 leading-3.5">
+                    {isZh ? preset.hintZh : preset.hintEn}
+                  </div>
                 </button>
               )
             })}
           </div>
+        </section>
 
-          {/* Continuous CFG Slider */}
-          <div className="rounded-2xl bg-[#0b0d12]/90 border border-white/[0.06] p-3 mb-3">
-            <InlineSlider
-              label={isZh ? '语气表现力（CFG 引导）' : 'Expression Strength (CFG)'}
-              aria-label={isZh ? '表现力引导 (CFG)' : 'CFG Guidance Scale'}
-              min={0.5}
-              max={6.0}
-              step={0.1}
-              value={tuning.cfg}
-              onValueChange={(v) =>
-                onChange({
-                  ...tuning,
-                  mode: 'custom',
-                  cfg: v,
-                })
-              }
-              format={(v) =>
-                tuning.mode === 'auto'
-                  ? isZh
-                    ? '自动'
-                    : 'Auto'
-                  : v.toFixed(1)
-              }
-              showTicks={false}
-              className={tuning.mode === 'auto' ? 'opacity-65' : ''}
-            />
-            <div className="relative h-4 mt-1 font-mono-tabular text-[11px] text-ink-muted">
-              <span className="absolute left-0">0.5</span>
-              <span className="absolute left-[20%] -translate-x-1/2 text-amber-400">1.6</span>
-              <span className="absolute right-0">6.0</span>
-            </div>
+        <section className={STUDIO_DRAWER_SECTION_DIVIDER_CLS}>
+          <InlineSlider
+            label={isZh ? '语气表现力（CFG 引导）' : 'Expression Strength (CFG)'}
+            aria-label={isZh ? '表现力引导 (CFG)' : 'CFG Guidance Scale'}
+            min={0.5}
+            max={6.0}
+            step={0.1}
+            value={tuning.cfg}
+            onValueChange={(v) =>
+              onChange({
+                ...tuning,
+                mode: 'custom',
+                cfg: v,
+              })
+            }
+            format={(v) =>
+              tuning.mode === 'auto'
+                ? isZh
+                  ? '自动'
+                  : 'Auto'
+                : v.toFixed(1)
+            }
+            className={tuning.mode === 'auto' ? 'opacity-70' : ''}
+          />
+          <div className="relative h-4 mt-1 mx-2 font-mono-tabular text-[11px] text-[var(--ink-muted)]">
+            <span className="absolute left-0">0.5</span>
+            <span className="absolute left-[20%] -translate-x-1/2 text-[var(--signal-accent)]">1.6</span>
+            <span className="absolute right-0">6.0</span>
           </div>
+        </section>
 
-          {/* Seed Control */}
-          <div className="rounded-2xl bg-[#0b0d12]/90 border border-white/[0.06] p-3 mb-3">
-            <div className="flex items-center justify-between text-[11.5px] mb-2">
-              <span className="text-[#9ea5b6]" title={isZh ? '填同一数字可复现完全一致的语气发挥' : 'Same number reproduces the same delivery'}>
-                {isZh ? '随机编号 (Seed · 复现发挥)' : 'Random Seed (Reproducible)'}
-              </span>
-              {tuning.seed !== null && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    playUiSound('tap', soundEnabled)
-                    onChange({ ...tuning, seed: null })
-                  }}
-                  className="text-[11px] text-[#7f8798] hover:text-white cursor-pointer"
-                >
-                  {isZh ? '恢复随机' : 'Reset'}
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                value={tuning.seed ?? ''}
-                placeholder={isZh ? '留空为每次随机' : 'Random each run'}
-                onChange={(e) => {
-                  const raw = e.target.value.trim()
-                  onChange({
-                    ...tuning,
-                    seed: raw === '' ? null : Math.max(0, Number(raw) || 0),
-                  })
-                }}
-                className="flex-1 h-8 px-3 rounded-full bg-[#141720] border border-white/[0.08] text-[12px] font-mono-tabular text-[#f4f5f8] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
-              />
-              <button
-                type="button"
-                title={isZh ? '随机锁定一个种子' : 'Lock random seed'}
-                onClick={() => {
-                  playUiSound('tick', soundEnabled)
-                  onChange({ ...tuning, seed: Math.floor(10000 + Math.random() * 89999) })
-                }}
-                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[#1b1f2b] border border-white/[0.09] text-[#b4bac8] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer transition-colors"
-              >
-                <Dices className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Polyphone Homophone Safeguard (Speech-only, preserves SRT/Display text) */}
-          <div className="rounded-2xl bg-[#0b0d12]/90 border border-white/[0.06] p-3">
-            <div className="flex items-center justify-between gap-2">
+        <section className={`space-y-2.5 ${STUDIO_DRAWER_SECTION_DIVIDER_CLS}`}>
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="studio-section-label" title={isZh ? '填同一数字可复现完全一致的语气发挥' : 'Same number reproduces the same delivery'}>
+              {isZh ? '随机编号 (Seed · 复现发挥)' : 'Random Seed (Reproducible)'}
+            </span>
+            {tuning.seed !== null && (
               <button
                 type="button"
                 onClick={() => {
-                  playUiSound('tick', soundEnabled)
-                  setPolyOpen((v) => !v)
+                  playUiSound('tap', soundEnabled)
+                  onChange({ ...tuning, seed: null })
                 }}
-                className="flex items-center gap-1.5 text-left cursor-pointer group"
+                className="text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
-                <BookOpenCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="text-[11.5px] font-medium text-[#cfd5e2] group-hover:text-white">
-                  {isZh ? '多音字读音纠偏' : 'Polyphone Fixes'}
-                </span>
-                <span className="font-mono-tabular text-[10px] text-[#757e92]">
-                  ({Object.keys(polyRules).length})
-                </span>
-                <ChevronDown
-                  className={`w-3 h-3 text-[#757e92] transition-transform ${polyOpen ? 'rotate-180' : ''}`}
-                />
+                {isZh ? '恢复随机' : 'Reset'}
               </button>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={polyEnabled}
-                aria-label={isZh ? '开关多音字纠偏' : 'Toggle polyphone fixes'}
-                onClick={() => {
-                  playUiSound('switch', soundEnabled)
-                  onChange({ ...tuning, polyphoneFixEnabled: !polyEnabled })
-                }}
-                className={`relative w-8 h-4.5 rounded-full flex items-center px-0.5 transition-colors cursor-pointer ${
-                  polyEnabled ? 'bg-emerald-400' : 'bg-white/[0.14]'
-                }`}
-              >
-                <span
-                  className={`w-3.5 h-3.5 rounded-full bg-[#08090d] transition-transform ${
-                    polyEnabled ? 'translate-x-3.5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-
-            {polyOpen && (
-              <div className="mt-2.5 pt-2.5 border-t border-white/[0.06] space-y-2">
-                <p className="text-[10.5px] text-[#757e92]">
-                  {isZh
-                    ? '仅合成时替换为同音字（保留原台词文本与字幕）'
-                    : 'Replaces pronunciation before TTS only; preserves script & SRT'}
-                </p>
-                <div className="flex flex-wrap gap-1">
-                  {Object.entries(polyRules).map(([src, dst]) => (
-                    <span
-                      key={src}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10.5px] text-[#cfd5e2]"
-                    >
-                      <span>{src}</span>
-                      <span className="text-amber-300">→</span>
-                      <span>{dst}</span>
-                      <button
-                        type="button"
-                        aria-label={isZh ? `移除规则 ${src}` : `Remove ${src}`}
-                        onClick={() => {
-                          const next = { ...polyRules }
-                          delete next[src]
-                          onChange({ ...tuning, polyphoneRules: next })
-                        }}
-                        className="w-5 h-5 -mr-1 inline-flex items-center justify-center rounded-full text-ink-muted hover:text-rose-300 hover:bg-white/[0.08] cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    aria-label={isZh ? '多音字原词' : 'Source word'}
-                    value={newSrc}
-                    onChange={(e) => setNewSrc(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        const s = newSrc.trim()
-                        const d = newDst.trim()
-                        if (!s || !d || s === d) return
-                        playUiSound('tick', soundEnabled)
-                        onChange({
-                          ...tuning,
-                          polyphoneFixEnabled: true,
-                          polyphoneRules: { ...polyRules, [s]: d },
-                        })
-                        setNewSrc('')
-                        setNewDst('')
-                      }
-                    }}
-                    placeholder={isZh ? '原词(如:重录)' : 'Word'}
-                    className="flex-1 min-w-0 h-7 px-2.5 rounded-full bg-surface-inner border border-border-subtle text-[11.5px] text-ink-primary placeholder:text-ink-muted focus:border-amber-400/45"
-                  />
-                  <span className="text-[11px] text-ink-muted shrink-0">→</span>
-                  <input
-                    type="text"
-                    aria-label={isZh ? '多音字替音' : 'Pronunciation'}
-                    value={newDst}
-                    onChange={(e) => setNewDst(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        const s = newSrc.trim()
-                        const d = newDst.trim()
-                        if (!s || !d || s === d) return
-                        playUiSound('tick', soundEnabled)
-                        onChange({
-                          ...tuning,
-                          polyphoneFixEnabled: true,
-                          polyphoneRules: { ...polyRules, [s]: d },
-                        })
-                        setNewSrc('')
-                        setNewDst('')
-                      }
-                    }}
-                    placeholder={isZh ? '替音(崇录)' : 'Sound'}
-                    className="flex-1 min-w-0 h-7 px-2.5 rounded-full bg-surface-inner border border-border-subtle text-[11.5px] text-ink-primary placeholder:text-ink-muted focus:border-amber-400/45"
-                  />
-                  <button
-                    type="button"
-                    disabled={!newSrc.trim() || !newDst.trim() || newSrc.trim() === newDst.trim()}
-                    aria-label={isZh ? '添加多音字规则' : 'Add polyphone rule'}
-                    onClick={() => {
-                      const s = newSrc.trim()
-                      const d = newDst.trim()
-                      if (!s || !d || s === d) return
-                      playUiSound('tick', soundEnabled)
-                      onChange({
-                        ...tuning,
-                        polyphoneFixEnabled: true,
-                        polyphoneRules: { ...polyRules, [s]: d },
-                      })
-                      setNewSrc('')
-                      setNewDst('')
-                    }}
-                    className="h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-full bg-amber-500/18 border border-amber-400/35 text-amber-200 hover:bg-amber-500/28 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
             )}
           </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              value={tuning.seed ?? ''}
+              placeholder={isZh ? '留空为每次随机' : 'Random each run'}
+              onChange={(e) => {
+                const raw = e.target.value.trim()
+                onChange({
+                  ...tuning,
+                  seed: raw === '' ? null : Math.max(0, Number(raw) || 0),
+                })
+              }}
+              className={`flex-1 font-mono-tabular ${STUDIO_DRAWER_INPUT_CLS}`}
+            />
+            <button
+              type="button"
+              title={isZh ? '随机锁定一个种子' : 'Lock random seed'}
+              onClick={() => {
+                playUiSound('tick', soundEnabled)
+                onChange({ ...tuning, seed: Math.floor(10000 + Math.random() * 89999) })
+              }}
+              className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-[6px] bg-[var(--surface-inner)] border border-[var(--border-default)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)] cursor-pointer transition-colors"
+            >
+              <Dices className="w-4 h-4" />
+            </button>
+          </div>
+        </section>
+
+        <section className={`space-y-3 ${STUDIO_DRAWER_SECTION_DIVIDER_CLS}`}>
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                playUiSound('tick', soundEnabled)
+                setPolyOpen((v) => !v)
+              }}
+              className="flex items-center gap-2 text-left cursor-pointer group"
+            >
+              <BookOpenCheck className="w-4 h-4 text-[var(--mod-sfx)] shrink-0" />
+              <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                {isZh ? '多音字读音纠偏' : 'Polyphone Fixes'}
+              </span>
+              <span className="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
+                ({polyCount})
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-[var(--ink-muted)] transition-transform ${polyOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={polyEnabled}
+              aria-label={isZh ? '开关多音字纠偏' : 'Toggle polyphone fixes'}
+              onClick={() => {
+                playUiSound('switch', soundEnabled)
+                onChange({ ...tuning, polyphoneFixEnabled: !polyEnabled })
+              }}
+              className={`relative w-9 h-5 rounded-full flex items-center px-0.5 transition-colors cursor-pointer ${
+                polyEnabled ? 'bg-[var(--mod-sfx)]' : 'bg-[var(--surface-inner)] border border-[var(--border-default)]'
+              }`}
+            >
+              <span
+                className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+                  polyEnabled ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          {polyOpen && (
+            <div className="space-y-3">
+              <p className="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+                {isZh
+                  ? '仅合成时替换为同音字，保留原台词文本与字幕。'
+                  : 'Replaces pronunciation before TTS only; preserves script & SRT.'}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(polyRules).map(([src, dst]) => (
+                  <span
+                    key={src}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--ink-primary)]"
+                  >
+                    <span>{src}</span>
+                    <span className="text-[var(--mod-sfx)]">→</span>
+                    <span>{dst}</span>
+                    <button
+                      type="button"
+                      aria-label={isZh ? `移除规则 ${src}` : `Remove ${src}`}
+                      onClick={() => {
+                        const next = { ...polyRules }
+                        delete next[src]
+                        onChange({ ...tuning, polyphoneRules: next })
+                      }}
+                      className="w-5 h-5 -mr-1 inline-flex items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:text-[var(--status-rose-ink)] hover:bg-[var(--surface-hover)] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+
+              {isZh && availableQuickPolys.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-[var(--ink-muted)]">一键补充常用易错词</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableQuickPolys.map(([src, dst]) => (
+                      <button
+                        key={src}
+                        type="button"
+                        onClick={() => addPolyRule(src, dst)}
+                        className="h-6.5 px-2 rounded-[5px] bg-transparent hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-2.5 h-2.5 text-[var(--mod-sfx)]" />
+                        <span>{src}→{dst}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 pt-0.5">
+                <input
+                  type="text"
+                  aria-label={isZh ? '多音字原词' : 'Source word'}
+                  value={newSrc}
+                  onChange={(e) => setNewSrc(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      addPolyRule()
+                    }
+                  }}
+                  placeholder={isZh ? '原词（如：重录）' : 'Word'}
+                  className={`flex-1 min-w-0 ${STUDIO_DRAWER_INPUT_CLS}`}
+                />
+                <span className="text-[12px] text-[var(--ink-muted)] shrink-0">→</span>
+                <input
+                  type="text"
+                  aria-label={isZh ? '多音字替音' : 'Pronunciation'}
+                  value={newDst}
+                  onChange={(e) => setNewDst(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      addPolyRule()
+                    }
+                  }}
+                  placeholder={isZh ? '替音（崇录）' : 'Sound'}
+                  className={`flex-1 min-w-0 ${STUDIO_DRAWER_INPUT_CLS}`}
+                />
+                <button
+                  type="button"
+                  disabled={!newSrc.trim() || !newDst.trim() || newSrc.trim() === newDst.trim()}
+                  aria-label={isZh ? '添加多音字规则' : 'Add polyphone rule'}
+                  onClick={() => addPolyRule()}
+                  className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-[6px] bg-[var(--surface-inner)] border border-[var(--border-default)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
   )
+}
+
+export function BreezeTunePopover({
+  tuning,
+  onChange,
+  locale,
+  soundEnabled = true,
+  fullWidth = false,
+  onRequestPanel,
+  panelActive = false,
+}: BreezeTunePopoverProps) {
+  const [open, setOpen] = useState(false)
+  const isZh = locale === 'zh'
+  const active = onRequestPanel ? panelActive : open
+
+  const triggerLabel =
+    tuning.mode === 'auto'
+      ? isZh
+        ? '语气微调 · 自动'
+        : 'Delivery Tune · Auto'
+      : isZh
+        ? `语气微调 · 表现力 ${tuning.cfg.toFixed(1)}`
+        : `Tune · CFG ${tuning.cfg.toFixed(1)}`
 
   return (
     <div className={`relative ${fullWidth ? 'w-full' : 'inline-block'}`}>
       <button
-        ref={triggerRef}
         type="button"
-        aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-haspopup={onRequestPanel ? undefined : 'dialog'}
+        aria-expanded={active}
         onClick={() => {
           playUiSound('tap', soundEnabled)
-          setOpen((v) => !v)
+          if (onRequestPanel) onRequestPanel()
+          else setOpen(true)
         }}
-        className={`inline-flex items-center justify-between gap-2 h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+        className={`inline-flex items-center justify-between gap-2 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
           fullWidth ? 'w-full' : ''
         } ${
-          open || tuning.mode === 'custom' || tuning.seed !== null
-            ? 'bg-amber-500/12 text-amber-200 border-amber-400/35'
-            : 'bg-white/[0.04] text-[#b4bac8] border-white/[0.08] hover:bg-white/[0.07] hover:text-[#f4f5f8]'
+          active || tuning.mode === 'custom' || tuning.seed !== null
+            ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
+            : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
         }`}
       >
         <span className="inline-flex items-center gap-1.5">
-          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400/90" />
+          <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--mod-voice)]" />
           <span className="font-mono-tabular">{triggerLabel}</span>
           {tuning.seed !== null && (
-            <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300">
+            <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-[4px] bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)]">
               #{tuning.seed}
             </span>
           )}
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-[#7f8798] transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
+          className={`w-3.5 h-3.5 text-[var(--ink-muted)] transition-transform duration-200 ${active ? '-rotate-90' : ''}`}
         />
       </button>
 
-      {typeof document !== 'undefined' ? createPortal(popoverNode, document.body) : popoverNode}
+      {!onRequestPanel && (
+        <Drawer
+          open={open}
+          onOpenChange={setOpen}
+          side="right"
+          ariaLabel={isZh ? 'Breeze 微调参数' : 'Breeze Fine-Tuning'}
+          className={STUDIO_DRAWER_PANEL_CLS}
+          backdropClassName={STUDIO_DRAWER_BACKDROP_CLS}
+        >
+          <BreezeTunePanel
+            tuning={tuning}
+            onChange={onChange}
+            locale={locale}
+            soundEnabled={soundEnabled}
+            onClose={() => setOpen(false)}
+          />
+        </Drawer>
+      )}
     </div>
   )
 }

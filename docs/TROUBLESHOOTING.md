@@ -12,7 +12,7 @@
 - **冷启动很慢**：首次加载 2–10GB 权重需要数十秒；`/api/health` 现在不会再被启动锁阻塞，但设置页卡片会在引擎启动完成前显示未运行。
 - **下载后提示 “SHA-256 校验失败”**：镜像/网络返回了损坏或被替换的文件，系统已删除坏档并重试过一次；再次失败请切换下载源（`/api/settings/download-source`）或检查代理。
 - **磁盘空间**：模型默认位于 `~/Music/Sonora/Models`，作品位于 `~/Music/Sonora/Projects`；可在设置 → 存储路径中迁移（迁移会先复制并校验字节数，保留原目录作为备份）。
-- **端口 17868/17869/17871/17872 被其他进程占用**：可在 `.env` 设置 `BREEZE_PORT` / `SFX_PORT` / `AUDIOCPP_ADDON_PORT` / `SONORA_LOCAL_LLM_PORT`（兼容旧名 `LOCAL_LLM_PORT`）。引擎只会终止命令行匹配自身进程名的 PID。
+- **端口 17868/17869/17871/17872/23861/8799 被其他进程占用**：可在 `.env` 设置 `BREEZE_PORT` / `SFX_PORT` / `AUDIOCPP_ADDON_PORT` / `SONORA_LOCAL_LLM_PORT`（兼容旧名 `LOCAL_LLM_PORT`）。引擎只会终止命令行匹配自身进程名的 PID。
 - **Breeze-TTS-2 下载中断**：重新点击下载会从 `.part` 断点续传（HTTP Range），无需从头再来；下载完成会自动做 SHA-256 校验，不匹配会删除并提示重试或切换下载源。
 - **Tauri 桌面版 8788 被占用**：会自动改用临时端口启动，此时标题栏拖拽/双击最大化不可用（界面会提示一次）；关闭占用 8788 的进程后重启 Sonora 恢复。
 - **退出后仍有残留进程**：Tauri 外壳在类 Unix 平台按进程组终止 sidecar；源码运行时按 `Ctrl+C` 等待 lifespan 清理，或手动结束 `audiocpp_server` / `llama-server` / `sfx_worker.py`。
@@ -33,8 +33,8 @@
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v       # 后端单测
-.venv/bin/ruff check --select E4,E7,E9,F server.py breeze_engine.py audiocpp_addons.py local_llm_engine.py sfx_engine.py sfx_worker.py paths_config.py download_mirrors.py scripts/build_macos_app.py scripts/build_sidecar.py tests/test_server.py
-cd frontend && npm test && npm run build                # vitest 单测 30 例（含文案字典 5 例）+ tsc + vite build
+.venv/bin/ruff check --select E4,E7,E9,F *.py scripts/build_sidecar.py
+cd frontend && npm test && npm run build                # vitest 单测（52 个测试文件）+ tsc + vite build
 cd frontend && npm run a11y:audit -- --theme light      # 可访问性实测（深色省略 --theme；需系统 Chrome）
 # Rust 壳单测（Tauri 需要 externalBin 占位文件才能编译）：
 mkdir -p src-tauri/binaries && touch "src-tauri/binaries/sonora-backend-$(rustc -vV | awk '/^host:/ {print $2}' | tr -d '\r')"

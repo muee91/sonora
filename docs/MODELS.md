@@ -7,12 +7,12 @@
 
 | 组件 | 版本 / 标识 | 位置 | 校验 |
 |---|---|---|---|
-| audio.cpp server (`audiocpp_server`) | `AUDIOCPP_VERSION`（0.9.8） | `models/breeze/bin` 或二进制搜索路径 | SHA-256（`breeze_engine.py`） |
+| audio.cpp server (`audiocpp_server`) | `AUDIOCPP_VERSION`（macOS `v0.9.9`） | `models/breeze/bin` 或二进制搜索路径 | SHA-256（`breeze_engine.py`） |
 | llama.cpp `llama-server` | `b13171` | `models/llm/bin` | SHA-256（`local_llm_engine.py`） |
 | 内置离线 LLM 模型 | `qwen3.5-4b` / `Qwen3.5-4B-Q4_K_M.gguf`（2.74 GB） | `models/llm` | `LOCAL_LLM_MODEL_SHA256` |
 | SFX 隔离环境（macOS MLX） | `mlx` / `mlx-audio` / `torch` / `soundfile` / `diffusers` | uv 隔离 venv | 依赖上游包 |
 
-## 2. audio.cpp 扩展模型（17 个 addon）
+## 2. audio.cpp 扩展模型（20 个 addon）
 
 | ID | 名称 | 任务 | 文件（大小 MB） |
 |---|---|---|---|
@@ -24,6 +24,9 @@
 | `ace_step_q8` | ACE-Step 1.5 Turbo (q8) | gen | ace-step-1.5-turbo-q8_0.gguf (5898.9) |
 | `ace_step_base_q8` | ACE-Step 1.5 Base (q8) | gen | ace-step-1.5-base-q8_0.gguf（含非蒸馏全 CFG 续写/重绘） |
 | `ace_step_xl_sft_q8dit` | ACE-Step 1.5 XL SFT (q8 DiT) | gen | 4B Q8 DiT + BF16 规划器（建议 24GB+ 内存） |
+| `ace_step_xl_turbo_q8dit` | ACE-Step 1.5 XL Turbo (q8 DiT) | gen | 4B Q8 Turbo DiT + 规划器 |
+| `magenta_rt2` | Magenta RT2 | music | 实时音乐生成扩展（以 `audiocpp_addons.py` 为准） |
+| `magenta_rt3` | Magenta RT3 | music | 实时音乐生成扩展（以 `audiocpp_addons.py` 为准） |
 | `heartmula` | HeartMuLa 3B | gen | heartmula-q8_0.gguf (7304.9) |
 | `soulx_singer_svc` | SoulX-Singer | svc | soulx-singer-svc-q8_0.gguf (1520.1), bs-roformer-ep368-q8_0.gguf (164.5) |
 | `yingmusic_singer_plus` | YingMusic-Singer+ | gen | yingmusic-singer-plus-f16.gguf (1782.5), bs-roformer-ep368-q8_0.gguf (164.5) |

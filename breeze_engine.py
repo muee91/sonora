@@ -26,6 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import model_download
 from download_mirrors import resolve_download_urls
 
 logger = logging.getLogger("sonora.breeze")
@@ -53,8 +54,7 @@ def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str,
         if new_group:
             flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         kw["creationflags"] = flags
-    elif new_group:
-        kw["start_new_session"] = True
+    # On Unix, keep managed workers in server.py's process group so Tauri's killpg reaps them reliably.
     if text:
         kw["encoding"] = "utf-8"
         kw["errors"] = "replace"
@@ -108,7 +108,10 @@ DEFAULT_MODEL_ID = "breeze-tts-2-local"
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _DEVICE_PROBE_CACHE: Dict[Tuple[str, int], dict] = {}
 _BINARY_VERSION_CACHE: Dict[Tuple[str, int], str] = {}
-_PROBE_LOCK = threading.Lock()
+# Device discovery can hold its single-flight lock for five seconds. Version
+# cache reads are on the status path and must never wait for that subprocess.
+_DEVICE_PROBE_LOCK = threading.Lock()
+_VERSION_CACHE_LOCK = threading.Lock()
 
 
 def parse_version_tuple(ver: str) -> Tuple[int, int, int, int]:
@@ -131,7 +134,7 @@ def probe_binary_version(binary: Optional[Path]) -> str:
         cache_key = (str(resolved), resolved.stat().st_mtime_ns)
     except OSError:
         return ""
-    with _PROBE_LOCK:
+    with _VERSION_CACHE_LOCK:
         cached = _BINARY_VERSION_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -168,7 +171,7 @@ def probe_binary_version(binary: Optional[Path]) -> str:
             if m:
                 detected = f"v{m.group(1)}"
                 break
-    with _PROBE_LOCK:
+    with _VERSION_CACHE_LOCK:
         _BINARY_VERSION_CACHE[cache_key] = detected
     return detected
 
@@ -353,7 +356,7 @@ def probe_devices(binary: Path) -> dict:
         key = None
     if key is not None and key in _DEVICE_PROBE_CACHE:
         return dict(_DEVICE_PROBE_CACHE[key])
-    with _PROBE_LOCK:
+    with _DEVICE_PROBE_LOCK:
         if key is not None and key in _DEVICE_PROBE_CACHE:
             return dict(_DEVICE_PROBE_CACHE[key])
         try:
@@ -905,10 +908,10 @@ class BreezeTTSManager:
     def is_busy(self) -> bool:
         return self._infer_lock.locked()
 
-    def unload(self, force: bool = False) -> None:
+    def unload(self, force: bool = False) -> Optional[dict]:
         acquired = self._infer_lock.acquire(timeout=1.5)
         if not acquired and not force:
-            return
+            return {"ok": True, "skipped_busy": True, "running": True}
         try:
             with self._lock:
                 if self.is_running():
@@ -1018,9 +1021,23 @@ class BreezeTTSManager:
                     })
                     self.invalidate_status_cache()
 
+        pinned = {
+            HF_MODEL_URL: (HF_MODEL_SIZE_BYTES, HF_MODEL_SHA256),
+            AUDIOCPP_MAC_ARM64_URL: (22596189, AUDIOCPP_MAC_ARM64_GZ_SHA256),
+            AUDIOCPP_WIN_CPU_URL: (41084349, AUDIOCPP_WIN_CPU_SHA256),
+            AUDIOCPP_WIN_VULKAN_URL: (58397746, AUDIOCPP_WIN_VULKAN_SHA256),
+        }
+        if url in pinned:
+            size, digest = pinned[url]
+            model_download.download(
+                url, dest, part, size, digest, threading.Event(),
+                model_download.metered(part, size, _report),
+            )
+            return
+
         for cand_url in candidates:
             part_bytes = part.stat().st_size if part.is_file() else 0
-            headers = {"User-Agent": "Sonora/2.0"}
+            headers = {"User-Agent": "Sonora/2.0", "Accept-Encoding": "identity"}
             if part_bytes > 0:
                 headers["Range"] = f"bytes={part_bytes}-"
             req = urllib.request.Request(cand_url, headers=headers)
@@ -1028,10 +1045,16 @@ class BreezeTTSManager:
                 with urllib.request.urlopen(req, timeout=60) as resp:
                     status = int(getattr(resp, "status", 200) or 200)
                     clen = int(resp.headers.get("Content-Length") or 0)
-                    if status == 206 and part_bytes > 0:
+                    if status == 206:
+                        cr = resp.headers.get("Content-Range", "")
+                        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", cr)
+                        if not match or not part_bytes:
+                            raise IOError("下载源返回了无效的续传范围")
+                        start, end, total = map(int, match.groups())
+                        if start != part_bytes or end != total - 1 or end < start or (clen and clen != total - start):
+                            raise IOError("下载源返回了不匹配的续传范围")
                         mode = "ab"
                         downloaded = part_bytes
-                        total = part_bytes + clen if clen > 0 else 0
                     else:
                         # Mirror ignored Range or fresh download: restart this candidate from zero.
                         mode = "wb"
@@ -1062,7 +1085,7 @@ class BreezeTTSManager:
                                 if dt >= 0.15:
                                     speed_mbps = round((db / (1024.0 * 1024.0)) / dt, 1)
                             _report(downloaded, max(total, downloaded), speed_mbps)
-                if total > 0 and downloaded < total:
+                if not downloaded or (total > 0 and downloaded != total):
                     # Interrupted stream: keep .part so the next attempt resumes via Range.
                     raise IOError(f"下载未完成（{_fmt_mb(downloaded / 1048576.0)} / {_fmt_mb(total / 1048576.0)}），已保留断点，可重试续传。")
                 os.replace(part, dest)
@@ -1162,10 +1185,6 @@ class BreezeTTSManager:
             stage_dir.mkdir(parents=True, exist_ok=True)
             try:
                 if is_raw_gz:
-                    gz_digest = _sha256_file(dl_path)
-                    if gz_digest != AUDIOCPP_MAC_ARM64_GZ_SHA256:
-                        dl_path.unlink(missing_ok=True)
-                        raise RuntimeError(f"audiocpp_server {AUDIOCPP_VERSION} archive SHA-256 verification failed.")
                     staged_bin = stage_dir / "audiocpp_server"
                     with gzip.open(dl_path, "rb") as gz_in, open(staged_bin, "wb") as bin_out:
                         shutil.copyfileobj(gz_in, bin_out, length=1024 * 1024)
@@ -1211,25 +1230,20 @@ class BreezeTTSManager:
             env_url = os.environ.get("AUDIOCPP_WIN_URL", "").strip()
             win_pref = os.environ.get("AUDIOCPP_WIN_BACKEND", "vulkan").strip().lower()
             if env_url:
-                candidates = [(env_url, "", "audiocpp_server.exe")]
+                candidates = [(env_url, "audiocpp_server.exe")]
             elif win_pref == "cpu":
-                candidates = [(AUDIOCPP_WIN_CPU_URL, AUDIOCPP_WIN_CPU_SHA256, f"audiocpp_server {AUDIOCPP_VERSION} (CPU)")]
+                candidates = [(AUDIOCPP_WIN_CPU_URL, f"audiocpp_server {AUDIOCPP_VERSION} (CPU)")]
             else:
                 candidates = [
-                    (AUDIOCPP_WIN_VULKAN_URL, AUDIOCPP_WIN_VULKAN_SHA256, f"audiocpp_server {AUDIOCPP_VERSION} (Vulkan)"),
-                    (AUDIOCPP_WIN_CPU_URL, AUDIOCPP_WIN_CPU_SHA256, f"audiocpp_server {AUDIOCPP_VERSION} (CPU)"),
+                    (AUDIOCPP_WIN_VULKAN_URL, f"audiocpp_server {AUDIOCPP_VERSION} (Vulkan)"),
+                    (AUDIOCPP_WIN_CPU_URL, f"audiocpp_server {AUDIOCPP_VERSION} (CPU)"),
                 ]
             last_err: Optional[Exception] = None
-            for url, expected_sha, label in candidates:
-                dl_path = models_dir / f"audio-{AUDIOCPP_VERSION}-win.zip"
+            for url, label in candidates:
+                dl_path = models_dir / f"audio-{AUDIOCPP_VERSION}-{hashlib.sha256(url.encode()).hexdigest()[:12]}-win.zip"
                 stage_dir = models_dir / f".bin_stage_{os.getpid()}_{int(time.time() * 1000)}"
                 try:
                     self._download_with_progress(url, dl_path, label, progress_cb=progress_cb)
-                    if expected_sha:
-                        digest = hashlib.sha256(dl_path.read_bytes()).hexdigest()
-                        if digest != expected_sha:
-                            dl_path.unlink(missing_ok=True)
-                            raise RuntimeError(f"{label} SHA-256 verification failed.")
                     stage_dir.mkdir(parents=True, exist_ok=True)
                     with zipfile.ZipFile(dl_path, "r") as zf:
                         for member in zf.infolist():
@@ -1307,16 +1321,7 @@ class BreezeTTSManager:
                 except OSError:
                     model_ok = False
             if not model_ok:
-                if gguf_path.exists():
-                    gguf_path.unlink(missing_ok=True)
                 self._download_with_progress(HF_MODEL_URL, gguf_path, "breeze-tts-2-q8_0.gguf")
-                self._set_install_progress_message("正在校验 Breeze-TTS-2 模型完整性…")
-                digest = _sha256_file(gguf_path)
-                if digest != HF_MODEL_SHA256:
-                    gguf_path.unlink(missing_ok=True)
-                    raise RuntimeError(
-                        "breeze-tts-2 权重 SHA-256 校验失败，文件可能损坏或被替换，已删除。请重试或切换下载线路。"
-                    )
 
             with self._lock:
                 final_mb = float(self._install_state.get("total_mb") or self._install_state.get("downloaded_mb") or 0.0)

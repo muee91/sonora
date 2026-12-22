@@ -259,7 +259,7 @@ export function AdaptiveStepper({
         disabled={disabled}
         className={cn(
           "relative isolate m-0 inline-block border-0 p-0",
-          isSm ? "h-8 w-[7.25rem]" : "h-12 w-[13.5rem]",
+          isSm ? "h-8 w-[8.5rem]" : "h-12 w-[13.5rem]",
           className,
         )}
       >
@@ -315,8 +315,8 @@ function StepperAction({
         ? 16
         : 0
       : hidden
-        ? 68
-        : 84
+        ? 88
+        : 104
     : direction === -1
       ? hidden
         ? 32
@@ -403,12 +403,12 @@ export function AdaptiveStepperValue({
   const isSm = context.size === "sm";
   const geometry = isSm
     ? context.atMin && context.atMax
-      ? { x: 0, width: 116 }
+      ? { x: 0, width: 136 }
       : context.atMin
-        ? { x: 0, width: 80 }
+        ? { x: 0, width: 100 }
         : context.atMax
-          ? { x: 36, width: 80 }
-          : { x: 36, width: 44 }
+          ? { x: 36, width: 100 }
+          : { x: 36, width: 64 }
     : context.atMin && context.atMax
       ? { x: 0, width: 216 }
       : context.atMin

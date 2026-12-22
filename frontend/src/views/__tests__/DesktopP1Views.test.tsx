@@ -255,22 +255,44 @@ describe('Desktop blind review P1 view behaviors', () => {
           stylePrompt=""
           setStylePrompt={vi.fn()}
           onApplyRecipe={vi.fn()}
+          cosySpeed={1.0}
+          setCosySpeed={vi.fn()}
         />,
       )
     })
     await flushMicrotasks()
 
     const cta = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('先下载 CosyVoice3'),
+      b.textContent?.includes('下载模型'),
     )
     expect(cta).toBeDefined()
-    expect(cta?.textContent).toContain('2.1 GB')
+    expect(container.textContent).toContain('2.1 GB')
     expect(container.textContent).not.toContain('5.1 GB')
 
     await act(async () => {
       cta?.click()
     })
     expect(onOpenSettings).toHaveBeenCalledWith('cosyvoice3')
+  })
+
+  it('keeps accompaniment setup independent of Stable Audio readiness and controls', async () => {
+    const state = getDefaultState()
+    state.sfx.trackType = 'music'
+    const onOpenSettings = vi.fn()
+    const base = makeSharedProps({ state, onOpenSettings })
+    await act(async () => { root.render(<SfxView {...base} isActiveView />) })
+    const click = async (label: string) => {
+      const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes(label))
+      expect(button).toBeDefined()
+      await act(async () => { button?.click() })
+    }
+    await click('录音伴奏')
+    expect(container.textContent).not.toContain('目标时长')
+    expect(container.textContent).not.toContain('需要安装所选音效与配乐模型')
+    await click('下载模型')
+    expect(onOpenSettings).toHaveBeenCalledWith('magenta_rt3')
+    await click('文字配乐')
+    expect(container.textContent).toContain('目标时长')
   })
 
   it('SfxView (#21 & #9): unready CTA opens settings, starter cards do not clobber text, and export menu uses WAV/MP3/FLAC', async () => {
@@ -310,7 +332,7 @@ describe('Desktop blind review P1 view behaviors', () => {
 
     // Unready primary button goes to Settings SFX section
     const dlBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('先下载音效模型'),
+      b.textContent?.includes('下载模型'),
     )
     expect(dlBtn).toBeDefined()
     await act(async () => {
@@ -374,7 +396,7 @@ describe('Desktop blind review P1 view behaviors', () => {
     await flushMicrotasks()
 
     const dlSongBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('先下载写歌模型'),
+      b.textContent?.includes('下载模型'),
     )
     expect(dlSongBtn).toBeDefined()
     await act(async () => {
@@ -473,6 +495,23 @@ describe('Desktop blind review P1 view behaviors', () => {
     expect(container.textContent).not.toContain('仅推荐 16 GB+ 内存用户一键部署 Breeze-TTS-2')
     const sfxSection = container.querySelector('[data-settings-target="sfx"]')
     expect(sfxSection?.className).toContain('ring-amber-400')
+    expect(sfxSection?.closest('[hidden]')).toBeNull()
+    const general = container.querySelector('[data-settings-target="llm"]')
+    expect(general?.closest('[hidden]')).toBeTruthy()
+    const generalTab = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('常用设置'))
+    await act(async () => { generalTab?.click() })
+    expect(general?.closest('[hidden]')).toBeNull()
+    expect(sfxSection?.closest('[hidden]')).toBeTruthy()
+
+    await act(async () => {
+      root.render(<SettingsView {...base} focusKeyNonce={0} focusRequest={{target:'song', nonce:2}}
+        onResetDemoData={vi.fn()} activeSubTab="engines" onChangeSubTab={setSubTab}/>)
+    })
+    await flushMicrotasks()
+    const songSection = container.querySelector('[data-settings-target="song"]')
+    expect(songSection?.closest('[hidden]')).toBeNull()
+    expect(songSection?.querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
+    expect(songSection?.parentElement).toBe(sfxSection?.parentElement)
 
     // 4. Prefs tab (#10): StoragePathsCard renders before default music metadata form
     await act(async () => {
@@ -667,8 +706,8 @@ describe('Desktop blind review P1 view behaviors', () => {
     const guideBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('欢迎引导'),
     ) as HTMLButtonElement | undefined
-    expect(checkBtn?.className).toContain('bg-amber-500')
-    expect(guideBtn?.className).not.toContain('bg-amber-500')
+    expect(checkBtn?.className).toContain('bg-[var(--primary)]')
+    expect(guideBtn?.className).not.toContain('bg-[var(--primary)]')
   })
 
   it('VoicesView & VocalCoverView (#25): accurate navigation path and unambiguous cover label', async () => {
@@ -695,6 +734,13 @@ describe('Desktop blind review P1 view behaviors', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('保留原词翻唱')
     expect(container.textContent).not.toContain('原词换声')
+    expect(container.textContent).not.toContain('开始 AI 翻唱')
+    const download = Array.from(container.querySelectorAll('button')).filter(b => b.textContent?.trim() === '下载模型')
+    expect(download).toHaveLength(1)
+    await act(async () => download[0].click())
+    expect(base.onOpenSettings).toHaveBeenCalledWith('cover')
+    await act(async () => root.render(<VocalCoverView {...base} backend={makeBackend({ soulx_ready: true })} />))
+    expect(Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('开始 AI 翻唱'))?.disabled).toBe(true)
   })
 
   it('P2 #31: SongStudio simple-mode empty state avoids [verse] tags; ADR shows model banner; VoiceConvert shows disabled reason; SlidingTabs arrow-key switching', async () => {
@@ -730,7 +776,7 @@ describe('Desktop blind review P1 view behaviors', () => {
 
     // VoiceConvertView disabled primary button carries the reason via title + aria-label (no extra inline line)
     await act(async () => {
-      root.render(<VoiceConvertView {...base} />)
+      root.render(<VoiceConvertView {...base} backend={makeBackend({ vc_ready: true })} />)
     })
     await flushMicrotasks()
     expect(container.querySelector('[data-testid="vc-disabled-reason"]')).toBeNull()
@@ -770,6 +816,70 @@ describe('Desktop blind review P1 view behaviors', () => {
     expect(onChange).toHaveBeenCalledWith('c')
   })
 
+
+  it('QuickStudio no longer renders a duplicate Voice Director button or inline AgentChat', async () => {
+    globalThis.fetch = installDefaultFetchMock() as unknown as typeof fetch
+    const base = makeSharedProps({
+      state: { ...getDefaultState(), lang: 'zh' },
+      backend: makeBackend({ breeze_ready: true }),
+    })
+    await act(async () => {
+      root.render(
+        <QuickStudioView
+          {...base}
+          selectedVoiceId="breeze_preset_01"
+          setSelectedVoiceId={vi.fn()}
+          quickMode="preset"
+          setQuickMode={vi.fn()}
+          scriptText="hello"
+          setScriptText={vi.fn()}
+          stylePrompt=""
+          setStylePrompt={vi.fn()}
+          onApplyRecipe={vi.fn()}
+          cosySpeed={1.0}
+          setCosySpeed={vi.fn()}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    expect(container.querySelector('[data-agent-chat="true"]')).toBeNull()
+    const directorBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').includes('配音导演'),
+    )
+    expect(directorBtn).toBeUndefined()
+  })
+
+  it('VoicesView marks Breeze/Cosy dual voices without ref audio incompatible on CosyVoice3', async () => {
+    globalThis.fetch = installDefaultFetchMock() as unknown as typeof fetch
+    const base = makeSharedProps({
+      state: {
+        ...getDefaultState(),
+        lang: 'zh',
+        model: 'cosyvoice3-tts',
+        voicesTab: 'mine',
+        voicesCompatOnly: false,
+        localBreezeVoices: [
+          { id: 'voice_no_ref', name: '无参考音色', lang: 'zh-CN', refAudio: '', refText: '', persona: '温和女声', dur: 3 },
+        ],
+      },
+      backend: makeBackend({ cosyvoice3_tts_ready: true, breeze_ready: true }),
+    })
+    await act(async () => {
+      root.render(
+        <VoicesView
+          {...base}
+          onUseInQuickStudio={vi.fn()}
+          onAddToLongform={vi.fn()}
+        />,
+      )
+    })
+    await flushMicrotasks()
+    const useBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').trim() === '去配音',
+    ) as HTMLButtonElement | undefined
+    expect(useBtn).toBeDefined()
+    expect(useBtn?.disabled).toBe(true)
+  })
   it('P2 follow-up: QuickStudio clone dropzone rejects empty-MIME non-audio file before upload/consent', async () => {
     const fetchMock = installDefaultFetchMock()
     globalThis.fetch = fetchMock as unknown as typeof fetch
@@ -792,6 +902,8 @@ describe('Desktop blind review P1 view behaviors', () => {
           stylePrompt=""
           setStylePrompt={vi.fn()}
           onApplyRecipe={vi.fn()}
+          cosySpeed={1.0}
+          setCosySpeed={vi.fn()}
         />,
       )
     })

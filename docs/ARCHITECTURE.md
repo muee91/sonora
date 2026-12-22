@@ -12,7 +12,7 @@
 | audio.cpp 扩展模型槽位 | `127.0.0.1:17871` | 单槽位按需切换模型，20s 健康等待 | `audiocpp_addons.py` |
 | 内置离线 LLM（llama-server） | `127.0.0.1:17872` | 按需拉起，90s 健康等待 | `local_llm_engine.py` |
 
-- 桌面壳：`src-tauri/`（Tauri 2，开发回退路径仅限 `#[cfg(debug_assertions)]`）。macOS 本地包装壳位于 `scripts/macos_shell/Main.swift` + `ShellBackendPolicy.swift`（由 `scripts/build_macos_app.py` 通过 `.new`/`.bak` 原子替换安装，以独立进程组启动后端，退出时淡出 Web Audio 并先发 TERM 再发 KILL 清理进程组；严格校验回环协议与当前监听端口）。优先使用 8788；被非 Sonora 进程占用时分配临时端口，后端始终将实际端口合入 `allowed_origins`。
+- 桌面壳：`src-tauri/`（Tauri 2，开发回退路径仅限 `#[cfg(debug_assertions)]`）。默认初始尺寸 `1380×880`，最小内容尺寸 `1024×680`（适配 13 寸 MacBook `1280×800` 默认缩放；2026-12-22 实机 19 个页面/抽屉验证无横向溢出与裁切）。优先使用 8788；被非 Sonora 进程占用时分配临时端口，后端始终将实际端口合入 `allowed_origins`。
 - 非 Windows 平台 sidecar 以独立进程组（`process_group(0)`）启动，退出时向整个进程组发送 TERM/KILL，确保 ffmpeg/引擎子进程被回收。
 - Tauri capability 的 `remote.urls` 仅授权 `127.0.0.1:8788` / `localhost:8788`；当 8788 被占用回退临时端口时窗口拖拽/双击最大化不可用，前端会弹出一次提示。
 - 每个引擎管理器都有两把锁：`_lock`（状态快照 / 子进程句柄）与 `_start_lock`（冷启动生命周期）。`get_status()` 只取 `_lock`，因此引擎冷启动不会阻塞 `/api/health` 或设置页轮询。
@@ -34,7 +34,7 @@
 2. `_local_request_guard_middleware`：
    - 拒绝 Host 头非 `127.0.0.1 / localhost / ::1`（测试客户端 `testserver` 例外）的请求 → 403，防 DNS rebinding。
    - 对非 GET/HEAD/OPTIONS 且带 `Origin` 的请求，按 `scheme://host[:port]` 精确匹配允许来源（`allowed_origins` + `http://127.0.0.1:5173` / `http://localhost:5173` 开发源）；`Origin: null` 与非白名单来源一律 403，阻断跨站表单 / multipart CSRF。
-   - 按路由上限预检 `Content-Length`（封面 9MB、ADR/VC 视频导入 520MB、其余 64MB），超限在 multipart 落盘前返回 413。
+   - 按路由上限预检 `Content-Length`（封面 9MB、ADR/VC 视频导入 520MB、归档恢复 1GB、音频上传 300MB、其余 64MB），超限在 multipart 落盘前返回 413。
 3. 前端 HTML 响应附带 CSP（`server.py:_UI_CSP`）、`X-Content-Type-Options: nosniff` 与 `Referrer-Policy: no-referrer`。
 4. 用户上传文件均走有界读取（`_read_upload_limited` / `_stream_upload_to_file`，封面图 8MB 分块限制）；音频读取路径经 `resolve_local_audio` 白名单根目录校验。
 
@@ -63,7 +63,7 @@
 ## 8. 已知边界
 
 - 后端不设会话令牌（依赖回环绑定 + Host/Origin 校验）；如果必须监听非回环地址，应在外层加反向代理鉴权。
-- `server.py` 仍为单体文件（约 9 千行），`SongStudioView.tsx` / `SettingsView.tsx` 等视图仍超过 4 千行；后续改动请优先按领域拆分而非继续追加。
+- `server.py` 仍为单体文件（约 12,929 行），`SongStudioView.tsx` / `SettingsView.tsx` 等视图仍超过 3 千行；后续改动请优先按领域拆分而非继续追加。
 - Breeze-TTS-2 权重固定 SHA-256（`HF_MODEL_SHA256`，约 5.08 GB），下载支持 `.part` + HTTP Range 断点续传并在安装完成时强制校验；托管 `audiocpp_server` 用 `.audiocpp_server.sha256` 标记校验复用；Stable Audio 3 的三个 HF 仓库在 `SFX_MODEL_MAP` 中固定 `revision`。
 - 出网清单与开关：启动版本检查（`SONORA_DISABLE_UPDATE_CHECK=1` 关闭）、云端 ASR 自动回退（默认关闭，`SONORA_ALLOW_CLOUD_ASR_FALLBACK=1` 开启）、模型下载镜像（`SONORA_DOWNLOAD_SOURCE=official` 只用官方源）。
 - 存储清理（`POST /api/storage/cleanup`）同时覆盖 `WORK_DIR` 与独立的 `RUNTIME_DIR/exports_tmp`，跳过 `SONGS_DIR/.stem_cache` 内部缓存，并复用单次 `studio_state.json` 解析结果；孤儿文件移动至 `workspace_trash` 保留 7 天软删除。

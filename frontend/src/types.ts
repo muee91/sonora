@@ -1,8 +1,9 @@
 import type React from 'react'
+import type { AddonEngine } from './lib/songEngines'
 
 export type Locale = 'zh' | 'en'
 export type ThemeMode = 'dark' | 'light' | 'system'
-export type WorkspaceTab = 'studio' | 'song' | 'sfx' | 'adr' | 'voices' | 'settings'
+export type WorkspaceTab = 'studio' | 'song' | 'sfx' | 'adr' | 'voices' | 'settings' | 'library' | 'tasks'
 export type TabId = WorkspaceTab
 export type StudioSubMode = 'quick' | 'longform' | 'vc' | 'adr'
 export type StudioMode = StudioSubMode
@@ -11,8 +12,11 @@ export type MusicSubMode = 'sfx' | 'song' | 'cover'
 export type SettingsTab = 'engines' | 'prefs' | 'about'
 export type SettingsFocusTarget =
   | 'engines'
+  | 'models'
   | 'breeze'
   | 'cosyvoice3'
+  | 'magenta_rt2'
+  | 'magenta_rt3'
   | 'sfx'
   | 'song'
   | 'cover'
@@ -22,21 +26,16 @@ export type SettingsFocusTarget =
   | 'remote'
   | 'storage'
   | 'updates'
-export type SongModelId =
-  | 'ace_step'
-  | 'ace_step_q8'
-  | 'ace_step_base_q8'
-  | 'ace_step_xl_turbo_q8dit'
-  | 'ace_step_xl_sft_q8dit'
-  | 'ace_music'
-  | 'ace_music_q4'
-  | 'yue2'
-  | 'mulacover'
-  | 'heartmula'
+export type SongModelId = AddonEngine | 'yue2' | 'mulacover' | 'heartmula'
 export type AsrModelId = 'qwen3_asr' | 'qwen3_asr_1_7b'
 export type CoverModelId = 'soulx_singer_svc' | 'yingmusic_singer_plus'
 export type QuickVoiceMode = 'preset' | 'clone' | 'design'
-export type EngineId = 'breeze-tts-2' | 'cosyvoice3-tts' | 'gemini-3.8-flash-tts'
+export type EngineId =
+  | 'breeze-tts-2'
+  | 'cosyvoice3-tts'
+  | 'gemini-3.8-flash-tts'
+  | 'gemini-3.8-flash-lite-tts'
+  | (string & {})
 export type AsrEngine = 'auto' | 'qwen3_asr' | 'gemini_transcribe' | 'openai_transcribe'
 export type LicenseTier = 'commercial' | 'community_commercial' | 'non_commercial'
 export type AddonId =
@@ -54,6 +53,8 @@ export type AddonId =
   | 'yue2'
   | 'mulacover'
   | 'sheetsage2'
+  | 'magenta_rt2'
+  | 'magenta_rt3'
   | 'bs_roformer_6stem'
   | 'heartmula'
   | 'soulx_singer_svc'
@@ -337,6 +338,8 @@ export interface BackendHealth {
   addons?: AddonsStatus | null
   ace_step_ready?: boolean
   bs_roformer_ready?: boolean
+  default_tts_model?: string
+  tts_models?: string[]
   local_llm_ready?: boolean
   local_llm?: LocalLlmStatus | null
 }
@@ -366,6 +369,7 @@ export interface UpdateInfo {
   release_notes?: string
   published_at?: string
   can_one_click_update: boolean
+  is_git_repo?: boolean
   source?: string
   error?: string
 }
@@ -506,6 +510,7 @@ export interface QuickTake {
 }
 
 export interface SfxHistoryItem {
+  accompaniment?: { sourceDb?: number; backingDb?: number; sourceUrl: string; name: string; role: string; style: string }
   id: string
   prompt: string
   effectivePrompt?: string
@@ -548,6 +553,22 @@ export interface LyricTimingLine {
   matched?: boolean
 }
 
+export interface SongAlignResult {
+  mode: 'asr' | 'estimated'
+  timings: LyricTimingLine[]
+  matched_lines?: number
+  total_lines?: number
+  refined_lines?: number
+  fallback_reason?: string
+  warning?: string
+}
+
+export interface SongSelfCheckResult {
+  issues: string[]
+  message_zh: string
+  message_en: string
+}
+
 export interface DefaultSongMetadata {
   artist: string
   album: string
@@ -558,6 +579,7 @@ export interface DefaultSongMetadata {
 }
 
 export interface SongHistoryItem {
+  aceTuning?: import('./data/songPromptLibrary').AceTuning
   id: string
   title?: string
   artist?: string
@@ -572,6 +594,10 @@ export interface SongHistoryItem {
   lyricTimings?: LyricTimingLine[]
   lyricTimingMode?: 'asr' | 'estimated'
   modelId: string
+  stepLm?: string
+  stepDit?: string
+  stepVae?: string
+  yue2Mode?: 'full' | 'melody' | 'off'
   language: string
   duration: number
   route?: 'text2music' | 'cover' | 'repaint' | 'extend' | 'complete'
@@ -726,7 +752,7 @@ export interface VocalCueItem {
   labelZh: string
   labelEn: string
   tag: string
-  category: 'emotion' | 'breath' | 'action' | 'emphasis'
+  category: 'emotion' | 'breath' | 'action' | 'emphasis' | 'english'
 }
 
 export interface RecentEntry {
@@ -802,6 +828,7 @@ export interface AudioTrack {
   startTime?: number
   stopAt?: number
   loop?: boolean
+  fromQueue?: boolean
   onEnded?: () => void
 }
 
@@ -865,6 +892,7 @@ export interface CoverGenRequest {
 }
 
 export interface SharedViewProps {
+  onTaskResult?: (result: import('./lib/mediaLibrary').TaskResult) => void
   locale: Locale
   state: AppState
   setState: React.Dispatch<React.SetStateAction<AppState>>
@@ -890,6 +918,7 @@ export interface SharedViewProps {
   onOpenReplicate: () => void
   incomingSong?: { audioUrl: string; title: string; duration?: number } | null
   onClearIncomingSong?: () => void
+  onSendToBacking?: (url: string, name: string, duration: number) => void
   onSendSongToCover?: (audioUrl: string, title: string, duration?: number) => void
   incomingSongFix?: IncomingSongFixPayload | null
   onClearIncomingSongFix?: () => void
@@ -917,7 +946,15 @@ export interface VoicesViewProps extends SharedViewProps {
 }
 
 export interface SfxViewProps extends SharedViewProps {
+  retryInput?: import('./lib/mediaLibrary').SfxRetry | null
+  consumeRetry?: (input:null) => void
+  backingInput?: { sourceUrl: string; name: string } | null
+  onBackingInputChange?: (input: null) => void
+  onStatusChange?: (status: { busy: boolean; uploading: boolean; sourceUrl: string; progress: string }) => void
+  muted?: boolean
   isActiveView?: boolean
+  agentOpen?: boolean
+  onAgentOpenChange?: (open: boolean) => void
 }
 
 export interface AdrViewProps extends SharedViewProps {

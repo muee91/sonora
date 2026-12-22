@@ -1,4 +1,32 @@
-import type { LicenseTier } from '../types'
+import type { BackendHealth, LicenseTier } from '../types'
+
+/** Canonical speech model constants & helpers (kept aligned with server.py). */
+export const DEFAULT_GEMINI_TTS_MODEL = 'gemini-3.8-flash-tts'
+export const COSYVOICE3_SPEED_MIN = 0.5
+export const COSYVOICE3_SPEED_MAX = 2.0
+export const COSYVOICE3_SPEED_PRESETS = [0.5, 0.75, 0.85, 0.9, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0] as const
+export const COSYVOICE3_VC_STEPS_MIN = 1
+export const COSYVOICE3_VC_STEPS_MAX = 30
+
+export function isLocalSpeechModel(model?: string | null): boolean {
+  return model === 'breeze-tts-2' || model === 'cosyvoice3-tts'
+}
+
+export const KNOWN_GEMINI_TTS_MODELS = [
+  DEFAULT_GEMINI_TTS_MODEL,
+  'gemini-3.8-flash-lite-tts',
+] as const
+
+export function isGeminiTtsModel(model?: string | null): boolean {
+  if (!model) return false
+  return (KNOWN_GEMINI_TTS_MODELS as readonly string[]).includes(model)
+}
+
+export function resolveDefaultCloudTtsModel(backend?: Pick<BackendHealth, 'default_tts_model'> | null): string {
+  const fromBackend = String(backend?.default_tts_model || '').trim()
+  // Backend-provided default may come from GEMINI_TTS_MODEL env; trust an explicit gemini-* default.
+  return fromBackend.toLowerCase().startsWith('gemini-') ? fromBackend : DEFAULT_GEMINI_TTS_MODEL
+}
 
 /**
  * Single source of truth for core model sizes, license tiers, and onboarding copy metadata.
@@ -60,8 +88,8 @@ export const CANONICAL_MODEL_META: Record<CanonicalModelMeta['id'], CanonicalMod
     nameEn: 'Stable Audio 3 Small',
     sizeGb: 3.49,
     licenseTier: 'community_commercial',
-    licenseLabelZh: '社区商用 (<$500K · 需署名)',
-    licenseLabelEn: 'Community (<$500K · Attribution)',
+    licenseLabelZh: '社区商用 (<$1M · 需署名)',
+    licenseLabelEn: 'Community (<$1M · Attribution)',
   },
   sfx_medium: {
     id: 'sfx_medium',
@@ -71,8 +99,8 @@ export const CANONICAL_MODEL_META: Record<CanonicalModelMeta['id'], CanonicalMod
     sizeRangeZh: '3.5–5.8 GB',
     sizeRangeEn: '3.5–5.8 GB',
     licenseTier: 'community_commercial',
-    licenseLabelZh: '社区商用 (<$500K · 需署名)',
-    licenseLabelEn: 'Community (<$500K · Attribution)',
+    licenseLabelZh: '社区商用 (<$1M · 需署名)',
+    licenseLabelEn: 'Community (<$1M · Attribution)',
   },
   local_llm: {
     id: 'local_llm',
@@ -119,12 +147,12 @@ export const ONBOARDING_GOALS: OnboardingGoalMeta[] = [
     id: 'song',
     titleZh: 'AI 写歌',
     titleEn: 'AI Songwriting',
-    subZh: `${CANONICAL_MODEL_META.ace_music.nameZh} · ${CANONICAL_MODEL_META.ace_music.licenseLabelZh}`,
-    subEn: `${CANONICAL_MODEL_META.ace_music.nameEn} · ${CANONICAL_MODEL_META.ace_music.licenseLabelEn}`,
-    noteZh: `灵感写歌需要离线写词模型（约 ${formatGb(CANONICAL_MODEL_META.local_llm.sizeGb)} GB）`,
-    noteEn: `Simple mode also needs offline lyric LLM (~${formatGb(CANONICAL_MODEL_META.local_llm.sizeGb)} GB)`,
-    sizeZh: `${formatGb(CANONICAL_MODEL_META.ace_music.sizeGb)} GB`,
-    sizeEn: `${formatGb(CANONICAL_MODEL_META.ace_music.sizeGb)} GB`,
+    subZh: 'Flash / ACE-Step / YuE2 · 原生优先',
+    subEn: 'Flash / ACE-Step / YuE2 · Native preferred',
+    noteZh: '灵感写歌可使用本地或云端写词模型',
+    noteEn: 'Use a local or cloud lyric model for simple mode',
+    sizeZh: '按模型下载',
+    sizeEn: 'Varies by model',
     settingsTarget: 'song',
   },
   {

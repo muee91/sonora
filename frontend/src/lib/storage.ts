@@ -282,7 +282,7 @@ export const STARTER_RECIPES: StarterRecipe[] = [
     id: 'recipe-doc',
     title: '人文纪录片旁白',
     titleEn: 'Scholarly Documentary',
-    tag: '温润 · 06 号预设',
+    tag: '温润 · 预设 06',
     tagEn: 'Warm · Preset #06',
     mode: 'preset',
     voiceId: 'breeze_preset_06',
@@ -312,8 +312,17 @@ export const ENGINE_CUES: Record<'breeze' | 'cosyvoice3' | 'gemini', VocalCueIte
     { labelZh: '笑声', labelEn: 'Laugh', tag: '[笑]', category: 'emotion' },
     { labelZh: '叹气', labelEn: 'Sigh', tag: '[叹气]', category: 'breath' },
     { labelZh: '吸气', labelEn: 'Gasp', tag: '[吸气]', category: 'breath' },
+    { labelZh: '短停顿', labelEn: 'Short Pause', tag: '，', category: 'breath' },
+    { labelZh: '长留白', labelEn: 'Long Pause', tag: '……', category: 'breath' },
     { labelZh: '咳嗽', labelEn: 'Cough', tag: '[咳嗽]', category: 'action' },
     { labelZh: '清嗓子', labelEn: 'Clear Throat', tag: '[清嗓子]', category: 'action' },
+    // Verified English parenthetical tags from breeze_engine.py:adapt_text_for_breeze
+    { labelZh: 'Chuckle', labelEn: 'Chuckle', tag: '(chuckle)', category: 'english' },
+    { labelZh: 'Laugh', labelEn: 'Laugh', tag: '(laugh)', category: 'english' },
+    { labelZh: 'Sigh', labelEn: 'Sigh', tag: '(sigh)', category: 'english' },
+    { labelZh: 'Gasp', labelEn: 'Gasp', tag: '(gasp)', category: 'english' },
+    { labelZh: 'Cough', labelEn: 'Cough', tag: '(cough)', category: 'english' },
+    { labelZh: 'Clear Throat', labelEn: 'Clear Throat', tag: '(clears throat)', category: 'english' },
   ],
   cosyvoice3: [
     { labelZh: '笑声', labelEn: 'Laugh', tag: '[laughter]', category: 'emotion' },
@@ -345,7 +354,7 @@ export const ENGINE_CUES: Record<'breeze' | 'cosyvoice3' | 'gemini', VocalCueIte
 }
 
 export const STYLE_PRESETS: StylePresetItem[] = [
-  // Emotion
+  // Emotion (12)
   { id: 'emo_calm', labelZh: '平静克制', labelEn: 'Calm & Restrained', promptZh: '平静克制，自然纪实，语速稍缓', promptEn: 'Calm, restrained documentary cadence', category: 'emotion' },
   { id: 'emo_suspense', labelZh: '悬念低语', labelEn: 'Hushed Suspense', promptZh: '压低声音，带有悬念感，略带气声', promptEn: 'Low hushed suspenseful tone, slight breathiness', category: 'emotion' },
   { id: 'emo_warm', labelZh: '温暖治愈', labelEn: 'Warm & Gentle', promptZh: '温柔治愈，嘴角带笑，语调柔和舒缓', promptEn: 'Warm, gentle, comforting tone with a soft smile', category: 'emotion' },
@@ -354,13 +363,23 @@ export const STYLE_PRESETS: StylePresetItem[] = [
   { id: 'emo_weary', labelZh: '疲惫沙哑', labelEn: 'Weary & Raspy', promptZh: '疲惫低沉，略带沙哑与叹息感', promptEn: 'Weary, low, slightly raspy and exhausted delivery', category: 'emotion' },
   { id: 'emo_grieved', labelZh: '委屈哽咽', labelEn: 'Choked Up', promptZh: '委屈哽咽，声音微颤，节奏停顿明显', promptEn: 'Choked up, trembling voice with emotional pauses', category: 'emotion' },
   { id: 'emo_solemn', labelZh: '严肃庄重', labelEn: 'Solemn', promptZh: '沉稳庄重，吐字清晰有力，节奏稳健', promptEn: 'Solemn, authoritative, crisp articulation', category: 'emotion' },
-  // Scene
+  { id: 'emo_playful', labelZh: '轻快俏皮', labelEn: 'Playful & Light', promptZh: '轻快灵动，语调上扬带笑意，像好友分享趣事', promptEn: 'Playful, bright, smiling conversational tone', category: 'emotion' },
+  { id: 'emo_ironic', labelZh: '冷峻嘲讽', labelEn: 'Cold & Ironic', promptZh: '冷静克制，尾音略微下压，带着不动声色的讽刺感', promptEn: 'Cool, deadpan, subtly ironic delivery with flat endings', category: 'emotion' },
+  { id: 'emo_urgent', labelZh: '慌张急促', labelEn: 'Urgent & Tense', promptZh: '语速偏快，呼吸紧凑，带着紧迫感和不安', promptEn: 'Fast-paced, tense, urgent delivery with quick breaths', category: 'emotion' },
+  { id: 'emo_tender', labelZh: '深情低诉', labelEn: 'Tender & Intimate', promptZh: '轻柔深情，贴近麦克风，句间留白自然真挚', promptEn: 'Soft, tender, close-mic intimate storytelling', category: 'emotion' },
+  // Scene (12)
   { id: 'scn_trailer', labelZh: '电影预告', labelEn: 'Movie Trailer', promptZh: '电影预告片张力，句尾放慢，重音有力', promptEn: 'Cinematic trailer gravity, slow endings, punchy emphasis', category: 'scene' },
   { id: 'scn_radio', labelZh: '深夜电台', labelEn: 'Midnight Radio', promptZh: '深夜电台贴耳气声，温柔细腻，像在耳边聊天', promptEn: 'Intimate midnight radio airy warmth, close-mic feel', category: 'scene' },
   { id: 'scn_vlog', labelZh: '短视频口播', labelEn: 'Creator Vlog', promptZh: '自然聊天口吻，干脆利落，不播音腔', promptEn: 'Natural conversational creator rhythm, crisp and unscripted', category: 'scene' },
   { id: 'scn_audiobook', labelZh: '有声书旁白', labelEn: 'Audiobook', promptZh: '有声小说叙事感，画面感强，抑扬顿挫自然', promptEn: 'Engaging audiobook narration with natural storytelling cadence', category: 'scene' },
   { id: 'scn_npc', labelZh: '游戏角色演绎', labelEn: 'Game Character', promptZh: '戏剧化角色台词，情绪起伏鲜明，带入感强', promptEn: 'Dramatic game character performance with vivid inflection', category: 'scene' },
   { id: 'scn_sleep', labelZh: '温柔哄睡', labelEn: 'Sleep Story', promptZh: '极轻极慢，气声柔和，令人放松助眠', promptEn: 'Ultra-soft, slow, soothing bedtime whisper', category: 'scene' },
+  { id: 'scn_explainer', labelZh: '科技科普讲解', labelEn: 'Tech Explainer', promptZh: '逻辑清晰，语气友好笃定，关键概念略微放慢强调', promptEn: 'Clear, friendly, confident explainer pacing with crisp emphasis', category: 'scene' },
+  { id: 'scn_brand_ad', labelZh: '品牌广告旁白', labelEn: 'Brand Commercial', promptZh: '干净高级，质感温润克制，句尾收束干脆不浮夸', promptEn: 'Polished, understated luxury commercial voiceover', category: 'scene' },
+  { id: 'scn_news', labelZh: '新闻快讯播报', labelEn: 'News Anchor', promptZh: '吐字准确干练，客观冷静，节奏紧凑匀称', promptEn: 'Crisp, objective, steady broadcast news delivery', category: 'scene' },
+  { id: 'scn_podcast', labelZh: '播客轻松对谈', labelEn: 'Podcast Host', promptZh: '像老朋友喝咖啡聊天，有真实停顿和轻微笑意', promptEn: 'Relaxed podcast host feel with natural pauses and warmth', category: 'scene' },
+  { id: 'scn_mystery', labelZh: '悬疑案件解说', labelEn: 'Mystery Recap', promptZh: '低沉克制，节奏层层推进，转折处刻意停顿', promptEn: 'Low, gripping true-crime narration with deliberate pauses', category: 'scene' },
+  { id: 'scn_kids', labelZh: '童话绘本故事', labelEn: 'Children Story', promptZh: '亲切明亮，语气生动有画面感，像给孩子讲故事', promptEn: 'Warm, expressive, gentle storytelling for children', category: 'scene' },
   // Dialect (CosyVoice3)
   { id: 'dia_sichuan', labelZh: '四川话', labelEn: 'Sichuanese', promptZh: '用四川话自然地说话，带一点川渝口音的俏皮感', promptEn: 'Speak naturally in Sichuanese dialect', category: 'dialect' },
   { id: 'dia_cantonese', labelZh: '粤语', labelEn: 'Cantonese', promptZh: '用地道粤语口吻自然表达', promptEn: 'Speak naturally in Cantonese', category: 'dialect' },
@@ -486,9 +505,11 @@ export const MASTERING_PRESETS: Record<
 }
 
 export function sanitizeVoiceModel(modelId?: string | null): EngineId {
-  if (!modelId || modelId === 'breeze-tts-2') return 'breeze-tts-2'
-  if (modelId === 'cosyvoice3-tts') return 'cosyvoice3-tts'
-  return 'gemini-3.8-flash-tts'
+  const raw = (modelId || '').trim()
+  if (!raw || raw === 'breeze-tts-2') return 'breeze-tts-2'
+  if (raw === 'cosyvoice3-tts') return 'cosyvoice3-tts'
+  if (raw.toLowerCase().startsWith('gemini-')) return raw
+  return 'breeze-tts-2'
 }
 
 export function getDefaultProjects(): Project[] {
@@ -760,10 +781,19 @@ function normalizeQuickTake(raw: Record<string, unknown>, idx: number): AppState
   }
 }
 
+function parseAccompaniment(value: unknown) {
+  if (!value || typeof value !== 'object') return
+  const gain = (v:unknown) => typeof v === 'number' && v >= -48 && v <= 6 ? v : undefined
+  const { sourceUrl, name, role, style, sourceDb, backingDb } = value as Record<string, unknown>
+  if (typeof sourceUrl === 'string' && typeof name === 'string' &&
+      typeof role === 'string' && typeof style === 'string') return { sourceUrl, name, role, style, sourceDb:gain(sourceDb), backingDb:gain(backingDb) }
+}
+
 function normalizeSfxItem(raw: Record<string, unknown>, idx: number): AppState['sfxHistory'][number] {
   const seedRaw = raw.seed
   const seedNum = seedRaw === null || seedRaw === undefined || seedRaw === '' ? null : Number(seedRaw)
   return {
+    accompaniment: parseAccompaniment(raw.accompaniment),
     id: String(raw.id || `sfx_migrated_${idx}`),
     prompt: String(raw.prompt || ''),
     effectivePrompt: raw.effectivePrompt
@@ -1090,7 +1120,7 @@ export function normalizeAppState(savedInput: unknown): AppState {
     ? String(saved.activeProjectId)
     : projects[0].id
 
-  const validTabs = new Set(['studio', 'song', 'sfx', 'adr', 'voices', 'settings'])
+  const validTabs = new Set(['studio', 'song', 'sfx', 'adr', 'voices', 'settings', 'library', 'tasks'])
   let activeTab = validTabs.has(String(saved.activeTab))
     ? (String(saved.activeTab) as AppState['activeTab'])
     : base.activeTab

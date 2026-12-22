@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Disc3, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react'
 import { Drawer } from '@/components/motion/drawer'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/motion/select'
 import { apiPost, apiPostForm } from '../../lib/api'
 import { normalizeAudioUrl } from '../../lib/audio'
 import type { CoverGenRequest, Locale } from '../../types'
@@ -296,7 +297,7 @@ export function SongMetaEditorDrawer({
                     ? '点击展开预设与历史封面（也可拖入图片上传）'
                     : 'Click to browse preset & saved covers'
               }
-              className={`group relative w-28 h-28 rounded-2xl overflow-hidden bg-surface-inner border flex items-center justify-center shrink-0 transition-all cursor-pointer disabled:opacity-60 ${
+              className={`group relative w-28 h-28 rounded-2xl overflow-hidden bg-surface-inner border flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
                 coverPickerOpen
                   ? 'border-amber-400/80 ring-2 ring-amber-400/30'
                   : 'border-border-default hover:border-amber-400/55'
@@ -314,7 +315,7 @@ export function SongMetaEditorDrawer({
               {!coverUploading && !isAiBusy && (
                 <span
                   aria-hidden
-                  className={`pointer-events-none absolute inset-0 bg-black/45 flex items-center justify-center text-[11px] font-medium text-white transition-opacity duration-150 ${
+                  className={`pointer-events-none absolute inset-0 bg-black/45 flex items-center justify-center text-[11px] font-medium text-[#ffffff] transition-opacity duration-150 ${
                     coverPickerOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                   }`}
                 >
@@ -323,7 +324,7 @@ export function SongMetaEditorDrawer({
               )}
               {(coverUploading || isAiBusy) && (
                 <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
-                  <Loader2 className="w-5 h-5 text-white animate-spin" />
+                  <Loader2 className="w-5 h-5 text-[#ffffff] animate-spin" />
                 </div>
               )}
             </button>
@@ -446,21 +447,29 @@ export function SongMetaEditorDrawer({
                             )
                           })}
                         </div>
-                        <select
+                        <Select
                           value={aiCoverModel}
                           disabled={isAiBusy}
-                          onChange={(e) => setAiCoverModel(e.target.value)}
-                          aria-label={isZh ? '生图模型' : 'Cover model'}
-                          className="w-full h-8 px-3 rounded-full bg-surface-canvas border border-border-default font-mono-tabular text-[11px] text-ink-secondary focus:outline-none focus:border-amber-400/55"
+                          onValueChange={setAiCoverModel}
+                          rounded="pill"
+                          className="w-full"
                         >
-                          {(resolvedCoverModels[aiCoverProvider] || DEFAULT_COVER_MODELS[aiCoverProvider]).map(
-                            (m) => (
-                              <option key={m} value={m}>
-                                {m}
-                              </option>
-                            ),
-                          )}
-                        </select>
+                          <SelectTrigger
+                            aria-label={isZh ? '生图模型' : 'Cover model'}
+                            className="h-8 px-3 bg-surface-canvas border-border-default font-mono-tabular text-[11px] text-ink-secondary"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {(resolvedCoverModels[aiCoverProvider] || DEFAULT_COVER_MODELS[aiCoverProvider]).map(
+                              (m) => (
+                                <SelectItem key={m} value={m}>
+                                  {m}
+                                </SelectItem>
+                              ),
+                            )}
+                          </SelectContent>
+                        </Select>
                       </div>
                       <input
                         type="text"

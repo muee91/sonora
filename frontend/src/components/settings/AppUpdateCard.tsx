@@ -50,16 +50,12 @@ export function AppUpdateCard({
 
   return (
     <div className="relative py-12 sm:py-16 px-4 flex flex-col items-center text-center">
-      {/* Delicate centered ambient amber glow behind the brand hero icon */}
+      {/* Clean centered brand mark (no competing ambient glow) */}
       <div className="relative mb-6">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -inset-8 rounded-full bg-amber-500/[0.12] blur-3xl"
-        />
         <BrandMark
           variant="tile"
           decorative
-          className="relative w-20 h-20 rounded-[22px] shadow-[0_14px_38px_-10px_rgba(245,158,11,0.38),0_6px_18px_rgba(0,0,0,0.45)]"
+          className="relative w-20 h-20 rounded-[22px] shadow-[0_8px_24px_rgba(0,0,0,0.32)]"
         />
       </div>
 
@@ -103,7 +99,7 @@ export function AppUpdateCard({
             type="button"
             disabled={updatingApp}
             onClick={onOneClickUpdate}
-            className="inline-flex items-center justify-center gap-2 h-9.5 px-4.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#090b10] text-[13px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-2 h-9.5 px-4.5 rounded-[8px] bg-[var(--primary)] hover:opacity-90 text-[var(--primary-foreground)] text-[13px] font-medium transition-opacity cursor-pointer disabled:opacity-50"
           >
             {updatingApp ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -116,14 +112,26 @@ export function AppUpdateCard({
           </button>
         )}
 
+        {!hasOneClickUpdate && updateInfo?.is_git_repo === false && (
+          <a
+            href={releaseUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center justify-center gap-2 h-9.5 px-4.5 rounded-[8px] bg-[var(--primary)] hover:opacity-90 text-[var(--primary-foreground)] text-[13px] font-medium transition-opacity"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>{isZh ? '前往 GitHub Releases 下载最新版' : 'Download Latest Release'}</span>
+          </a>
+        )}
+
         <button
           type="button"
           disabled={checkingUpdate}
           onClick={onCheckUpdate}
           className={`inline-flex items-center justify-center gap-2 h-9.5 px-4.5 rounded-xl text-[13px] transition-colors cursor-pointer disabled:opacity-50 ${
-            hasOneClickUpdate
+            hasOneClickUpdate || updateInfo?.is_git_repo === false
               ? 'bg-surface-card hover:bg-surface-hover border border-border-default font-medium text-ink-primary'
-              : 'bg-amber-500 hover:bg-amber-400 text-[#090b10] font-semibold'
+              : 'bg-[var(--primary)] hover:opacity-90 text-[var(--primary-foreground)] font-medium'
           }`}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
@@ -158,16 +166,26 @@ export function AppUpdateCard({
         </div>
       )}
 
-      {/* Quiet Footer Links & Attribution */}
-      <div className="mt-10 pt-6 border-t border-border-subtle w-full max-w-md space-y-3 text-[12px] text-ink-muted">
+      {/* Quiet Footer Links & Third-Party Attribution */}
+      <div className="mt-10 pt-6 border-t border-border-subtle w-full max-w-lg space-y-5 text-[12px] text-ink-muted">
         <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
+          <a
+            href={releaseUrl.replace(/\/releases\/?$/, '')}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary transition-colors font-medium"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>{isZh ? 'GitHub 仓库' : 'GitHub Repo'}</span>
+          </a>
+
           <a
             href={releaseUrl}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors"
           >
-            <ExternalLink className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5" />
             <span>{isZh ? '发布页' : 'Releases'}</span>
           </a>
 
@@ -197,7 +215,7 @@ export function AppUpdateCard({
         </div>
 
         {attribution && (
-          <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-[11.5px] text-ink-muted/90">
+          <div className="pt-4 border-t border-border-subtle/70 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-[11.5px] text-ink-muted/80 leading-relaxed">
             {attribution}
           </div>
         )}

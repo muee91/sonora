@@ -18,7 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from download_mirrors import resolve_download_urls
+import model_download
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
@@ -30,7 +30,8 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
         "repo_id": "mlx-community/stable-audio-3-medium",
         "revision": "834efd1f09288051f1b58e05de705ca298863da8",
         "gguf_filename": "stable-audio-3-medium-q8_0.gguf",
-        "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf",
+        "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/6cfb9fb92f11caa4c99665eff95f9ed44daad818/Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf",
+        "gguf_sha256": "d239eba564bd049b6fc0b103ee51cf179dc1a836ac7904c0d50088c6d45018a3",
         "gguf_size_bytes": 3582601408,
         "gguf_size_gb": 3.58,
         "size_gb": 5.83,
@@ -51,7 +52,8 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
         "repo_id": "mlx-community/stable-audio-3-small-sfx",
         "revision": "ca6c38718d27cd2b446a4661c8851f1f3d0a3870",
         "gguf_filename": "stable-audio-3-small-sfx-q8_0.gguf",
-        "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-q8_0.gguf",
+        "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/6cfb9fb92f11caa4c99665eff95f9ed44daad818/Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-q8_0.gguf",
+        "gguf_sha256": "bfe435d2c5841868a7025433929ee250e51e491be369a279f341221539c71841",
         "gguf_size_bytes": 1683576512,
         "gguf_size_gb": 1.68,
         "size_gb": 3.49,
@@ -72,7 +74,8 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
         "repo_id": "mlx-community/stable-audio-3-small-music",
         "revision": "48bf34ca57d6f5a2e37282602066210dc6ff3eac",
         "gguf_filename": "stable-audio-3-small-music-q8_0.gguf",
-        "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-q8_0.gguf",
+        "gguf_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/6cfb9fb92f11caa4c99665eff95f9ed44daad818/Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-q8_0.gguf",
+        "gguf_sha256": "a6d9176e11b857409b28cf5a69f4fefd8f3e61907b3b10d867f1f4c0a7eb9418",
         "gguf_size_bytes": 1683576608,
         "gguf_size_gb": 1.68,
         "size_gb": 3.49,
@@ -109,8 +112,7 @@ def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str,
         if new_group:
             flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         kw["creationflags"] = flags
-    elif new_group:
-        kw["start_new_session"] = True
+    # On Unix, keep managed workers in server.py's process group so Tauri's killpg reaps them reliably.
     if text:
         kw["encoding"] = "utf-8"
         kw["errors"] = "replace"
@@ -342,7 +344,10 @@ def _scan_hf_repo_snapshot(repo_id: str) -> Tuple[Optional[Path], float, float]:
     if not snaps_dir.is_dir():
         return None, 0.0, 0.0
     apple_si = is_apple_silicon()
-    pinned_rev = str((SFX_MODEL_MAP.get(repo_id) or {}).get("revision") or "").strip()
+    pinned_rev = next(
+        (str(spec.get("revision") or "").strip() for spec in SFX_MODEL_CATALOG if spec.get("repo_id") == repo_id),
+        "",
+    )
     snap_dirs = list(snaps_dir.iterdir())
     if pinned_rev:
         pinned_dir = snaps_dir / pinned_rev
@@ -405,6 +410,10 @@ def _pid_rss_mb(pid: int) -> float:
         return 0.0
 
 
+class _InstallCancelled(Exception):
+    pass
+
+
 class SfxEngineManager:
     """Manages isolated Stable Audio SFX worker lifecycle, install, and inference."""
 
@@ -429,10 +438,13 @@ class SfxEngineManager:
         # get_status()/unload() only take self._lock so polling never waits on startup.
         self._start_lock = threading.Lock()
         self._infer_lock = threading.Lock()
+        self._infer_owner_tid: Optional[int] = None
         self._proc: Optional[subprocess.Popen] = None
         self._port: int = self._resolve_port()
         self._before_start_hook: Optional[Any] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
+        self._install_cancel: threading.Event = threading.Event()
+        self._install_proc: Optional[subprocess.Popen] = None
         self._install_state: Dict[str, Any] = {
             "state": "idle",
             "stage": "",
@@ -930,31 +942,35 @@ class SfxEngineManager:
             }
 
         with self._infer_lock:
-            self.ensure_running(warmup=False)
-            payload: Dict[str, Any] = {
-                "prompt": prompt,
-                "duration": float(duration),
-                "steps": int(steps),
-                "cfg_scale": float(cfg_scale),
-                "out_path": str(out_path),
-                "track_type": (track_type or "sfx").strip().lower(),
-                "normalize": bool(normalize),
-            }
-            if negative_prompt and negative_prompt.strip():
-                payload["negative_prompt"] = negative_prompt.strip()
-            if seed is not None:
-                payload["seed"] = int(seed)
-
-            req_timeout = 360 if float(duration) > 30.0 else 240
+            self._infer_owner_tid = threading.get_ident()
             try:
-                _, res = self._loopback_request("/generate", payload=payload, method="POST", timeout=req_timeout)
-            except TimeoutError as exc:
-                self.unload(fast=True)
-                raise RuntimeError(f"音频生成超时（{req_timeout}s），已自动重置引擎进程，请重试。") from exc
-            if not res.get("ok"):
-                raise RuntimeError(res.get("detail") or "SFX generation failed")
-            self.invalidate_status_cache()
-            return res
+                self.ensure_running(warmup=False)
+                payload: Dict[str, Any] = {
+                    "prompt": prompt,
+                    "duration": float(duration),
+                    "steps": int(steps),
+                    "cfg_scale": float(cfg_scale),
+                    "out_path": str(out_path),
+                    "track_type": (track_type or "sfx").strip().lower(),
+                    "normalize": bool(normalize),
+                }
+                if negative_prompt and negative_prompt.strip():
+                    payload["negative_prompt"] = negative_prompt.strip()
+                if seed is not None:
+                    payload["seed"] = int(seed)
+
+                req_timeout = 360 if float(duration) > 30.0 else 240
+                try:
+                    _, res = self._loopback_request("/generate", payload=payload, method="POST", timeout=req_timeout)
+                except TimeoutError as exc:
+                    self.unload(fast=True)
+                    raise RuntimeError(f"音频生成超时（{req_timeout}s），已自动重置引擎进程，请重试。") from exc
+                if not res.get("ok"):
+                    raise RuntimeError(res.get("detail") or "SFX generation failed")
+                self.invalidate_status_cache()
+                return res
+            finally:
+                self._infer_owner_tid = None
 
     def is_busy(self) -> bool:
         return self._infer_lock.locked()
@@ -972,8 +988,9 @@ class SfxEngineManager:
             if fast:
                 return {"ok": True, "running": False, "model_loaded": False}
             return self.get_status(force=True)
-        acquired = self._infer_lock.acquire(timeout=0.2 if fast else 1.5)
-        if not acquired and not force:
+        is_owner = threading.get_ident() == self._infer_owner_tid
+        acquired = False if is_owner else self._infer_lock.acquire(timeout=0.2 if fast else 1.5)
+        if not is_owner and not acquired and not force:
             return {"ok": True, "skipped_busy": True, "running": True}
         http_timeout = 0.5 if fast else 5
         wait_sec = 1.0 if fast else 4.0
@@ -1023,9 +1040,43 @@ class SfxEngineManager:
 
     def shutdown(self, fast: bool = False) -> None:
         try:
-            self.unload(fast=fast)
+            self.unload(fast=fast, force=True)
         except Exception:
             pass
+
+    def is_installing(self) -> bool:
+        with self._lock:
+            return self._install_state.get("state") == "running"
+
+    def cancel_install(self) -> dict:
+        with self._lock:
+            was_installing = self._install_state.get("state") == "running"
+            self._install_cancel.set()
+            proc = self._install_proc
+            mid = self._install_state.get("model_id") or self.get_active_model_id()
+            if was_installing:
+                prev = self._install_state
+                self._install_state = {
+                    "state": "idle",
+                    "stage": "",
+                    "model_id": mid,
+                    "percent": 0,
+                    "downloaded_mb": prev.get("downloaded_mb", 0.0),
+                    "total_mb": prev.get("total_mb", 0.0),
+                    "speed_mbps": 0.0,
+                    "message": "已取消下载",
+                    "error": "",
+                }
+                self.invalidate_status_cache()
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            except OSError:
+                pass
+        return {"ok": True, "cancelled": bool(was_installing), "was_installing": bool(was_installing)}
 
     def start_install(self, model_id: Optional[str] = None) -> dict:
         target_mid = (model_id or "").strip() or self.get_active_model_id()
@@ -1044,6 +1095,8 @@ class SfxEngineManager:
                 self.unload()
             label = SFX_MODEL_MAP[target_mid]["label_zh"]
             est_total_mb = round(float(SFX_MODEL_MAP[target_mid]["size_gb"]) * 1024.0, 1)
+            cancel_ev = threading.Event()
+            self._install_cancel = cancel_ev
             self._install_state = {
                 "state": "running",
                 "stage": "init",
@@ -1058,7 +1111,7 @@ class SfxEngineManager:
             self.invalidate_status_cache()
         threading.Thread(
             target=self._install_worker,
-            args=(target_mid,),
+            args=(target_mid, cancel_ev),
             daemon=True,
             name=f"sfx-install-{target_mid}",
         ).start()
@@ -1075,8 +1128,11 @@ class SfxEngineManager:
         total_mb: Optional[float] = None,
         speed_mbps: Optional[float] = None,
         error: str = "",
+        expected_cancel_ev: Optional[threading.Event] = None,
     ) -> None:
         with self._lock:
+            if expected_cancel_ev is not None and self._install_cancel is not expected_cancel_ev:
+                return
             prev = self._install_state
             self._install_state = {
                 "state": state,
@@ -1117,84 +1173,97 @@ class SfxEngineManager:
                 return str(cand)
         return None
 
-    @staticmethod
-    def _run_install_cmd(cmd: List[str], step_label: str, env: Optional[dict] = None) -> None:
+    def _run_install_cmd(
+        self,
+        cmd: List[str],
+        step_label: str,
+        env: Optional[dict] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise _InstallCancelled()
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            **_subprocess_kwargs(text=True),
+        )
+        with self._lock:
+            self._install_proc = proc
         try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                env=env,
-                check=False,
-                timeout=900,
-                **_subprocess_kwargs(text=True),
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f"{step_label}超时（>900s），已终止。") from exc
+            deadline = time.monotonic() + 900.0
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    proc.terminate()
+                    try:
+                        proc.communicate(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.communicate()
+                    raise _InstallCancelled()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    proc.kill()
+                    proc.communicate()
+                    raise RuntimeError(f"{step_label}超时（>900s），已终止。")
+                try:
+                    stdout, stderr = proc.communicate(timeout=min(0.25, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            with self._lock:
+                if self._install_proc is proc:
+                    self._install_proc = None
         if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-400:]
+            tail = (stderr or stdout or f"exit {proc.returncode}").strip()[-400:]
             raise RuntimeError(f"{step_label}失败：{tail}")
 
-    def _download_gguf_with_resume(self, url: str, dest: Path, expected_bytes: int, label: str, mid: str) -> None:
+    def _download_gguf_with_resume(
+        self,
+        url: str,
+        dest: Path,
+        expected_bytes: int,
+        label: str,
+        mid: str,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_suffix(dest.suffix + ".part")
-        candidates = resolve_download_urls(url) or [url]
-        last_err: Optional[Exception] = None
-        for cand_url in candidates:
-            existing = part.stat().st_size if part.is_file() else 0
-            if expected_bytes > 0 and existing == expected_bytes:
-                os.replace(part, dest)
-                return
-            headers = {"User-Agent": "Sonora/2.0"}
-            if existing > 0:
-                headers["Range"] = f"bytes={existing}-"
-            req = urllib.request.Request(cand_url, headers=headers)
-            try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    status = int(getattr(resp, "status", 200) or 200)
-                    content_len = int(resp.headers.get("Content-Length") or 0)
-                    if status == 206 and existing > 0:
-                        mode = "ab"
-                        downloaded = existing
-                        total_bytes = max(expected_bytes, existing + content_len)
-                    else:
-                        mode = "wb"
-                        downloaded = 0
-                        total_bytes = content_len or expected_bytes
-                    samples: Deque[Tuple[float, int]] = deque([(time.monotonic(), downloaded)])
-                    last_update = 0.0
-                    with open(part, mode) as fh:
-                        while True:
-                            chunk = resp.read(1024 * 256)
-                            if not chunk:
-                                break
-                            fh.write(chunk)
-                            downloaded += len(chunk)
-                            now = time.monotonic()
-                            if (now - last_update) < 0.15 and (total_bytes <= 0 or downloaded < total_bytes):
-                                continue
-                            last_update = now
-                            prog = _compute_download_progress(downloaded, total_bytes, samples, now, min_pct=10, max_pct=98)
-                            self._set_install(
-                                "running",
-                                "weights",
-                                prog["percent"],
-                                _format_download_message(label, prog["downloaded_mb"], prog["total_mb"], prog["speed_mbps"]),
-                                mid,
-                                downloaded_mb=prog["downloaded_mb"],
-                                total_mb=prog["total_mb"],
-                                speed_mbps=prog["speed_mbps"],
-                                error="",
-                            )
-                os.replace(part, dest)
-                return
-            except Exception as exc:
-                last_err = exc
-                continue
-        if last_err is not None:
-            raise last_err
+        samples = deque([(time.monotonic(), part.stat().st_size if part.is_file() else 0)])
+        last_update = 0.0
 
-    def _install_worker(self, target_model_key: Optional[str] = None) -> None:
+        def report(downloaded):
+            nonlocal last_update
+            now = time.monotonic()
+            if now - last_update < 0.15 and downloaded < expected_bytes:
+                return
+            last_update = now
+            prog = _compute_download_progress(downloaded, expected_bytes, samples, now, min_pct=10, max_pct=98)
+            self._set_install(
+                "running", "weights", prog["percent"],
+                _format_download_message(label, prog["downloaded_mb"], prog["total_mb"], prog["speed_mbps"]),
+                mid, downloaded_mb=prog["downloaded_mb"], total_mb=prog["total_mb"],
+                speed_mbps=prog["speed_mbps"], error="",
+                expected_cancel_ev=cancel_event,
+            )
+
+        try:
+            model_download.download(
+                url, dest, part, expected_bytes, SFX_MODEL_MAP[mid]["gguf_sha256"],
+                cancel_event or threading.Event(), report,
+            )
+        except model_download.Paused as exc:
+            raise _InstallCancelled() from exc
+
+    def _install_worker(
+        self,
+        target_model_key: Optional[str] = None,
+        cancel_ev: Optional[threading.Event] = None,
+    ) -> None:
+        cancel = cancel_ev if cancel_ev is not None else self._install_cancel
         mid = (target_model_key or self.get_active_model_id()).strip()
         if mid not in SFX_MODEL_MAP:
             mid = DEFAULT_SFX_MODEL_KEY
@@ -1211,21 +1280,26 @@ class SfxEngineManager:
                             self._set_install(
                                 "running", "runtime", max(2, min(10, int(round(2 + pct * 0.08)))),
                                 msg, mid, downloaded_mb=dl_mb, total_mb=tot_mb, speed_mbps=spd, error="",
+                                expected_cancel_ev=cancel,
                             )
                         breeze_mgr.ensure_binary_v098(progress_cb=_bin_cb)
                     else:
                         raise RuntimeError(f"请先安装 audiocpp_server {AUDIOCPP_VERSION}。")
+                if cancel.is_set():
+                    raise _InstallCancelled()
                 dest = self.gguf_model_path(mid)
                 if not dest.is_file() or dest.stat().st_size <= 0:
                     spec = SFX_MODEL_MAP[mid]
                     self._download_gguf_with_resume(
-                        str(spec["gguf_url"]), dest, int(spec["gguf_size_bytes"]), label, mid
+                        str(spec["gguf_url"]), dest, int(spec["gguf_size_bytes"]), label, mid,
+                        cancel_event=cancel,
                     )
                 _, size_gb, final_mb = self._scan_gguf_model(mid)
                 self._set_install(
                     "done", "done", 100,
                     f"{label} 安装完成 ({size_gb} GB)，可立即生成。",
                     mid, downloaded_mb=final_mb, total_mb=final_mb, speed_mbps=0.0, error="",
+                    expected_cancel_ev=cancel,
                 )
                 return
 
@@ -1236,7 +1310,9 @@ class SfxEngineManager:
                     if IS_WINDOWS
                     else "curl -LsSf https://astral.sh/uv/install.sh | sh"
                 )
-                raise RuntimeError(f"未检测到 uv，请先安装 uv ({hint})。")
+                raise RuntimeError(
+                    f"未检测到 uv，无法创建本地 MLX 音效环境。你可以先安装 uv（{hint}），或改用内置 audio.cpp GGUF 引擎（无需安装 uv）。"
+                )
 
             venv_dir = self.models_root / "sfx" / ".venv"
             py_bin = venv_dir / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
@@ -1244,17 +1320,18 @@ class SfxEngineManager:
             label = SFX_MODEL_MAP[mid]["label_zh"]
 
             if not check_sfx_env_ready(self.base_dir, models_dir=self.models_root):
-                self._set_install("running", "venv", 15, "正在创建独立 Python 3.12 音效与配乐环境…", mid)
+                self._set_install("running", "venv", 15, "正在创建独立 Python 3.12 音效与配乐环境…", mid, expected_cancel_ev=cancel)
                 venv_dir.parent.mkdir(parents=True, exist_ok=True)
-                self._run_install_cmd([uv_bin, "venv", "--python", "3.12", str(venv_dir)], "创建 Python 3.12 虚拟环境")
+                self._run_install_cmd([uv_bin, "venv", "--python", "3.12", str(venv_dir)], "创建 Python 3.12 虚拟环境", cancel_event=cancel)
                 if is_apple_silicon():
-                    self._set_install("running", "deps", 35, "正在安装 mlx-audio 与 Metal 运行时…", mid)
+                    self._set_install("running", "deps", 35, "正在安装 mlx-audio 与 Metal 运行时…", mid, expected_cancel_ev=cancel)
                     self._run_install_cmd(
                         [
                             uv_bin, "pip", "install", "--python", str(py_bin),
                             "mlx-audio>=0.4.3", "soundfile", "scipy", "fastapi", "uvicorn",
                         ],
                         "安装 mlx-audio 依赖",
+                        cancel_event=cancel,
                     )
                 else:
                     use_cuda = has_nvidia_gpu()
@@ -1264,11 +1341,12 @@ class SfxEngineManager:
                         30,
                         f"正在安装 PyTorch ({'CUDA' if use_cuda else 'CPU'}) 与 Diffusers 音效运行时…",
                         mid,
+                        expected_cancel_ev=cancel,
                     )
                     torch_cmd = [uv_bin, "pip", "install", "--python", str(py_bin), "torch", "torchaudio"]
                     if use_cuda:
                         torch_cmd += ["--index-url", "https://download.pytorch.org/whl/cu124"]
-                    self._run_install_cmd(torch_cmd, "安装 PyTorch 运行时")
+                    self._run_install_cmd(torch_cmd, "安装 PyTorch 运行时", cancel_event=cancel)
                     self._run_install_cmd(
                         [
                             uv_bin, "pip", "install", "--python", str(py_bin),
@@ -1276,8 +1354,11 @@ class SfxEngineManager:
                             "scipy", "soundfile", "fastapi", "uvicorn", "huggingface-hub",
                         ],
                         "安装 Diffusers 音效依赖",
+                        cancel_event=cancel,
                     )
 
+            if cancel.is_set():
+                raise _InstallCancelled()
             snap, _ = find_sfx_model_snapshot(repo_id)
             fallback_bytes = int(float(SFX_MODEL_MAP[mid]["size_gb"]) * (1024 ** 3))
             total_bytes = _resolve_hf_repo_total_bytes(repo_id, fallback_bytes)
@@ -1293,12 +1374,13 @@ class SfxEngineManager:
                     total_mb=total_mb,
                     speed_mbps=0.0,
                     error="",
+                    expected_cancel_ev=cancel,
                 )
                 stop_evt = threading.Event()
                 samples: Deque[Tuple[float, int]] = deque()
 
                 def _watch_blobs() -> None:
-                    while not stop_evt.is_set():
+                    while not stop_evt.is_set() and not cancel.is_set():
                         dl_bytes = _measure_hf_blobs_bytes(repo_id)
                         prog = _compute_download_progress(
                             dl_bytes, total_bytes, samples, time.monotonic(), min_pct=10, max_pct=98
@@ -1315,6 +1397,7 @@ class SfxEngineManager:
                             total_mb=prog["total_mb"],
                             speed_mbps=prog["speed_mbps"],
                             error="",
+                            expected_cancel_ev=cancel,
                         )
                         stop_evt.wait(0.4)
 
@@ -1329,7 +1412,12 @@ class SfxEngineManager:
                     )
                     dl_env = os.environ.copy()
                     dl_env["HF_HUB_DISABLE_XET"] = "1"
-                    self._run_install_cmd([str(py_bin), "-c", dl_code], f"下载 {label} 权重", env=dl_env)
+                    self._run_install_cmd(
+                        [str(py_bin), "-c", dl_code],
+                        f"下载 {label} 权重",
+                        env=dl_env,
+                        cancel_event=cancel,
+                    )
                 finally:
                     stop_evt.set()
                     watcher.join(timeout=2.0)
@@ -1349,14 +1437,39 @@ class SfxEngineManager:
                 total_mb=final_mb,
                 speed_mbps=0.0,
                 error="",
+                expected_cancel_ev=cancel,
             )
-        except Exception as e:
+        except _InstallCancelled:
             self._set_install(
-                "error",
-                "error",
+                "idle",
+                "",
                 0,
-                f"安装失败：{e}",
+                "已取消下载",
                 mid,
                 speed_mbps=0.0,
-                error=str(e),
+                error="",
+                expected_cancel_ev=cancel,
             )
+        except Exception as e:
+            if cancel.is_set():
+                self._set_install(
+                    "idle",
+                    "",
+                    0,
+                    "已取消下载",
+                    mid,
+                    speed_mbps=0.0,
+                    error="",
+                    expected_cancel_ev=cancel,
+                )
+            else:
+                self._set_install(
+                    "error",
+                    "error",
+                    0,
+                    f"安装失败：{e}",
+                    mid,
+                    speed_mbps=0.0,
+                    error=str(e),
+                    expected_cancel_ev=cancel,
+                )

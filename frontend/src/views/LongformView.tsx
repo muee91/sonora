@@ -1,3 +1,4 @@
+import { canApplyRender } from '../lib/batchRender'
 import { type TextareaHTMLAttributes, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -14,7 +15,6 @@ import {
   Star,
   Trash2,
   Users,
-  Wand2,
   X,
   Zap,
 } from 'lucide-react'
@@ -47,6 +47,8 @@ import {
   playUiSound,
 } from '../components/beui'
 import { apiPost, apiPostForm } from '../lib/api'
+import { formatDesktopError } from '../lib/errors'
+import { useFocusTrap } from '../lib/hooks/use-focus-trap'
 import { COPY, fmt, txt } from '../lib/copy'
 import {
   CASTING_POOL,
@@ -55,6 +57,7 @@ import {
   appendSegmentTake,
   getEffectivePolyphoneMap,
 } from '../lib/storage'
+import { COSYVOICE3_SPEED_PRESETS } from '../lib/model-meta'
 import type {
   BreezeTuning,
   FxConfig,
@@ -107,8 +110,8 @@ function AutoGrowTextarea({
 export interface LongformViewProps extends SharedViewProps {
   project: Project
   onUpdateProject: (next: Project) => void
-  directorOpen: boolean
-  setDirectorOpen: (v: boolean) => void
+  cosySpeed?: number
+  setCosySpeed?: (speed: number) => void
   inspectorOpen: boolean
   setInspectorOpen: (v: boolean) => void
   batchProgress: { active: boolean; current: number; total: number }
@@ -131,11 +134,12 @@ export function LongformView({
   onPlayTrack,
   onTogglePlay,
   onSeek,
-  onNotify,
+  onNotify, onTaskResult,
   project,
   onUpdateProject,
-  directorOpen,
-  setDirectorOpen,
+  cosySpeed: cosySpeedProp,
+  setCosySpeed: setCosySpeedProp,
+  onOpenSettings,
   inspectorOpen,
   setInspectorOpen,
   batchProgress,
@@ -149,15 +153,18 @@ export function LongformView({
 }: LongformViewProps) {
   const isZh = locale === 'zh'
   const isCosyVoice3 = state.model === 'cosyvoice3-tts'
-  const isBreeze = state.model === 'breeze-tts-2' || isCosyVoice3
+  const isPureBreeze = state.model === 'breeze-tts-2'
+  const isBreeze = isPureBreeze || isCosyVoice3
+  const speechEngineReady = isCosyVoice3
+    ? Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
+    : isPureBreeze
+      ? Boolean(backend.breeze_ready)
+      : Boolean(backend.has_gemini_key)
+  const [localCosySpeed, setLocalCosySpeed] = useState<number>(1.0)
+  const cosySpeed = cosySpeedProp ?? localCosySpeed
+  const setCosySpeed = setCosySpeedProp ?? setLocalCosySpeed
   const soundEnabled = state.uiSound
 
-  const [directorInput, setDirectorInput] = useState('')
-  const [directorRunning, setDirectorRunning] = useState(false)
-  const [directorUndoSnap, setDirectorUndoSnap] = useState<{
-    project: Project
-    fx: FxConfig
-  } | null>(null)
   const [renderingSegIds, setRenderingSegIds] = useState<Set<string>>(() => new Set())
   const [masteringPresetKey, setMasteringPresetKey] = useState<string>('clean_video')
   const [batchPasteOpen, setBatchPasteOpen] = useState(false)
@@ -176,6 +183,10 @@ export function LongformView({
   }, [])
   const [focusedSegId, setFocusedSegId] = useState<string | null>(() => project.segments[0]?.id ?? null)
   const [actingSegId, setActingSegId] = useState<string | null>(null)
+  const drawerPanelRef = useRef<HTMLElement>(null)
+  useFocusTrap(inspectorOpen && !isDesktopXl, drawerPanelRef, {
+    onEscape: () => setInspectorOpen(false),
+  })
 
   useEffect(() => {
     if (!project.segments.some((s) => s.id === focusedSegId)) {
@@ -240,8 +251,9 @@ export function LongformView({
     }
     if (backend.checked && !backend.vc_ready) {
       onNotify(
-        fmt(txt(COPY.errors.installVcModel, isZh), { path: txt(COPY.paths.enginesModels, isZh) }),
+        fmt(txt(COPY.errors.installVcModel, isZh), { path: txt(COPY.paths.engines, isZh) }),
         'warning',
+        { label: isZh ? '去设置' : 'Settings', onClick: () => onOpenSettings('cosyvoice3') },
       )
       return
     }
@@ -322,7 +334,7 @@ export function LongformView({
           })
           onNotify(isZh ? '示范换声完成' : 'Act & Swap complete', 'success')
         } catch (err) {
-          onNotify(err instanceof Error ? err.message : String(err), 'error')
+          onNotify(formatDesktopError(err, isZh), 'error')
         } finally {
           setConvertingSegId(null)
         }
@@ -337,7 +349,7 @@ export function LongformView({
       }, 1000)
     } catch (err) {
       cleanupActMic(true)
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     }
   }
   const masterQueueRef = useRef<number>(-1)
@@ -376,6 +388,7 @@ export function LongformView({
     }[] = []
     if (isBreeze) {
       state.localBreezeVoices.forEach((lv) => {
+        if (isCosyVoice3 && !lv.refAudio) return
         list.push({
           id: lv.id,
           label: `${lv.name} (${isZh ? '我的声优' : 'My Voice'})`,
@@ -389,7 +402,7 @@ export function LongformView({
       CASTING_POOL.filter((p) => p.isLocalPreset).forEach((p) => {
         list.push({
           id: p.id,
-          label: `${isZh ? p.nameZh : p.nameEn} (PRESET ${p.num})`,
+          label: `${isZh ? p.nameZh : p.nameEn} · ${isZh ? '预设' : 'Preset'} ${p.num}`,
           refAudio: p.audio || undefined,
           refText: '',
           previewAudio: p.audio || undefined,
@@ -409,7 +422,7 @@ export function LongformView({
       })
     }
     return list
-  }, [isBreeze, state.localBreezeVoices, cloudVoices, isZh])
+  }, [isBreeze, isCosyVoice3, state.localBreezeVoices, cloudVoices, isZh])
 
   const totalDuration = useMemo(() => {
     return project.segments.reduce((acc, seg) => {
@@ -463,15 +476,38 @@ export function LongformView({
 
   const handleRenderSegment = async (seg: ProjectSegment) => {
     if (renderingSegIds.has(seg.id)) return
+    const engineName = isCosyVoice3 ? 'CosyVoice3' : isPureBreeze ? 'Breeze-TTS-2' : isZh ? 'Gemini 云端' : 'Gemini Cloud'
+    if (backend.checked && !speechEngineReady) {
+      const target = isCosyVoice3 ? 'cosyvoice3' : isPureBreeze ? 'breeze' : 'api'
+      onNotify(
+        isZh
+          ? `当前语音引擎（${engineName}）尚未就绪`
+          : `Active speech engine (${engineName}) is not ready`,
+        'warning',
+        { label: isZh ? '去设置' : 'Settings', onClick: () => onOpenSettings(target) },
+      )
+      return
+    }
     if (!seg.text.trim()) {
       onNotify(isZh ? '该句台词为空，请先输入内容' : 'Segment text is empty', 'warning')
       return
     }
     const role = roleMap.get(seg.roleId) ?? project.cast[0]
     const voiceChoice = allVoiceChoices.find((v) => v.id === role?.voiceId)
+    if (!voiceChoice) {
+      onNotify(
+        isZh
+          ? `角色「${role?.roleNameZh || role?.roleId || '未命名'}」绑定的音色不兼容当前引擎（${engineName}），请先在右侧更换兼容音色`
+          : `Role "${role?.roleNameEn || role?.roleId || 'Unnamed'}" voice is incompatible with ${engineName} — pick a compatible voice in the inspector`,
+        'warning',
+      )
+      return
+    }
     const parsedSeed =
       state.breeze.seed.trim() === '' ? null : Number(state.breeze.seed.trim())
 
+    const job = { kind:'segment' as const, jobId:crypto.randomUUID(), projectId:project.id, detail:seg.title }
+    onTaskResult?.({...job,status:'running'})
     setRenderingSegIds((prev) => new Set(prev).add(seg.id))
     playUiSound('spark', soundEnabled)
 
@@ -483,17 +519,18 @@ export function LongformView({
         asr_warning?: string
       }>('/api/tts/synthesize', {
         model: state.model,
-        voice_id: role?.voiceId || 'breeze_preset_06',
+        voice_id: role?.voiceId || voiceChoice.id,
         text: seg.text.trim(),
         style: seg.style.trim(),
         voice_persona: role?.persona || voiceChoice?.persona || '',
         ref_audio: role?.refAudio || voiceChoice?.refAudio || null,
         ref_text: role?.refText ?? voiceChoice?.refText ?? '',
         language: role?.lang || project.lang || 'zh-CN',
-        guidance_scale: isBreeze ? state.breeze.guidanceScale : null,
-        seed: isBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
-        tight_rhythm: Boolean(state.breeze.tightRhythm),
-        polyphone_fixes: isBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
+        guidance_scale: isPureBreeze ? state.breeze.guidanceScale : null,
+        seed: isPureBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
+        speed: isCosyVoice3 ? cosySpeed : null,
+        tight_rhythm: isPureBreeze ? Boolean(state.breeze.tightRhythm) : false,
+        polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
       })
 
       if (res.asr_warning) onNotify(res.asr_warning, 'warning')
@@ -511,11 +548,12 @@ export function LongformView({
         isZh,
         seg.selectedTake,
       )
-      updateSegment(seg.id, {
-        takes: nextTakes,
-        selectedTake: nextSel,
-      })
+      setState(prev => ({ ...prev, projects:prev.projects.map(current =>
+        !canApplyRender(project,seg,current) ? current : { ...current,
+          segments:current.segments.map(line => line.id !== seg.id ? line :
+            { ...line, takes:nextTakes, selectedTake:nextSel }) }) }))
 
+      onTaskResult?.({...job,status:'done'})
       const latestTake = nextTakes[nextSel]
       playUiSound('success', soundEnabled)
       onPlayTrack({
@@ -527,7 +565,13 @@ export function LongformView({
         source: 'longform',
       })
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      const isAbort = (err as Error)?.name === 'AbortError'
+      onTaskResult?.({
+        ...job,
+        status: isAbort ? 'cancelled' : 'failed',
+        detail: isAbort ? undefined : formatDesktopError(err, isZh),
+      })
+      if (!isAbort) onNotify(formatDesktopError(err, isZh), 'error')
     } finally {
       setRenderingSegIds((prev) => {
         const next = new Set(prev)
@@ -576,106 +620,6 @@ export function LongformView({
         }
       },
     })
-  }
-
-  // Real AI Director -> POST /api/director
-  const handleRunDirector = async (presetCmd?: string) => {
-    const cmd = (presetCmd ?? directorInput).trim()
-    if (!cmd || directorRunning) return
-    setDirectorRunning(true)
-    playUiSound('spark', soundEnabled)
-
-    const snapshot: { project: Project; fx: FxConfig } = {
-      project: JSON.parse(JSON.stringify(project)),
-      fx: { ...state.fx },
-    }
-
-    try {
-      const res = await apiPost<{
-        ok: boolean
-        plan: {
-          summary?: string
-          segments?: Array<{
-            id?: string
-            title?: string
-            roleId?: string
-            style?: string
-            text?: string
-            pauseAfter?: number
-          }>
-          fx_patch?: Partial<FxConfig>
-        }
-      }>('/api/director', {
-        instruction: cmd,
-        project,
-        llm_config: state.llm,
-      })
-
-      const plan = res.plan || {}
-      let nextProject = project
-
-      if (Array.isArray(plan.segments) && plan.segments.length > 0) {
-        const existingById = new Map(project.segments.map((s) => [s.id, s]))
-        const validRoles = new Set(project.cast.map((c) => c.roleId))
-        const defaultRoleId = project.cast[0]?.roleId || 'narrator'
-
-        const mergedSegments: ProjectSegment[] = plan.segments.map((ps, idx) => {
-          const prevSeg = (ps.id && existingById.get(ps.id)) || project.segments[idx]
-          const nextText = (ps.text ?? prevSeg?.text ?? '').trim()
-          const nextStyle = (ps.style ?? prevSeg?.style ?? '').trim()
-          const nextRoleId =
-            ps.roleId && validRoles.has(ps.roleId)
-              ? ps.roleId
-              : prevSeg?.roleId || defaultRoleId
-          const unchanged =
-            prevSeg &&
-            prevSeg.text === nextText &&
-            prevSeg.style === nextStyle &&
-            prevSeg.roleId === nextRoleId
-
-          return {
-            id: ps.id || prevSeg?.id || `seg-${Date.now()}-${idx}`,
-            title: ps.title || prevSeg?.title || `${String(idx + 1).padStart(2, '0')} · 段落`,
-            roleId: nextRoleId,
-            style: nextStyle,
-            text: nextText,
-            pauseAfter: ps.pauseAfter ?? prevSeg?.pauseAfter ?? state.defaultGapSec,
-            selectedTake: unchanged ? prevSeg.selectedTake : 0,
-            takes: prevSeg ? prevSeg.takes : [],
-          }
-        })
-        nextProject = { ...project, segments: mergedSegments }
-        onUpdateProject(nextProject)
-      }
-
-      if (plan.fx_patch && Object.keys(plan.fx_patch).length > 0) {
-        setState((prev) => ({
-          ...prev,
-          fx: { ...prev.fx, ...plan.fx_patch },
-        }))
-      }
-
-      setDirectorUndoSnap(snapshot)
-      setDirectorInput('')
-      playUiSound('success', soundEnabled)
-      onNotify(
-        plan.summary || (isZh ? 'AI 导演已完成剧本与声音编排' : 'AI Director applied plan'),
-        'success',
-      )
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setDirectorRunning(false)
-    }
-  }
-
-  const handleUndoDirector = () => {
-    if (!directorUndoSnap) return
-    onUpdateProject(directorUndoSnap.project)
-    setState((prev) => ({ ...prev, fx: directorUndoSnap.fx }))
-    setDirectorUndoSnap(null)
-    playUiSound('switch', soundEnabled)
-    onNotify(isZh ? '已撤销上次 AI 导演编排' : 'Reverted AI Director changes')
   }
 
   const handleAddSegment = () => {
@@ -790,7 +734,7 @@ export function LongformView({
         <motion.div
           animate={{ x: inspectorOpen && isDesktopXl ? -(inspectorWidth / 2) : 0 }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="max-w-[820px] mx-auto space-y-4 will-change-transform"
+          className="max-w-[1040px] mx-auto space-y-4 will-change-transform"
         >
           {/* Batch Render Live Progress Strip */}
           <AnimatePresence>
@@ -821,103 +765,6 @@ export function LongformView({
             )}
           </AnimatePresence>
 
-          {/* Collapsible AI Director Dock */}
-          <AnimatePresence>
-            {directorOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: -10, height: 0 }}
-                animate={{ opacity: 1, y: 0, height: 'auto' }}
-                exit={{ opacity: 0, y: -8, height: 0 }}
-                transition={BEUI_SPRING_SNAPPY}
-                className="overflow-hidden"
-              >
-                <ConcentricCard level="outer" accent="amber" padding="md" className="mb-1">
-                  <div className="flex items-center justify-between mb-3">
-                    <div className="flex items-center gap-2">
-                      <Wand2 className="w-4 h-4 text-amber-400" />
-                      <span className="font-display text-[14px] font-semibold text-[#f4f5f8]">
-                        {isZh ? 'AI 配音导演' : 'AI Voice Director'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {directorUndoSnap && (
-                        <PillButton
-                          size="xs"
-                          variant="secondary"
-                          soundEnabled={soundEnabled}
-                          onClick={handleUndoDirector}
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>{isZh ? '撤销上次编排' : 'Undo'}</span>
-                        </PillButton>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setDirectorOpen(false)}
-                        className="w-7 h-7 rounded-full flex items-center justify-center text-[#7c8497] hover:text-white hover:bg-white/[0.06] cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={directorInput}
-                      onChange={(e) => setDirectorInput(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && handleRunDirector()}
-                      placeholder={
-                        isZh
-                          ? '告诉 AI 导演：例如「改成电影预告感，关键转折前加停顿，柔化齿音」…'
-                          : 'Direct the scene: e.g. "Cinematic trailer pacing, soften sibilance"…'
-                      }
-                      className="flex-1 h-10 px-4 rounded-full bg-[#0b0d12] border border-white/[0.09] text-[13px] text-[#f4f5f8] placeholder:text-[#5d6577] focus:outline-none focus:border-amber-400/50"
-                    />
-                    <PillButton
-                      variant="primary"
-                      size="md"
-                      disabled={directorRunning}
-                      sound="spark"
-                      soundEnabled={soundEnabled}
-                      onClick={() => handleRunDirector()}
-                      className="h-10 px-4 shrink-0"
-                    >
-                      {directorRunning ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
-                      )}
-                      <span>{isZh ? '执行编排' : 'Direct'}</span>
-                    </PillButton>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-wrap mt-2.5">
-                    {[
-                      isZh
-                        ? '改成电影预告片质感，在关键转折前加长停顿，最后两句放慢压低'
-                        : 'Cinematic trailer tension, slow final two lines',
-                      isZh
-                        ? '柔化齿音并增加胸腔低频厚度'
-                        : 'Soften sibilance and boost chest warmth',
-                      isZh
-                        ? '识别台词中的旁白和不同角色，拆分成多角色对话'
-                        : 'Split narrator and speakers into multi-role dialogue',
-                    ].map((chip) => (
-                      <button
-                        key={chip}
-                        type="button"
-                        disabled={directorRunning}
-                        onClick={() => handleRunDirector(chip)}
-                        className="h-7 px-3 rounded-full bg-white/[0.04] hover:bg-amber-400/14 border border-white/[0.07] hover:border-amber-400/30 text-[11.5px] text-[#aeb4c3] hover:text-amber-200 transition-colors cursor-pointer disabled:opacity-45"
-                      >
-                        {chip}
-                      </button>
-                    ))}
-                  </div>
-                </ConcentricCard>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
           {/* Workspace Toolbar — compact single row on desktop, graceful wrap on narrow columns */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -927,9 +774,9 @@ export function LongformView({
                   playUiSound('tick', soundEnabled)
                   onSelectProject(val)
                 }}
-                className="w-[162px] sm:w-[172px]"
+                className="w-[200px] sm:w-[248px] max-w-[46vw]"
               >
-                <SelectTrigger className="h-7 px-2.5 text-[12px] bg-[#141720] border-white/[0.08] text-[#e7eaf2]">
+                <SelectTrigger className="h-7 px-2.5 text-[12px] bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-primary)]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -942,18 +789,20 @@ export function LongformView({
               </Select>
               <button
                 type="button"
+                aria-label={isZh ? '新建剧本' : 'New Script'}
                 title={isZh ? '新建剧本' : 'New Script'}
                 onClick={() => {
                   playUiSound('pop', soundEnabled)
                   onNewProject()
                 }}
-                className="w-7 h-7 rounded-full bg-[#141720] hover:bg-[#1c202c] border border-white/[0.08] flex items-center justify-center text-[#9ea5b6] hover:text-amber-300 cursor-pointer transition-colors shrink-0"
+                className="w-7 h-7 rounded-full bg-[var(--surface-card)] hover:bg-[var(--surface-inner)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--ink-secondary)] hover:text-amber-300 cursor-pointer transition-colors shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
               {state.projects.length > 1 && (
                 <button
                   type="button"
+                  aria-label={isZh ? '删除当前剧本' : 'Delete Project'}
                   title={isZh ? '删除当前剧本' : 'Delete Project'}
                   onClick={onDeleteProject}
                   className="w-7 h-7 rounded-full hover:bg-rose-500/10 border border-transparent hover:border-rose-400/25 flex items-center justify-center text-[#8c93a4] hover:text-rose-400 cursor-pointer transition-colors shrink-0"
@@ -962,7 +811,7 @@ export function LongformView({
                 </button>
               )}
 
-              <span className="hidden 2xl:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-[#8d95a7] ml-1 whitespace-nowrap">
+              <span className="hidden 2xl:inline-flex items-center gap-1.5 font-mono-tabular text-[12px] text-[var(--ink-muted)] ml-1 whitespace-nowrap">
                 <span>{project.segments.length}{isZh ? '句' : 's'}</span>
                 <span className="text-white/15">·</span>
                 <span>{project.cast.length}{isZh ? '角' : 'r'}</span>
@@ -981,17 +830,6 @@ export function LongformView({
               >
                 <Plus className="w-3 h-3" />
                 <span>{isZh ? '拆句' : 'Split'}</span>
-              </PillButton>
-              <PillButton
-                size="xs"
-                variant="secondary"
-                active={directorOpen}
-                soundEnabled={soundEnabled}
-                onClick={() => setDirectorOpen(!directorOpen)}
-                className="px-2.5"
-              >
-                <Wand2 className="w-3 h-3 text-amber-400" />
-                <span>{isZh ? 'AI 导演' : 'Director'}</span>
               </PillButton>
               <PillButton
                 size="xs"
@@ -1035,7 +873,7 @@ export function LongformView({
                 }}
                 className={`w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                   inspectorOpen
-                    ? 'bg-white/[0.08] text-amber-400 border border-white/[0.12]'
+                    ? 'bg-[var(--surface-inner)] text-amber-400 border border-[var(--border-default)]'
                     : 'text-ink-muted hover:text-ink-primary hover:bg-surface-hover border border-transparent'
                 }`}
               >
@@ -1052,7 +890,7 @@ export function LongformView({
                 value={batchPasteText}
                 onChange={(e) => setBatchPasteText(e.target.value)}
                 placeholder={isZh ? '粘贴整段文稿，按换行自动拆分成多句台词…' : 'Paste lines separated by newlines…'}
-                className="w-full px-3.5 py-2.5 rounded-2xl bg-[#0b0d12] border border-white/[0.08] text-[13px] text-[#f4f5f8] focus:outline-none focus:border-amber-400/45 resize-none"
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)] focus:outline-none focus:border-amber-400/45 resize-none"
               />
               <div className="flex justify-end gap-2">
                 <PillButton size="xs" variant="ghost" onClick={() => setBatchPasteOpen(false)}>
@@ -1101,24 +939,21 @@ export function LongformView({
                   return (
                     <div
                       key={seg.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setFocusedSegId(seg.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          setFocusedSegId(seg.id)
-                        }
-                      }}
-                      className="group relative pl-5 pr-4 py-3.5 rounded-2xl border border-transparent hover:bg-surface-hover/50 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400/70"
+                      className="group relative pl-5 pr-4 py-3.5 rounded-2xl border border-transparent hover:bg-surface-hover/50 transition-colors"
                     >
+                      <button
+                        type="button"
+                        aria-label={isZh ? `编辑第 ${index + 1} 句，${roleLabel}，${seg.text}` : `Edit line ${index + 1}, ${roleLabel}, ${seg.text}`}
+                        className="absolute inset-0 rounded-2xl cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400/70"
+                        onClick={() => setFocusedSegId(seg.id)}
+                      />
                       <span
                         aria-hidden
                         className="absolute left-1.5 top-4 bottom-4 w-[2px] rounded-full bg-transparent group-hover:bg-amber-400/50 transition-colors"
                       />
                       <div className="flex items-center justify-between gap-3 mb-1">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="font-mono-tabular text-[11px] text-ink-muted w-5 shrink-0">
+                          <span className="font-mono-tabular text-[12px] text-ink-muted w-5 shrink-0">
                             {String(index + 1).padStart(2, '0')}
                           </span>
                           <span
@@ -1129,12 +964,12 @@ export function LongformView({
                             {roleLabel}
                           </span>
                           {seg.style && (
-                            <span className="text-[11.5px] text-ink-muted truncate">
+                            <span className="text-[12px] text-ink-muted truncate">
                               {seg.style}
                             </span>
                           )}
                           {isDirty && (
-                            <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0">
+                            <span className="font-mono-tabular text-[12px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0">
                               {isZh ? '待重生成' : 'Edited'}
                             </span>
                           )}
@@ -1156,12 +991,12 @@ export function LongformView({
                                   source: 'longform',
                                 })
                               }}
-                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-full flex items-center justify-center text-ink-muted hover:text-amber-400 hover:bg-surface-inner transition-all cursor-pointer"
+                              className="relative opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-full flex items-center justify-center text-ink-muted hover:text-amber-400 hover:bg-surface-inner transition-colors cursor-pointer"
                             >
                               <Play className="w-3 h-3 fill-current translate-x-[0.5px]" />
                             </button>
                           )}
-                          <span className="font-mono-tabular text-[11px] text-ink-muted">
+                          <span className="font-mono-tabular text-[12px] text-ink-muted">
                             {timeStamp}
                           </span>
                         </div>
@@ -1184,11 +1019,11 @@ export function LongformView({
                     accent={isPlayingThis ? 'amber' : 'none'}
                     padding="md"
                     onClick={() => setFocusedSegId(seg.id)}
-                    className="my-2 border-white/[0.11]"
+                    className="my-2 border-[var(--border-default)]"
                   >
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <div className="flex items-center gap-2 flex-wrap min-w-0">
-                      <span className="font-mono-tabular text-[11px] text-ink-muted w-5 shrink-0">
+                      <span className="font-mono-tabular text-[12px] text-ink-muted w-5 shrink-0">
                         {String(index + 1).padStart(2, '0')}
                       </span>
                       <span
@@ -1202,9 +1037,9 @@ export function LongformView({
                           playUiSound('tick', soundEnabled)
                           updateSegment(seg.id, { roleId: v })
                         }}
-                        className="w-[136px]"
+                        className="w-[168px] sm:w-[192px] max-w-full"
                       >
-                        <SelectTrigger className="h-7 pl-2 pr-2.5 bg-[#171a23] border-white/[0.08] text-[12px] font-medium text-[#f4f5f8]">
+                        <SelectTrigger className="h-7 pl-2 pr-2.5 bg-[var(--surface-inner)] border-[var(--border-subtle)] text-[12px] font-medium text-[var(--ink-primary)]">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent className="min-w-[160px]">
@@ -1222,11 +1057,11 @@ export function LongformView({
                         value={seg.style}
                         onChange={(e) => updateSegment(seg.id, { style: e.target.value })}
                         placeholder={isZh ? '本句语气' : 'Delivery cue'}
-                        className="w-24 sm:w-28 h-7 px-2.5 rounded-full bg-white/[0.03] hover:bg-white/[0.05] focus:bg-[#0b0d12] border border-transparent focus:border-amber-400/40 text-[11.5px] text-ink-secondary focus:text-amber-200 focus:outline-none transition-colors"
+                        className="w-32 sm:w-40 h-7 px-2.5 rounded-full bg-white/[0.03] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-recessed)] border border-transparent focus:border-amber-400/40 text-[12px] text-ink-secondary focus:text-amber-200 focus:outline-none transition-colors"
                       />
 
                       {isDirty && (
-                        <span className="font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-400/25">
+                        <span className="font-mono-tabular text-[12px] px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-400/25">
                           {isZh ? '台词已改 · 待重生成' : 'Edited'}
                         </span>
                       )}
@@ -1282,7 +1117,7 @@ export function LongformView({
                           }))
                         }
                       />
-                      <span className="font-mono-tabular text-[11px] px-1.5 text-[#848c9f]">
+                      <span className="font-mono-tabular text-[12px] px-1.5 text-[var(--ink-muted)]">
                         +{Math.round((seg.pauseAfter ?? state.defaultGapSec) * 1000)}ms
                       </span>
                       <DeleteButton
@@ -1313,7 +1148,7 @@ export function LongformView({
                     value={seg.text}
                     onChange={(e) => updateSegment(seg.id, { text: e.target.value })}
                     placeholder={isZh ? '输入本句台词…' : 'Enter dialogue or narration…'}
-                    className="w-full min-h-[44px] max-h-[260px] px-3.5 py-2.5 rounded-xl bg-[#0b0d12] border border-white/[0.07] focus:border-amber-400/40 text-[14px] leading-relaxed text-[#f4f5f8] focus:outline-none resize-y overflow-y-auto mb-2.5"
+                    className="w-full min-h-[44px] max-h-[260px] px-3.5 py-2.5 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] focus:border-amber-400/40 text-[14px] leading-relaxed text-[var(--ink-primary)] focus:outline-none resize-none overflow-y-auto mb-2.5"
                   />
 
                   <div className="space-y-2">
@@ -1353,7 +1188,7 @@ export function LongformView({
                                   className={`group/take inline-flex items-center h-6.5 rounded-full border transition-colors ${
                                     selected
                                       ? 'bg-amber-400/14 text-amber-200 border-amber-400/40'
-                                      : 'bg-[#171a23] text-[#9ea5b6] border-white/[0.08] hover:text-white'
+                                      : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:text-white'
                                   }`}
                                 >
                                   <button
@@ -1370,11 +1205,11 @@ export function LongformView({
                                         source: 'longform',
                                       })
                                     }}
-                                    className="inline-flex items-center gap-1.5 h-full pl-2 pr-1 text-[11px] font-medium cursor-pointer"
+                                    className="inline-flex items-center gap-1.5 h-full pl-2 pr-1 text-[12px] font-medium cursor-pointer"
                                   >
                                     <span>{displayLabel}</span>
                                     {selected && <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />}
-                                    <span className="font-mono-tabular text-[10.5px]">
+                                    <span className="font-mono-tabular text-[12px]">
                                       {take.dur.toFixed(1)}s
                                     </span>
                                   </button>
@@ -1386,7 +1221,7 @@ export function LongformView({
                                       e.stopPropagation()
                                       handleDeleteTake(seg.id, tIdx)
                                     }}
-                                    className="w-6 h-6 mr-0.5 rounded-full flex items-center justify-center opacity-60 group-hover/take:opacity-100 hover:bg-rose-500/20 hover:text-rose-300 transition-all cursor-pointer"
+                                    className="w-6 h-6 mr-0.5 rounded-full flex items-center justify-center opacity-60 group-hover/take:opacity-100 hover:bg-rose-500/20 hover:text-rose-300 transition-colors cursor-pointer"
                                   >
                                     <X className="w-2.5 h-2.5" />
                                   </button>
@@ -1399,7 +1234,7 @@ export function LongformView({
                                 <DropdownMenuTrigger>
                                   <button
                                     type="button"
-                                    className="h-6.5 px-2.5 rounded-full bg-[#171a23] border border-white/[0.08] hover:border-amber-400/35 text-[11px] font-mono-tabular text-[#9ea5b6] hover:text-amber-200 transition-colors cursor-pointer"
+                                    className="h-6.5 px-2.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] hover:border-amber-400/35 text-[12px] font-mono-tabular text-[var(--ink-secondary)] hover:text-amber-200 transition-colors cursor-pointer"
                                   >
                                     +{overflowIdxs.length} {isZh ? '更多' : 'more'}
                                   </button>
@@ -1457,7 +1292,7 @@ export function LongformView({
                                 type="button"
                                 onClick={() => handleKeepOnlySelectedTake(seg.id)}
                                 title={isZh ? '删除其余废稿，仅保留当前选中版本' : 'Keep only selected take'}
-                                className="h-6.5 px-2.5 rounded-full text-[11px] text-[#757e92] hover:text-amber-300 hover:bg-white/[0.05] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                className="h-6.5 px-2.5 rounded-full text-[12px] text-[var(--ink-muted)] hover:text-amber-300 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 {isZh ? '仅保留当前' : 'Keep 1'}
                               </button>
@@ -1469,7 +1304,7 @@ export function LongformView({
                     )}
 
                     {/* Row B: Fixed aligned playback & action bar across EVERY segment card */}
-                    <div className="flex items-center justify-between gap-3 pt-1 border-t border-white/[0.05]">
+                    <div className="flex items-center justify-between gap-3 pt-1 border-t border-[var(--border-subtle)]">
                       <div className="flex-1 min-w-0 max-w-md">
                         {activeTake?.audio ? (
                           <WaveformPlayer
@@ -1510,7 +1345,7 @@ export function LongformView({
                             }
                           />
                         ) : (
-                          <span className="text-[11.5px] text-ink-muted">
+                          <span className="text-[12px] text-ink-muted">
                             {isZh ? '尚未生成音频' : 'Not rendered yet'}
                           </span>
                         )}
@@ -1625,7 +1460,7 @@ export function LongformView({
                 type="button"
                 onClick={() => setInspectorOpen(false)}
                 aria-label={txt(COPY.a11y.closeInspector, isZh)}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[#7c8497] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-white hover:bg-[var(--surface-hover)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1661,13 +1496,14 @@ export function LongformView({
                             className="w-3 h-3 rounded-full shrink-0"
                             style={{ backgroundColor: role.color }}
                           />
-                          <span className="text-[13px] font-semibold text-[#f4f5f8] truncate">
+                          <span className="text-[13px] font-semibold text-[var(--ink-primary)] truncate">
                             {isZh ? role.roleNameZh : role.roleNameEn}
                           </span>
                         </div>
                         {project.cast.length > 1 && (
                           <button
                             type="button"
+                            aria-label={isZh ? `删除角色 ${role.roleNameZh}` : `Delete role ${role.roleNameEn}`}
                             onClick={() => {
                               const remaining = project.cast.filter((r) => r.roleId !== role.roleId)
                               const fallbackId = remaining[0].roleId
@@ -1679,7 +1515,7 @@ export function LongformView({
                                 ),
                               })
                             }}
-                            className="text-[#687082] hover:text-rose-300 cursor-pointer"
+                            className="text-[var(--ink-muted)] hover:text-rose-300 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1711,7 +1547,7 @@ export function LongformView({
                         }}
                         className="w-full"
                       >
-                        <SelectTrigger className="h-8 px-3 bg-[#0b0d12] border-white/[0.08] text-[12px] text-[#e7eaf2]">
+                        <SelectTrigger className="h-8 px-3 bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)]">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -1732,7 +1568,7 @@ export function LongformView({
                         <div>
                           <label
                             htmlFor={`longform-reftext-${role.roleId}`}
-                            className="block text-[10.5px] text-[#757e92] mb-1"
+                            className="block text-[12px] text-[var(--ink-muted)] mb-1"
                           >
                             {txt(COPY.a11y.referenceTranscriptOptional, isZh)}
                           </label>
@@ -1749,7 +1585,7 @@ export function LongformView({
                                 ),
                               })
                             }
-                            className="w-full px-2.5 py-1.5 rounded-xl bg-[#0b0d12] border border-white/[0.07] text-[11.5px] text-[#d5dae6] focus:outline-none focus:border-amber-400/40 resize-none"
+                            className="w-full px-2.5 py-1.5 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12px] text-[#d5dae6] focus:outline-none focus:border-amber-400/40 resize-none"
                           />
                         </div>
                       )}
@@ -1757,13 +1593,13 @@ export function LongformView({
                   ))}
 
                   <div className="pt-1 space-y-2.5">
-                    <div className="rounded-2xl bg-[#0b0d12] border border-white/[0.06] px-3 py-2.5 flex items-center justify-between gap-2.5">
+                    <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-3 py-2.5 flex items-center justify-between gap-2.5">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#e7eaf2]">
+                        <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ink-primary)]">
                           <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                           <span>{isZh ? '紧凑口播节奏' : 'Tight Speech Pacing'}</span>
                         </div>
-                        <div className="text-[10.5px] text-[#757e92] truncate">
+                        <div className="text-[12px] text-[var(--ink-muted)] truncate">
                           {isZh ? '压缩句内长标点停顿至 ~170ms' : 'Tighten long internal pauses to ~170ms'}
                         </div>
                       </div>
@@ -1781,9 +1617,36 @@ export function LongformView({
                       />
                     </div>
 
+                    {isCosyVoice3 && (
+                      <div className="flex items-center justify-between gap-2 pt-2">
+                        <span className="text-[12px] text-[var(--ink-muted)]">
+                          {isZh ? 'CosyVoice3 语速' : 'CosyVoice3 Speed'}
+                        </span>
+                        <Select
+                          value={String(cosySpeed)}
+                          onValueChange={(v) => setCosySpeed(Number(v))}
+                          rounded="sm"
+                          className="w-[88px] shrink-0"
+                        >
+                          <SelectTrigger
+                            aria-label={isZh ? '长篇 CosyVoice3 语速' : 'Longform CosyVoice3 speed'}
+                            className="h-7 px-2 bg-[var(--surface-recessed)] border-[var(--border-subtle)] font-mono-tabular text-[12px] text-amber-200"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent className="min-w-[84px]">
+                            {COSYVOICE3_SPEED_PRESETS.map((spd) => (
+                              <SelectItem key={spd} value={String(spd)}>
+                                {`${spd}x`}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
                     {state.model === 'breeze-tts-2' && (
                       <div>
-                        <div className="text-[11.5px] text-[#8d95a7] mb-2">
+                        <div className="text-[12px] text-[var(--ink-muted)] mb-2">
                           {isZh ? '本地 Breeze 统一引导参数' : 'Shared Breeze Guidance'}
                         </div>
                         <BreezeTunePopover
@@ -1802,7 +1665,7 @@ export function LongformView({
                 <>
                   <ConcentricCard level="inner" padding="sm" className="space-y-3">
                     <div>
-                      <label className="block text-[11.5px] text-[#8d95a7] mb-1.5">
+                      <label className="block text-[12px] text-[var(--ink-muted)] mb-1.5">
                         {isZh ? '母带润色预设' : 'Mastering Preset'}
                       </label>
                       <Select
@@ -1818,7 +1681,7 @@ export function LongformView({
                         }}
                         className="w-full"
                       >
-                        <SelectTrigger className="h-8 px-3 bg-[#0b0d12] border-white/[0.08] text-[12px] text-[#f4f5f8]">
+                        <SelectTrigger className="h-8 px-3 bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)]">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -1868,7 +1731,7 @@ export function LongformView({
                       >
                         <div>
                           <div className="text-[12.5px] font-medium text-ink-primary">{row.label}</div>
-                          <div className="font-mono-tabular text-[11px] text-ink-muted">{row.sub}</div>
+                          <div className="font-mono-tabular text-[12px] text-ink-muted">{row.sub}</div>
                         </div>
                         <Switch
                           size="sm"
@@ -1933,17 +1796,17 @@ export function LongformView({
                     </div>
 
                     <div className="flex items-center justify-between text-[12px] pt-1">
-                      <span className="text-[#9ea5b6]">{isZh ? '目标响度' : 'Target LUFS'}</span>
+                      <span className="text-[var(--ink-secondary)]">{isZh ? '目标响度' : 'Target LUFS'}</span>
                       <div className="flex items-center gap-1">
                         {(['-14', '-16', '-23'] as const).map((lufs) => (
                           <button
                             key={lufs}
                             type="button"
                             onClick={() => setState((p) => ({ ...p, fx: { ...p.fx, lufs } }))}
-                            className={`h-6 px-2.5 rounded-full font-mono-tabular text-[11px] border cursor-pointer ${
+                            className={`h-6 px-2.5 rounded-full font-mono-tabular text-[12px] border cursor-pointer ${
                               state.fx.lufs === lufs
                                 ? 'bg-amber-400/20 text-amber-200 border-amber-400/45'
-                                : 'bg-[#0b0d12] text-[#8d95a7] border-white/[0.08]'
+                                : 'bg-[var(--surface-recessed)] text-[var(--ink-muted)] border-[var(--border-subtle)]'
                             }`}
                           >
                             {lufs}
@@ -1980,18 +1843,23 @@ export function LongformView({
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.2, ease: inspectorEase }}
                 onClick={() => setInspectorOpen(false)}
-                className="fixed inset-0 z-30 bg-black/45 backdrop-blur-[2px]"
+                className="fixed inset-0 z-30 bg-black/15"
               />
             )}
             {inspectorOpen && !isDesktopXl && (
               <motion.aside
+                ref={drawerPanelRef}
+                tabIndex={-1}
+                role="dialog"
+                aria-modal="true"
+                aria-label={isZh ? '声优与润色检查器' : 'Cast & Polish Inspector'}
                 key="longform-inspector-drawer"
                 initial={{ x: '100%', opacity: 0 }}
                 animate={{ x: 0, opacity: 1 }}
                 exit={{ x: '100%', opacity: 0 }}
                 transition={{ duration: 0.24, ease: inspectorEase }}
                 style={{ width: inspectorWidth }}
-                className={`fixed right-0 top-0 max-w-[88vw] shrink-0 border-l border-border-subtle bg-surface-card backdrop-blur-2xl shadow-2xl flex flex-col z-[35] will-change-transform ${
+                className={`fixed right-0 top-0 max-w-[88vw] shrink-0 border-l border-border-subtle bg-surface-card backdrop-blur-2xl shadow-2xl flex flex-col z-[35] will-change-transform outline-none ${
                   player.track
                     ? 'bottom-[98px] rounded-bl-2xl border-b'
                     : 'bottom-0 h-full'

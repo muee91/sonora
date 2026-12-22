@@ -87,7 +87,7 @@ impl SidecarState {
                 .stderr(Stdio::null())
                 .status();
 
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {
                 if matches!(child.try_wait(), Ok(Some(_))) {
                     break;
@@ -233,6 +233,39 @@ fn probe_backend_identity(port: u16) -> Option<(u32, u64)> {
 }
 
 fn addons_task_active(port: u16) -> Option<bool> {
+    if let Some(v) = http_get_json(
+        port,
+        "/api/local/inference/status",
+        Duration::from_millis(1200),
+    ) {
+        let flash_busy = v
+            .get("flash")
+            .and_then(|x| x.get("busy"))
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        let addons_busy = v
+            .get("addons")
+            .and_then(|x| x.get("busy"))
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        let addons_task = v
+            .get("addons")
+            .and_then(|x| x.get("task"))
+            .and_then(|x| x.get("active"))
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        let breeze_busy = v
+            .get("breeze")
+            .and_then(|x| x.get("busy"))
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        let sfx_busy = v
+            .get("sfx")
+            .and_then(|x| x.get("busy"))
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        return Some(flash_busy || addons_busy || addons_task || breeze_busy || sfx_busy);
+    }
     let v = http_get_json(
         port,
         "/api/local/addons/task-status",
@@ -677,9 +710,11 @@ pub fn run() {
             )
             .title("Sonora")
             .inner_size(1380.0, 880.0)
-            .min_inner_size(1340.0, 780.0)
+            // Supersedes f1ead3c (1340x780) so 13" MacBook default 1280x800 fits onscreen;
+            // all 19 views/drawers verified zero clipping/overflow at 1024x680 on 2026-12-22.
+            .min_inner_size(1024.0, 680.0)
             .center()
-            .background_color(Color(11, 13, 17, 255))
+            .background_color(Color(11, 12, 14, 255))
             .on_navigation(move |url| {
                 let allowed_port = nav_port.load(Ordering::SeqCst);
                 if is_local_url_for_port(url, allowed_port) {

@@ -30,6 +30,7 @@ export type BundleTarget =
   | { kind: 'breeze' }
   | { kind: 'sfx'; modelId: string }
   | { kind: 'addon'; addonId: AddonId }
+  | { kind: 'native_flash' }
   | { kind: 'local_llm' }
 
 export interface SystemSetupPanelProps {
@@ -45,16 +46,22 @@ export interface SystemSetupPanelProps {
   sfxStatus: SfxStatus | null
   addonsStatus: AddonsStatus | null
   localLlmStatus: LocalLlmStatus | null
+  nativeFlashSupported?: boolean
+  nativeFlashInstalled?: boolean
+  nativeFlashDownloading?: boolean
+  nativeFlashSizeGb?: number
   /** False when backend health is offline or model statuses have not been fetched yet. */
   statusAvailable?: boolean
   onRetryConnect?: () => void
   onRefreshStorage: () => void
   onCleanupStorage: () => void
   onInstallBundle: (targets: BundleTarget[], bundleTitle: string) => void
+  onOpenModelLibrary?: () => void
 }
 
 const FALLBACK_GB: Record<string, number> = {
   breeze: 4.7,
+  native_flash: 6.8,
   'sfx:small-sfx': CANONICAL_MODEL_META.sfx_small.sizeGb,
   'sfx:small-music': CANONICAL_MODEL_META.sfx_small.sizeGb,
   'sfx:medium': CANONICAL_MODEL_META.sfx_medium.sizeGb,
@@ -88,11 +95,16 @@ export function SystemSetupPanel({
   sfxStatus,
   addonsStatus,
   localLlmStatus,
+  nativeFlashSupported = false,
+  nativeFlashInstalled = false,
+  nativeFlashDownloading = false,
+  nativeFlashSizeGb,
   statusAvailable,
   onRetryConnect,
   onRefreshStorage,
   onCleanupStorage,
   onInstallBundle,
+  onOpenModelLibrary,
 }: SystemSetupPanelProps) {
   const isZh = locale === 'zh'
   const isStatusAvailable =
@@ -100,6 +112,7 @@ export function SystemSetupPanel({
 
   const isTargetInstalled = (t: BundleTarget): boolean => {
     if (t.kind === 'breeze') return Boolean(breezeStatus?.ready || breezeStatus?.model_ready)
+    if (t.kind === 'native_flash') return Boolean(nativeFlashInstalled)
     if (t.kind === 'local_llm') return Boolean(localLlmStatus?.installed || localLlmStatus?.ready)
     if (t.kind === 'sfx') {
       const m = sfxStatus?.models?.find((x) => x.id === t.modelId)
@@ -109,8 +122,22 @@ export function SystemSetupPanel({
     return Boolean(a?.installed)
   }
 
+  const isTargetDownloading = (t: BundleTarget): boolean => {
+    const activeStates = new Set(['downloading', 'queued', 'verifying', 'extracting', 'preparing', 'installing'])
+    if (t.kind === 'breeze') return activeStates.has(String(breezeStatus?.install?.state || ''))
+    if (t.kind === 'native_flash') return Boolean(nativeFlashDownloading)
+    if (t.kind === 'local_llm') return activeStates.has(String(localLlmStatus?.install?.state || ''))
+    if (t.kind === 'sfx') {
+      const st = sfxStatus?.install as { state?: string; model_id?: string } | undefined
+      return activeStates.has(String(st?.state || '')) && (!st?.model_id || st.model_id === t.modelId)
+    }
+    const a = addonsStatus?.addons?.find((x) => x.id === t.addonId)
+    return activeStates.has(String(a?.install?.state || ''))
+  }
+
   const getTargetSizeGb = (t: BundleTarget): number => {
     if (t.kind === 'breeze') return breezeStatus?.model_size_gb || FALLBACK_GB.breeze
+    if (t.kind === 'native_flash') return nativeFlashSizeGb || FALLBACK_GB.native_flash
     if (t.kind === 'local_llm') return localLlmStatus?.model_size_gb || FALLBACK_GB.local_llm
     if (t.kind === 'sfx') {
       const m = sfxStatus?.models?.find((x) => x.id === t.modelId)
@@ -171,18 +198,22 @@ export function SystemSetupPanel({
         icon: Music2,
         titleZh: 'AI 音乐创作包',
         titleEn: 'AI Music Studio',
-        descZh: preferCompactSong
-          ? 'ACE-Step 1.5 Q8 写歌 + 翻唱 + Qwen3-ASR 同步歌词 + 乐器 Loop + 离线写词'
-          : 'ACE-Step 1.5 写歌 + 翻唱 + Qwen3-ASR 同步歌词 + 乐器 Loop + 离线写词',
-        descEn: preferCompactSong
-          ? 'ACE-Step 1.5 Q8 song, SVC cover, Qwen3-ASR lyric sync, loops & offline LLM'
-          : 'ACE-Step 1.5 song, SVC cover, Qwen3-ASR lyric sync, loops & offline LLM',
+        descZh: nativeFlashSupported
+          ? 'ACE Music V1 Flash 原生写歌 + 翻唱 + 歌词同步 + 乐器循环 + 离线写词'
+          : preferCompactSong
+            ? 'ACE-Step 1.5 Q8 写歌 + 翻唱 + 歌词同步 + 乐器循环 + 离线写词'
+            : 'ACE-Step 1.5 写歌 + 翻唱 + 歌词同步 + 乐器循环 + 离线写词',
+        descEn: nativeFlashSupported
+          ? 'ACE Music V1 Flash native song, SVC cover, lyric sync, loops & offline LLM'
+          : preferCompactSong
+            ? 'ACE-Step 1.5 Q8 song, SVC cover, lyric sync, loops & offline LLM'
+            : 'ACE-Step 1.5 song, SVC cover, lyric sync, loops & offline LLM',
         licenseZh: '全部可商用 / 社区商用',
         licenseEn: 'Commercial / Community OK',
         licenseCommercialSafe: true,
-        minRamGb: preferCompactSong ? 16 : 24,
+        minRamGb: nativeFlashSupported ? 16 : preferCompactSong ? 16 : 24,
         targets: [
-          { kind: 'addon', addonId: songAddon },
+          nativeFlashSupported ? { kind: 'native_flash' } : { kind: 'addon', addonId: songAddon },
           { kind: 'addon', addonId: 'soulx_singer_svc' },
           { kind: 'addon', addonId: 'qwen3_asr' },
           { kind: 'sfx', modelId: 'small-music' },
@@ -190,7 +221,7 @@ export function SystemSetupPanel({
         ] as BundleTarget[],
       },
     ]
-  }, [systemProfile?.ram_tier])
+  }, [systemProfile?.ram_tier, nativeFlashSupported])
 
   const orphanCount = storageStats?.orphan_count ?? 0
   const orphanMb = storageStats?.orphan_mb ?? 0
@@ -247,7 +278,7 @@ export function SystemSetupPanel({
             type="button"
             disabled={storageBusy || orphanCount === 0}
             onClick={onCleanupStorage}
-            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-surface-inner hover:bg-surface-hover border border-border-default text-[11.5px] font-medium text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-surface-inner hover:bg-surface-hover border border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {storageBusy ? (
               <Loader2 className="w-3 h-3 animate-spin" />
@@ -292,7 +323,7 @@ export function SystemSetupPanel({
                     onClick={() => {
                       if (!active) onChangeDownloadSource(opt.id)
                     }}
-                    className={`h-6 px-2.5 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer ${
+                    className={`h-6 px-2.5 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
                       active
                         ? 'bg-status-amber-bg text-amber-300 border border-status-amber-border'
                         : 'text-ink-muted hover:text-ink-primary border border-transparent'
@@ -362,7 +393,7 @@ export function SystemSetupPanel({
 
       {/* Expandable Starter Bundles Grid */}
       {bundlesExpanded && (
-        <div className="px-5 py-4 border-t border-border-subtle bg-surface-recessed/55 grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="beui-disclosure px-5 py-4 grid grid-cols-1 md:grid-cols-3 gap-3">
           {!isStatusAvailable ? (
             <div
               data-testid="setup-panel-offline"
@@ -393,6 +424,7 @@ export function SystemSetupPanel({
             bundles.map((b) => {
             const Icon = b.icon
             const missing = b.targets.filter((t) => !isTargetInstalled(t))
+            const downloadingCount = missing.filter((t) => isTargetDownloading(t)).length
             const installedCount = b.targets.length - missing.length
             const remainingGb = missing.reduce((acc, t) => acc + getTargetSizeGb(t), 0)
             const allReady = missing.length === 0
@@ -407,9 +439,19 @@ export function SystemSetupPanel({
               >
                 <div className="space-y-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-surface-inner border border-border-subtle flex items-center justify-center text-ink-secondary shrink-0">
-                      <Icon className="w-4 h-4" />
-                    </div>
+                    <span
+                      className="flex items-center justify-center shrink-0"
+                      style={{
+                        color:
+                          b.id === 'podcast'
+                            ? 'var(--mod-voice)'
+                            : b.id === 'cinema'
+                              ? 'var(--mod-sfx)'
+                              : 'var(--mod-song)',
+                      }}
+                    >
+                      <Icon className="w-4.5 h-4.5" />
+                    </span>
                     <div className="min-w-0">
                       <div className="font-display text-[13px] font-semibold text-ink-primary truncate">
                         {isZh ? b.titleZh : b.titleEn}
@@ -422,11 +464,11 @@ export function SystemSetupPanel({
                     </div>
                   </div>
 
-                  <p className="text-[11.5px] text-ink-secondary leading-relaxed">
+                  <p className="text-[13.5px] text-ink-secondary leading-relaxed">
                     {isZh ? b.descZh : b.descEn}
                   </p>
 
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2 text-[12px]">
                     <span
                       className={
                         b.licenseCommercialSafe ? 'text-emerald-400/80' : 'text-amber-400/85'
@@ -455,12 +497,25 @@ export function SystemSetupPanel({
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400/80" />
                       <span>{isZh ? '已全部就绪' : 'All Ready'}</span>
                     </div>
+                  ) : downloadingCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenModelLibrary?.()}
+                      className="w-full h-8 rounded-full border border-status-amber-border bg-status-amber-bg text-[var(--status-amber-ink)] text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer hover:opacity-90"
+                    >
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>
+                        {isZh
+                          ? `下载中 (${downloadingCount}) · 查看进度`
+                          : `Downloading (${downloadingCount}) · View`}
+                      </span>
+                    </button>
                   ) : (
                     <button
                       type="button"
                       disabled={bundleInstalling}
                       onClick={() => onInstallBundle(missing, isZh ? b.titleZh : b.titleEn)}
-                      className="w-full h-8 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#090b10] text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                      className="w-full h-8 rounded-full border border-border-strong text-ink-primary hover:border-amber-400 hover:bg-status-amber-bg text-[12px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                     >
                       {bundleInstalling ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />

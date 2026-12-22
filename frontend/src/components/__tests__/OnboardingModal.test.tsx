@@ -107,7 +107,7 @@ describe('OnboardingModal (#5)', () => {
     const text = container.textContent || ''
     expect(text).toContain('Download Speech Model')
     expect(text).toContain('Explore workspace first')
-    expect(text).toContain('Simple mode also needs offline lyric LLM (~2.6 GB)')
+    expect(text).toContain('Use a local or cloud lyric model for simple mode')
     expect(text).toContain('3.5–5.8 GB')
     expect(text).not.toContain('轻量')
   })

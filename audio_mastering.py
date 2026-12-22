@@ -104,8 +104,8 @@ def _downsample_4x(audio_up: np.ndarray) -> np.ndarray:
 def oversampled_soft_clip(
     audio: np.ndarray,
     *,
-    threshold_db: float = -0.01,
-    knee_db: float = -2.0,
+    threshold_db: float = -1.0,
+    knee_db: float = -3.0,
 ) -> np.ndarray:
     """Apply 4x oversampled exponential-knee soft-clip, bounded to [-1.0, 1.0]."""
     arr = np.asarray(audio, dtype=np.float32)
@@ -190,8 +190,8 @@ def master_wav_soft_clip(
     wav_path: Path,
     *,
     gain_db: float = 0.0,
-    threshold_db: float = -0.01,
-    knee_db: float = -2.0,
+    threshold_db: float = -1.0,
+    knee_db: float = -3.0,
 ) -> Optional[float]:
     """Apply linear gain + chunked 4x oversampled exponential-knee soft-clip atomically."""
     loaded = _read_wav_float32(wav_path)

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   midiNoteName,
+  editScorePitch,
+  scoreTracks,
   midiToFreq,
   parseAbcNotes,
   serializeNotesToAbc,
@@ -51,4 +53,32 @@ describe('abcPianoRoll', () => {
     expect(midiNoteName(69)).toBe('A4')
     expect(midiToFreq(69)).toBeCloseTo(440, 2)
   })
+})
+
+it('patches only the sounding voice and protects lyrics and accompaniment', () => {
+  const abc = 'X:1\nV: Vocal\nV: Ins\nK:C\nV: Vocal\n"Am"z8|\nw: la\nV: Ins\nG8|'
+  const { notes } = parseAbcNotes(abc)
+  expect(notes[0].midi).toBe(67)
+  expect(editScorePitch(abc, [{ ...notes[0], midi: 69 }])).toBe(abc.replace('G8', '=A8'))
+  expect(editScorePitch(abc, [])).toBeNull()
+  expect(editScorePitch(abc, [{ ...notes[0], startBeat: 1 }])).toBeNull()
+})
+
+it('resets accidentals and ends measures at exact boundaries', () => {
+  const { notes, meta } = parseAbcNotes('M:4/4\nL:1/4\nK:C\n^F =F3|F4|')
+  const abc = serializeNotesToAbc(notes, meta)
+  expect(abc).toContain('^F =F3 | F4 |')
+  expect(parseAbcNotes(abc).notes.map(n => n.midi)).toEqual([66, 65, 65])
+})
+
+it('edits only the requested track and consumes adjacent rests without shifting later notes', () => {
+  const abc = 'X:1\nV: Vocal\nV: Ins\nM:4/4\nL:1/4\nK:C\nV: Vocal\nc4|\nV: Ins\nzGz2|A4|'
+  const tracks = scoreTracks(abc)
+  expect(tracks.map(t => t.notes.length)).toEqual([1,2])
+  const [g,a] = tracks[1].notes
+  expect(editScorePitch(abc,[{...g,startBeat:2},a],'Ins')).toBe(abc.replace('zGz2','z2Gz'))
+  expect(editScorePitch(abc,[{...g,durationBeats:3},a],'Ins')).toBe(abc.replace('zGz2','zG3'))
+  expect(editScorePitch(abc,[{...g,durationBeats:4},a],'Ins')).toBeNull()
+  expect(editScorePitch(abc,[a],'Ins')).toBe(abc.replace('zGz2','zzz2'))
+  expect(editScorePitch(abc,[g,a,{...g,id:'added',startBeat:2}],'Ins')).toBe(abc.replace('zGz2','zG=Gz'))
 })

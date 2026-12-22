@@ -275,7 +275,7 @@ export function WaveformRangeSelector({
       </div>
 
       {!hideReadout && (
-        <span className={`font-mono-tabular text-[10.5px] shrink-0 ${labelCls}`}>
+        <span className={`font-mono-tabular text-[10.5px] shrink-0 whitespace-nowrap ${labelCls}`}>
           {singleHandle ? `${fmtMMSS(startSec)} →` : `${fmtMMSS(startSec)}–${fmtMMSS(endSec)}`}
         </span>
       )}

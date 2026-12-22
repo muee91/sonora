@@ -2,9 +2,7 @@ import asyncio
 import array
 import base64
 from contextlib import asynccontextmanager
-import difflib
 import hashlib
-import importlib.util
 import io
 import ipaddress
 import json
@@ -33,7 +31,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+import flash_native
+import song_projects
+import media_assets
+from song_dispatch import songs as song_dispatch
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -41,7 +43,10 @@ from pydantic import BaseModel, Field, model_validator
 from starlette.background import BackgroundTask
 import uvicorn
 
-from audiocpp_addons import AudioCppAddonManager, group_qwen3_words_to_segments
+from audiocpp_addons import (
+    ACE_STEP_ADDON_IDS, FLASH_ADDON_IDS, SONG_MODEL_IDS, SONG_REGISTRY, STUDIO_ADDONS,
+    AudioCppAddonManager, group_qwen3_words_to_segments,
+)
 from breeze_engine import BreezeTTSManager, adapt_text_for_breeze
 import cloud_media
 from download_mirrors import get_download_source
@@ -66,7 +71,7 @@ from remote_control import (
     ServerBackendBridge,
     register_desktop_remote_routes,
 )
-from sfx_engine import SfxEngineManager
+from sfx_engine import SfxEngineManager, is_apple_silicon as _sfx_is_apple_silicon
 
 logger = logging.getLogger("sonora")
 
@@ -76,6 +81,11 @@ for _ca_var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GRPC_D
         os.environ.pop(_ca_var, None)
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
+
+
+# A packaged OpenSSL may point at a CA file that exists only on the build Mac.
+if IS_FROZEN and sys.platform == "darwin" and Path("/etc/ssl/cert.pem").is_file():
+    os.environ.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
 
 
 def _resolve_bundle_dir() -> Path:
@@ -112,12 +122,13 @@ VERSION_FILE = APP_BUNDLE_DIR / "VERSION"
 _ENV_LOCK = threading.Lock()
 _REF_LOCKS_GUARD = threading.Lock()
 _REF_LOCKS: Dict[str, threading.Lock] = {}
-MAX_UPLOAD_AUDIO_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_AUDIO_BYTES = 300 * 1024 * 1024
 MAX_UPLOAD_VIDEO_BYTES = 500 * 1024 * 1024
 _UPDATE_CHECK_TTL_SEC = 600.0
 _UPDATE_CACHE_LOCK = threading.Lock()
 _UPDATE_CACHE: Optional[Tuple[float, dict]] = None
 _UPDATE_LOCK = threading.Lock()
+_STORAGE_MIGRATION_LOCK = threading.Lock()
 
 
 def _subprocess_kwargs(text: bool = False) -> Dict[str, Any]:
@@ -331,6 +342,9 @@ COVERS_DIR = WORK_DIR / "covers"
 ARTWORK_DIR = WORK_DIR / "artwork"
 VC_DIR = WORK_DIR / "vc"
 STUDIO_STATE_FILE = RUNTIME_DIR / "studio_state.json"
+VOICE_LIBRARY_FILE = WORK_DIR / "voice_library.json"
+VOICE_LIBRARY_MAX = 200
+_VOICE_LIBRARY_LOCK = threading.Lock()
 # Soft-delete bin for workspace audio cleanup: orphans are moved here (never unlinked
 # immediately) and purged only after the retention window, so a misclassification can
 # always be undone without relying on OS Trash / backups.
@@ -351,6 +365,7 @@ _LEGACY_WEBKIT_BUNDLES = (
 DENOISE_MODEL_PATH = MODELS_DIR / "denoise" / "rnnoise.rnnn"
 
 WORK_DIR.mkdir(parents=True, exist_ok=True)
+(WORK_DIR / "assets").mkdir(exist_ok=True)
 EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
 breeze_manager = BreezeTTSManager(DATA_DIR, RUNTIME_DIR / "breeze", models_dir=MODELS_DIR)
@@ -373,6 +388,7 @@ breeze_manager.set_pre_upgrade_hook(addon_manager.shutdown)
 
 _SLOT_EVICT_LOCK = threading.Lock()
 _LAST_HEAVY_ACTIVITY: Dict[str, float] = {
+    "flash": time.monotonic(),
     "breeze": time.monotonic(),
     "addons": time.monotonic(),
     "sfx": time.monotonic(),
@@ -395,46 +411,64 @@ def _idle_unload_minutes() -> int:
     return val if val in _IDLE_UNLOAD_ALLOWED else 10
 
 
-def _touch_heavy_activity(slot: Literal["breeze", "addons", "sfx"]) -> None:
+def _touch_heavy_activity(slot: Literal["breeze", "addons", "sfx", "flash"]) -> None:
     _LAST_HEAVY_ACTIVITY[slot] = time.monotonic()
 
 
+def _release_inactive_engines(*, keep=None, stale_before=None) -> List[str]:
+    """One busy/eviction policy for engine switches and the idle reaper."""
+    released = []
+    managers = {
+        "flash": flash_native.worker,
+        "breeze": breeze_manager,
+        "addons": addon_manager,
+        "sfx": sfx_manager,
+    }
+    if not _SLOT_EVICT_LOCK.acquire(timeout=1.0 if keep is None else 2.0):
+        return []
+    try:
+        for slot, manager in managers.items():
+            if slot == keep:
+                continue
+            if stale_before is not None and _LAST_HEAVY_ACTIVITY.get(slot, float("inf")) > stale_before:
+                continue
+            try:
+                if slot == "flash":
+                    if not manager.running():
+                        continue
+                    # Do not race a Native launch/session submission. release()
+                    # also checks queued, paused and disconnected sessions.
+                    with song_dispatch.eviction():
+                        manager.release(idle_grace_sec=120.0 if stale_before is not None else 0.0)
+                else:
+                    loaded = manager.is_heavy_model_loaded() if slot == "addons" else manager.is_running()
+                    if not loaded:
+                        continue
+                    if manager.is_busy():
+                        if stale_before is not None:
+                            _touch_heavy_activity(slot)
+                        continue
+                    result = manager.unload(force=False)
+                    if isinstance(result, dict) and result.get("skipped_busy"):
+                        continue
+                released.append(slot)
+            except HTTPException as exc:
+                if slot == "flash" and stale_before is not None and exc.status_code == 409:
+                    _touch_heavy_activity("flash")
+                logger.debug("Retained %s: %s", slot, exc.detail)
+            except Exception as exc:
+                logger.warning("Unload %s skipped: %s", slot, exc)
+    finally:
+        _SLOT_EVICT_LOCK.release()
+    return released
+
+
 def _run_idle_unload_sweep(now: Optional[float] = None) -> List[str]:
-    """Unload idle heavy local audio models whose last activity exceeded idle_unload_minutes."""
     idle_min = _idle_unload_minutes()
     if idle_min <= 0:
         return []
-    cutoff = idle_min * 60.0
     ts = time.monotonic() if now is None else now
-    unloaded: List[str] = []
-    if not _SLOT_EVICT_LOCK.acquire(timeout=1.0):
-        return []
-    try:
-        if breeze_manager.is_running() and not breeze_manager.is_busy():
-            if (ts - _LAST_HEAVY_ACTIVITY.get("breeze", ts)) >= cutoff:
-                try:
-                    breeze_manager.unload(force=False)
-                    unloaded.append("breeze")
-                except Exception as exc:
-                    logger.warning("Idle-unload breeze skipped: %s", exc)
-        if addon_manager.is_heavy_model_loaded() and not addon_manager.is_busy():
-            if (ts - _LAST_HEAVY_ACTIVITY.get("addons", ts)) >= cutoff:
-                try:
-                    res = addon_manager.unload(force=False)
-                    if not (isinstance(res, dict) and res.get("skipped_busy")):
-                        unloaded.append("addons")
-                except Exception as exc:
-                    logger.warning("Idle-unload addons skipped: %s", exc)
-        if sfx_manager.is_running() and not sfx_manager.is_busy():
-            if (ts - _LAST_HEAVY_ACTIVITY.get("sfx", ts)) >= cutoff:
-                try:
-                    res = sfx_manager.unload(force=False)
-                    if not (isinstance(res, dict) and res.get("skipped_busy")):
-                        unloaded.append("sfx")
-                except Exception as exc:
-                    logger.warning("Idle-unload sfx skipped: %s", exc)
-    finally:
-        _SLOT_EVICT_LOCK.release()
+    unloaded = _release_inactive_engines(stale_before=ts - idle_min * 60.0)
     if unloaded:
         logger.info("Idle auto-unloaded heavy engines after %dm: %s", idle_min, ", ".join(unloaded))
     return unloaded
@@ -458,34 +492,11 @@ def _start_idle_reaper_thread() -> None:
     t.start()
 
 
-def _activate_heavy_audio_slot(target_slot: Literal["breeze", "addons", "sfx"]) -> None:
+def _activate_heavy_audio_slot(target_slot: Literal["breeze", "addons", "sfx", "flash"]) -> None:
     """Enforce single-slot memory eviction across idle heavy local audio engines without deadlocking or killing active jobs."""
     _touch_heavy_activity(target_slot)
-    if not _auto_evict_enabled():
-        return
-    if not _SLOT_EVICT_LOCK.acquire(timeout=2.0):
-        return
-    try:
-        if target_slot != "breeze":
-            try:
-                if breeze_manager.is_running() and not breeze_manager.is_busy():
-                    breeze_manager.unload(force=False)
-            except Exception as exc:
-                logger.warning("Auto-evict breeze skipped: %s", exc)
-        if target_slot != "addons":
-            try:
-                if addon_manager.is_heavy_model_loaded() and not addon_manager.is_busy():
-                    addon_manager.unload(force=False)
-            except Exception as exc:
-                logger.warning("Auto-evict addons skipped: %s", exc)
-        if target_slot != "sfx":
-            try:
-                if sfx_manager.is_running() and not sfx_manager.is_busy():
-                    sfx_manager.unload(force=False)
-            except Exception as exc:
-                logger.warning("Auto-evict sfx skipped: %s", exc)
-    finally:
-        _SLOT_EVICT_LOCK.release()
+    if _auto_evict_enabled():
+        _release_inactive_engines(keep=target_slot)
 
 
 breeze_manager.set_before_start_hook(lambda: _activate_heavy_audio_slot("breeze"))
@@ -523,7 +534,7 @@ def _read_upload_limited(upload: UploadFile, max_bytes: int = MAX_UPLOAD_AUDIO_B
         total += len(chunk)
         if total > max_bytes:
             mb = max_bytes // (1024 * 1024)
-            raise HTTPException(status_code=413, detail=f"Uploaded audio exceeds {mb}MB limit.")
+            raise HTTPException(status_code=413, detail=f"上传的音频超过 {mb}MB 上限。")
         chunks.append(chunk)
     if total == 0:
         raise HTTPException(status_code=400, detail="上传的音频文件为空。")
@@ -545,7 +556,7 @@ def _stream_upload_to_file(
                 if total > max_bytes:
                     mb = max_bytes // (1024 * 1024)
                     raise HTTPException(
-                        status_code=413, detail=f"Uploaded file exceeds {mb}MB limit."
+                        status_code=413, detail=f"上传的文件超过 {mb}MB 上限。"
                     )
                 fh.write(chunk)
     except Exception:
@@ -636,13 +647,63 @@ def run_ffmpeg(
         raise HTTPException(status_code=422, detail=f"{err_prefix}: {tail[:200]}")
 
 
+SPEECH_TARGET_LUFS = -14.0
+SONG_TARGET_LUFS = -9.5
+SONG_LIMIT_DB = -1.0
+SONG_DEESS_FILTER = (
+    "asplit=2[lo][hi];"
+    "[lo]lowpass=f=5500:p=2,lowpass=f=5500:p=2[l];"
+    "[hi]highpass=f=5500:p=2,highpass=f=5500:p=2,"
+    "acompressor=threshold=-25dB:ratio=4:attack=10:release=85:knee=6[h];"
+    "[l][h]amix=inputs=2:normalize=0"
+)
+
+
 def _measure_wav_loudness_metrics(
-    wav_path: Path, target_lufs: float = -16.0
+    wav_path: Path, target_lufs: float = SPEECH_TARGET_LUFS
 ) -> Optional[Tuple[float, Optional[float]]]:
-    """Measure integrated loudness (LUFS) and true peak (dBTP) via FFmpeg loudnorm."""
+    """Measure integrated loudness (LUFS) and true peak (dBTP) quickly via FFmpeg ebur128 (with loudnorm fallback)."""
     if not wav_path.is_file():
         return None
     ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
+    # Fast path: ebur128=peak=true is ~7x faster than loudnorm on long 24-bit stereo WAVs.
+    try:
+        fast = subprocess.run(
+            [
+                ffmpeg_bin, "-hide_banner", "-i", str(wav_path),
+                "-af", "ebur128=peak=true",
+                "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            **_subprocess_kwargs(text=True),
+        )
+        if fast.returncode == 0:
+            err = fast.stderr or ""
+            mi = re.search(r"Integrated loudness:\s*.*?I:\s*([-\d.]+)\s*LUFS", err, re.S)
+            if mi:
+                inp_i = float(mi.group(1))
+                if math.isfinite(inp_i) and inp_i > -70.0:
+                    inp_tp: Optional[float] = None
+                    mt = re.search(r"True peak:\s*.*?Peak:\s*([-\d.]+)\s*dBFS", err, re.S)
+                    if mt:
+                        try:
+                            raw_tp = float(mt.group(1))
+                            if math.isfinite(raw_tp):
+                                inp_tp = raw_tp
+                        except ValueError:
+                            inp_tp = None
+                    return inp_i, inp_tp
+    except FileNotFoundError:
+        logger.warning("ffmpeg not found during loudness probe of %s", wav_path)
+        return None
+    except subprocess.TimeoutExpired:
+        logger.warning("Loudness probe timed out for %s", wav_path.name)
+        return None
+    except (ValueError, TypeError):
+        pass
+
     try:
         probe = subprocess.run(
             [
@@ -674,7 +735,7 @@ def _measure_wav_loudness_metrics(
         return None
     if not math.isfinite(inp_i):
         return None
-    inp_tp: Optional[float] = None
+    inp_tp = None
     try:
         raw_tp = float(data.get("input_tp", ""))
         if math.isfinite(raw_tp):
@@ -684,8 +745,8 @@ def _measure_wav_loudness_metrics(
     return inp_i, inp_tp
 
 
-def measure_wav_lufs(wav_path: Path, target_lufs: float = -16.0) -> Optional[float]:
-    """Measure integrated loudness (LUFS) of a WAV file via FFmpeg loudnorm."""
+def measure_wav_lufs(wav_path: Path, target_lufs: float = SPEECH_TARGET_LUFS) -> Optional[float]:
+    """Measure integrated loudness (LUFS) of a WAV file via FFmpeg."""
     metrics = _measure_wav_loudness_metrics(wav_path, target_lufs=target_lufs)
     return metrics[0] if metrics is not None else None
 
@@ -696,15 +757,15 @@ def build_denoise_filter(strength: str = "standard", use_rnnoise: Optional[bool]
         rnnoise_ok = DENOISE_MODEL_PATH.is_file() if use_rnnoise is None else bool(use_rnnoise)
         if rnnoise_ok:
             return (
-                "highpass=f=80,adeclick,arnndn=m='rnnoise.rnnn':mix=0.88,afftdn=nr=8:nf=-36:tn=1,loudnorm=I=-16:TP=-1.5:LRA=11",
+                f"highpass=f=80,adeclick,arnndn=m='rnnoise.rnnn':mix=0.88,afftdn=nr=8:nf=-36:tn=1,loudnorm=I={SPEECH_TARGET_LUFS}:TP=-1.5:LRA=11",
                 "RNNoise 神经降噪",
             )
         return (
-            "highpass=f=85,adeclick,afftdn=nr=22:nf=-26:tn=1,anlmdn=s=0.0015:p=0.004:r=0.01,loudnorm=I=-16:TP=-1.5:LRA=11",
+            f"highpass=f=85,adeclick,afftdn=nr=22:nf=-26:tn=1,anlmdn=s=0.0015:p=0.004:r=0.01,loudnorm=I={SPEECH_TARGET_LUFS}:TP=-1.5:LRA=11",
             "强力双阶降噪",
         )
     return (
-        "highpass=f=75,adeclick,afftdn=nr=14:nf=-32:tn=1,loudnorm=I=-16:TP=-1.5:LRA=11",
+        f"highpass=f=75,adeclick,afftdn=nr=14:nf=-32:tn=1,loudnorm=I={SPEECH_TARGET_LUFS}:TP=-1.5:LRA=11",
         "FFT 棚录降噪",
     )
 
@@ -928,7 +989,7 @@ def _finalize_speech_wav(
     wav_path: Path,
     *,
     tight_rhythm: bool = False,
-    target_lufs: float = -16.0,
+    target_lufs: float = SPEECH_TARGET_LUFS,
 ) -> None:
     if tight_rhythm:
         _tighten_speech_pauses_wav(wav_path)
@@ -1026,26 +1087,50 @@ def _find_silence_valley_cut(
 
 
 def normalize_wav_loudness(
-    wav_path: Path, target_lufs: float = -16.0, max_gain_db: float = 16.0
+    wav_path: Path,
+    target_lufs: float = SPEECH_TARGET_LUFS,
+    max_gain_db: float = 16.0,
+    limit_db: float = -1.2,
+    deess: bool = False,
 ) -> Optional[float]:
-    """Normalize WAV loudness to target_lufs via linear gain + soft true-peak limiter."""
+    """Normalize WAV loudness to target_lufs via optional de-esser + linear gain + 4x oversampled true-peak limiter."""
     metrics = _measure_wav_loudness_metrics(wav_path, target_lufs=target_lufs)
     if metrics is None:
         return None
     inp_i, inp_tp = metrics
     gain = min(max_gain_db, max(-12.0, target_lufs - inp_i))
-    limit_db = -1.2
     # Never bypass the limiter when the source true peak (or post-gain peak) exceeds limit_db,
     # even if integrated loudness is already within 0.8 dB of target_lufs.
     needs_limit = inp_tp is None or inp_tp > limit_db or (inp_tp + gain) > limit_db
-    if abs(gain) < 0.8 and not needs_limit:
+    if abs(gain) < 0.8 and not needs_limit and not deess:
         return 0.0
+    sampwidth = 2
+    orig_sr = 48000
+    try:
+        with wave.open(str(wav_path), "rb") as w:
+            sampwidth = w.getsampwidth()
+            orig_sr = int(w.getframerate() or 48000)
+    except (wave.Error, OSError, EOFError):
+        sampwidth = 2
+        orig_sr = 48000
+    codec = "pcm_s24le" if sampwidth == 3 else ("pcm_s32le" if sampwidth == 4 else "pcm_s16le")
     tmp = wav_path.with_name(f".{wav_path.stem}.{uuid.uuid4().hex[:6]}.norm.wav")
-    af = f"volume={gain:.2f}dB,alimiter=limit={limit_db:.1f}dB:attack=5:release=50:level=false"
+    os_sr = orig_sr * 4 if 0 < orig_sr <= 48000 else orig_sr
+    deess_prefix = f"{SONG_DEESS_FILTER}," if deess else ""
+    if os_sr != orig_sr:
+        af = (
+            f"{deess_prefix}"
+            f"volume={gain:.2f}dB,"
+            f"aresample={os_sr},"
+            f"alimiter=limit={limit_db:.1f}dB:attack=5:release=50:level=false,"
+            f"aresample={orig_sr}"
+        )
+    else:
+        af = f"{deess_prefix}volume={gain:.2f}dB,alimiter=limit={limit_db:.1f}dB:attack=5:release=50:level=false"
     ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
     try:
         res = subprocess.run(
-            [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
+            [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", codec, str(tmp)],
             capture_output=True,
             text=True,
             timeout=300,
@@ -1069,7 +1154,7 @@ def normalize_wav_loudness(
 def normalize_sfx_wav(
     wav_path: Path,
     target_peak_db: float = -1.5,
-    target_lufs: float = -16.0,
+    target_lufs: float = SPEECH_TARGET_LUFS,
     max_gain_db: float = 30.0,
 ) -> Optional[float]:
     """Peak-aware + loudness-aware normalization for Stable Audio SFX clips.
@@ -1204,11 +1289,11 @@ def http_json(
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="ignore")[:500]
-        raise HTTPException(status_code=e.code, detail=f"Upstream API error ({e.code}): {err_body}")
+        raise HTTPException(status_code=e.code, detail=f"上游接口返回错误（{e.code}）：{err_body}")
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Upstream request failed: {e}")
+        raise HTTPException(status_code=500, detail=f"上游接口请求失败：{e}")
 
 
 def probe_duration(path: Path) -> float:
@@ -1258,6 +1343,7 @@ def resolve_local_audio(audio_url: Optional[str]) -> Path:
         ADR_DIR.resolve(),
         SFX_DIR.resolve(),
         SONGS_DIR.resolve(),
+        (WORK_DIR / "assets").resolve(),
         COVERS_DIR.resolve(),
         VC_DIR.resolve(),
     )
@@ -1355,6 +1441,44 @@ def adapt_text_for_gemini(text: str) -> str:
     return raw
 
 
+LOCAL_SPEECH_MODELS = frozenset({"breeze-tts-2", "cosyvoice3-tts"})
+
+
+def get_gemini_tts_models() -> frozenset[str]:
+    return frozenset({
+        DEFAULT_GEMINI_TTS_MODEL,
+        DEFAULT_GEMINI_TTS_LITE_MODEL,
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
+    })
+
+
+def get_supported_speech_models() -> frozenset[str]:
+    return LOCAL_SPEECH_MODELS | get_gemini_tts_models()
+
+
+def is_gemini_tts_model(model: Optional[str]) -> bool:
+    return ((model or "").strip() or DEFAULT_GEMINI_TTS_MODEL) in get_gemini_tts_models()
+
+
+def validate_speech_model(
+    model: Optional[str],
+    *,
+    allowed: Optional[frozenset[str]] = None,
+    context: str = "",
+) -> str:
+    """Validate that a speech model ID is known and supported by the target endpoint."""
+    mdl = (model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
+    valid = allowed if allowed is not None else get_supported_speech_models()
+    if mdl not in valid:
+        allowed_txt = ", ".join(sorted(valid))
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的语音模型「{mdl}」{('（' + context + '）') if context else ''}。可用模型：{allowed_txt}",
+        )
+    return mdl
+
+
 def validate_engine_voice(
     model: str,
     voice_id: str,
@@ -1362,11 +1486,18 @@ def validate_engine_voice(
     voice_persona: str = "",
 ) -> None:
     """Enforce strict Engine-Voice compatibility (GEMINI.md Rule #4)."""
-    mdl = (model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
+    mdl = validate_speech_model(model, context="speech synthesis")
     vid = (voice_id or "").strip()
-    if mdl in ("breeze-tts-2", "cosyvoice3-tts"):
+    if mdl in LOCAL_SPEECH_MODELS:
         has_ref = bool((ref_audio or "").strip())
         has_persona = bool((voice_persona or "").strip())
+        if mdl == "cosyvoice3-tts":
+            if not has_ref:
+                raise HTTPException(
+                    status_code=400,
+                    detail="CosyVoice3 需要带参考音频（ref_audio）的音色，不支持仅凭文字人设合成。请切换 Breeze-TTS-2 或选择克隆/预设音色。",
+                )
+            return
         if not has_ref and not has_persona:
             is_local_id = (
                 not vid
@@ -1376,7 +1507,7 @@ def validate_engine_voice(
             if not is_local_id:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Voice '{vid}' is a Gemini cloud voice and cannot be used with local breeze-tts-2 without reference audio or persona.",
+                    detail=f"Voice '{vid}' is a Gemini cloud voice and cannot be used with local {mdl} without reference audio or persona.",
                 )
         return
 
@@ -1546,6 +1677,7 @@ DIRECTOR_PLAN_SCHEMA: dict = {
                     "roleId": {"type": "string"},
                     "text": {"type": "string"},
                     "style": {"type": "string"},
+                    "pauseAfter": {"type": "number"},
                 },
                 "required": ["title", "roleId", "text", "style"],
             },
@@ -1560,10 +1692,6 @@ DIRECTOR_PLAN_SCHEMA: dict = {
                 "eqLow": {"type": "number"},
                 "eqHigh": {"type": "number"},
             },
-        },
-        "auto_retake_indices": {
-            "type": "array",
-            "items": {"type": "integer"},
         },
     },
     "required": ["summary_zh", "summary_en"],
@@ -2006,7 +2134,7 @@ def transcribe_with_gemini(audio_path: Path, language: str = "zh-CN") -> List[di
         if len(raw_bytes) > MAX_INLINE_AUDIO_BYTES:
             raise HTTPException(
                 status_code=413,
-                detail="Audio file exceeds 14MB inline limit for Gemini Transcribe.",
+                detail="音频文件超过 Gemini 转写 14MB 内联上限。",
             )
 
         b64 = base64.b64encode(raw_bytes).decode("utf-8")
@@ -2222,8 +2350,9 @@ allowed_origins = list(dict.fromkeys([
 
 
 def _shutdown_all_local_engines(fast: bool = True) -> None:
-    """Shut down Breeze, audio.cpp addons, SFX, and local LLM workers in parallel within the desktop quit window."""
+    """Shut down Flash, Breeze, audio.cpp addons, SFX, and local LLM workers in parallel within the desktop quit window."""
     threads = [
+        threading.Thread(target=flash_native.worker.close, kwargs={"fast": fast}, daemon=True),
         threading.Thread(target=breeze_manager.shutdown, kwargs={"fast": fast}, daemon=True),
         threading.Thread(target=addon_manager.shutdown, kwargs={"fast": fast}, daemon=True),
         threading.Thread(target=sfx_manager.shutdown, kwargs={"fast": fast}, daemon=True),
@@ -2239,12 +2368,100 @@ def _shutdown_all_local_engines(fast: bool = True) -> None:
 
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
+    # Restore LAN phone control (enabled flag + paired sessions) from the previous run so
+    # restarting the desktop app does not drop paired phones. Opt out: SONORA_REMOTE_AUTORESTORE=0.
+    if os.environ.get("SONORA_REMOTE_AUTORESTORE", "1").strip().lower() not in {"0", "false", "no", "off"}:
+        try:
+            remote_manager.schedule_restore()
+        except Exception as exc:  # never block app startup
+            logger.warning("Remote auto-restore scheduling failed: %s", exc)
     yield
-    await remote_manager.shutdown()
+    await remote_manager.shutdown(timeout_sec=0.8)
     _shutdown_all_local_engines(fast=True)
 
 
 app = FastAPI(title="Sonora Backend", version=APP_VERSION, lifespan=_app_lifespan)
+app.include_router(media_assets.router(
+    WORK_DIR, resolve_local_audio, DATA_DIR,
+    lambda: _collect_referenced_workspace_paths_with_status(include_projects=False),
+    lambda path, title: _prepare_song_audio(path, title),
+))
+app.include_router(song_projects.router(DATA_DIR, SONGS_DIR))
+
+
+def _flash_cover_transcribe(audio_path: Path) -> dict:
+    """Flash 音频翻唱：先调用本机 SheetSage2 将原曲转成 ABC 乐谱。"""
+    if not addon_manager.is_installed("sheetsage2"):
+        raise HTTPException(
+            status_code=409,
+            detail="尚未安装 SheetSage2 扒谱模型，请前往「引擎与设置 → 引擎与模型」下载安装后再试。",
+        )
+    uid = uuid.uuid4().hex[:8]
+    tmp_wav = SONGS_DIR / f".flash_cover_score_{uid}.wav"
+    try:
+        run_ffmpeg(
+            ["ffmpeg", "-y", "-i", str(audio_path), "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(tmp_wav)],
+            err_prefix="Failed to prepare audio for Flash cover transcription",
+        )
+        res = addon_manager.transcribe_score_sheetsage2(audio_path=tmp_wav, timeout=420)
+        return {"abc": res.get("abc") or ""}
+    except HTTPException:
+        raise
+    except RuntimeError as exc:
+        if "TASK_CANCELLED" in str(exc):
+            raise HTTPException(status_code=499, detail="任务已取消") from exc
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"SheetSage2 扒谱失败：{exc}") from exc
+    finally:
+        tmp_wav.unlink(missing_ok=True)
+
+
+def _persist_autosaved_native_song(song: dict) -> None:
+    """Append an autosaved native Flash/Step/YuE2 song into studio_state.json safely."""
+    song_id = str(song.get("id") or "").strip()
+    audio_url = str(song.get("audioUrl") or "").strip()
+    if not song_id or not audio_url:
+        return
+    item = dict(song)
+    if not item.get("title"):
+        item["title"] = str(item.get("stylePrompt") or "")[:40]
+    if not item.get("createdAt"):
+        item["createdAt"] = time.strftime("%H:%M")
+    with _STATE_LOCK:
+        state_obj: Dict[str, Any] = {}
+        if STUDIO_STATE_FILE.is_file():
+            try:
+                loaded = json.loads(STUDIO_STATE_FILE.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    state_obj = loaded
+            except Exception as exc:
+                logger.warning("Failed reading %s during native autosave persist: %s", STUDIO_STATE_FILE, exc)
+                return
+        raw_history = state_obj.get("songHistory")
+        history = [x for x in raw_history if isinstance(x, dict)] if isinstance(raw_history, list) else []
+        state_obj["songHistory"] = [item, *[x for x in history if x.get("id") != song_id]][:120]
+        payload = json.dumps(state_obj, ensure_ascii=False).encode("utf-8")
+        if len(payload) > MAX_STUDIO_STATE_BYTES:
+            logger.warning("Skipped native autosave persist for %s: state exceeds limit", song_id)
+            return
+        _atomic_write_bytes(STUDIO_STATE_FILE, payload)
+        _write_state_saved_at(time.time() * 1000.0)
+
+
+app.include_router(
+    flash_native.router(
+        SONGS_DIR,
+        probe_duration,
+        _activate_heavy_audio_slot,
+        _touch_heavy_activity,
+        resolve_local_audio,
+        MODELS_DIR,
+        _flash_cover_transcribe,
+        normalize=lambda p: normalize_wav_loudness(p, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True),
+        on_saved=_persist_autosaved_native_song,
+    )
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -2502,23 +2719,6 @@ class SynthesizeReq(BaseModel):
     speed: Optional[float] = Field(default=None, ge=0.5, le=2.0)
 
 
-class BatchSplitReq(BaseModel):
-    model: str = DEFAULT_GEMINI_TTS_MODEL
-    voice_id: str
-    segments: List[dict]
-    speakers: Optional[List[dict]] = None
-    strategy: Literal["parallel_exact", "continuous_split"] = "parallel_exact"
-    voice_persona: str = ""
-    ref_audio: Optional[str] = None
-    ref_text: str = ""
-    language: str = "zh-CN"
-    guidance_scale: Optional[float] = None
-    seed: Optional[int] = None
-    tight_rhythm: bool = False
-    polyphone_fixes: Optional[Dict[str, str]] = None
-    speed: Optional[float] = Field(default=None, ge=0.5, le=2.0)
-
-
 class DialogueTurn(BaseModel):
     id: str = ""
     speaker: str
@@ -2585,13 +2785,6 @@ class RemixReq(BaseModel):
     ref_text: str = ""
     language_code: str = "zh-CN"
     preview_only: bool = False
-
-
-class QaReq(BaseModel):
-    audio_url: str
-    expected_text: str
-    language: str = "zh-CN"
-    asr_engine: str = "auto"
 
 
 class DirectorReq(BaseModel):
@@ -2745,6 +2938,7 @@ def api_health():
         "sfx_ready": sfx_status["ready"],
         "sfx": sfx_status,
         "tts_models": [DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_LITE_MODEL, "breeze-tts-2", "cosyvoice3-tts"],
+        "default_tts_model": DEFAULT_GEMINI_TTS_MODEL,
         "sfx_models": ["stable-audio-3-medium", "stable-audio-3-small-sfx", "stable-audio-3-small-music"],
         "llm_models": [DEFAULT_GEMINI_LLM_MODEL, "gemini-4-neon", "gemini-4-argon", "gemini-3.5-flash-lite"],
     }
@@ -2888,7 +3082,8 @@ def _fetch_latest_github_version(repo: str, current_version: str) -> dict:
 def api_app_check_update(force: bool = Query(False)):
     """Check GitHub for newer Sonora versions with a 10-minute TTL cache."""
     global _UPDATE_CACHE
-    can_one_click = (not IS_FROZEN) and (BASE_DIR / ".git").exists() and shutil.which("git") is not None
+    is_git_repo = (not IS_FROZEN) and (BASE_DIR / ".git").exists()
+    can_one_click = is_git_repo and shutil.which("git") is not None
     current_version = _read_app_version()
     if os.environ.get("SONORA_DISABLE_UPDATE_CHECK", "0").strip().lower() in ("1", "true", "yes", "on"):
         return {
@@ -2900,6 +3095,7 @@ def api_app_check_update(force: bool = Query(False)):
             "release_url": f"https://github.com/{GITHUB_REPO}/releases",
             "release_notes": "",
             "published_at": "",
+            "is_git_repo": is_git_repo,
             "can_one_click_update": False,
             "source": "disabled",
             "error": "",
@@ -2911,6 +3107,7 @@ def api_app_check_update(force: bool = Query(False)):
             if _UPDATE_CACHE is not None and (now - _UPDATE_CACHE[0]) < _UPDATE_CHECK_TTL_SEC:
                 cached = dict(_UPDATE_CACHE[1])
                 cached["current_version"] = current_version
+                cached["is_git_repo"] = is_git_repo
                 cached["can_one_click_update"] = can_one_click
                 cached["has_update"] = bool(
                     cached.get("latest_version") and _is_newer_version(cached["latest_version"], current_version)
@@ -2928,6 +3125,7 @@ def api_app_check_update(force: bool = Query(False)):
             "release_url": info.get("release_url") or f"https://github.com/{GITHUB_REPO}/releases",
             "release_notes": info.get("release_notes") or "",
             "published_at": info.get("published_at") or "",
+            "is_git_repo": is_git_repo,
             "can_one_click_update": can_one_click,
             "source": info.get("source") or "github_release",
             "error": "",
@@ -2944,15 +3142,60 @@ def api_app_check_update(force: bool = Query(False)):
             "release_url": f"https://github.com/{GITHUB_REPO}/releases",
             "release_notes": "",
             "published_at": "",
+            "is_git_repo": is_git_repo,
             "can_one_click_update": can_one_click,
             "source": "error",
             "error": str(exc)[:300],
         }
 
 
+def _stage_frontend_update(frontend_dir: Path, npm_bin: str):
+    """Build on the same volume. Keep the last working dist if Vite fails."""
+    dist = frontend_dir / "dist"
+    with tempfile.TemporaryDirectory(dir=frontend_dir, prefix=".update-") as directory:
+        staged = Path(directory) / "dist"
+        _run_update_cmd([npm_bin, "run", "build", "--", "--outDir", str(staged)],
+                        "构建前端界面", timeout=180, cwd=frontend_dir)
+        if not (staged / "index.html").is_file() or not any(staged.glob("assets/*.js")):
+            raise RuntimeError("更新包缺少前端资源")
+        backup = frontend_dir / ".dist-previous"
+        if dist.exists():
+            if backup.exists():
+                raise RuntimeError("旧版前端备份尚未恢复")
+            dist.rename(backup)
+        try:
+            staged.rename(dist)
+        except Exception:
+            if backup.exists() and not dist.exists():
+                backup.rename(dist)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+
+
+def _collect_busy_engines() -> List[str]:
+    busy_engines: List[str] = []
+    if breeze_manager.is_busy():
+        busy_engines.append("Breeze TTS")
+    if addon_manager.is_busy():
+        busy_engines.append("audio.cpp 扩展模型")
+    if sfx_manager.is_busy():
+        busy_engines.append("Stable Audio 音效")
+    if local_llm_manager.is_busy():
+        busy_engines.append("本地大模型")
+    if flash_native.worker.installation().get("installing"):
+        busy_engines.append("ACE 原生引擎维护/下载")
+    elif flash_native.worker.running() or flash_native.worker.sessions:
+        try:
+            flash_native.worker.require_idle()
+        except HTTPException:
+            busy_engines.append("ACE 原生引擎")
+    return busy_engines
+
+
 @app.post("/api/app/update")
 def api_app_update():
-    """Safely fast-forward pull latest Sonora code, update changed deps, and rebuild Sonora.app if needed."""
+    """Safely fast-forward pull latest Sonora code and update changed deps/frontend."""
     global _UPDATE_CACHE
     if not _UPDATE_LOCK.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="正在执行更新，请等待当前更新完成。")
@@ -2963,15 +3206,7 @@ def api_app_update():
                 detail="当前为独立安装包（或非 Git 仓库），请前往 GitHub Release 页面下载新版安装包更新。",
             )
 
-        busy_engines = []
-        if breeze_manager.is_busy():
-            busy_engines.append("Breeze TTS")
-        if addon_manager.is_busy():
-            busy_engines.append("audio.cpp 扩展模型")
-        if sfx_manager.is_busy():
-            busy_engines.append("Stable Audio 音效")
-        if local_llm_manager.is_busy():
-            busy_engines.append("本地大模型")
+        busy_engines = _collect_busy_engines()
         if busy_engines:
             raise HTTPException(
                 status_code=409,
@@ -3004,12 +3239,16 @@ def api_app_update():
                 detail="检测到本地有未提交的修改，为避免覆盖你的更改已中止一键更新。请先提交或清理改动后重试。",
             )
 
+        if flash_native.worker.running():
+            try:
+                flash_native.worker.release()
+            except HTTPException as exc:
+                raise HTTPException(status_code=409, detail=f"无法释放 ACE 原生引擎：{exc.detail}") from exc
+
         old_version = _read_app_version()
         old_head = _run_update_cmd(["git", "rev-parse", "HEAD"], "读取当前版本提交", timeout=10).strip()
         watched_files = (
             BASE_DIR / "requirements.txt",
-            BASE_DIR / "scripts" / "macos_shell" / "Main.swift",
-            BASE_DIR / "scripts" / "build_macos_app.py",
             BASE_DIR / "VERSION",
             BASE_DIR / "frontend" / "package-lock.json",
         )
@@ -3024,7 +3263,6 @@ def api_app_update():
 
         deps_updated = False
         frontend_rebuilt = False
-        app_rebuilt = False
         try:
             req_path = BASE_DIR / "requirements.txt"
             if new_hashes[req_path] != old_hashes[req_path]:
@@ -3054,46 +3292,27 @@ def api_app_update():
                 if not (frontend_dir / "node_modules").is_dir() or new_hashes[lock_path] != old_hashes[lock_path]:
                     npm_install_cmd = [npm_bin, "ci"] if lock_path.is_file() else [npm_bin, "install"]
                     _run_update_cmd(npm_install_cmd, "安装前端依赖", timeout=180, cwd=frontend_dir)
-                _run_update_cmd([npm_bin, "run", "build"], "构建前端界面", timeout=180, cwd=frontend_dir)
+                _stage_frontend_update(frontend_dir, npm_bin)
                 frontend_rebuilt = True
-
-            app_files_changed = any(
-                new_hashes[p] != old_hashes[p]
-                for p in (BASE_DIR / "scripts" / "macos_shell" / "Main.swift", BASE_DIR / "scripts" / "build_macos_app.py", BASE_DIR / "VERSION")
-            )
-            if app_files_changed and platform.system() == "Darwin" and Path("/Applications/Sonora.app").exists():
-                build_py = sys.executable
-                if importlib.util.find_spec("PIL") is None:
-                    sys_py3 = shutil.which("python3")
-                    if sys_py3:
-                        build_py = sys_py3
-                _run_update_cmd(
-                    [build_py, str(BASE_DIR / "scripts" / "build_macos_app.py")],
-                    "重建 /Applications/Sonora.app",
-                    timeout=120,
-                )
-                app_rebuilt = True
         except Exception as exc:
             # Roll back so a failed dependency/build step never leaves new backend code with an old frontend/env.
             if old_head and re.fullmatch(r"[0-9a-fA-F]{7,40}", old_head) and old_head != new_head:
                 rb_ok = False
                 try:
-                    _run_update_cmd(["git", "reset", "--hard", old_head], "回滚到更新前版本", timeout=30)
+                    _run_update_cmd(["git", "reset", "--keep", old_head], "回滚到更新前版本", timeout=30)
                     rb_ok = True
                 except Exception as rb_exc:
-                    logger.error("App update rollback failed (%s); manual recovery: git reset --hard %s", rb_exc, old_head)
+                    logger.error("App update rollback failed (%s); manual recovery: git reset --keep %s", rb_exc, old_head)
                 if rb_ok:
                     logger.error(
-                        "App update failed after pull; git reset to %s (deps=%s frontend=%s app=%s): %s",
-                        old_head, deps_updated, frontend_rebuilt, app_rebuilt, exc,
+                        "App update failed after pull; git reset to %s (deps=%s frontend=%s): %s",
+                        old_head, deps_updated, frontend_rebuilt, exc,
                     )
                     mutated = []
                     if deps_updated:
                         mutated.append("Python 依赖")
                     if frontend_rebuilt:
                         mutated.append("前端构建产物（dist）")
-                    if app_rebuilt:
-                        mutated.append("/Applications/Sonora.app")
                     if mutated:
                         rb_msg = f"更新失败，代码已回滚至旧提交，但以下环境已发生变更需手动核对或重装：{'、'.join(mutated)}。详情已写入应用日志。"
                     else:
@@ -3101,7 +3320,7 @@ def api_app_update():
                     raise HTTPException(status_code=500, detail=rb_msg) from exc
                 raise HTTPException(
                     status_code=500,
-                    detail=f"更新失败且自动回滚未成功，请手动执行：git reset --hard {old_head}",
+                    detail=f"更新失败且自动回滚未成功，请手动执行：git reset --keep {old_head}",
                 ) from exc
             logger.error("App update failed before pull completed: %s", exc)
             raise
@@ -3122,7 +3341,6 @@ def api_app_update():
             "new_version": new_version,
             "deps_updated": deps_updated,
             "frontend_rebuilt": frontend_rebuilt,
-            "app_rebuilt": app_rebuilt,
             "restart_required": updated,
             "message": msg,
         }
@@ -3343,7 +3561,7 @@ def api_put_state(req: StudioStateReq):
     clean_state, _ = _scrub_state_secrets(req.state, migrate_to_env=False)
     payload = json.dumps(clean_state, ensure_ascii=False).encode("utf-8")
     if len(payload) > MAX_STUDIO_STATE_BYTES:
-        raise HTTPException(status_code=413, detail="Studio state payload exceeds 20MB limit.")
+        raise HTTPException(status_code=413, detail="工作台状态数据超过 20MB 上限。")
     saved_at_in = req.saved_at
     if saved_at_in is not None and (not math.isfinite(float(saved_at_in)) or float(saved_at_in) <= 0):
         raise HTTPException(status_code=400, detail="saved_at must be a positive epoch-millisecond timestamp.")
@@ -3443,6 +3661,32 @@ def api_set_llm_key(req: GeminiKeyReq):
     }
 
 
+@app.get("/api/local/inference/status")
+def inference_status():
+    """Report owned worker RSS separately from MLX allocator samples."""
+    native = flash_native.worker
+    result = {}
+    for name, manager in (("flash", native), ("addons", addon_manager),
+                          ("breeze", breeze_manager), ("sfx", sfx_manager)):
+        proc = manager.process if manager is native else manager._proc
+        alive = proc is not None and proc.poll() is None
+        busy = bool(native.sessions) and alive if manager is native else manager.is_busy()
+        row = dict(running=alive, busy=busy, rssMiB=None)
+        if alive and sys.platform == "darwin":
+            try:
+                rss = subprocess.check_output(
+                    ["/bin/ps", "-o", "rss=", "-p", str(proc.pid)],
+                    stderr=subprocess.DEVNULL, timeout=1,
+                )
+                row["rssMiB"] = round(int(rss) / 1024, 1)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+        result[name] = row
+    result["flash"]["mlxMemory"] = native.memory if result["flash"]["running"] else None
+    result["addons"]["task"] = addon_manager.get_task_status()
+    return result
+
+
 @app.get("/api/settings/memory-policy")
 def api_get_memory_policy():
     return {
@@ -3462,6 +3706,7 @@ def api_set_memory_policy(req: MemoryPolicyReq):
             os.environ["SONORA_AUTO_EVICT_IDLE"] = val
         if req.auto_evict_idle_models:
             running_flags = [
+                ("flash", flash_native.worker.running()),
                 ("addons", addon_manager.is_running()),
                 ("sfx", sfx_manager.is_running()),
                 ("breeze", breeze_manager.is_running()),
@@ -3534,7 +3779,7 @@ def cosyvoice3_tts_call(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"CosyVoice3 TTS failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"CosyVoice3 语音合成失败：{exc}") from exc
 
 
 @app.post("/api/tts/synthesize")
@@ -3611,6 +3856,8 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
                         t.seed,
                         polyphone_fixes=t.polyphone_fixes,
                     )
+                    if t.speed is not None and abs(float(t.speed) - 1.0) > 1e-3:
+                        wav_bytes = _apply_wav_speed(wav_bytes, t.speed)
                 fname = f"turn_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
                 fpath = TAKES_DIR / fname
                 turn_paths.append(fpath)
@@ -3648,7 +3895,15 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
             speakers_ordered.append({"speaker": t.speaker, "voice": t.voice_id})
 
     has_custom_voice = any(s["voice"].startswith(("voice_", "voicekey_")) for s in speakers_ordered)
-    can_native = req.prefer_native and 1 <= len(speakers_ordered) <= 2 and not has_custom_voice
+    has_speed_override = any(
+        t.speed is not None and abs(float(t.speed) - 1.0) > 1e-3 for t in req.turns
+    )
+    can_native = (
+        req.prefer_native
+        and 1 <= len(speakers_ordered) <= 2
+        and not has_custom_voice
+        and not has_speed_override
+    )
 
     if can_native:
         content_items = []
@@ -3691,11 +3946,13 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
     def synth_turn(idx_turn: Tuple[int, DialogueTurn]) -> Tuple[int, dict, Path]:
         idx, t = idx_turn
         wav_bytes = gemini_tts_call(key, eff_model, t.text, t.style, t.voice_id)
+        if t.speed is not None and abs(float(t.speed) - 1.0) > 1e-3:
+            wav_bytes = _apply_wav_speed(wav_bytes, t.speed)
         fname = f"turn_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
         fpath = TAKES_DIR / fname
         created_turns.append(fpath)
         fpath.write_bytes(wav_bytes)
-        normalize_wav_loudness(fpath)
+        _finalize_speech_wav(fpath, tight_rhythm=bool(t.tight_rhythm))
         return idx, {
             "id": t.id or f"turn_{idx+1}",
             "audio_url": f"/workspace_audio/takes/{fname}",
@@ -3726,189 +3983,118 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
     }
 
 
-@app.post("/api/tts/batch-split")
-def api_batch_split(req: BatchSplitReq):
-    if not req.segments:
-        raise HTTPException(status_code=400, detail="No segments provided.")
-
-    eff_model = (req.model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
-    validate_engine_voice(eff_model, req.voice_id, req.ref_audio, req.voice_persona)
-
-    if eff_model in ("breeze-tts-2", "cosyvoice3-tts"):
-        results = []
-        seg_paths: List[Path] = []
-        master_path: Optional[Path] = None
-        try:
-            for idx, seg in enumerate(req.segments):
-                if eff_model == "cosyvoice3-tts":
-                    wav_bytes = cosyvoice3_tts_call(
-                        seg.get("text", ""),
-                        style=seg.get("style", ""),
-                        ref_audio_url=req.ref_audio,
-                        ref_text=req.ref_text,
-                        speed=req.speed if req.speed is not None else 1.0,
-                        seed=seg.get("seed", req.seed),
-                    )
-                else:
-                    wav_bytes = breeze_tts_call(
-                        seg.get("text", ""),
-                        seg.get("style", ""),
-                        req.voice_persona,
-                        req.ref_audio,
-                        req.ref_text,
-                        req.language,
-                        req.guidance_scale,
-                        seg.get("seed", req.seed),
-                        polyphone_fixes=req.polyphone_fixes,
-                    )
-                    wav_bytes = _apply_wav_speed(wav_bytes, req.speed)
-                fname = f"take_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
-                fpath = TAKES_DIR / fname
-                seg_paths.append(fpath)
-                fpath.write_bytes(wav_bytes)
-                _finalize_speech_wav(fpath, tight_rhythm=bool(req.tight_rhythm))
-                results.append({
-                    "id": seg.get("id") or f"seg_{idx+1}",
-                    "audio_url": f"/workspace_audio/takes/{fname}",
-                    "duration": probe_duration(fpath),
-                })
-            master_name = f"batch_{uuid.uuid4().hex[:8]}.wav"
-            master_path = TAKES_DIR / master_name
-            _stitch_wavs_24k(seg_paths, master_path)
-        except Exception:
-            for pth in [*seg_paths, master_path]:
-                if pth is not None:
-                    pth.unlink(missing_ok=True)
-            raise
-        return {
-            "ok": True,
-            "strategy": "cosyvoice3_sequential" if eff_model == "cosyvoice3-tts" else "breeze_sequential",
-            "master_url": f"/workspace_audio/takes/{master_name}",
-            "segments": results,
-        }
-
-    key = get_gemini_key()
-
-    if req.strategy == "parallel_exact":
-        created_segs: List[Path] = []
-
-        def synth_seg(idx_seg: Tuple[int, dict]) -> Tuple[int, dict, Path]:
-            idx, seg = idx_seg
-            wav_bytes = gemini_tts_call(
-                key,
-                eff_model,
-                seg.get("text", ""),
-                seg.get("style", ""),
-                req.voice_id,
-                req.speakers,
-            )
-            fname = f"take_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
-            fpath = TAKES_DIR / fname
-            created_segs.append(fpath)
-            fpath.write_bytes(wav_bytes)
-            normalize_wav_loudness(fpath)
-            return idx, {
-                "id": seg.get("id") or f"seg_{idx+1}",
-                "audio_url": f"/workspace_audio/takes/{fname}",
-                "duration": probe_duration(fpath),
-            }, fpath
-
-        master_path: Optional[Path] = None
-        try:
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                ordered = sorted(pool.map(synth_seg, enumerate(req.segments)), key=lambda x: x[0])
-
-            results = [item[1] for item in ordered]
-            seg_paths = [item[2] for item in ordered]
-            master_name = f"batch_{uuid.uuid4().hex[:8]}.wav"
-            master_path = TAKES_DIR / master_name
-            _stitch_wavs_24k(seg_paths, master_path)
-        except Exception:
-            for pth in [*created_segs, master_path]:
-                if pth is not None:
-                    pth.unlink(missing_ok=True)
-            raise
-        return {
-            "ok": True,
-            "strategy": "parallel_exact",
-            "master_url": f"/workspace_audio/takes/{master_name}",
-            "segments": results,
-        }
-
-    # Opt-in continuous_split
-    joined = "\n<long pause>\n".join(s.get("text", "").strip() for s in req.segments)
-    style = req.segments[0].get("style", "")
-    wav_bytes = _apply_wav_speed(
-        gemini_tts_call(key, eff_model, joined, style, req.voice_id, req.speakers),
-        req.speed,
-    )
-    master_name = f"batch_{uuid.uuid4().hex[:8]}.wav"
-    master_path = TAKES_DIR / master_name
-    split_paths: List[Path] = []
+def _normalize_library_voice(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    vid = str(raw.get("id") or "").strip()
+    if not vid or len(vid) > 128:
+        return None
+    ref_audio = str(raw.get("refAudio") or raw.get("ref_audio") or raw.get("audio") or "").strip()
+    if not ref_audio:
+        return None
+    name = str(raw.get("name") or raw.get("display_name") or raw.get("nameZh") or "").strip()[:80] or "声优"
+    ref_text = str(raw.get("refText") if raw.get("refText") is not None else raw.get("ref_text") or "")[:2000]
+    preview_audio = str(raw.get("previewAudio") or raw.get("preview_url") or raw.get("audio_url") or ref_audio)
+    gender_raw = str(raw.get("gender") or "neutral").strip().lower()
+    gender = gender_raw if gender_raw in {"male", "female", "neutral"} else "neutral"
+    source_raw = str(raw.get("source") or "clone").strip()
+    source = source_raw if source_raw in {"clone", "design", "remix", "saved_take", "singer"} else "clone"
     try:
-        master_path.write_bytes(wav_bytes)
-        total_dur = probe_duration(master_path)
+        dur = max(0.0, float(raw.get("dur") if raw.get("dur") is not None else raw.get("duration") or 0))
+    except (TypeError, ValueError):
+        dur = 0.0
+    item: Dict[str, Any] = {
+        "id": vid,
+        "name": name,
+        "lang": str(raw.get("lang") or raw.get("language_code") or "zh-CN")[:24],
+        "gender": gender,
+        "refAudio": ref_audio,
+        "origRefAudio": str(raw.get("origRefAudio") or raw.get("orig_ref_audio") or ref_audio),
+        "refText": ref_text,
+        "previewAudio": preview_audio,
+        "dur": round(dur, 3),
+        "desc": str(raw.get("desc") or ref_text[:44] or "")[:200],
+        "persona": str(raw.get("persona") or "")[:600],
+        "denoised": bool(raw.get("denoised")),
+        "denoiseStrength": "strong" if raw.get("denoiseStrength") == "strong" else "standard",
+        "source": source,
+    }
+    if raw.get("createdAt"):
+        item["createdAt"] = str(raw.get("createdAt"))[:64]
+    return item
 
-        n = len(req.segments)
-        if n == 1:
-            return {
-                "ok": True,
-                "strategy": "continuous_split",
-                "master_url": f"/workspace_audio/takes/{master_name}",
-                "segments": [{"id": req.segments[0].get("id") or "seg_1", "audio_url": f"/workspace_audio/takes/{master_name}", "duration": total_dur}],
-            }
 
-        ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
+def load_voice_library() -> List[Dict[str, Any]]:
+    with _VOICE_LIBRARY_LOCK:
+        if not VOICE_LIBRARY_FILE.is_file():
+            return []
         try:
-            proc = subprocess.run(
-                [ffmpeg_bin, "-i", str(master_path), "-af", "silencedetect=noise=-35dB:d=0.6", "-f", "null", "-"],
-                capture_output=True,
-                text=True,
-                timeout=180,
-                **_subprocess_kwargs(text=True),
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise HTTPException(status_code=504, detail="静音检测超时，已终止分段任务。") from exc
-        silences = []
-        cur_start = None
-        for line in proc.stderr.splitlines():
-            m1 = re.search(r"silence_start:\s*([0-9.]+)", line)
-            m2 = re.search(r"silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)", line)
-            if m1:
-                cur_start = float(m1.group(1))
-            elif m2 and cur_start is not None:
-                end = float(m2.group(1))
-                dur = float(m2.group(2))
-                silences.append(((cur_start + end) / 2.0, dur))
-                cur_start = None
+            data = json.loads(VOICE_LIBRARY_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        if not isinstance(data, list):
+            return []
+        out: List[Dict[str, Any]] = []
+        seen = set()
+        for raw in data:
+            item = _normalize_library_voice(raw)
+            if not item or item["id"] in seen:
+                continue
+            seen.add(item["id"])
+            out.append(item)
+        return out[:VOICE_LIBRARY_MAX]
 
-        top_cuts = sorted(sorted(silences, key=lambda x: x[1], reverse=True)[: n - 1], key=lambda x: x[0])
-        cut_points = [0.0] + [c[0] for c in top_cuts] + [total_dur]
-        if len(cut_points) < n + 1:
-            cut_points = [total_dur * i / n for i in range(n + 1)]
 
-        results = []
-        for idx, seg in enumerate(req.segments):
-            s_t, e_t = cut_points[idx], cut_points[idx + 1]
-            seg_name = f"split_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
-            seg_path = TAKES_DIR / seg_name
-            split_paths.append(seg_path)
-            run_ffmpeg(
-                ["ffmpeg", "-y", "-i", str(master_path), "-ss", f"{s_t:.3f}", "-to", f"{e_t:.3f}", "-c", "copy", str(seg_path)],
-                err_prefix="Segment split failed",
-            )
-            results.append({"id": seg.get("id") or f"seg_{idx+1}", "audio_url": f"/workspace_audio/takes/{seg_name}", "duration": probe_duration(seg_path)})
+def _write_voice_library(voices: List[Dict[str, Any]]) -> None:
+    payload = json.dumps(voices[:VOICE_LIBRARY_MAX], ensure_ascii=False, indent=2).encode("utf-8")
+    _atomic_write_bytes(VOICE_LIBRARY_FILE, payload)
 
-        return {
-            "ok": True,
-            "strategy": "continuous_split",
-            "master_url": f"/workspace_audio/takes/{master_name}",
-            "segments": results,
-        }
-    except Exception:
-        for pth in [*split_paths, master_path]:
-            pth.unlink(missing_ok=True)
-        raise
+
+@app.get("/api/voices/library")
+def api_voice_library_list():
+    voices = load_voice_library()
+    return {"ok": True, "voices": voices, "count": len(voices)}
+
+
+@app.post("/api/voices/library")
+def api_voice_library_save(payload: Dict[str, Any] = Body(...)):
+    raw = payload.get("voice") if isinstance(payload.get("voice"), dict) else payload
+    item = _normalize_library_voice(raw)
+    if not item:
+        raise HTTPException(status_code=400, detail="声优条目缺少 id 或参考音频 refAudio")
+    with _VOICE_LIBRARY_LOCK:
+        existing: List[Dict[str, Any]] = []
+        if VOICE_LIBRARY_FILE.is_file():
+            try:
+                data = json.loads(VOICE_LIBRARY_FILE.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    existing = [x for x in (_normalize_library_voice(r) for r in data) if x]
+            except Exception:
+                existing = []
+        merged = [item, *[v for v in existing if v.get("id") != item["id"]]][:VOICE_LIBRARY_MAX]
+        _write_voice_library(merged)
+    return {"ok": True, "voice": item, "count": len(merged)}
+
+
+@app.delete("/api/voices/library/{voice_id}")
+def api_voice_library_delete(voice_id: str):
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,128}", voice_id):
+        raise HTTPException(status_code=400, detail="Invalid voice_id format.")
+    removed = False
+    with _VOICE_LIBRARY_LOCK:
+        voices: List[Dict[str, Any]] = []
+        if VOICE_LIBRARY_FILE.is_file():
+            try:
+                data = json.loads(VOICE_LIBRARY_FILE.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    voices = [x for x in (_normalize_library_voice(r) for r in data) if x]
+            except Exception:
+                voices = []
+        kept = [v for v in voices if v.get("id") != voice_id]
+        removed = len(kept) != len(voices)
+        if removed:
+            _write_voice_library(kept)
+    return {"ok": True, "deleted_id": voice_id, "removed": removed, "count": len(kept)}
 
 
 @app.get("/api/voices/cloud")
@@ -4031,7 +4217,11 @@ def api_voice_delete(voice_id: str):
 @app.post("/api/voices/design")
 def api_voice_design(req: VoiceDesignReq):
     persona = req.persona.strip()
-    eff_model = (req.model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
+    eff_model = validate_speech_model(
+        req.model,
+        allowed=get_gemini_tts_models() | frozenset({"breeze-tts-2"}),
+        context="voice design",
+    )
     if eff_model == "breeze-tts-2":
         sample_line = req.sample_text.strip() or (
             "有些故事，不需要大声宣讲，时间会替它说话。"
@@ -4114,6 +4304,10 @@ def api_voice_design(req: VoiceDesignReq):
         wrote_preview = True
     elif (vdata.get("sample_audio") or {}).get("data"):
         preview_path.write_bytes(base64.b64decode(vdata["sample_audio"]["data"]))
+        try:
+            _finalize_speech_wav(preview_path)
+        except Exception:
+            pass
         wrote_preview = True
 
     return {
@@ -4131,7 +4325,11 @@ def api_voice_design(req: VoiceDesignReq):
 @app.post("/api/voices/cast-arena")
 def api_cast_arena(req: CastArenaReq):
     brief = req.brief.strip()
-    eff_model = (req.model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
+    eff_model = validate_speech_model(
+        req.model,
+        allowed=get_gemini_tts_models() | frozenset({"breeze-tts-2"}),
+        context="cast arena",
+    )
     angles = [
         ("A", "Warm & Natural", f"{brief}. Warm, natural tone, studio pop-filter mic, smooth rounded consonants."),
         ("B", "Crisp & Youthful", f"{brief}. Slightly younger, crisp articulate diction, clean studio mic."),
@@ -4271,8 +4469,8 @@ def api_arena_pick(req: ArenaPickReq):
 
 @app.post("/api/voices/remix")
 def api_voice_remix(req: RemixReq):
-    eff_model = (req.model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
-    if eff_model in ("breeze-tts-2", "cosyvoice3-tts") or req.base_voice.startswith("breeze_"):
+    eff_model = validate_speech_model(req.model, context="voice remix")
+    if eff_model in LOCAL_SPEECH_MODELS:
         directives = []
         if req.age_shift == "younger":
             directives.append("slightly younger tone")
@@ -4300,7 +4498,12 @@ def api_voice_remix(req: RemixReq):
             else "Every great story begins with a voice that feels unmistakably real."
         )
         has_ref = bool((req.ref_audio or "").strip())
-        if eff_model == "cosyvoice3-tts" and has_ref:
+        if eff_model == "cosyvoice3-tts":
+            if not has_ref:
+                raise HTTPException(
+                    status_code=400,
+                    detail="CosyVoice3 微调试听需要参考音频（ref_audio），不支持无参考音色的纯文字造音。",
+                )
             wav_bytes = cosyvoice3_tts_call(
                 audition,
                 style=remix_dir,
@@ -4357,10 +4560,10 @@ def api_voice_remix(req: RemixReq):
             "translation_note": "",
         }
 
-    if req.base_voice.startswith("recipe_"):
+    if req.base_voice.startswith(("breeze_", "recipe_")):
         raise HTTPException(
             status_code=400,
-            detail="Recipe voices must be materialized via /api/voices/design before remixing.",
+            detail=f"本地音色「{req.base_voice}」不能用于 Gemini 云端微调，请把音色库/引擎切到 Breeze 或 CosyVoice3 后再微调。",
         )
 
     key = get_gemini_key()
@@ -4481,6 +4684,10 @@ def api_voice_remix(req: RemixReq):
         wrote_preview = True
     elif (vdata.get("sample_audio") or {}).get("data"):
         preview_path.write_bytes(base64.b64decode(vdata["sample_audio"]["data"]))
+        try:
+            _finalize_speech_wav(preview_path)
+        except Exception:
+            pass
         wrote_preview = True
 
     prev_url = f"/workspace_audio/voices/{preview_name}" if wrote_preview else None
@@ -4510,8 +4717,8 @@ def api_voice_replicate(
     source_audio: UploadFile = File(...),
     consent_audio: UploadFile = File(...),
 ):
+    eff_model = validate_speech_model(model, allowed=get_gemini_tts_models(), context="voice replication")
     key = get_gemini_key()
-    eff_model = (model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
     rid = uuid.uuid4().hex[:8]
     raw_src = VOICES_DIR / f"rep_raw_src_{rid}.bin"
     raw_con = VOICES_DIR / f"rep_raw_con_{rid}.bin"
@@ -4538,7 +4745,7 @@ def api_voice_replicate(
         if len(src_bytes) > MAX_INLINE_AUDIO_BYTES or len(con_bytes) > MAX_INLINE_AUDIO_BYTES:
             raise HTTPException(
                 status_code=413,
-                detail="Reference or consent audio exceeds 14MB inline limit for Gemini Voice Replication.",
+                detail="参考或授权音频超过 Gemini 音色复刻 14MB 内联上限。",
             )
         src_b64 = base64.b64encode(src_bytes).decode("utf-8")
         con_b64 = base64.b64encode(con_bytes).decode("utf-8")
@@ -4767,48 +4974,40 @@ async def api_voices_import_pack(file: UploadFile = File(...)):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-@app.post("/api/qa/audit")
-def api_qa_audit(req: QaReq):
-    audio_path = resolve_local_audio(req.audio_url)
-    seg_list, engine_used = transcribe_audio(audio_path, req.language, req.asr_engine)
-    recognized = "".join(s["text"] for s in seg_list)
-
-    exp_clean = strip_tags_and_punct(req.expected_text)
-    rec_clean = strip_tags_and_punct(recognized)
-    sm = difflib.SequenceMatcher(None, exp_clean, rec_clean)
-    score = round(sm.ratio() * 100, 1)
-
-    issues = []
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        if tag == "equal":
-            continue
-        issues.append({"type": tag, "expected": exp_clean[i1:i2], "recognized": rec_clean[j1:j2]})
-
-    return {
-        "ok": True,
-        "engine_used": engine_used,
-        "score": score,
-        "expected_clean": exp_clean,
-        "recognized_clean": rec_clean,
-        "issues": issues,
-        "segments": seg_list,
-    }
-
-
 @app.post("/api/director")
 def api_director(req: DirectorReq):
+    active_model = str((req.project or {}).get("model") or DEFAULT_GEMINI_TTS_MODEL).strip()
+    if active_model == "cosyvoice3-tts":
+        engine_rules = (
+            "Active engine: CosyVoice3 (local zero-shot/instruct TTS, speed 0.5-2.0).\n"
+            "- Keep `text` clean verbatim speech (do NOT inject Gemini angle-bracket tags like <sigh> or <breath>).\n"
+            "- Put concise natural-language delivery instruction in `style` (e.g. '温柔舒缓的旁白').\n"
+        )
+    elif active_model == "breeze-tts-2":
+        engine_rules = (
+            "Active engine: Breeze-TTS-2 (local neural TTS).\n"
+            "- Keep `text` clean verbatim speech (you may use Breeze-native Chinese cues like [轻笑]/[叹气] sparingly; avoid Gemini angle-bracket tags).\n"
+            "- Put concise delivery guidance in `style`.\n"
+        )
+    else:
+        engine_rules = (
+            f"Active engine: {active_model} (Gemini TTS).\n"
+            "- `text` is a verbatim transcript. Use English inline vocal tags only for point-in-time events: "
+            "<short pause>, <long pause>, <breath>, <sigh>, <chuckle>, <laugh>, <gasp>, <whispers>.\n"
+            "- `style` is a concise turn-level acting cue (e.g. 'calm, restrained documentary storytelling' or 'whispered urgently'). "
+            "NEVER put speaker age/gender/persona essays or meta-instructions like 'keep voice steady' in `style`.\n"
+        )
     system_prompt = (
-        "You are an AI Voiceover Director for Sonora (Breeze-TTS-2 & Gemini 3.8 TTS). "
+        "You are an AI Voiceover Director for Sonora (supports Breeze-TTS-2, CosyVoice3, and Gemini TTS). "
         "Given the user's instruction and current project JSON, return STRICT JSON matching the schema.\n"
-        "Rules for Gemini 3.8 TTS:\n"
-        "- `text` is a verbatim transcript. Use English inline vocal tags only for point-in-time events: "
-        "<short pause>, <long pause>, <breath>, <sigh>, <chuckle>, <laugh>, <gasp>, <whispers>.\n"
-        "- `style` is a concise turn-level acting cue (e.g. 'calm, restrained documentary storytelling' or 'whispered urgently'). "
-        "NEVER put speaker age/gender/persona essays or meta-instructions like 'keep voice steady' in `style`.\n"
-        "- Only include `segments` if script text/style/splitting changed. Keep existing roleId values from project.cast."
+        f"{engine_rules}"
+        "- Only include `segments` if script text/style/pauseAfter/splitting changed. Keep existing roleId values from project.cast."
     )
     user_prompt = f"Instruction: {req.instruction}\n\nCurrent Project:\n{json.dumps(req.project, ensure_ascii=False)}"
     plan = call_llm_json(user_prompt, system_prompt, req.llm_config, json_schema=DIRECTOR_PLAN_SCHEMA)
+    # Normalize convenience summary alias for clients that read plan.summary
+    if isinstance(plan, dict) and not plan.get("summary"):
+        plan["summary"] = plan.get("summary_zh") or plan.get("summary_en") or ""
     return {"ok": True, "plan": plan}
 
 
@@ -5270,23 +5469,31 @@ def api_adr_patch(req: AdrPatchReq):
                 err_prefix="Failed to slice Breeze reference audio",
             )
             eff_seed = req.seed if req.seed is not None else random.SystemRandom().randint(1, 2147483647)
-            wav_bytes = breeze_tts_call(
-                req.new_text,
-                style=req.style,
-                ref_audio_url=f"/workspace_audio/adr/{ref_24k.name}",
-                ref_text=ref_text,
-                language="zh-CN" if re.search(r"[\u4e00-\u9fff]", req.new_text) else "en-US",
-                seed=eff_seed,
-                polyphone_fixes=req.polyphone_fixes,
-            )
-            raw_line.write_bytes(_apply_wav_speed(wav_bytes, req.speed))
-        else:
-            eff_model = (req.model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
-            if eff_model == "breeze-tts-2":
-                raise HTTPException(
-                    status_code=400,
-                    detail="ADR engine 'gemini_api' cannot use model 'breeze-tts-2'. Select a Gemini TTS model.",
+            raw_local_model = req.model if ("model" in req.model_fields_set and req.model) else "breeze-tts-2"
+            eff_local_model = validate_speech_model(raw_local_model, allowed=LOCAL_SPEECH_MODELS, context="ADR local patching")
+            if eff_local_model == "cosyvoice3-tts":
+                wav_bytes = cosyvoice3_tts_call(
+                    req.new_text,
+                    style=req.style,
+                    ref_audio_url=f"/workspace_audio/adr/{ref_24k.name}",
+                    ref_text=ref_text,
+                    speed=req.speed if req.speed is not None else 1.0,
+                    seed=eff_seed,
                 )
+                raw_line.write_bytes(wav_bytes)
+            else:
+                wav_bytes = breeze_tts_call(
+                    req.new_text,
+                    style=req.style,
+                    ref_audio_url=f"/workspace_audio/adr/{ref_24k.name}",
+                    ref_text=ref_text,
+                    language="zh-CN" if re.search(r"[\u4e00-\u9fff]", req.new_text) else "en-US",
+                    seed=eff_seed,
+                    polyphone_fixes=req.polyphone_fixes,
+                )
+                raw_line.write_bytes(_apply_wav_speed(wav_bytes, req.speed))
+        else:
+            eff_model = validate_speech_model(req.model, allowed=get_gemini_tts_models(), context="ADR gemini_api patching")
             if not (req.voice_id or "").strip():
                 raise HTTPException(status_code=400, detail="Gemini API patching requires a selected voice_id.")
             validate_engine_voice(eff_model, req.voice_id)
@@ -5294,7 +5501,7 @@ def api_adr_patch(req: AdrPatchReq):
             raw_line.write_bytes(_apply_wav_speed(wav_bytes, req.speed))
 
         orig_lufs = measure_wav_lufs(src_path)
-        target_lufs = max(-28.0, min(-10.0, round(orig_lufs, 1))) if orig_lufs is not None else -16.0
+        target_lufs = max(-28.0, min(-10.0, round(orig_lufs, 1))) if orig_lufs is not None else SPEECH_TARGET_LUFS
         run_ffmpeg(
             ["ffmpeg", "-y", "-i", str(raw_line), "-ar", "48000", "-ac", "2", "-af", f"highpass=f=80,loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA=11", "-c:a", "pcm_s16le", str(line_48k)],
             err_prefix="ADR line normalization failed",
@@ -5610,32 +5817,8 @@ def api_adr_cut(req: AdrCutReq):
             p.unlink(missing_ok=True)
 
 
-class BreezeTestReq(BaseModel):
-    text: str = "你好，这是本地苹果芯片加速的 Breeze-TTS-2 语音测试。"
-    language: str = "zh-CN"
-    instructions: str = ""
-    ref_audio: Optional[str] = None
-    ref_text: str = ""
-    guidance_scale: Optional[float] = None
-    seed: Optional[int] = None
-    tight_rhythm: bool = False
-    polyphone_fixes: Optional[Dict[str, str]] = None
-    speed: Optional[float] = Field(default=None, ge=0.5, le=2.0)
-
-
 @app.get("/api/local/breeze/status")
 def api_breeze_status():
-    return {"ok": True, **breeze_manager.get_status()}
-
-
-@app.post("/api/local/breeze/start")
-def api_breeze_start():
-    try:
-        breeze_manager.ensure_running()
-    except RuntimeError as exc:
-        if "TASK_CANCELLED" in str(exc):
-            raise HTTPException(status_code=499, detail="任务已取消") from exc
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"ok": True, **breeze_manager.get_status()}
 
 
@@ -5651,48 +5834,10 @@ def api_breeze_cancel():
     return {"ok": True, "cancelled": cancelled}
 
 
-@app.post("/api/local/breeze/unload")
-def api_breeze_unload():
-    breeze_manager.unload()
-    return {"ok": True, **breeze_manager.get_status()}
-
-
 @app.post("/api/local/breeze/install")
 def api_breeze_install():
     breeze_manager.start_install()
     return {"ok": True, **breeze_manager.get_status()}
-
-
-@app.post("/api/local/breeze/test")
-def api_breeze_test(req: BreezeTestReq):
-    t0 = time.monotonic()
-    wav_bytes = breeze_tts_call(
-        req.text,
-        req.instructions,
-        "Warm, clear, natural studio voice",
-        req.ref_audio,
-        req.ref_text,
-        req.language,
-        req.guidance_scale,
-        req.seed,
-        polyphone_fixes=req.polyphone_fixes,
-    )
-    wav_bytes = _apply_wav_speed(wav_bytes, req.speed)
-    elapsed_ms = int((time.monotonic() - t0) * 1000)
-    fname = f"breeze_test_{uuid.uuid4().hex[:8]}.wav"
-    TAKES_DIR.mkdir(parents=True, exist_ok=True)
-    out = TAKES_DIR / fname
-    out.write_bytes(wav_bytes)
-    _finalize_speech_wav(out, tight_rhythm=bool(req.tight_rhythm))
-    st = breeze_manager.get_status()
-    return {
-        "ok": True,
-        "audio_url": f"/workspace_audio/takes/{fname}",
-        "duration": probe_duration(out),
-        "elapsed_ms": elapsed_ms,
-        "backend": st["backend"],
-        "device_name": st["device_name"],
-    }
 
 
 class AddonInstallReq(BaseModel):
@@ -5710,7 +5855,12 @@ def api_addons_task_status():
 
 
 @app.post("/api/local/addons/task-cancel")
-def api_addons_task_cancel():
+def api_addons_task_cancel(expected: Optional[str] = None):
+    if expected:
+        allowed = {x.strip() for x in expected.split(",") if x.strip()}
+        task = addon_manager.get_task_status()
+        if not task.get("active") or task.get("task_type") not in allowed:
+            return {"ok": True, "cancelled": False, "was_busy": False}
     return addon_manager.cancel_active_task()
 
 
@@ -5752,18 +5902,7 @@ def api_addons_select_asr_model(req: AsrModelSelectReq):
 
 
 class SongModelSelectReq(BaseModel):
-    model_id: Literal[
-        "ace_step",
-        "ace_step_q8",
-        "ace_step_base_q8",
-        "ace_step_xl_turbo_q8dit",
-        "ace_step_xl_sft_q8dit",
-        "ace_music",
-        "ace_music_q4",
-        "yue2",
-        "mulacover",
-        "heartmula",
-    ]
+    model_id: Literal[SONG_MODEL_IDS]
 
 
 @app.post("/api/local/addons/select-song-model")
@@ -5808,7 +5947,10 @@ def api_local_llm_status():
 
 @app.post("/api/local/llm/install")
 def api_local_llm_install():
-    local_llm_manager.start_install()
+    try:
+        local_llm_manager.start_install()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, **local_llm_manager.get_status(force=True)}
 
 
@@ -6355,13 +6497,207 @@ SONG_AI_COMPOSE_SCHEMA = {
         "keyscale": {"type": "string"},
         "timesignature": {"type": "string"},
         "duration_sec": {"type": "integer"},
+        "reply_note": {"type": "string"},
     },
     "required": ["style_prompt", "lyrics", "bpm", "keyscale", "timesignature", "duration_sec"],
 }
 
 
+def _song_caption_for_engine(
+    family: str,
+    style_prompt: str,
+    *,
+    bpm: Any = None,
+    keyscale: Any = "",
+    timesignature: Any = "",
+) -> str:
+    """Build the caption actually sent to an engine; YuE2 appends BPM/key/meter like ace_native.yue_payload."""
+    base = (style_prompt or "").strip()
+    if str(family or "").lower() != "yue2":
+        return base
+    parts = [base]
+    if bpm is not None and str(bpm).strip():
+        try:
+            parts.append(f"{int(round(float(bpm)))} BPM")
+        except (TypeError, ValueError):
+            pass
+    key = str(keyscale or "").strip()
+    if key and key.lower() != "auto":
+        parts.append(key)
+    ts = str(timesignature or "").strip()
+    if ts and ts.lower() != "auto":
+        parts.append(f"{ts}/4")
+    return ", ".join(p for p in parts if p)
+
+
+def _fit_song_prompt_budget(
+    family: str,
+    style_prompt: str,
+    lyrics: str,
+    *,
+    bpm: Any = None,
+    keyscale: Any = "",
+    timesignature: Any = "",
+) -> tuple[str, str]:
+    """Trim caption/lyrics to the 4096-character prompt budget of Flash GGUF and YuE2 GGUF."""
+    fam = str(family or "").lower()
+    base = (style_prompt or "").strip()
+    words = (lyrics or "").strip()
+    if fam not in ("ace_music", "yue2"):
+        return base, words
+    caption = _song_caption_for_engine(fam, base, bpm=bpm, keyscale=keyscale, timesignature=timesignature)
+    room = 4096 - len(caption)
+    if room < 64 and base:
+        suffix_len = max(0, len(caption) - len(base))
+        max_style = max(1, 4096 - suffix_len - 64)
+        base = base[:max_style].rstrip() or base[:1]
+        caption = _song_caption_for_engine(fam, base, bpm=bpm, keyscale=keyscale, timesignature=timesignature)
+        room = max(0, 4096 - len(caption))
+    if len(words) > room:
+        cut = words[:room]
+        if "\n" in cut:
+            head = cut.rsplit("\n", 1)[0].rstrip()
+            words = head if head else cut.strip()
+        else:
+            words = cut.strip()
+    return base, words
+
+
+def _native_engine_status_summary() -> str:
+    """One-line readiness summary for Sonora's native MLX engines (never raises into the agent route)."""
+    try:
+        root = flash_native.worker.root
+        if not flash_native.runtime_present(root):
+            return "Native MLX runtime=missing"
+        flash_ready = bool(flash_native.FlashRecipe().inspect(root).get("ready"))
+        yue_ready = bool(flash_native.YueRecipe(model="yue2").inspect(root).get("ready"))
+        step_ready = False
+        for lm in ("4B", "0.6B"):
+            for dit in ("xl-sft", "turbo", "sft", "xl-turbo"):
+                for vae in ("official", "scragvae"):
+                    try:
+                        if flash_native.StepRecipe(lm=lm, dit=dit, vae=vae).inspect(root).get("ready"):
+                            step_ready = True
+                            break
+                    except Exception:
+                        continue
+                if step_ready:
+                    break
+            if step_ready:
+                break
+        return (
+            f"Native MLX runtime=ready, Flash MLX={'ready' if flash_ready else 'missing'}, "
+            f"ACE-Step MLX={'ready' if step_ready else 'missing'}, YuE2 MLX={'ready' if yue_ready else 'missing'}"
+        )
+    except Exception:
+        return "Native MLX runtime=unknown"
+
+
+def _build_music_agent_system_prompt(installed_summary: str) -> str:
+    return (
+        "You are Sonora's concise Music Producer Agent. You deeply understand Sonora's workspace "
+        "(歌词写歌, AI 翻唱, 改词纠音, 分轨提取, 音频扒谱, ACE-Step 局部重绘/续写加长/换风纯音乐, Flash MLX 边听边写/分段重写/LoRA) "
+        "and each engine's real boundaries by runtime: "
+        "ACE-Step 1.5 GGUF does editing/re-voice and supports LoRA adapters, but NO ABC score input or Flash timestamp retake; "
+        "ACE-Step 1.5 MLX (Sonora) does editing/re-voice, streaming preview and one local LoRA adapter, but NO ABC score input or Flash timestamp retake; "
+        "Flash MLX supports streaming preview, LM LoRA, ABC score+audio, timestamp/ABC-prefix retake and plan_caption, but NO repaint/extend; "
+        "Flash GGUF is full-song generation with optional HoppouAI LM LoRA (lora_path/lora_scale): planner decides BPM/key/meter, "
+        "NO explicit BPM/key/meter lock, NO plan editing, NO score input, NO retake/cover/audio editing; "
+        "YuE2 takes lyrics + optional reference ABC score up to 360s and 4096 chars (BPM/key/meter are appended into its caption), but NO audio editing.\n"
+        f"Currently installed local tool status: {installed_summary}.\n"
+        "Map the user's Chinese or English request to concrete tool action(s). Return `action` = the primary action, "
+        "and OPTIONAL `steps` (1-4 ordered actions) when the user asks for a compound workflow "
+        "(e.g. 写一首并直接做出来 → compose_song, generate_song, evaluate_song; 按当前草稿生成 → generate_song, evaluate_song). "
+        "For a simple request omit `steps` or return a single step.\n"
+        "Allowed actions:\n"
+        "- compose_song: write title, style tags, lyrics, BPM/key & duration with the AI lyricist. params: {idea?, language?, instrumental?}\n"
+        "- generate_song: create a brand-new song or instrumental from a prompt. params: {style_prompt, instrumental, idea?, compose? (true = write lyrics with AI first), lyrics?, duration_sec?, use_draft? (true = generate from the current draft below)}\n"
+        "- evaluate_song: after generation (or on an existing song) align vocals with ASR and self-check missed lines / duration drift. params: {}\n"
+        "- revoice_instrumental: transform an existing song into an instrumental played by new instrument(s) via ACE-Step 1.5. params: {style_prompt (English music descriptor ending in 'instrumental, no vocals'), instrument_preset (piano|violin|cello|guzheng|jazz|chiptune|custom), instrumental: true}\n"
+        "- extract_stems: separate vocals/backing track via BS-RoFormer. params: {mode: '2stem' or '6stem'}\n"
+        "- transcribe_score: transcribe audio into ABC sheet music via SheetSage2. params: {}\n"
+        "- repaint_section: modify part of an existing song's arrangement via ACE-Step 1.5. params: {}\n"
+        "- extend_song: lengthen/continue an existing song via ACE-Step 1.5. params: {goal: 'auto'|'section'|'full'|'outro'}\n"
+        "- fix_lyric: open 改词纠音 lyric typo/pronunciation fixer. params: {line_index?}\n"
+        "- ai_cover: swap singing voice of an existing song via AI 翻唱 (SoulX-Singer / YingMusic-Singer+). params: {}\n"
+        "- clarify: request is ambiguous, unrelated to music, or asks about capabilities — explain briefly & honestly in summary_zh/summary_en. params: {}\n"
+        "Return strict JSON matching the schema. Pick target_song_id from the provided list if referring to a song."
+    )
+
+
+def _build_song_engine_prompt_context(model_id: str, spec: dict, max_dur_sec: int) -> tuple[str, str]:
+    """Return source-verified (engine_name, capability_guidance) for the active Sonora song engine."""
+    family = str(spec.get("family") or model_id or "").lower()
+    runtime = str(spec.get("runtime") or "").lower()
+    is_turbo = bool(spec.get("turbo"))
+    if family == "ace_music":
+        name = "ACE Music V1 Flash" + (" (MLX native)" if runtime == "native" else " (GGUF)")
+        if runtime == "native":
+            extra = (
+                "Supports Flash LoRA style adapters, live streaming preview (边听边写), plan_caption (<=2048 chars), "
+                "optional ABC score prefix + audio output (谱+音频), and timestamp/ABC-prefix retake (从指定秒数重写后续), "
+                "explicit BPM/keyscale/timesignature and plan_caption_prompt. "
+            )
+        else:
+            extra = (
+                "GGUF Flash build: fast full-song generation up to 600s, supports optional ABC score output (generate_score), loop_depth, "
+                "and one local HoppouAI-format Flash LM LoRA (lora_path/lora_scale); "
+                "the planner decides BPM/key/meter internally, and it does NOT support explicit bpm/keyscale/timesignature, "
+                "plan_caption/plan editing, score input, retake/cover/audio editing. "
+            )
+        return name, (
+            f"Active engine contract ({name}): 48kHz stereo, auto or up to {max_dur_sec}s, 30+ languages (zh/yue/en/ja/ko etc.). "
+            f"{extra}"
+            "HARD LIMIT: caption + lyrics combined (or caption + '[Instrumental]') MUST be <= 4096 characters; over-limit requests are rejected with 422. "
+            "Keep style tags crisp (5-12 English descriptors, primary genre FIRST, concrete instruments/timbres). "
+            "Avoid vague adjectives and avoid parenthetical stage cues inside lyrics."
+        )
+    if family == "yue2":
+        return "YuE2", (
+            f"Active engine contract (YuE2): auto or 1-{max_dur_sec}s (max 6 min), supports lyrics + optional reference ABC score (melody/full/off CoT). "
+            "Does NOT support route cover/repaint/extend, audio editing, reference voice, LoRA, negative prompt, or standalone Flash retake. "
+            "HARD LIMIT: caption + BPM/key/time-sig + lyrics combined MUST be <= 4096 characters (over-limit requests are rejected with 422). "
+            "Note: Sonora automatically appends BPM, keyscale, and time signature into YuE2's caption (including GGUF runtime), so DO NOT repeat them inside `style_prompt`."
+        )
+    if runtime == "native":
+        return "ACE-Step 1.5 (Step MLX)", (
+            f"Active engine contract (Step MLX): auto or 10-{max_dur_sec}s, accepts explicit bpm/keyscale/timesignature, "
+            "supports streaming preview, one local LoRA adapter (lora_path/lora_scale), and audio repaint/extend editing. "
+            "Does NOT support ABC score input or Flash timestamp retake."
+        )
+    variant = "XL/Base (rich harmony & structure)" if (spec.get("dit") and not is_turbo) else "Turbo (fast iteration)"
+    return f"ACE-Step 1.5 {variant}", (
+        f"Active engine contract (ACE-Step 1.5 {variant}, GGUF): auto or 10-{max_dur_sec}s, accepts explicit bpm/keyscale/timesignature, "
+        "supports full audio editing (局部重绘 repaint, 续写加长 extend, and 换风纯音乐 re-voice instrumental cover) "
+        "and ACE-Step LoRA adapters (lora_path/lora_scale). "
+        "Does NOT support ABC score input or Flash timestamp retake. "
+        "Repeat identical [chorus] lines so the melody locks tightly across choruses."
+    )
+
+
+class SongInspirationReq(BaseModel):
+    story: str = Field(default="", max_length=2000)
+    keywords: str = Field(default="", max_length=1500)
+    must_include: str = Field(default="", max_length=1500)
+    avoid: str = Field(default="", max_length=1500)
+    rhyme: str = Field(default="", max_length=300)
+    reference_lyrics: str = Field(default="", max_length=6000)
+
+
+class SongDraftContextReq(BaseModel):
+    title: str = Field(default="", max_length=300)
+    style_prompt: str = Field(default="", max_length=4000)
+    lyrics: str = Field(default="", max_length=20000)
+    bpm: Optional[int] = Field(default=None, ge=30, le=300)
+    keyscale: str = Field(default="", max_length=64)
+    timesignature: str = Field(default="", max_length=16)
+    duration_sec: Optional[int] = Field(default=None, ge=-1, le=900)
+    language: str = Field(default="", max_length=32)
+    instrumental: bool = False
+
+
 class SongAiComposeReq(BaseModel):
-    idea: str = Field(..., min_length=1, max_length=1200)
+    idea: str = Field(..., min_length=1, max_length=4000)
     language: str = Field(default="zh", max_length=32)
     allow_language_infer: bool = True
     instrumental: bool = False
@@ -6371,18 +6707,52 @@ class SongAiComposeReq(BaseModel):
     llm_model: Optional[str] = None
     llm_base_url: Optional[str] = None
     llm_api_key: Optional[str] = None
+    instruction: str = Field(default="", max_length=2000)
+    current: Optional[SongDraftContextReq] = None
+    history: List[str] = Field(default_factory=list, max_length=8)
+    inspiration: Optional[SongInspirationReq] = None
+    section_target: Optional[str] = Field(default=None, max_length=64)
+
+
+SECTION_REWRITE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "sections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "index": {"type": "integer"},
+                    "lines": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["index", "lines"],
+            },
+        },
+        "reply_note": {"type": "string"},
+    },
+    "required": ["sections"],
+}
 
 
 def _infer_song_language_from_idea(idea: str, fallback: str = "zh") -> str:
-    """Override default UI language when the song idea explicitly names a vocal language."""
-    low = (idea or "").strip().lower()
+    """Override default UI language when the song idea (or latest refinement) explicitly names a vocal language."""
+    raw = (idea or "").strip()
+    # During multi-turn refinement, ONLY inspect the latest user refinement instruction —
+    # never let English style descriptors like "Current style: 80s Japanese pop production" hijack language.
+    ref_match = re.search(r"refinement\s+instruction\s*:\s*(.+)$", raw, flags=re.IGNORECASE | re.DOTALL)
+    low = (ref_match.group(1) if ref_match else raw).strip().lower()
     if any(k in low for k in ("粤语", "粵語", "广东话", "廣東話", "粤曲", "cantonese")):
         return "yue"
-    # Strip common genre/instrument adjectives so "retro Japanese city pop" never hijacks vocal language.
+    # Strip common genre/instrument/production adjectives so "retro Japanese pop" / "Korean R&B" never hijack vocal language.
     cleaned = re.sub(
-        r"\bjapanese\s+(?:city\s*pop|funk|retro|synth|jazz|lo-?fi|fusion|rock|indie|disco|vibe|style)\b",
+        r"\bjapanese\s+(?:city\s*pop|pop|funk|retro|synth|jazz|lo-?fi|fusion|rock|indie|disco|vibe|style|production|ballad|r&b)\b",
         " ",
         low,
+    )
+    cleaned = re.sub(
+        r"\bkorean\s+(?:pop|r&b|ballad|rock|indie|drama|style|vibe|production)\b",
+        " ",
+        cleaned,
     )
     cleaned = re.sub(r"\benglish\s+horn\b", " ", cleaned)
     if any(k in cleaned for k in ("英文歌", "英语歌", "英文", "英语", "english")):
@@ -6391,9 +6761,514 @@ def _infer_song_language_from_idea(idea: str, fallback: str = "zh") -> str:
         return "ja"
     if any(k in cleaned for k in ("韩语歌", "韩文歌", "韩语", "韩文", "korean", "한국어")):
         return "ko"
-    if any(k in cleaned for k in ("普通话", "国语", "國語", "华语", "中文歌", "mandarin")):
+    if any(k in cleaned for k in ("普通话", "国语", "國語", "华语", "中文歌", "中文唱", "用中文", "中文", "mandarin")):
         return "zh"
     return fallback or "zh"
+
+
+_SECTION_ALIASES = {
+    "verse": "verse", "主歌": "verse",
+    "chorus": "chorus", "副歌": "chorus", "refrain": "chorus", "hook": "chorus",
+    "pre-chorus": "pre-chorus", "prechorus": "pre-chorus", "预副歌": "pre-chorus",
+    "前副歌": "pre-chorus", "导歌": "pre-chorus",
+    "post-chorus": "post-chorus", "postchorus": "post-chorus", "后副歌": "post-chorus",
+    "bridge": "bridge", "桥段": "bridge", "过渡段": "bridge",
+    "outro": "outro", "尾声": "outro", "尾奏": "outro",
+    "intro": "intro", "前奏": "intro", "引子": "intro",
+}
+_SECTION_KW_PATTERNS = (
+    ("pre-chorus", r"预副歌|前副歌|导歌|pre[\s_-]?chorus"),
+    ("post-chorus", r"后副歌|post[\s_-]?chorus"),
+    ("chorus", r"副歌|高潮部分|chorus|refrain"),
+    ("verse", r"主歌|verse"),
+    ("bridge", r"桥段|过渡段|bridge"),
+    ("outro", r"尾声|尾奏|结尾段|outro"),
+    ("intro", r"前奏|引子|intro"),
+)
+_SECTION_EDIT_VERBS = re.compile(
+    r"改写|重写|改一下|改成|改为|改成|改|换成|换掉|替换|修改|调整|写成|变短|缩短|精简|删短|删减|删掉|加长|扩写|补写|润色|重做|"
+    r"rewrite|redo|change|replace|edit|shorten|trim|lengthen|expand|reword",
+    flags=re.IGNORECASE,
+)
+_ARRANGEMENT_ONLY = re.compile(
+    r"钢琴|大提琴|小提琴|吉他|贝斯|bass|鼓点|架子鼓|打击乐|配器|编曲|乐器|混音|音色|声线|声音|唱腔|唱得|演唱|人声|"
+    r"男声|女声|rap|说唱|速度|快一点|慢一点|快些|慢些|bpm|调性|升调|降调|加贝斯|加鼓|加弦乐|"
+    r"摇滚|流行|爵士|电子|嘻哈|民谣|古风|rock|pop|jazz|edm|electronic|folk|metal|punk",
+    flags=re.IGNORECASE,
+)
+_LYRIC_REF_WORDS = re.compile(r"歌词|词句|句子|这句|这几句|押韵|韵脚|lyric|line\b", flags=re.IGNORECASE)
+_CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def _parse_cn_number(token: str) -> Optional[int]:
+    t = str(token or "").strip()
+    if not t:
+        return None
+    if t.isdigit():
+        return int(t)
+    if t in ("末", "最后", "最後", "last", "final"):
+        return -1
+    if "十" in t:
+        left, _, right = t.partition("十")
+        tens = _CN_DIGITS.get(left, 1) if left else 1
+        ones = _CN_DIGITS.get(right, 0) if right else 0
+        return tens * 10 + ones
+    if len(t) == 1 and t in _CN_DIGITS:
+        return _CN_DIGITS[t]
+    return None
+
+
+def _norm_section_type(tag_text: str) -> str:
+    low = str(tag_text or "").strip().lower()
+    if "pre" in low and "chorus" in low:
+        return "pre-chorus"
+    if "post" in low and "chorus" in low:
+        return "post-chorus"
+    for key, value in _SECTION_ALIASES.items():
+        if low == key or low.startswith(key + " ") or low.startswith(key + ":") or low.startswith(key + "-") or low.startswith(key + "（") or low.startswith(key + "("):
+            return value
+    if low.startswith("chorus"):
+        return "chorus"
+    if low.startswith("verse"):
+        return "verse"
+    if low.startswith("bridge"):
+        return "bridge"
+    if low.startswith("outro"):
+        return "outro"
+    if low.startswith("intro"):
+        return "intro"
+    return (re.split(r"[\s:(\-（]", low, maxsplit=1)[0] or "section")
+
+
+def _parse_section_target(value: str):
+    raw = (value or "").strip().lower()
+    if not raw:
+        return None
+    parts = [part.strip() for part in raw.split(":") if part.strip()]
+    if not parts:
+        return None
+    target = {"type": None, "occurrence": None, "line_numbers": []}
+    i = 0
+    while i < len(parts):
+        part = parts[i]
+        if part in ("line", "lines", "句", "行") and i + 1 < len(parts):
+            n = _parse_cn_number(parts[i + 1])
+            if n and n > 0:
+                target["line_numbers"].append(n)
+            i += 2
+            continue
+        norm = _norm_section_type(part)
+        if norm in set(_SECTION_ALIASES.values()):
+            target["type"] = norm
+            i += 1
+            continue
+        n = _parse_cn_number(part)
+        if n is not None and target["occurrence"] is None:
+            target["occurrence"] = n
+        i += 1
+    return target if (target["type"] or target["line_numbers"]) else None
+
+
+def _detect_section_instruction(text: str):
+    """Detect whether a refinement instruction targets specific lyric section(s)/line(s)."""
+    t = (text or "").strip()
+    if not t or not _SECTION_EDIT_VERBS.search(t):
+        return None
+    if _ARRANGEMENT_ONLY.search(t) and not _LYRIC_REF_WORDS.search(t):
+        return None
+    sec_type = None
+    for name, pattern in _SECTION_KW_PATTERNS:
+        if re.search(pattern, t, flags=re.IGNORECASE):
+            sec_type = name
+            break
+    line_numbers: List[int] = []
+    for m in re.finditer(r"第\s*([一二两三四五六七八九十\d]+)\s*[句行]", t):
+        n = _parse_cn_number(m.group(1))
+        if n and n > 0 and n not in line_numbers:
+            line_numbers.append(n)
+    if not sec_type and not line_numbers:
+        return None
+    occurrence = None
+    if sec_type:
+        cn = r"[一二两三四五六七八九十\d]+"
+        section_words = r"(?:预副歌|前副歌|后副歌|副歌|主歌|桥段|尾声|尾奏|前奏|chorus|verse|bridge|outro|intro)"
+        patterns = (
+            rf"第\s*({cn})\s*(?:段|遍|个|次)?\s*(?:的)?\s*{section_words}",
+            rf"{section_words}\s*(?:第|#)?\s*({cn})(?!\s*[句行])",
+            rf"\b(?:chorus|verse|bridge|outro|intro)\s*({cn})\b",
+        )
+        for pattern in patterns:
+            m = re.search(pattern, t, flags=re.IGNORECASE)
+            if m:
+                n = _parse_cn_number(m.group(1))
+                if n is not None:
+                    occurrence = n
+                    break
+        if occurrence is None and re.search(
+            rf"(?:最后|最後|末|最终|final|last)\s*(?:一段|一遍|个|的)?\s*{section_words}",
+            t,
+            flags=re.IGNORECASE,
+        ):
+            occurrence = -1
+        if occurrence == 1:
+            occurrence = 1
+    return {"type": sec_type, "occurrence": occurrence, "line_numbers": line_numbers}
+
+
+def _parse_lyric_blocks(lyrics: str):
+    lines = (lyrics or "").splitlines()
+    blocks = []
+    current = None
+    for idx, line in enumerate(lines):
+        m = re.fullmatch(r"\s*\[([^\]\n]{1,40})\]\s*", line)
+        if m:
+            current = {
+                "tag": m.group(1).strip(),
+                "type": _norm_section_type(m.group(1)),
+                "tag_idx": idx,
+                "line_idxs": [],
+            }
+            blocks.append(current)
+        elif current is not None:
+            current["line_idxs"].append(idx)
+    for block in blocks:
+        block["sung_idxs"] = [i for i in block["line_idxs"] if lines[i].strip()]
+    if not blocks:
+        sung = [i for i, line in enumerate(lines) if line.strip()]
+        if sung:
+            blocks.append({
+                "tag": "",
+                "type": "body",
+                "tag_idx": -1,
+                "line_idxs": list(range(len(lines))),
+                "sung_idxs": sung,
+            })
+    return lines, blocks
+
+
+def _resolve_section_rewrite_targets(blocks, lines, target):
+    """Return (groups, error_message). Groups hold the blocks to rewrite; repeated identical bodies are grouped."""
+    sec_type = (target or {}).get("type")
+    occurrence = (target or {}).get("occurrence")
+    line_numbers = list((target or {}).get("line_numbers") or [])
+
+    def group_for(block, positions=None):
+        ordinal = blocks.index(block) + 1
+        return {
+            "id": ordinal,
+            "tag": block.get("tag") or "",
+            "block": block,
+            "members": [block],
+            "repeats": 1,
+            "line_positions": positions,
+        }
+
+    if sec_type:
+        typed = [b for b in blocks if b["type"] == sec_type and b["sung_idxs"]]
+        if not typed:
+            typed = [b for b in blocks if b["type"] == sec_type]
+        if not typed:
+            return None, f"当前草稿里没有找到【{sec_type}】段落标记"
+        if occurrence is not None:
+            idx = occurrence - 1 if occurrence > 0 else len(typed) - 1
+            if idx < 0 or idx >= len(typed):
+                return None, f"当前草稿只有 {len(typed)} 段【{sec_type}】，没有第 {occurrence} 段"
+            chosen = [typed[idx]]
+        else:
+            chosen = typed
+        positions = None
+        if line_numbers:
+            positions = list(dict.fromkeys(line_numbers))
+            for b in chosen:
+                if max(positions) > len(b["sung_idxs"]):
+                    return None, f"[{b['tag'] or '段落'}] 只有 {len(b['sung_idxs'])} 句，没有第 {max(positions)} 句"
+        buckets = {}
+        for b in chosen:
+            body_key = "\n".join(lines[i].strip() for i in b["sung_idxs"])
+            if body_key in buckets:
+                group = buckets[body_key]
+                group["members"].append(b)
+                group["repeats"] += 1
+                continue
+            buckets[body_key] = group_for(b, positions)
+        return list(buckets.values()), ""
+
+    if line_numbers:
+        total = sum(len(b["sung_idxs"]) for b in blocks)
+        for n in line_numbers:
+            if n < 1 or n > total:
+                return None, f"当前草稿共有 {total} 句可唱歌词，没有第 {n} 句"
+        groups = []
+        offset = 0
+        for b in blocks:
+            cnt = len(b["sung_idxs"])
+            positions = [n - offset for n in line_numbers if offset < n <= offset + cnt]
+            if positions:
+                groups.append(group_for(b, positions))
+            offset += cnt
+        return groups, ""
+    return None, "未识别到需要改写的段落"
+
+
+def _build_inspiration_prompt_block(insp: Optional[SongInspirationReq]) -> str:
+    if insp is None:
+        return ""
+    parts = []
+    if insp.story.strip():
+        parts.append(f"- Story / imagery from the user: {insp.story.strip()}")
+    if insp.keywords.strip():
+        parts.append(f"- Keywords / motifs to weave in: {insp.keywords.strip()}")
+    if insp.must_include.strip():
+        parts.append(f"- MUST naturally include these words or phrases: {insp.must_include.strip()}")
+    if insp.avoid.strip():
+        parts.append(f"- MUST NOT use these words or phrases: {insp.avoid.strip()}")
+    if insp.rhyme.strip():
+        parts.append(f"- Rhyme / phonetic preference: {insp.rhyme.strip()}")
+    if insp.reference_lyrics.strip():
+        parts.append(
+            "- Reference lyric fragment for tone and imagery ONLY (never copy its lines or phrases verbatim):\n"
+            f"{insp.reference_lyrics.strip()}"
+        )
+    if not parts:
+        return ""
+    return "Inspiration notes from the user (treat as creative constraints):\n" + "\n".join(parts)
+
+
+def _coerce_section_lines(value) -> List[str]:
+    if isinstance(value, str):
+        value = value.splitlines()
+    if not isinstance(value, list):
+        return []
+    out: List[str] = []
+    for item in value:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        if re.fullmatch(r"\[[^\]\n]+\]", text):
+            continue
+        out.append(text)
+    return out
+
+
+def _run_section_rewrite(
+    *,
+    req: SongAiComposeReq,
+    current: SongDraftContextReq,
+    instruction: str,
+    llm_cfg: dict,
+    lang_code: str,
+    lang_hint: str,
+    inst_mode: bool,
+    engine_desc: str,
+    max_dur_sec: int,
+) -> Optional[dict]:
+    lyrics = current.lyrics or ""
+    if not lyrics.strip() or not instruction:
+        return None
+    if req.section_target:
+        target = _parse_section_target(req.section_target)
+    else:
+        target = _detect_section_instruction(instruction)
+    if not target:
+        return None
+    lines, blocks = _parse_lyric_blocks(lyrics)
+    groups, error = _resolve_section_rewrite_targets(blocks, lines, target)
+    if error:
+        raise HTTPException(status_code=422, detail=f"无法局部改写：{error}")
+    if not groups:
+        return None
+
+    sys_prompt = (
+        "You are Sonora's expert lyric editor. You rewrite ONLY the requested lyric section(s) of an existing song. "
+        "Never rewrite, reorder, or delete any section or line that is not explicitly requested.\n"
+        f"Active engine: {engine_desc}.\n"
+        f"Lyric language: {lang_hint}.\n"
+        "Rules: keep natural singable meter and rhyme; for Chinese (zh/yue) keep lines short (6-11 Chinese characters), "
+        "no spaces between Chinese characters, and keep repeated chorus sections identical; "
+        "NEVER put stage, production, or instrument directions in parentheses inside lyrics; "
+        "do not output section tags like [chorus] inside `lines`; do not add explanation inside `lines`.\n"
+        "Return strict JSON matching the schema: {\"sections\": [{\"index\": <section index>, \"lines\": [\"...\", ...]}], \"reply_note\": \"...\"}. "
+        "Use the exact section index numbers given in the user prompt and include every requested index exactly once."
+    )
+
+    song_lines = [
+        f"Song title: {current.title.strip() or '(untitled)'}",
+        f"Song idea: {req.idea.strip()}",
+        f"Current style: {current.style_prompt.strip() or '(none)'}",
+        f"Instrumental only: {'true' if inst_mode else 'false'}",
+        f"Target engine: {engine_desc}",
+    ]
+    if req.history:
+        song_lines.append("Previous refinement instructions: " + " | ".join(h.strip() for h in req.history[-6:] if h.strip()))
+    insp_block = _build_inspiration_prompt_block(req.inspiration)
+    if insp_block:
+        song_lines.append(insp_block)
+    song_lines.append(f"Full current lyrics (for context, rhyme and structure continuity):\n{lyrics}")
+    song_lines.append("Target sections to rewrite:")
+    for g in groups:
+        body = [lines[i].strip() for i in g["block"]["sung_idxs"]]
+        repeat_note = f" (repeats {g['repeats']}x — rewritten lines apply to every identical repeat)" if g["repeats"] > 1 else ""
+        if g["line_positions"]:
+            pos_note = ", ".join(str(p) for p in g["line_positions"])
+            song_lines.append(f"Section index {g['id']} — [{g['tag'] or 'body'}]{repeat_note}; REWRITE ONLY line(s) {pos_note} (1-based inside section):")
+            for pos, text in enumerate(body, start=1):
+                mark = "  <-- REWRITE THIS LINE" if pos in g["line_positions"] else "  (keep verbatim)"
+                song_lines.append(f"{pos}. {text}{mark}")
+        else:
+            song_lines.append(f"Section index {g['id']} — [{g['tag'] or 'body'}]{repeat_note}:")
+            for pos, text in enumerate(body, start=1):
+                song_lines.append(f"{pos}. {text}")
+    song_lines.append(f"User instruction: {instruction}")
+    song_lines.append(
+        "Output requirement: return one JSON object; for each Section index return `lines` as an array of lyric lines. "
+        "When only specific line numbers are marked, either return the full section with every unmarked line copied verbatim, "
+        "or return exactly the replacement lines for the marked positions in order."
+    )
+    user_prompt = "\n".join(song_lines)
+
+    def parse_and_validate(parsed_obj):
+        if not isinstance(parsed_obj, dict):
+            return None, "response is not a JSON object"
+        raw_sections = parsed_obj.get("sections")
+        if not isinstance(raw_sections, list):
+            return None, "missing `sections` array"
+        by_id = {}
+        for item in raw_sections:
+            if not isinstance(item, dict):
+                continue
+            try:
+                idx = int(item.get("index"))
+            except Exception:
+                continue
+            clean = _coerce_section_lines(item.get("lines"))
+            if clean:
+                by_id[idx] = clean
+        plans = {}
+        for g in groups:
+            got = by_id.get(g["id"])
+            if not got:
+                return None, f"missing section index {g['id']}"
+            orig_body = [lines[i].strip() for i in g["block"]["sung_idxs"]]
+            if g["line_positions"]:
+                pos = g["line_positions"]
+                if len(got) == len(orig_body):
+                    for p_idx in range(1, len(orig_body) + 1):
+                        if p_idx not in pos and got[p_idx - 1] != orig_body[p_idx - 1]:
+                            return None, f"section {g['id']} changed line {p_idx}, which must stay verbatim"
+                    plans[g["id"]] = {p: got[p - 1] for p in pos}
+                elif len(got) == len(pos):
+                    plans[g["id"]] = {p: got[k] for k, p in enumerate(pos)}
+                else:
+                    return None, f"section {g['id']} returned {len(got)} lines; expected {len(orig_body)} or {len(pos)}"
+            else:
+                if not (1 <= len(got) <= 24):
+                    return None, f"section {g['id']} must return between 1 and 24 lines"
+                plans[g["id"]] = got
+        note = str(parsed_obj.get("reply_note") or "").strip()[:120]
+        return {"plans": plans, "note": note}, ""
+
+    parsed_result = None
+    last_error = ""
+    for attempt in range(2):
+        prompt = user_prompt
+        if attempt == 1:
+            prompt = (
+                f"{user_prompt}\n\nCorrection required: {last_error}. "
+                "Return the corrected JSON only; do not change any line that must stay verbatim."
+            )
+        try:
+            parsed_obj = call_llm_json(prompt, sys_prompt, llm_config=llm_cfg, json_schema=SECTION_REWRITE_SCHEMA)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            last_error = str(exc)
+            continue
+        parsed_result, last_error = parse_and_validate(parsed_obj)
+        if parsed_result is not None:
+            break
+    if parsed_result is None:
+        raise HTTPException(
+            status_code=502,
+            detail=f"AI 局部改写未通过校验（原稿保持不变）：{last_error or '模型未返回合规 JSON'}",
+        )
+
+    new_lines = list(lines)
+    replace_ops = []
+    for g in groups:
+        plan = parsed_result["plans"][g["id"]]
+        if g["line_positions"]:
+            for member in g["members"]:
+                for pos, repl in plan.items():
+                    new_lines[member["sung_idxs"][pos - 1]] = repl
+        else:
+            for member in g["members"]:
+                idxs = member["sung_idxs"]
+                if idxs:
+                    replace_ops.append((idxs[0], idxs[-1], list(plan)))
+    for start, end, body in sorted(replace_ops, key=lambda op: op[0], reverse=True):
+        new_lines[start:end + 1] = body
+    new_lyrics = "\n".join(new_lines).strip()
+
+    title_out = current.title.strip()
+    style_out = current.style_prompt.strip()
+    if lang_code == "yue" and not inst_mode and style_out:
+        lo_style = style_out.lower()
+        if "cantopop" not in lo_style and "cantonese" not in lo_style:
+            style_out = f"Cantopop, {style_out}"
+    if not style_out:
+        style_out = req.idea.strip()
+    bpm_out = current.bpm if current.bpm else 96
+    key_out = (current.keyscale or "C major").strip()[:32]
+    ts_raw = (current.timesignature or "4").strip()
+    ts_out = ts_raw[0] if ts_raw and ts_raw[0] in ("2", "3", "4", "6") else "4"
+    if current.duration_sec is not None and 30 <= int(current.duration_sec) <= max_dur_sec:
+        dur_out = int(current.duration_sec)
+    else:
+        dur_out = _estimate_natural_song_duration_sec(
+            new_lyrics, bpm=bpm_out, instrumental=inst_mode, style_prompt=style_out, max_dur_sec=max_dur_sec
+        )
+    reply_note = parsed_result["note"] or (
+        "已只改写指定段落，其余歌词逐字保持原样。"
+    )
+    return {
+        "ok": True,
+        "title": title_out,
+        "style_prompt": style_out,
+        "lyrics": new_lyrics,
+        "bpm": bpm_out,
+        "keyscale": key_out,
+        "timesignature": ts_out,
+        "duration_sec": dur_out,
+        "language": (current.language or lang_code or "zh"),
+        "instrumental": inst_mode,
+        "engine": engine_desc,
+        "reply_note": reply_note,
+        "mode": "section",
+        "changed_sections": [{"index": g["id"], "tag": g["tag"]} for g in groups],
+    }
+
+
+def _clamp_composed_duration(
+    llm_dur: int,
+    est_dur: int,
+    *,
+    max_dur_sec: int,
+    instrumental: bool,
+) -> int:
+    """Respect the LLM duration estimate but fence it to the natural length so drafts don't collapse to 180s."""
+    if not (30 <= llm_dur <= max_dur_sec):
+        return est_dur
+    if instrumental:
+        if llm_dur == 180:
+            return est_dur
+        lo = max(30, int(round(est_dur * 0.6)))
+        hi = min(max_dur_sec, int(round(est_dur * 1.5)))
+        return max(lo, min(hi, llm_dur))
+    lo = max(30, int(round(est_dur * 0.75)))
+    hi = min(max_dur_sec, int(round(est_dur * 1.35)))
+    if hi < lo:
+        hi = min(max_dur_sec, lo)
+    return max(lo, min(hi, llm_dur))
 
 
 @app.post("/api/music/song/ai-compose")
@@ -6434,7 +7309,14 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         )
 
     req_lang = (req.language or "zh").strip().lower() or "zh"
-    lang_code = _infer_song_language_from_idea(idea, req_lang) if req.allow_language_infer else req_lang
+    legacy_ref_match = re.search(
+        r"refinement\s+instruction\s*:\s*(.+)$", idea, flags=re.IGNORECASE | re.DOTALL
+    )
+    instruction = (req.instruction or "").strip() or (
+        legacy_ref_match.group(1).strip() if legacy_ref_match else ""
+    )
+    lang_source = instruction if (req.current is not None and instruction) else idea
+    lang_code = _infer_song_language_from_idea(lang_source, req_lang) if req.allow_language_infer else req_lang
     lang_map = {
         "zh": "Mandarin Chinese (中文普通话)",
         "yue": (
@@ -6448,13 +7330,51 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
     }
     lang_hint = lang_map.get(lang_code, lang_code)
     mid_low = (req.model_id or "").strip().lower()
-    is_ace_music = mid_low in ("ace_music", "ace_music_q4")
-    inst_mode = bool(req.instrumental)
-    max_dur_sec = 600 if is_ace_music else 360
-    engine_desc = "ACE Music V1 Flash" if is_ace_music else "ACE-Step 1.5"
+    spec = SONG_REGISTRY.get(mid_low, {})
+    inst_mode = bool(req.instrumental) or bool(req.current and req.current.instrumental and req.current.lyrics.strip() == "[Instrumental]")
+    max_dur_sec = spec.get("maxDuration", 360)
+    engine_desc, engine_guidance = _build_song_engine_prompt_context(mid_low, spec, max_dur_sec)
+
+    if req.current is not None and instruction and req.current.lyrics.strip() and not inst_mode:
+        section_result = _run_section_rewrite(
+            req=req,
+            current=req.current,
+            instruction=instruction,
+            llm_cfg=llm_cfg,
+            lang_code=lang_code,
+            lang_hint=lang_hint,
+            inst_mode=inst_mode,
+            engine_desc=engine_desc,
+            max_dur_sec=max_dur_sec,
+        )
+        if section_result is not None:
+            fam = str(spec.get("family") or mid_low).lower()
+            if fam in ("ace_music", "yue2"):
+                fixed_style = str(section_result.get("style_prompt") or "").strip()[:1200].rstrip()
+                fixed_style, fixed_lyrics = _fit_song_prompt_budget(
+                    fam,
+                    fixed_style,
+                    str(section_result.get("lyrics") or ""),
+                    bpm=section_result.get("bpm") if fam == "yue2" else None,
+                    keyscale=section_result.get("keyscale", "") if fam == "yue2" else "",
+                    timesignature=section_result.get("timesignature", "") if fam == "yue2" else "",
+                )
+                section_result["style_prompt"] = fixed_style
+                section_result["lyrics"] = fixed_lyrics
+            return section_result
 
     sys_prompt = (
-        f"You are an award-winning music producer and lyricist for local AI song generation ({engine_desc}). "
+        f"You are Sonora's friendly, expert music producer and lyricist for local AI song generation ({engine_desc}). "
+        "You know Sonora's full music workflow: 歌词写歌 (灵感写歌对话 / 专业模式), AI 翻唱 (SoulX-Singer / YingMusic-Singer+), "
+        "改词纠音 (with {同音字} pronunciation hints), BS-RoFormer 2/6-stem separation, SheetSage2 ABC transcription, "
+        "ACE-Step repaint/extend/re-voice cover, LoRA adapters (Flash MLX / Flash GGUF HoppouAI LM / ACE-Step GGUF & MLX), and Flash streaming preview / timestamp retake. "
+        "Never promise an engine feature that the active engine contract below does not support.\n"
+        "When a current draft and a refinement instruction are provided, treat the task as an EDIT of THAT song: "
+        "keep the title, style, structure, BPM/key and lyrics stable unless the user's instruction asks to change them, "
+        "apply the requested change faithfully instead of rewriting everything from scratch, and preserve every line the user asked to keep. "
+        "When inspiration notes are provided, honor them strictly: naturally include must-include words, never use forbidden words/phrases, "
+        "and use any reference lyric fragment for tone and imagery only — never copy its lines verbatim.\n"
+        f"{engine_guidance}\n"
         "Return strict JSON matching the schema with: "
         "0) `title`: a concise, evocative song title (2-8 Chinese characters or 2-4 English words, no quotes or brackets). "
         "1) `style_prompt`: 5-12 concise comma-separated English musical descriptor tags (never exceed 15 tags, which dilutes conditioning). "
@@ -6469,14 +7389,43 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         "3) `bpm`: integer between 64 and 168 (for gentle Mandarin/Cantonese ballads, prefer 78-94 BPM unless the user explicitly asks for very slow or fast). "
         "4) `keyscale`: standard musical key like 'C major', 'G major', 'A minor', 'D minor', 'F major', 'E minor'. "
         "5) `timesignature`: one of '4', '3', '6', '2'. "
-        f"6) `duration_sec`: realistic integer duration in seconds between 30 and {max_dur_sec} estimated naturally from the lyric line count, intro/outro phrasing, and BPM (avoid defaulting lazily to round 180 unless the lyrics truly fit ~3 minutes)."
+        f"6) `duration_sec`: realistic integer duration in seconds between 30 and {max_dur_sec} estimated naturally from the lyric line count, intro/outro phrasing, and BPM (avoid defaulting lazily to round 180 unless the lyrics truly fit ~3 minutes). "
+        "7) `reply_note` (optional): ONE warm, plain, kid-friendly sentence (<= 42 chars) in the user's language briefly explaining the vibe/change crafted — zero jargon, no markdown, no quoting the full lyrics."
     )
-    user_prompt = (
-        f"Song idea: {idea}\n"
-        f"Target lyric language: {lang_hint}\n"
-        f"Instrumental only: {'true' if inst_mode else 'false'}\n"
-        f"Target engine: {engine_desc}"
-    )
+    prompt_blocks = [
+        f"Song idea: {idea}",
+        f"Target lyric language: {lang_hint}",
+        f"Instrumental only: {'true' if inst_mode else 'false'}",
+        f"Target engine: {engine_desc}",
+    ]
+    insp_block = _build_inspiration_prompt_block(req.inspiration)
+    if insp_block:
+        prompt_blocks.append(insp_block)
+    if req.current is not None:
+        cur = req.current
+        cur_meta = []
+        cur_meta.append(f"Title: {cur.title.strip() or '(untitled)'}")
+        cur_meta.append(f"Style: {cur.style_prompt.strip() or '(none)'}")
+        if cur.bpm is not None:
+            cur_meta.append(f"BPM: {cur.bpm}")
+        if cur.keyscale.strip():
+            cur_meta.append(f"Key: {cur.keyscale.strip()}")
+        if cur.timesignature.strip():
+            cur_meta.append(f"Time signature: {cur.timesignature.strip()}/4")
+        if cur.duration_sec is not None and cur.duration_sec > 0:
+            cur_meta.append(f"Duration: {cur.duration_sec}s")
+        prompt_blocks.append(
+            "Current draft of this song (EDIT this draft — keep parts the instruction does not ask to change):\n"
+            + "\n".join(cur_meta)
+            + f"\nCurrent lyrics:\n{(cur.lyrics or '').strip()}"
+        )
+        if req.history:
+            recent = [h.strip() for h in req.history[-6:] if h and h.strip()]
+            if recent:
+                prompt_blocks.append("Previous refinement instructions (oldest → newest):\n" + "\n".join(f"- {h}" for h in recent))
+        if instruction:
+            prompt_blocks.append(f"Refinement instruction (apply this precisely to the current draft): {instruction}")
+    user_prompt = "\n\n".join(prompt_blocks)
     try:
         parsed = call_llm_json(user_prompt, sys_prompt, llm_config=llm_cfg, json_schema=SONG_AI_COMPOSE_SCHEMA)
     except HTTPException:
@@ -6504,16 +7453,32 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         llm_dur = int(parsed.get("duration_sec") or 0)
     except Exception:
         llm_dur = 0
-    if inst_mode and 30 <= llm_dur <= max_dur_sec and llm_dur != 180:
-        dur_out = llm_dur
-    else:
-        dur_out = _estimate_natural_song_duration_sec(
+    est_dur = _estimate_natural_song_duration_sec(
+        lyrics_out,
+        bpm=bpm_out,
+        instrumental=inst_mode,
+        style_prompt=style_out,
+        max_dur_sec=max_dur_sec,
+    )
+    dur_out = _clamp_composed_duration(
+        llm_dur, est_dur, max_dur_sec=max_dur_sec, instrumental=inst_mode
+    )
+
+    compose_family = str(spec.get("family") or mid_low).lower()
+    if compose_family in ("ace_music", "yue2"):
+        # Guard the strict 4096-char caption(+YuE2 metadata)+lyrics budget so drafted songs never fail 422.
+        if len(style_out) > 1200:
+            style_out = style_out[:1200].rstrip()
+        style_out, lyrics_out = _fit_song_prompt_budget(
+            compose_family,
+            style_out,
             lyrics_out,
-            bpm=bpm_out,
-            instrumental=inst_mode,
-            style_prompt=style_out,
-            max_dur_sec=max_dur_sec,
+            bpm=bpm_out if compose_family == "yue2" else None,
+            keyscale=key_out if compose_family == "yue2" else "",
+            timesignature=ts_out if compose_family == "yue2" else "",
         )
+
+    reply_note = str(parsed.get("reply_note") or "").strip()[:120]
 
     return {
         "ok": True,
@@ -6526,6 +7491,9 @@ def api_music_song_ai_compose(req: SongAiComposeReq):
         "duration_sec": dur_out,
         "language": lang_code,
         "instrumental": inst_mode,
+        "engine": engine_desc,
+        "reply_note": reply_note,
+        "mode": "full",
     }
 
 
@@ -7249,6 +8217,7 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
 
     fallback_reason = "no_asr_installed"
     fallback_warning = ""
+    low_match_count: Optional[int] = None
     if not addon_manager.is_any_asr_installed():
         fallback_reason = "no_asr_installed"
         fallback_warning = "尚未安装本地 Qwen3-ASR 语音识别模型，已按字数估算歌词时间轴。"
@@ -7294,6 +8263,7 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
                     "timings": timings,
                 }
             fallback_reason = "low_match"
+            low_match_count = matched
             fallback_warning = f"语音识别仅匹配到 {matched}/{len(lines)} 句，已回退为字数估算时间轴。"
             logger.warning("[align-lyrics] Low ASR match (%d/%d), falling back to estimate", matched, len(lines))
         except Exception as exc:
@@ -7305,7 +8275,7 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
     return {
         "ok": True,
         "mode": "estimated",
-        "matched_lines": 0,
+        "matched_lines": low_match_count if low_match_count is not None else 0,
         "total_lines": len(lines),
         "timings": timings,
         "fallback_reason": fallback_reason,
@@ -7316,19 +8286,7 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
 class MusicSongReq(BaseModel):
     lyrics: str = Field(default="", max_length=6000)
     style_prompt: str = Field(..., min_length=1, max_length=1200)
-    model_id: Literal[
-        "auto",
-        "ace_step",
-        "ace_step_q8",
-        "ace_step_base_q8",
-        "ace_step_xl_turbo_q8dit",
-        "ace_step_xl_sft_q8dit",
-        "ace_music",
-        "ace_music_q4",
-        "yue2",
-        "mulacover",
-        "heartmula",
-    ] = "auto"
+    model_id: Literal[("auto", *SONG_MODEL_IDS)] = "auto"
     route: Literal["text2music", "cover", "repaint", "extend"] = "text2music"
     instrumental: bool = False
     language: Optional[str] = Field(default="", max_length=32)
@@ -7567,7 +8525,7 @@ def api_music_song_separate(req: SongSeparateReq):
                     inputs_expr = "".join(f"[{i}:a]" for i in range(len(non_vocal_paths)))
                     ff_args.extend([
                         "-filter_complex",
-                        f"{inputs_expr}amix=inputs={len(non_vocal_paths)}:duration=longest:normalize=0,alimiter=limit=0.95[out]",
+                        f"{inputs_expr}amix=inputs={len(non_vocal_paths)}:duration=longest:normalize=0,alimiter=limit=-1.2dB:attack=5:release=50:level=false[out]",
                         "-map", "[out]",
                         "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
                         str(inst_mix_p),
@@ -7720,7 +8678,7 @@ def api_music_song_save_as_voice(req: SaveSongVoiceReq):
             ],
             err_prefix="Failed to extract singer vocal clip",
         )
-        normalize_wav_loudness(out_wav, target_lufs=-16.0)
+        normalize_wav_loudness(out_wav, target_lufs=SPEECH_TARGET_LUFS)
     except Exception:
         out_wav.unlink(missing_ok=True)
         raise
@@ -7846,11 +8804,28 @@ class MusicAgentPlanReq(BaseModel):
     command: str = Field(..., min_length=1, max_length=600)
     active_song_id: Optional[str] = Field(default=None, max_length=128)
     songs: List[MusicAgentSongRef] = Field(default_factory=list, max_length=30)
+    draft: Optional[SongDraftContextReq] = None
     llm: Optional[dict] = None
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
     llm_base_url: Optional[str] = None
     llm_api_key: Optional[str] = None
+
+
+_MUSIC_AGENT_ACTION_LABELS: Dict[str, Tuple[str, str]] = {
+    "compose_song": ("写词编曲", "Compose lyrics"),
+    "generate_song": ("生成歌曲", "Generate song"),
+    "evaluate_song": ("对齐自检", "Align & check"),
+    "revoice_instrumental": ("换音色重奏", "Re-voice instrumental"),
+    "extract_stems": ("分轨提取", "Stem separation"),
+    "transcribe_score": ("扒谱", "Transcribe score"),
+    "repaint_section": ("局部重绘", "Repaint section"),
+    "extend_song": ("续写加长", "Extend song"),
+    "fix_lyric": ("改词纠音", "Fix lyrics"),
+    "ai_cover": ("AI 翻唱", "AI cover"),
+    "clarify": ("需要确认", "Clarify"),
+}
+_MUSIC_AGENT_ALLOWED = set(_MUSIC_AGENT_ACTION_LABELS)
 
 
 _AGENT_TIMBRE_KEYWORDS: List[Tuple[Tuple[str, ...], str, str, str, str]] = [
@@ -7942,8 +8917,8 @@ def _rule_plan_music_agent(command: str, songs: List[MusicAgentSongRef], active_
                 "action": "clarify",
                 "target_song_id": tid,
                 "params": {},
-                "summary_zh": "ACE Music 暂未开放外部 ABC 乐谱输入，当前精简方案已隐藏 YuE2；可用 SheetSage2 扒谱查看或导出 .abc，或直接说「改成钢琴/大提琴独奏」由 ACE-Step 1.5 直接重奏。",
-                "summary_en": "ACE Music does not accept external ABC input yet (YuE2 is hidden in the streamlined stack). Use SheetSage2 to inspect/export .abc, or say 're-voice to piano/cello' to run directly with ACE-Step 1.5.",
+                "summary_zh": "当前 GGUF 写歌路径不接受外部 ABC，可切换至 Flash MLX 在编曲微调中输入乐谱；可用 SheetSage2 扒谱查看或导出 .abc，或直接说「改成钢琴/大提琴独奏」由 ACE-Step 1.5 直接重奏。",
+                "summary_en": "The GGUF workflow does not accept external ABC. Use Flash MLX arrangement settings. Use SheetSage2 to inspect/export .abc, or say 're-voice to piano/cello' to run directly with ACE-Step 1.5.",
             }
         return {"action": "transcribe_score", "target_song_id": tid, "params": {}}
     if any(k in low for k in ("改词", "错字", "纠音", "念错", "唱错", "多音字", "fix lyric")):
@@ -7971,6 +8946,8 @@ def _rule_plan_music_agent(command: str, songs: List[MusicAgentSongRef], active_
                     "params": {"style_prompt": prompt, "instrument_preset": pid, "instrumental": True},
                 }
 
+    if any(k in low for k in ("自检", "漏词", "诊断", "评测", "对齐检查", "检查一下", "检查这", "evaluate", "diagnose", "check song")):
+        return {"action": "evaluate_song", "target_song_id": tid, "params": {}}
     if any(k in low for k in ("写一首", "写首", "生成一首", "生成", "做一首", "创作")):
         is_inst = any(k in low for k in ("纯音乐", "背景音乐", "bgm", "器乐", "instrumental"))
         return {
@@ -7987,20 +8964,11 @@ def _enrich_music_agent_plan(
     songs: List[MusicAgentSongRef],
     active_song_id: Optional[str],
     planner: str,
+    llm_available: bool = False,
+    draft: Optional[SongDraftContextReq] = None,
 ) -> dict:
     action = str(raw.get("action") or "clarify").strip()
-    allowed = {
-        "generate_song",
-        "revoice_instrumental",
-        "extract_stems",
-        "transcribe_score",
-        "repaint_section",
-        "extend_song",
-        "fix_lyric",
-        "ai_cover",
-        "clarify",
-    }
-    if action not in allowed:
+    if action not in _MUSIC_AGENT_ALLOWED:
         action = "clarify"
     params = dict(raw.get("params") or {}) if isinstance(raw.get("params"), dict) else {}
 
@@ -8011,7 +8979,7 @@ def _enrich_music_agent_plan(
             if s.id == target_id:
                 target = s
                 break
-    if target is None and action != "generate_song":
+    if target is None and action not in ("generate_song", "compose_song"):
         target = _pick_target_song(command, active_song_id, songs)
     title = (target.title or "当前歌曲") if target else ""
     t_label = f"《{title}》" if title else "所选歌曲"
@@ -8031,15 +8999,7 @@ def _enrich_music_agent_plan(
     bs2_ok = addon_manager.is_bs_roformer_installed()
     bs6_ok = addon_manager.is_installed("bs_roformer_6stem")
     cover_ok = addon_manager.is_installed("soulx_singer_svc") or addon_manager.is_installed("yingmusic_singer_plus")
-    visible_song_ids = (
-        "ace_step",
-        "ace_step_q8",
-        "ace_step_base_q8",
-        "ace_step_xl_turbo_q8dit",
-        "ace_step_xl_sft_q8dit",
-        "ace_music",
-        "ace_music_q4",
-    )
+    visible_song_ids = STUDIO_ADDONS
     any_song_ok = any(addon_manager.is_installed(mid) for mid in visible_song_ids)
 
     ready = True
@@ -8085,8 +9045,8 @@ def _enrich_music_agent_plan(
         params["instrumental"] = True
         style_hint = preset_zh or str(params.get("style_prompt"))[:28]
         if params.get("from_score_hint"):
-            summary_zh = f"ACE Music 暂未开放 ABC 乐谱回传；将改用 ACE-Step 1.5 直接对 {t_label} 换音色重奏（{style_hint}）"
-            summary_en = f"ACE Music lacks ABC input; re-voicing {t_label} directly with ACE-Step 1.5 ({style_hint})"
+            summary_zh = f"当前 GGUF 重奏流程不支持乐谱输入；将改用 ACE-Step 1.5 直接对 {t_label} 换音色重奏（{style_hint}）"
+            summary_en = f"The GGUF workflow lacks ABC input; re-voicing {t_label} directly with ACE-Step 1.5 ({style_hint})"
         else:
             summary_zh = f"将切换 ACE-Step 1.5 · 换风纯音乐（{style_hint}）← {t_label}"
             summary_en = f"Switch to ACE-Step 1.5 and re-voice {t_label} as instrumental ({style_hint})"
@@ -8114,12 +9074,50 @@ def _enrich_music_agent_plan(
         ready = any_song_ok
         missing_model = "" if any_song_ok else "AI 写歌引擎（ACE Music V1 Flash / ACE-Step 1.5）"
         is_inst = bool(params.get("instrumental"))
-        summary_zh = f"将按「{str(params.get('style_prompt') or command)[:28]}」生成{'纯音乐' if is_inst else '歌曲'}"
-        summary_en = f"Generate {'instrumental' if is_inst else 'song'} from prompt"
+        has_lyrics = bool(str(params.get("lyrics") or "").strip())
+        compose_needed = (
+            not is_inst
+            and not has_lyrics
+            and bool(llm_available)
+            and params.get("compose") is not False
+        )
+        if compose_needed:
+            params["compose"] = True
+        idea_hint = str(params.get("idea") or params.get("style_prompt") or command)[:24]
+        uses_draft = bool(params.get("use_draft")) and draft is not None and bool(
+            (draft.style_prompt or "").strip() or (draft.lyrics or "").strip()
+        )
+        if uses_draft:
+            params["use_draft"] = True
+        if compose_needed:
+            summary_zh = f"将按「{idea_hint}」先写词编曲，再生成歌曲，随后自动对齐人声并自检漏词"
+            summary_en = "Draft lyrics & arrangement with AI, generate the song, then auto-align vocals and self-check"
+        elif uses_draft:
+            draft_title = (draft.title or "").strip()[:20] if draft else ""
+            summary_zh = f"将按当前草稿{draft_title and f'《{draft_title}》' or ''}生成歌曲并自动对齐自检"
+            summary_en = "Generate the song from the current draft, then auto-align and self-check"
+        else:
+            summary_zh = f"将按「{str(params.get('style_prompt') or command)[:28]}」生成{'纯音乐' if is_inst else '歌曲'}"
+            summary_en = f"Generate {'instrumental' if is_inst else 'song'} from prompt"
+    elif action == "compose_song":
+        ready = bool(llm_available)
+        missing_model = "" if ready else "AI 写词大模型（Qwen3.5-4B 或云端 Key）"
+        hint = str(params.get("idea") or command)[:28]
+        if draft is not None and (draft.lyrics or "").strip():
+            summary_zh = f"由 AI 在现有草稿上按指令改写：「{hint}」"
+            summary_en = "Rewrite the current draft with AI using the instruction"
+        else:
+            summary_zh = f"由 AI 写出歌名、歌词与编曲草稿：「{hint}」"
+            summary_en = "Draft title, lyrics and arrangement with AI"
+    elif action == "evaluate_song":
+        ready = True
+        summary_zh = f"对齐 {t_label} 的人声时间轴，并自检漏词与时长偏差" if target else "对齐生成后的人声时间轴，并自检漏词与时长偏差"
+        summary_en = "Align vocal timings and self-check missed lines / duration drift"
     else:
         summary_zh = str(raw.get("summary_zh") or "没太确定你的操作，试试说：提取纯伴奏 / 改成钢琴独奏 / 扒谱 / 改词")
         summary_en = str(raw.get("summary_en") or "Try: extract instrumental / re-voice to piano / transcribe score / fix lyrics")
 
+    label_zh, label_en = _MUSIC_AGENT_ACTION_LABELS.get(action, ("操作", "Action"))
     return {
         "ok": True,
         "action": action,
@@ -8132,21 +9130,91 @@ def _enrich_music_agent_plan(
         "needs_song_upload": bool(needs_song_upload),
         "summary_zh": summary_zh,
         "summary_en": summary_en,
+        "label_zh": label_zh,
+        "label_en": label_en,
         "planner": planner,
     }
 
 
+def _finalize_music_agent_plan(
+    raw: dict,
+    command: str,
+    songs: List[MusicAgentSongRef],
+    active_song_id: Optional[str],
+    planner: str,
+    llm_available: bool,
+    draft: Optional[SongDraftContextReq],
+) -> dict:
+    """Build the backward-compatible top-level step plus an ordered multi-step `steps` execution plan."""
+    raw = dict(raw or {})
+    raw_steps: List[dict] = []
+    if isinstance(raw.get("steps"), list):
+        for item in raw["steps"][:4]:
+            if isinstance(item, dict) and str(item.get("action") or "").strip():
+                raw_steps.append(item)
+    primary_raw = {
+        key: raw.get(key)
+        for key in ("action", "target_song_id", "params", "summary_zh", "summary_en")
+        if key in raw
+    }
+    if not primary_raw.get("action") and raw_steps:
+        primary_raw = dict(raw_steps[0])
+    primary = _enrich_music_agent_plan(
+        primary_raw, command, songs, active_song_id, planner, llm_available, draft
+    )
+
+    if len(raw_steps) > 1:
+        step_raws = raw_steps
+    else:
+        step_raws = [primary_raw]
+    steps = [
+        _enrich_music_agent_plan(step, command, songs, active_song_id, planner, llm_available, draft)
+        for step in step_raws
+    ]
+
+    if len(steps) == 1 and primary["action"] == "generate_song":
+        params = primary.get("params") or {}
+        is_inst = bool(params.get("instrumental"))
+        has_lyrics = bool(str(params.get("lyrics") or "").strip())
+        if not is_inst and not has_lyrics and llm_available and params.get("compose") is True:
+            idea = params.get("idea") or params.get("style_prompt") or command
+            compose_step = _enrich_music_agent_plan(
+                {"action": "compose_song", "params": {"idea": idea, "language": (draft.language if draft else "") or None}},
+                command, songs, active_song_id, planner, llm_available, draft,
+            )
+            gen_step = _enrich_music_agent_plan(
+                {**primary_raw, "action": "generate_song", "params": {**params, "compose": True}},
+                command, songs, active_song_id, planner, llm_available, draft,
+            )
+            eval_step = _enrich_music_agent_plan(
+                {"action": "evaluate_song", "target_song_id": None, "params": {}},
+                command, songs, active_song_id, planner, llm_available, draft,
+            )
+            steps = [compose_step, gen_step, eval_step]
+            primary = gen_step
+
+    out = dict(primary)
+    out["steps"] = steps
+    if len(steps) > 1:
+        all_ready = all(bool(step.get("ready")) for step in steps)
+        missing = next(
+            (step.get("missing_model") for step in steps if not step.get("ready") and step.get("missing_model")),
+            "",
+        )
+        out["ready"] = bool(all_ready)
+        out["missing_model"] = missing or ("" if all_ready else out.get("missing_model", ""))
+        if planner == "rule":
+            out["summary_zh"] = "多步执行：" + " → ".join(step.get("label_zh") or step.get("action", "") for step in steps)
+            out["summary_en"] = "Multi-step: " + " → ".join(step.get("label_en") or step.get("action", "") for step in steps)
+    return out
+
+
 @app.post("/api/music/agent/plan")
 def api_music_agent_plan(req: MusicAgentPlanReq):
-    """Scoped single-turn Music Producer Agent: routes natural language to one concrete Sonora music tool."""
+    """Scoped Music Producer Agent: routes natural language to a confirmable 1-N step Sonora music plan."""
     command = req.command.strip()
     if not command:
         raise HTTPException(status_code=400, detail="请输入指令。")
-
-    # Fast deterministic path for unmistakable single-intent commands (0 LLM latency, works offline)
-    rule_hit = _rule_plan_music_agent(command, req.songs, req.active_song_id)
-    if rule_hit is not None:
-        return _enrich_music_agent_plan(rule_hit, command, req.songs, req.active_song_id, planner="rule")
 
     llm_cfg = dict(req.llm or {})
     if req.llm_provider:
@@ -8176,8 +9244,16 @@ def api_music_agent_plan(req: MusicAgentPlanReq):
             )
         )
     )
+
+    # Fast deterministic path for unmistakable single-intent commands (0 LLM latency, works offline)
+    rule_hit = _rule_plan_music_agent(command, req.songs, req.active_song_id)
+    if rule_hit is not None:
+        return _finalize_music_agent_plan(
+            rule_hit, command, req.songs, req.active_song_id, "rule", llm_available, req.draft
+        )
+
     if not llm_available:
-        return _enrich_music_agent_plan(
+        return _finalize_music_agent_plan(
             {
                 "action": "clarify",
                 "summary_zh": "未配置 AI 大模型，当前仅支持直白指令（如：提取纯伴奏 / 改成钢琴独奏 / 扒谱 / 改词 / 翻唱）。",
@@ -8186,30 +9262,50 @@ def api_music_agent_plan(req: MusicAgentPlanReq):
             command,
             req.songs,
             req.active_song_id,
-            planner="rule",
+            "rule",
+            llm_available,
+            req.draft,
         )
 
     songs_desc = "\n".join(
         f"- id={s.id} title={s.title or '(untitled)'} dur={s.duration:.0f}s inst={s.instrumental} has_abc={s.has_abc}"
         for s in req.songs[:20]
     ) or "(no songs in library yet)"
-    sys_prompt = (
-        "You are Sonora's concise Music Producer Agent. Map the user's Chinese or English request to EXACTLY ONE tool action.\n"
-        "Allowed actions:\n"
-        "- generate_song: create a brand-new song or instrumental from a prompt. params: {style_prompt, instrumental, lyrics?, duration_sec?}\n"
-        "- revoice_instrumental: transform an existing song into an instrumental played by new instrument(s). params: {style_prompt (English music descriptor ending in 'instrumental, no vocals'), instrument_preset (piano|violin|cello|guzheng|jazz|chiptune|custom), instrumental: true}\n"
-        "- extract_stems: separate vocals/backing track. params: {mode: '2stem' or '6stem'}\n"
-        "- transcribe_score: transcribe audio into ABC sheet music (SheetSage2). params: {}\n"
-        "- repaint_section: modify part of an existing song's arrangement. params: {}\n"
-        "- extend_song: lengthen/continue an existing song. params: {goal: 'auto'|'section'|'full'|'outro'}\n"
-        "- fix_lyric: open lyric typo/pronunciation fixer. params: {line_index?}\n"
-        "- ai_cover: swap singing voice of an existing song. params: {}\n"
-        "- clarify: request is ambiguous or unrelated to music. params: {}\n"
-        "Return strict JSON matching the schema. Pick target_song_id from the provided list if referring to a song."
-    )
+    installed_summary = ", ".join([
+        f"ACE-Step edit={'ready' if addon_manager.resolve_ace_step_addon() else 'missing'}",
+        f"BS-RoFormer 2stem={'ready' if addon_manager.is_bs_roformer_installed() else 'missing'}",
+        f"BS-RoFormer 6stem={'ready' if addon_manager.is_installed('bs_roformer_6stem') else 'missing'}",
+        f"SheetSage2 ABC={'ready' if addon_manager.is_installed('sheetsage2') else 'missing'}",
+        f"AI Cover={'ready' if (addon_manager.is_installed('soulx_singer_svc') or addon_manager.is_installed('yingmusic_singer_plus')) else 'missing'}",
+        _native_engine_status_summary(),
+    ])
+    sys_prompt = _build_music_agent_system_prompt(installed_summary)
+    draft_block = ""
+    if req.draft is not None:
+        d = req.draft
+        draft_meta = []
+        if d.title.strip():
+            draft_meta.append(f"title={d.title.strip()}")
+        if d.style_prompt.strip():
+            draft_meta.append(f"style={d.style_prompt.strip()[:240]}")
+        if d.bpm is not None:
+            draft_meta.append(f"bpm={d.bpm}")
+        if d.keyscale.strip():
+            draft_meta.append(f"key={d.keyscale.strip()}")
+        if d.duration_sec is not None:
+            draft_meta.append(f"duration_sec={d.duration_sec}")
+        if d.lyrics.strip():
+            draft_meta.append(f"lyrics=\n{d.lyrics.strip()[:1500]}")
+        if draft_meta:
+            draft_block = (
+                "\nCurrent song draft (for reference; set generate_song params.use_draft=true if the user says 按当前草稿/按这版生成):\n"
+                + "\n".join(draft_meta)
+                + "\n"
+            )
     user_prompt = (
         f"Active song id: {req.active_song_id or 'none'}\n"
-        f"Library songs:\n{songs_desc}\n\n"
+        f"Library songs:\n{songs_desc}\n"
+        f"{draft_block}\n"
         f"User command: {command}"
     )
     schema = {
@@ -8220,11 +9316,27 @@ def api_music_agent_plan(req: MusicAgentPlanReq):
             "params": {"type": "object"},
             "summary_zh": {"type": "string"},
             "summary_en": {"type": "string"},
+            "steps": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string"},
+                        "target_song_id": {"type": ["string", "null"]},
+                        "params": {"type": "object"},
+                        "summary_zh": {"type": "string"},
+                        "summary_en": {"type": "string"},
+                    },
+                    "required": ["action", "params"],
+                },
+            },
         },
         "required": ["action", "params"],
     }
     parsed = call_llm_json(user_prompt, sys_prompt, llm_config=llm_cfg, json_schema=schema)
-    return _enrich_music_agent_plan(parsed or {}, command, req.songs, req.active_song_id, planner="llm")
+    return _finalize_music_agent_plan(
+        parsed or {}, command, req.songs, req.active_song_id, "llm", llm_available, req.draft
+    )
 
 
 class MusicLoraValidateReq(BaseModel):
@@ -8306,10 +9418,174 @@ async def api_music_song(req: MusicSongReq):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    is_ace_step = used_model in ("ace_step", "ace_step_q8", "ace_step_base_q8", "ace_step_xl_turbo_q8dit", "ace_step_xl_sft_q8dit")
-    is_ace_music = used_model in ("ace_music", "ace_music_q4")
+    is_ace_step = used_model in ACE_STEP_ADDON_IDS
+    is_ace_music = used_model in FLASH_ADDON_IDS
     is_yue2 = used_model == "yue2"
     is_mulacover = used_model == "mulacover"
+
+    def _reject_unsupported(model_label: str, fields: list[str]) -> None:
+        if fields:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{model_label} 不支持以下参数：{'、'.join(fields)}。请移除这些参数，或改用支持该能力的引擎。",
+            )
+
+    if is_ace_music:
+        bad: list[str] = []
+        if req.route != "text2music":
+            bad.append(f"route={req.route}（覆盖/重绘/续写）")
+        if (req.source_song_url or "").strip():
+            bad.append("source_song_url")
+        if req.bpm is not None or (req.bpm_float is not None and req.bpm_float > 0):
+            bad.append("bpm/bpm_float（曲速由 Flash 规划器自动决定）")
+        if (req.keyscale or "").strip().lower() not in ("", "auto"):
+            bad.append("keyscale")
+        if (req.timesignature or "").strip().lower() not in ("", "auto"):
+            bad.append("timesignature")
+        if (req.abc_score or "").strip():
+            bad.append("abc_score")
+        if req.cot is not None:
+            bad.append("cot")
+        if req.stop_after is not None:
+            bad.append("stop_after")
+        if req.retake_seed is not None or (req.retake_variance is not None and req.retake_variance > 0):
+            bad.append("retake_seed/retake_variance")
+        if (req.negative_prompt or "").strip():
+            bad.append("negative_prompt")
+        if (req.lora_path or "").strip():
+            from lora_utils import validate_ace_music_lm_lora
+
+            try:
+                validate_ace_music_lm_lora(
+                    req.lora_path,
+                    models_root=getattr(addon_manager, "models_root", None),
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        elif req.lora_scale is not None:
+            bad.append("lora_scale（需要同时提供 lora_path）")
+        if (req.reference_voice_audio_url or "").strip():
+            bad.append("reference_voice_audio_url")
+        if req.source_lyric_timings:
+            bad.append("source_lyric_timings")
+        if req.infinite_mode:
+            bad.append("infinite_mode")
+        if req.cover_noise_strength is not None:
+            bad.append("cover_noise_strength")
+        if any(v is not None for v in (req.repainting_start, req.repainting_end, req.repaint_mode, req.repaint_strength)):
+            bad.append("repaint_* 参数")
+        if abs(float(req.audio_cover_strength) - 0.85) > 1e-9:
+            bad.append("audio_cover_strength")
+        if req.shift is not None:
+            bad.append("shift")
+        if req.enable_thinking is not None:
+            bad.append("enable_thinking")
+        if any(
+            v is not None
+            for v in (
+                req.lm_temperature,
+                req.lm_guidance_scale,
+                req.lm_top_k,
+                req.lm_top_p,
+                req.lm_repetition_penalty,
+            )
+        ):
+            bad.append("lm_* 采样参数")
+        if req.guidance_scale is not None:
+            bad.append("guidance_scale")
+        if req.top_k is not None:
+            bad.append("top_k")
+        if abs(float(req.temperature) - 1.0) > 1e-9:
+            bad.append("temperature")
+        if req.sampler_mode not in (None, "euler", "ab3"):
+            bad.append(f"sampler_mode={req.sampler_mode}（仅支持 euler/ab3）")
+        _reject_unsupported("ACE Music V1 Flash (GGUF)", bad)
+
+    if is_ace_step:
+        ts_raw = (req.timesignature or "").strip()
+        if ts_raw and ts_raw.lower() != "auto" and ts_raw not in ("2", "3", "4", "6"):
+            raise HTTPException(
+                status_code=422,
+                detail="ACE-Step 拍号仅支持 2/3/4/6（2/4、3/4、4/4、6/8）或留空自动。",
+            )
+
+    if is_yue2:
+        bad = []
+        if req.route != "text2music":
+            bad.append(f"route={req.route}（音频编辑）")
+        if (req.source_song_url or "").strip():
+            bad.append("source_song_url")
+        if (req.reference_voice_audio_url or "").strip():
+            bad.append("reference_voice_audio_url")
+        if (req.lora_path or "").strip() or req.lora_scale is not None:
+            bad.append("lora_path/lora_scale")
+        if req.generate_score:
+            bad.append("generate_score（YuE2 请用 stop_after=abc 或 abc_score）")
+        if (req.negative_prompt or "").strip():
+            bad.append("negative_prompt")
+        if req.retake_seed is not None or (req.retake_variance is not None and req.retake_variance > 0):
+            bad.append("retake_seed/retake_variance")
+        if req.source_lyric_timings:
+            bad.append("source_lyric_timings")
+        if req.infinite_mode:
+            bad.append("infinite_mode")
+        if req.cover_noise_strength is not None:
+            bad.append("cover_noise_strength")
+        if any(v is not None for v in (req.repainting_start, req.repainting_end, req.repaint_mode, req.repaint_strength)):
+            bad.append("repaint_* 参数")
+        if abs(float(req.audio_cover_strength) - 0.85) > 1e-9:
+            bad.append("audio_cover_strength")
+        if req.shift is not None:
+            bad.append("shift")
+        if req.enable_thinking is not None:
+            bad.append("enable_thinking")
+        if req.sampler_mode is not None:
+            bad.append(f"sampler_mode={req.sampler_mode}")
+        if req.top_k is not None:
+            bad.append("top_k")
+        if abs(float(req.temperature) - 1.0) > 1e-9:
+            bad.append("temperature")
+        _reject_unsupported("YuE2 (GGUF)", bad)
+
+    if is_ace_step:
+        bad = []
+        if req.generate_score:
+            bad.append("generate_score（仅 ACE Music / YuE2）")
+        if (req.abc_score or "").strip():
+            bad.append("abc_score（仅 YuE2）")
+        if req.cot is not None:
+            bad.append("cot（仅 YuE2）")
+        if req.stop_after is not None:
+            bad.append("stop_after（仅 YuE2）")
+        _reject_unsupported("ACE-Step 1.5 (GGUF)", bad)
+
+    yue_style_prompt = style_prompt
+    if is_ace_music or is_yue2:
+        check_lyrics = "" if req.instrumental else _lyrics_for_singing(lyrics)
+        if is_ace_music:
+            prompt_len = len(style_prompt) + len(check_lyrics or "")
+            if prompt_len > 4096:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"ACE Music 曲风描述与歌词合计为 {prompt_len} 字符，超过 4096 字符上限，请精简曲风标签或歌词。",
+                )
+        else:
+            yue_bpm = req.bpm if req.bpm is not None else (
+                int(round(req.bpm_float)) if req.bpm_float is not None and req.bpm_float > 0 else None
+            )
+            yue_style_prompt = _song_caption_for_engine(
+                "yue2",
+                style_prompt,
+                bpm=yue_bpm,
+                keyscale=req.keyscale or "",
+                timesignature=req.timesignature or "",
+            )
+            prompt_len = len(yue_style_prompt) + len(check_lyrics or "")
+            if prompt_len > 4096:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"YuE2 曲风描述、编曲参数（BPM/调性/拍号）与歌词合计为 {prompt_len} 字符，超过 4096 字符上限，请精简曲风标签或歌词。",
+                )
 
     if used_model == "heartmula" and req.instrumental:
         raise HTTPException(status_code=400, detail="HeartMuLa 3B 不支持纯音乐模式，请填写歌词或切换为 ACE-Step 1.5 / ACE Music / YuE2。")
@@ -8340,6 +9616,10 @@ async def api_music_song(req: MusicSongReq):
         t0 = time.monotonic()
         # Always resolve a concrete seed so it can be echoed back, persisted in history and reused.
         used_seed = int(req.seed) if req.seed is not None else random.randint(0, 2147483646)
+        variation_seed = req.retake_seed
+        if is_ace_step and req.retake_variance and (variation_seed is None or variation_seed < 0):
+            # audio.cpp otherwise mixes the base noise with itself.
+            variation_seed = used_seed ^ 0x5A17C3D9
         try:
             if ref_src is not None and is_ace_step and not req.instrumental:
                 tmp_ref = SONGS_DIR / f".song_ref_{uid}.wav"
@@ -8369,12 +9649,12 @@ async def api_music_song(req: MusicSongReq):
             extend_target_out: Optional[float] = None
             if song_src is not None and is_ace_step and req.route == "extend":
                 orig_dur = probe_duration(song_src) or 0.0
-                if orig_dur >= 355.0:
-                    raise HTTPException(status_code=400, detail="ACE-Step 续写上限为 6 分钟（原曲已接近上限，无法继续延长）。")
+                if orig_dur >= 595.0:
+                    raise HTTPException(status_code=400, detail="ACE-Step 续写上限为 10 分钟（原曲已接近上限，无法继续延长）。")
                 raw_start = float(req.repainting_start) if req.repainting_start is not None else max(0.0, round(orig_dur - 5.0, 2))
                 eff_rp_start = max(0.0, min(raw_start, max(0.0, orig_dur - 1.0)))
                 target_dur = round(
-                    max(eff_rp_start + 15.0, min(360.0, float(req.duration_sec if req.duration_sec > 0 else orig_dur + 90.0))),
+                    min(600.0, max(eff_rp_start + 15.0, float(req.duration_sec if req.duration_sec > 0 else orig_dur + 90.0))),
                     2,
                 )
                 extend_seam_out = round(eff_rp_start, 2)
@@ -8437,7 +9717,7 @@ async def api_music_song(req: MusicSongReq):
                 wav_bytes, sr = addon_manager.generate_song_ace_step(
                     lyrics=sing_lyrics,
                     style_prompt=style_prompt,
-                    duration_sec=req.duration_sec,
+                    duration_sec=extend_target_out or req.duration_sec,
                     language=req.language,
                     bpm=req.bpm,
                     keyscale=req.keyscale,
@@ -8453,7 +9733,7 @@ async def api_music_song(req: MusicSongReq):
                     repaint_mode=eff_rp_mode,
                     repaint_strength=eff_rp_strength,
                     instrumental=req.instrumental,
-                    retake_seed=req.retake_seed,
+                    retake_seed=variation_seed,
                     retake_variance=req.retake_variance,
                     num_inference_steps=req.num_inference_steps,
                     guidance_scale=req.guidance_scale,
@@ -8469,19 +9749,16 @@ async def api_music_song(req: MusicSongReq):
                     cover_noise_strength=req.cover_noise_strength,
                     lora_path=req.lora_path,
                     lora_scale=req.lora_scale,
-                    timeout=900,
                 )
             elif is_ace_music:
                 ace_meta: Dict[str, Any] = {}
-                supports_nat_dur = bool(
-                    hasattr(addon_manager, "supports_ace_music_natural_duration")
-                    and addon_manager.supports_ace_music_natural_duration()
-                )
+                ace_music_fallback_dur: Optional[float] = None
                 if req.duration_sec > 0:
                     ace_music_dur = float(req.duration_sec)
-                elif supports_nat_dur:
-                    ace_music_dur = -1.0
                 else:
+                    # 加载前不探测能力：由生成器在模型加载完成后决定 natural_duration，
+                    # 旧版二进制才使用这里的估算回退时长。
+                    ace_music_dur = -1.0
                     est_dur = float(
                         _estimate_natural_song_duration_sec(
                             lyrics,
@@ -8492,11 +9769,24 @@ async def api_music_song(req: MusicSongReq):
                         )
                     )
                     # Add headroom on legacy audio.cpp builds that treat duration_sec as a hard cutoff.
-                    ace_music_dur = min(600.0, round(est_dur * 1.15, 2))
+                    ace_music_fallback_dur = min(600.0, round(est_dur * 1.15, 2))
+                def _on_ace_music_chunk(_pcm: bytes, seconds: float) -> None:
+                    pct = min(92, 62 + int(max(0.0, seconds) / 600.0 * 30))
+                    addon_manager._set_task_state(
+                        active=True,
+                        task_type="song",
+                        model_id=used_model,
+                        step=2,
+                        total_steps=3,
+                        percent=pct,
+                        stage=f"2/3 · 正在谱曲并合成 48kHz 立体声… 已生成 {seconds:.0f}s",
+                    )
+
                 wav_bytes, sr = addon_manager.generate_song_ace_music(
                     lyrics=sing_lyrics,
                     style_prompt=style_prompt,
                     duration_sec=ace_music_dur,
+                    fallback_duration_sec=ace_music_fallback_dur,
                     language=req.language or "auto",
                     instrumental=req.instrumental,
                     generate_score=req.generate_score,
@@ -8504,14 +9794,17 @@ async def api_music_song(req: MusicSongReq):
                     num_inference_steps=req.num_inference_steps if req.num_inference_steps is not None else 15,
                     sampler_mode=req.sampler_mode or "ab3",
                     seed=used_seed,
+                    lora_path=req.lora_path,
+                    lora_scale=req.lora_scale if req.lora_scale is not None else 1.0,
                     addon_id=used_model,
                     out_meta=ace_meta,
+                    on_audio_chunk=_on_ace_music_chunk,
                     timeout=900,
                 )
                 abc_score_out = str(ace_meta.get("abc_score") or "")
             elif is_yue2:
                 yue_out = addon_manager.generate_song_yue2(
-                    style=style_prompt,
+                    style=yue_style_prompt,
                     lyrics="" if req.instrumental else sing_lyrics,
                     abc=(req.abc_score or "").strip(),
                     cot=req.cot or "full",
@@ -8577,13 +9870,13 @@ async def api_music_song(req: MusicSongReq):
             from audio_mastering import detect_and_guard_song_tail, master_wav_soft_clip
 
             master_applied = None
-            song_metrics = _measure_wav_loudness_metrics(out_wav, target_lufs=-14.0)
+            song_metrics = _measure_wav_loudness_metrics(out_wav, target_lufs=SONG_TARGET_LUFS)
             if song_metrics is not None:
                 inp_i, _inp_tp = song_metrics
-                song_gain_db = min(16.0, max(-12.0, -14.0 - inp_i))
+                song_gain_db = min(16.0, max(-12.0, SONG_TARGET_LUFS - inp_i))
                 master_applied = master_wav_soft_clip(out_wav, gain_db=song_gain_db)
             if master_applied is None:
-                normalize_wav_loudness(out_wav, target_lufs=-14.0)
+                normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
             tail_truncated, tail_rms_db = detect_and_guard_song_tail(out_wav)
             _write_wav_metadata_inplace(
                 out_wav,
@@ -8607,6 +9900,8 @@ async def api_music_song(req: MusicSongReq):
                 "seed": used_seed,
                 "tail_truncated": bool(tail_truncated),
             }
+            if is_ace_step and req.retake_variance:
+                payload_out["retake_seed"] = variation_seed
             if tail_rms_db is not None:
                 payload_out["tail_rms_db"] = tail_rms_db
             if (is_yue2 or is_ace_music) and abc_score_out:
@@ -8625,7 +9920,7 @@ async def api_music_song(req: MusicSongReq):
                 tmp_src.unlink(missing_ok=True)
 
     try:
-        return await asyncio.to_thread(_run_song_sync)
+        return await asyncio.to_thread(song_dispatch.run_audio_cpp, flash_native.worker, _run_song_sync)
     except HTTPException:
         raise
     except ValueError as exc:
@@ -8643,17 +9938,24 @@ def api_music_song_upload(audio: UploadFile = File(...)):
     """Upload an external song audio file and normalize to 48kHz stereo WAV for lyric fixing."""
     raw_bytes = _read_upload_limited(audio)
     uid = uuid.uuid4().hex[:8]
-    ts = int(time.time())
     raw_tmp = SONGS_DIR / f".song_up_raw_{uid}.bin"
-    out_wav = SONGS_DIR / f"song_up_{ts}_{uid}.wav"
     try:
         raw_tmp.write_bytes(raw_bytes)
+        return _prepare_song_audio(raw_tmp, Path(audio.filename or "").stem.strip())
+    finally:
+        raw_tmp.unlink(missing_ok=True)
+
+
+def _prepare_song_audio(raw_tmp: Path, title: str):
+    uid = uuid.uuid4().hex[:8]
+    out_wav = SONGS_DIR / f"song_up_{int(time.time())}_{uid}.wav"
+    try:
         run_ffmpeg(
             ["ffmpeg", "-y", "-i", str(raw_tmp), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(out_wav)],
             err_prefix="Failed to prepare uploaded song audio",
         )
         dur = probe_duration(out_wav) or 0.0
-        title = Path(audio.filename or "").stem.strip() or f"导入歌曲 {uid}"
+        title = title or f"导入歌曲 {uid}"
         return {
             "ok": True,
             "audio_url": f"/workspace_audio/songs/{out_wav.name}",
@@ -8666,8 +9968,6 @@ def api_music_song_upload(audio: UploadFile = File(...)):
     except Exception as exc:
         out_wav.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"音频解析失败：{exc}") from exc
-    finally:
-        raw_tmp.unlink(missing_ok=True)
 
 
 def _get_cached_bs_roformer_stems(song_path: Path) -> Tuple[Path, Path]:
@@ -8886,7 +10186,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     timeout=900,
                 )
                 out_wav.write_bytes(wav_bytes)
-                normalize_wav_loudness(out_wav, target_lufs=-14.0)
+                normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
                 return {
                     "ok": True,
                     "audio_url": f"/workspace_audio/songs/{out_wav.name}",
@@ -9017,13 +10317,13 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     "ffmpeg", "-y",
                     "-i", str(new_vocals),
                     "-i", str(orig_inst),
-                    "-filter_complex", "amix=inputs=2:duration=longest:normalize=0",
+                    "-filter_complex", "amix=inputs=2:duration=longest:normalize=0,alimiter=limit=-1.2dB:attack=5:release=50:level=false",
                     "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
                     str(out_wav),
                 ],
                 err_prefix="Failed to remix patched vocals with original backing",
             )
-            normalize_wav_loudness(out_wav, target_lufs=-14.0)
+            normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
             return {
                 "ok": True,
                 "audio_url": f"/workspace_audio/songs/{out_wav.name}",
@@ -9113,8 +10413,8 @@ async def api_music_cover(
 
     if pitch_shift < -24 or pitch_shift > 24:
         raise HTTPException(status_code=400, detail="变调微调 pitch_shift 需在 -24 到 24 半音之间。")
-    if vocal_gain_db < -6.0 or vocal_gain_db > 6.0:
-        raise HTTPException(status_code=400, detail="人声混音增益 vocal_gain_db 需在 -6 到 6 dB 之间。")
+    if vocal_gain_db < -9.0 or vocal_gain_db > 9.0:
+        raise HTTPException(status_code=400, detail="人声混音增益 vocal_gain_db 需在 -9 到 9 dB 之间。")
     if num_steps < 1 or num_steps > 60:
         raise HTTPException(status_code=400, detail="推理步数 num_steps 需在 1 到 60 之间。")
     if guidance_scale < 0.0 or guidance_scale > 8.0:
@@ -9225,6 +10525,7 @@ async def api_music_cover(
                     timeout=900,
                 )
             out_mix_wav.write_bytes(res["mixed_bytes"])
+            normalize_wav_loudness(out_mix_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
             out_vocals_wav.write_bytes(res["vocals_only_bytes"])
             inst_url: Optional[str] = None
             inst_bytes = res.get("instrumental_bytes")
@@ -9306,6 +10607,7 @@ def api_music_cover_remix(req: CoverRemixReq):
             ],
             err_prefix="Instant cover stem remix failed",
         )
+        normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
         dur = probe_duration(out_wav)
         return {
             "ok": True,
@@ -9360,7 +10662,7 @@ def _match_wav_rms(target_wav: Path, ref_wav: Path, max_gain_db: float = 9.0) ->
         run_ffmpeg(
             [
                 "ffmpeg", "-y", "-i", str(target_wav),
-                "-af", f"volume={gain_db:.2f}dB,alimiter=limit=0.95",
+                "-af", f"volume={gain_db:.2f}dB,alimiter=limit=-1.2dB:attack=5:release=50:level=false",
                 "-c:a", "pcm_s16le", str(tmp),
             ],
             err_prefix="VC loudness match failed",
@@ -9541,7 +10843,7 @@ def api_vc_convert(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         out_wav.write_bytes(wav_bytes)
         # Single-pass loudness normalization; following _match_wav_rms performs the final gain trim.
-        normalize_wav_loudness(out_wav, target_lufs=-14.0)
+        normalize_wav_loudness(out_wav, target_lufs=SPEECH_TARGET_LUFS)
         _match_wav_rms(out_wav, vc_input, max_gain_db=9.0)
         _ensure_speech_lead_in_wav(out_wav, min_lead_ms=150)
     except Exception:
@@ -9830,6 +11132,170 @@ SFX_PROMPT_SCHEMA = {
 }
 
 
+class BackingMixReq(BaseModel):
+    source_url: str = Field(min_length=1, max_length=512)
+    backing_url: str = Field(min_length=1, max_length=512)
+    source_db: float = Field(default=-3, ge=-48, le=6)
+    backing_db: float = Field(default=-6, ge=-48, le=6)
+
+
+@app.post("/api/sfx/mix")
+def api_sfx_mix(req: BackingMixReq):
+    source = resolve_local_audio(req.source_url)
+    backing = resolve_local_audio(req.backing_url)
+    if source.parent != SONGS_DIR.resolve() or backing.parent != SFX_DIR.resolve():
+        raise HTTPException(400, "请选择录音和对应的伴奏轨")
+    if not source.is_file() or not backing.is_file():
+        raise HTTPException(404, "录音或伴奏文件已移除")
+    duration = probe_duration(source)
+    if not 0 < duration <= 380 or abs(duration - probe_duration(backing)) > 0.04:
+        raise HTTPException(400, "录音与伴奏时长不匹配")
+    uid = f"sfx_{uuid.uuid4().hex}"
+    output = SFX_DIR / f"{uid}.wav"
+    filters = (f"[0:a]volume={req.source_db}dB[a];[1:a]volume={req.backing_db}dB[b];"
+               "[a][b]amix=inputs=2:duration=first:normalize=0,"
+               "alimiter=limit=0.95:level=0:latency=1")
+    try:
+        run_ffmpeg(["ffmpeg", "-nostdin", "-i", str(source), "-i", str(backing),
+                    "-filter_complex", filters, "-ar", "48000", "-ac", "2",
+                    "-c:a", "pcm_s16le", str(output)], err_prefix="混音失败")
+    except Exception:
+        output.unlink(missing_ok=True)
+        raise
+    return {"id": uid, "audio_url": f"/workspace_audio/sfx/{output.name}", "duration": probe_duration(output)}
+
+
+class RollNote(BaseModel):
+    midi: int = Field(ge=0, le=127)
+    startBeat: float = Field(ge=0, le=4096)
+    durationBeats: float = Field(gt=0, le=4096)
+
+
+class RollReq(BaseModel):
+    notes: List[RollNote] = Field(min_length=1, max_length=8192)
+    bpm: float = Field(ge=1, le=600)
+    beats: float = Field(gt=0, le=4096)
+    style: str = Field(min_length=1, max_length=600)
+    job: str = Field(default="", max_length=64)
+    seed: int = Field(default_factory=lambda: random.randrange(2**31), ge=0, le=2147483647)
+
+
+def _roll_frames(req: RollReq):
+    scale = 1500 / req.bpm
+    end = max(req.beats, max(n.startBeat + n.durationBeats for n in req.notes))
+    count = math.ceil(end * scale)
+    if count > 9500 or not req.style.strip():
+        raise HTTPException(400, "请填写配器风格并将乐谱限制在 380 秒内")
+    rows = [[0] * 128 for _ in range(count)]
+    # Sort so overlapping notes retain re-attacks and never erase longer sustains.
+    held = [0] * 128
+    for note in sorted(req.notes, key=lambda n: n.startBeat):
+        start = min(count - 1, round(note.startBeat * scale))
+        stop = max(start + 1, round((note.startBeat + note.durationBeats) * scale))
+        pitch = note.midi
+        rows[start][pitch] = 2
+        for frame in range(max(start + 1, held[pitch]), stop):
+            rows[frame][pitch] = 1
+        held[pitch] = max(stop, held[pitch])
+    return rows
+
+
+@app.post("/api/sfx/roll")
+def api_sfx_roll(req: RollReq):
+    rows = _roll_frames(req)
+    with tempfile.TemporaryDirectory(prefix="sonora-rt2-") as tmp:
+        roll = Path(tmp) / "roll.json"
+        roll.write_text(json.dumps(rows, separators=(",", ":")))
+        # Engine computes ceil(float32(duration) * 25). Stay inside the last frame.
+        options = {"pianoroll_file": str(roll), "seed": req.seed,
+                   "duration_sec": max(0.04, (len(rows) - 0.01) / 25)}
+        try:
+            wav = addon_manager.generate_magenta("magenta_rt2", {"options": options, "text": req.style.strip()}, req.job)
+        except RuntimeError as exc:
+            raise HTTPException(499 if "TASK_CANCELLED" in str(exc) else 503, str(exc)) from exc
+    uid = f"sfx_{uuid.uuid4().hex}"
+    SFX_DIR.mkdir(parents=True, exist_ok=True)
+    path = SFX_DIR / f"{uid}.wav"
+    path.write_bytes(wav)
+    duration = probe_duration(path)
+    if not duration:
+        path.unlink(missing_ok=True)
+        raise HTTPException(502, "RT2 未返回有效音频")
+    return {"id": uid, "audio_url": f"/workspace_audio/sfx/{path.name}", "duration": duration,
+            "seed": req.seed, "sample_rate": 48000}
+
+
+@app.post("/api/sfx/accompany/{job}/cancel")
+def api_sfx_cancel_accompaniment(job: str):
+    return {"cancelled": addon_manager.cancel_accompaniment(job)}
+
+
+class AccompanimentReq(BaseModel):
+    job: str = Field(default="", max_length=64)
+    source_url: str = Field(min_length=1, max_length=512)
+    role: Literal["bass", "drums", "other", "bass+drums", "bass+drums+other"]
+    style: str = Field(default="", max_length=1200)
+    seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
+
+
+def _render_accompaniment(source: Path, req: AccompanimentReq, seed: int) -> bytes:
+    # RT3 discards the priming frame and any incomplete final frame.
+    with tempfile.TemporaryDirectory(prefix="sonora-rt3-") as tmp:
+        padded = Path(tmp) / "recording.wav"
+        with wave.open(str(source), "rb") as src:
+            frames = src.getnframes()
+            if (src.getframerate(), src.getnchannels(), src.getsampwidth()) != (48000, 2, 2):
+                raise HTTPException(400, "请重新导入录音以转换为 48 kHz 双声道")
+            with wave.open(str(padded), "wb") as dst:
+                dst.setparams(src.getparams())
+                while chunk := src.readframes(65536):
+                    dst.writeframesraw(chunk)
+                dst.writeframes(bytes((1920 + (-frames % 1920)) * 4))
+        wav = addon_manager.generate_accompaniment(padded, req.role, req.style, seed, req.job)
+    with wave.open(io.BytesIO(wav), "rb") as audio:
+        if (audio.getframerate(), audio.getnchannels()) != (48000, 2) or audio.getnframes() < frames:
+            raise HTTPException(502, "Magenta RT3 返回的音频格式或时长异常")
+        if audio.getnframes() == frames:
+            return wav
+        output = io.BytesIO()
+        with wave.open(output, "wb") as dst:
+            dst.setparams(audio.getparams())
+            dst.writeframes(audio.readframes(frames))
+        return output.getvalue()
+
+
+@app.post("/api/sfx/accompany")
+def api_sfx_accompany(req: AccompanimentReq):
+    source = resolve_local_audio(req.source_url)
+    if not source.is_file():
+        raise HTTPException(404, "请重新导入录音")
+    duration = probe_duration(source)
+    if not duration or not 0.04 <= duration <= 380:
+        raise HTTPException(400, "录音长度需为 0.04–380 秒")
+    seed = req.seed if req.seed is not None else random.randrange(2**31)
+    started = time.monotonic()
+    try:
+        wav = _render_accompaniment(source, req, seed)
+    except (wave.Error, EOFError) as exc:
+        raise HTTPException(400, "无法解析录音，请重新导入") from exc
+    except RuntimeError as exc:
+        raise HTTPException(499 if "TASK_CANCELLED" in str(exc) else 503, str(exc)) from exc
+    uid = f"sfx_{uuid.uuid4().hex[:8]}"
+    SFX_DIR.mkdir(parents=True, exist_ok=True)
+    path = SFX_DIR / f"{uid}.wav"
+    path.write_bytes(wav)
+    actual = probe_duration(path)
+    if not actual:
+        path.unlink(missing_ok=True)
+        raise HTTPException(502, "Magenta RT3 未返回有效音频")
+    return {
+        "ok": True, "id": uid, "audio_url": f"/workspace_audio/sfx/{path.name}",
+        "duration": actual, "sample_rate": 48000, "seed": seed, "model_id": "magenta_rt3",
+        "prompt": req.style.strip() or req.role, "track_type": "music",
+        "normalized": False, "loop_crossfade": False, "elapsed_sec": time.monotonic() - started,
+    }
+
+
 class SfxGenerateReq(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1200)
     negative_prompt: Optional[str] = Field(default=None, max_length=600)
@@ -9921,23 +11387,6 @@ def api_sfx_select(req: SfxModelReq):
     return {"ok": True, **st}
 
 
-@app.post("/api/local/sfx/start")
-def api_sfx_start():
-    try:
-        st = sfx_manager.ensure_running(warmup=True)
-    except RuntimeError as exc:
-        if "TASK_CANCELLED" in str(exc):
-            raise HTTPException(status_code=499, detail="任务已取消") from exc
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"ok": True, **st}
-
-
-@app.post("/api/local/sfx/unload")
-def api_sfx_unload():
-    st = sfx_manager.unload()
-    return {"ok": True, **st}
-
-
 @app.post("/api/local/sfx/install")
 def api_sfx_install(req: Optional[SfxInstallReq] = None):
     target_mid = req.model_id if req is not None else None
@@ -9948,6 +11397,39 @@ def api_sfx_install(req: Optional[SfxInstallReq] = None):
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, **sfx_manager.get_status(force=True)}
+
+
+@app.post("/api/local/sfx/cancel")
+def api_sfx_cancel():
+    addon_cancelled = False
+    mlx_cancelled = False
+    was_busy = False
+    task = addon_manager.get_task_status()
+    if task.get("active") and task.get("task_type") == "sfx":
+        was_busy = True
+        res = addon_manager.cancel_active_task()
+        addon_cancelled = bool(res.get("cancelled", True)) if isinstance(res, dict) else True
+    if _sfx_is_apple_silicon():
+        try:
+            if sfx_manager.is_busy():
+                was_busy = True
+                sfx_manager.unload(fast=True, force=True)
+                mlx_cancelled = True
+        except Exception:
+            pass
+    try:
+        if getattr(sfx_manager, "is_installing", lambda: False)():
+            was_busy = True
+            inst_res = sfx_manager.cancel_install()
+            if isinstance(inst_res, dict) and inst_res.get("cancelled"):
+                mlx_cancelled = True
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "cancelled": bool(addon_cancelled or mlx_cancelled),
+        "was_busy": bool(was_busy),
+    }
 
 
 @app.delete("/api/local/sfx/model/{model_id}")
@@ -9991,11 +11473,11 @@ def api_sfx_generate(req: SfxGenerateReq):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"SFX generation error: {exc}") from exc
 
-    worker_normalized = bool(res.get("normalized"))
+    worker_lufs_normalized = bool(res.get("lufs_normalized"))
     sfx_gain_db = 0.0
-    if req.normalize and not worker_normalized:
+    if req.normalize and not worker_lufs_normalized:
         sfx_gain_db = normalize_sfx_wav(out_wav) or 0.0
-    did_normalize = bool(worker_normalized or (req.normalize and sfx_gain_db != 0.0))
+    did_normalize = bool(res.get("normalized") or (req.normalize and sfx_gain_db != 0.0))
     did_crossfade = False
     if req.loop_crossfade and out_wav.is_file():
         did_crossfade = _apply_loop_crossfade_wav(out_wav, fade_ms=200)
@@ -10029,7 +11511,7 @@ def api_sfx_generate(req: SfxGenerateReq):
 @app.middleware("http")
 async def _track_heavy_activity_middleware(request: Request, call_next):
     path = request.url.path
-    slot: Optional[Literal["breeze", "addons", "sfx"]] = None
+    slot: Optional[Literal["breeze", "addons", "sfx", "flash"]] = None
     if request.method == "POST":
         if path.startswith("/api/tts") or path.startswith("/api/voices/design") or path.startswith("/api/adr/patch"):
             slot = "breeze"
@@ -10111,8 +11593,12 @@ async def _local_request_guard_middleware(request, call_next):
             path = request.url.path or ""
             if path.endswith("/upload-cover"):
                 limit = 9 * 1024 * 1024
+            elif path == "/api/media-assets/restore":
+                limit = 1024 * 1024 * 1024
             elif path in ("/api/adr/import", "/api/vc/convert"):
                 limit = 520 * 1024 * 1024
+            elif path in ("/api/music/song/upload-source", "/api/music/song/upload"):
+                limit = 310 * 1024 * 1024
             elif path == "/api/voices/replicate":
                 limit = 105 * 1024 * 1024
             else:
@@ -10278,7 +11764,6 @@ def _detect_total_ram_gb() -> Optional[float]:
 
 def _detect_system_profile() -> Dict[str, Any]:
     global _SYSTEM_PROFILE_CACHE
-    import platform
 
     now = time.monotonic()
     if _SYSTEM_PROFILE_CACHE is not None and (now - _SYSTEM_PROFILE_CACHE[0]) < 60.0:
@@ -10364,6 +11849,7 @@ def _workspace_state_files() -> List[Path]:
 
 def _collect_referenced_workspace_paths_with_status(
     extra_urls: Optional[List[str]] = None,
+    *, include_projects: bool = True,
 ) -> Tuple[set[Path], List[Path], List[str]]:
     from urllib.parse import unquote
 
@@ -10411,6 +11897,13 @@ def _collect_referenced_workspace_paths_with_status(
             if isinstance(u, str):
                 _add_candidate(u)
 
+    if include_projects:
+        try:
+            with song_projects.lock:
+                files, _ = song_projects.media_references(DATA_DIR)
+            refs.update((SONGS_DIR / name).resolve() for name in files)
+        except HTTPException as exc:
+            errors.append(str(exc.detail))
     return refs, state_files, errors
 
 
@@ -10506,8 +11999,8 @@ def _scan_workspace_storage(
         except OSError:
             pass
 
-    disk_free_gb = round(disk_free_bytes(WORK_DIR) / (1024 ** 3), 2)
-    models_free_gb = round(disk_free_bytes(MODELS_DIR) / (1024 ** 3), 2)
+    disk_free_gb = round((disk_free_bytes(WORK_DIR) or 0) / (1024 ** 3), 2)
+    models_free_gb = round((disk_free_bytes(MODELS_DIR) or 0) / (1024 ** 3), 2)
 
     return {
         "ok": True,
@@ -10645,9 +12138,9 @@ def _build_storage_paths_payload() -> Dict[str, Any]:
         "auto_save_to_export_dir": bool(AUTO_SAVE_EXPORT),
         "models_gb": round(models_bytes / (1024 ** 3), 2),
         "workspace_mb": round(ws_bytes / (1024 ** 2), 1),
-        "models_free_gb": round(disk_free_bytes(saved_models) / (1024 ** 3), 1),
-        "workspace_free_gb": round(disk_free_bytes(saved_workspace) / (1024 ** 3), 1),
-        "export_free_gb": round(disk_free_bytes(saved_export) / (1024 ** 3), 1),
+        "models_free_gb": round((disk_free_bytes(saved_models) or 0) / (1024 ** 3), 1),
+        "workspace_free_gb": round((disk_free_bytes(saved_workspace) or 0) / (1024 ** 3), 1),
+        "export_free_gb": round((disk_free_bytes(saved_export) or 0) / (1024 ** 3), 1),
         "restart_required": restart_required,
         "is_frozen": IS_FROZEN,
     }
@@ -10714,54 +12207,59 @@ def api_storage_paths_update(req: StoragePathsUpdateReq):
 
     migrated: Dict[str, Any] = {}
     if req.migrate and (changing_models or changing_workspace):
-        busy_engines = []
-        if breeze_manager.is_busy():
-            busy_engines.append("Breeze TTS")
-        if addon_manager.is_busy():
-            busy_engines.append("audio.cpp 扩展模型")
-        if sfx_manager.is_busy():
-            busy_engines.append("Stable Audio 音效")
-        if local_llm_manager.is_busy():
-            busy_engines.append("本地大模型")
-        if busy_engines:
+        if not _STORAGE_MIGRATION_LOCK.acquire(blocking=False):
             raise HTTPException(
                 status_code=409,
-                detail=f"当前有任务正在运行（{' / '.join(busy_engines)}），请等待完成或取消后再迁移目录。",
+                detail="正在执行存储目录迁移，请等待当前迁移完成后再试。",
             )
-        created_targets: List[Path] = []
         try:
-            if changing_models:
-                for mgr in (breeze_manager, addon_manager, sfx_manager, local_llm_manager):
+            busy_engines = _collect_busy_engines()
+            if busy_engines:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"当前有任务正在运行（{' / '.join(busy_engines)}），请等待完成或取消后再迁移目录。",
+                )
+            created_targets: List[Path] = []
+            try:
+                if changing_models:
+                    if flash_native.worker.running():
+                        try:
+                            flash_native.worker.release()
+                        except HTTPException as exc:
+                            raise HTTPException(status_code=409, detail=f"无法释放 ACE 原生引擎：{exc.detail}") from exc
+                    for mgr in (breeze_manager, addon_manager, sfx_manager, local_llm_manager):
+                        try:
+                            mgr.unload()
+                        except Exception as exc:
+                            logger.warning("Unload before storage migration failed for %s: %s", type(mgr).__name__, exc)
+                    models_target_was_new = (not next_models.exists()) or (next_models.is_dir() and not any(next_models.iterdir()))
                     try:
-                        mgr.unload()
-                    except Exception as exc:
-                        logger.warning("Unload before storage migration failed for %s: %s", type(mgr).__name__, exc)
-                models_target_was_new = (not next_models.exists()) or (next_models.is_dir() and not any(next_models.iterdir()))
-                try:
-                    cnt, nbytes = copy_directory_verified(MODELS_DIR, next_models, label="模型目录")
-                    if models_target_was_new and cnt > 0:
-                        created_targets.append(next_models)
-                    migrated["models"] = {"files": cnt, "gb": round(nbytes / (1024 ** 3), 2), "backup_dir": str(MODELS_DIR)}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-            if changing_workspace:
-                ws_target_was_new = (not next_workspace.exists()) or (next_workspace.is_dir() and not any(next_workspace.iterdir()))
-                try:
-                    cnt, nbytes = copy_directory_verified(WORK_DIR, next_workspace, label="作品目录")
-                    if ws_target_was_new and cnt > 0:
-                        created_targets.append(next_workspace)
-                    migrated["workspace"] = {"files": cnt, "mb": round(nbytes / (1024 ** 2), 1), "backup_dir": str(WORK_DIR)}
-                except (ValueError, RuntimeError, OSError) as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except HTTPException:
-            # Roll back copies we created in this request so a failed two-directory migration
-            # does not leave tens of GB of unmanaged partial data behind.
-            for created in created_targets:
-                try:
-                    shutil.rmtree(created, ignore_errors=True)
-                except Exception:
-                    pass
-            raise
+                        cnt, nbytes = copy_directory_verified(MODELS_DIR, next_models, label="模型目录")
+                        if models_target_was_new and cnt > 0:
+                            created_targets.append(next_models)
+                        migrated["models"] = {"files": cnt, "gb": round(nbytes / (1024 ** 3), 2), "backup_dir": str(MODELS_DIR)}
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                if changing_workspace:
+                    ws_target_was_new = (not next_workspace.exists()) or (next_workspace.is_dir() and not any(next_workspace.iterdir()))
+                    try:
+                        cnt, nbytes = copy_directory_verified(WORK_DIR, next_workspace, label="作品目录")
+                        if ws_target_was_new and cnt > 0:
+                            created_targets.append(next_workspace)
+                        migrated["workspace"] = {"files": cnt, "mb": round(nbytes / (1024 ** 2), 1), "backup_dir": str(WORK_DIR)}
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except HTTPException:
+                # Roll back copies we created in this request so a failed two-directory migration
+                # does not leave tens of GB of unmanaged partial data behind.
+                for created in created_targets:
+                    try:
+                        shutil.rmtree(created, ignore_errors=True)
+                    except Exception:
+                        pass
+                raise
+        finally:
+            _STORAGE_MIGRATION_LOCK.release()
 
     if req.models_dir is not None and resolved["models_source"] != "env":
         if next_models == resolved["default_models_dir"]:
@@ -10818,7 +12316,18 @@ def api_storage_reveal_file(req: RevealFileReq):
     raw = req.path.strip()
     if not raw or "\x00" in raw:
         raise HTTPException(status_code=400, detail="无效的文件路径。")
-    target = Path(raw).expanduser().resolve()
+    target: Optional[Path] = None
+    if raw.startswith(("/workspace_audio/", "/api/")):
+        target = resolve_local_audio(raw).resolve()
+    else:
+        cand = Path(raw).expanduser()
+        if not cand.exists() and raw.startswith("/"):
+            try:
+                target = resolve_local_audio(raw).resolve()
+            except HTTPException:
+                target = cand.resolve()
+        else:
+            target = cand.resolve()
     resolved = resolve_storage_paths(config_dir=DATA_DIR, is_frozen=IS_FROZEN)
     allowed_roots = [
         p.resolve()
@@ -11046,6 +12555,7 @@ def api_tts_openai(req: OpenAiTtsReq):
     fname = f"openai_tts_{int(time.time())}_{uuid.uuid4().hex[:6]}.wav"
     out_path = TAKES_DIR / fname
     out_path.write_bytes(wav_bytes)
+    _finalize_speech_wav(out_path)
     dur = probe_duration(out_path)
     return {
         "ok": True,
@@ -11263,7 +12773,10 @@ def api_music_song_export(req: SongExportReq):
         if cover_src is not None and fmt in ("mp3", "flac"):
             cover_embed = _prepare_cover_for_embed(cover_src, tmp_dir, fmt)
 
-        cmd: List[str] = ["ffmpeg", "-y", "-i", str(src)]
+        if re.fullmatch(r"flash_[0-9a-f]{32}\.wav", src.name):
+            from native_audio import validate_wav
+            validate_wav(src)
+        cmd: List[str] = ["ffmpeg", "-y", "-xerror", "-i", str(src)]
         if cover_embed is not None:
             cmd.extend(["-i", str(cover_embed)])
         trim_end: Optional[float] = None
@@ -11303,7 +12816,18 @@ def api_music_song_export(req: SongExportReq):
         if fmt == "wav":
             is_wav_pcm = src.suffix.lower() == ".wav"
             can_copy = is_wav_pcm and trim_end is None and fade_sec <= 0.05
-            cmd.extend(["-c:a", "copy" if can_copy else "pcm_s16le"])
+            if can_copy:
+                wav_codec = "copy"
+            else:
+                sampwidth = 2
+                if is_wav_pcm:
+                    try:
+                        with wave.open(str(src), "rb") as wf:
+                            sampwidth = wf.getsampwidth()
+                    except (wave.Error, OSError, EOFError):
+                        sampwidth = 2
+                wav_codec = "pcm_s24le" if sampwidth == 3 else ("pcm_s32le" if sampwidth == 4 else "pcm_s16le")
+            cmd.extend(["-c:a", wav_codec])
             media_type = "audio/wav"
         elif fmt == "mp3":
             cmd.extend(["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3"])
@@ -11315,6 +12839,8 @@ def api_music_song_export(req: SongExportReq):
         cmd.append(str(out_path))
         run_ffmpeg(cmd, err_prefix=f"Failed to export {fmt.upper()}")
 
+        if not out_path.is_file() or not ((probe_duration(out_path) or 0) > 0):
+            raise HTTPException(422, "导出音频无效，未保存")
         stem = _safe_export_stem(req.title, src.stem or "sonora_song")
         should_save_local = (
             bool(req.save_to_export_dir)
@@ -11348,10 +12874,14 @@ def api_music_song_export(req: SongExportReq):
         raise
 
 
-remote_manager = RemoteControlManager(ServerBackendBridge(sys.modules[__name__]))
+remote_manager = RemoteControlManager(
+    ServerBackendBridge(sys.modules[__name__]),
+    state_path=Path(os.environ.get("SONORA_REMOTE_STATE_FILE", "").strip() or (DATA_DIR / "remote_state.json")),
+)
 register_desktop_remote_routes(app, remote_manager)
 
 app.mount("/demo_audio", StaticFiles(directory=str(DEMO_DIR), check_dir=False), name="demo_audio")
+app.mount("/workspace_audio/assets", StaticFiles(directory=str(WORK_DIR / "assets"), check_dir=False), name="workspace_assets")
 app.mount("/workspace_audio/takes", StaticFiles(directory=str(TAKES_DIR), check_dir=False), name="workspace_takes")
 app.mount("/workspace_audio/voices", StaticFiles(directory=str(VOICES_DIR), check_dir=False), name="workspace_voices")
 app.mount("/workspace_audio/adr", StaticFiles(directory=str(ADR_DIR), check_dir=False), name="workspace_adr")
@@ -11360,6 +12890,34 @@ app.mount("/workspace_audio/songs", StaticFiles(directory=str(SONGS_DIR), check_
 app.mount("/workspace_audio/covers", StaticFiles(directory=str(COVERS_DIR), check_dir=False), name="workspace_covers")
 app.mount("/workspace_audio/artwork", StaticFiles(directory=str(ARTWORK_DIR), check_dir=False), name="workspace_artwork")
 app.mount("/workspace_audio/vc", StaticFiles(directory=str(VC_DIR), check_dir=False), name="workspace_vc")
+
+
+@app.middleware("http")
+async def _workspace_audio_revalidate(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/workspace_audio/"):
+        response.headers.setdefault("Cache-Control", "no-cache")
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Sonora Producer Agent (L3 runtime): durable sessions, run loop, SSE events,
+# memory/taste profile, project versions and verification traces.
+# ---------------------------------------------------------------------------
+from agent_api import agent_router  # noqa: E402
+from agent_runtime import AgentRuntime  # noqa: E402
+from agent_server_backend import SonoraAgentBackend  # noqa: E402
+from agent_store import AgentStore  # noqa: E402
+
+AGENT_DIR = Path(os.environ.get("SONORA_AGENT_DIR", "").strip() or (DATA_DIR / "agent"))
+agent_store = AgentStore(AGENT_DIR, db_path=AGENT_DIR / "agent.db")
+agent_backend = SonoraAgentBackend(sys.modules[__name__])
+agent_runtime = AgentRuntime(agent_store, llm_call=call_llm_json)
+try:
+    agent_runtime.recover_stale_runs()
+except Exception as _agent_recover_exc:
+    print(f"[agent] stale run recovery skipped: {_agent_recover_exc}")
+app.include_router(agent_router(agent_store, agent_runtime, agent_backend))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,12 @@
+import { modelGate, ModelAction, ModelNotice, addonInstall } from '../components/beui/ModelGate'
+import { probeDuration } from '../lib/audioMetadata'
+import { formatWaitPhase } from '../lib/waitPhase'
+import { submitKey, overlayOpen } from '@/lib/shortcuts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AlertTriangle,
+  ChevronDown,
   Download,
   FileAudio,
   Loader2,
@@ -20,11 +24,14 @@ import {
   Wand2,
   X,
 } from 'lucide-react'
+import { AgentChat } from '@/components/agent/AgentChat'
+import type { AgentLlmFields, AgentRunResult } from '@/lib/sonoraAgent'
 import {
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
   ConcentricCard,
   PillButton,
+  ShortScrollArea,
   SlidingTabs,
   WaveformPlayer,
   WaveformRangeSelector,
@@ -44,6 +51,7 @@ import { StatusIcon } from '@/components/motion/status-icon'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { formatDesktopError } from '../lib/errors'
 import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
@@ -77,6 +85,14 @@ function pickAccent(seed: string): string {
   return ACCENTS[h % ACCENTS.length]
 }
 
+export interface VocalCoverViewProps extends SharedViewProps {
+  agentOpen?: boolean
+  onAgentOpenChange?: (open: boolean) => void
+  agentLlm?: AgentLlmFields | null
+  songAgentContext?: Record<string, unknown>
+  onSongAgentResult?: (res: AgentRunResult) => void
+}
+
 export function VocalCoverView({
   locale,
   state,
@@ -86,12 +102,17 @@ export function VocalCoverView({
   onPlayTrack,
   onTogglePlay,
   onSeek,
-  onNotify,
+  onNotify, onTaskResult,
   confirmDialog,
   onOpenSettings,
   incomingSong,
   onClearIncomingSong,
-}: SharedViewProps) {
+  agentOpen = false,
+  onAgentOpenChange,
+  agentLlm,
+  songAgentContext,
+  onSongAgentResult,
+}: VocalCoverViewProps) {
   const isZh = locale === 'zh'
   const soundEnabled = state.uiSound
 
@@ -147,7 +168,7 @@ export function VocalCoverView({
         id: p.id,
         name: isZh ? p.nameZh : p.nameEn,
         code: p.num,
-        badge: `#${p.num}`,
+        badge: isZh ? '预设' : 'Preset',
         gender: p.gender,
         desc: isZh ? p.descZh : p.descEn,
         refAudio: normalizeAudioUrl(p.audio),
@@ -276,7 +297,7 @@ export function VocalCoverView({
       }, 1000)
     } catch (err) {
       cleanupMicRecorder(true)
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      onNotify(formatDesktopError(err, isZh), 'error')
     }
   }
 
@@ -300,7 +321,7 @@ export function VocalCoverView({
   const [lyricAlignment, setLyricAlignment] = useState<LyricAlignmentMode>('sentence_level')
   const [transcribingRef, setTranscribingRef] = useState(false)
   const lastAutoFilledVoiceIdRef = useRef<string>(activeTarget?.id || '')
-  const sourceProbeSeqRef = useRef(0)
+  const cancelProbe = useRef<(() => void) | null>(null)
   const handleLoadFileRef = useRef<((file: File | undefined | null) => void) | null>(null)
 
   // Applio-style instant card remix state (zero GPU re-run)
@@ -327,16 +348,12 @@ export function VocalCoverView({
     setCoverError(null)
     playUiSound('pop', soundEnabled)
 
-    const probeSeq = ++sourceProbeSeqRef.current
-    const probe = new Audio(normalized)
-    probe.addEventListener('loadedmetadata', () => {
-      if (sourceProbeSeqRef.current !== probeSeq) return
-      if (Number.isFinite(probe.duration) && probe.duration > 0) {
-        const dur = Math.round(probe.duration * 10) / 10
-        setSourceDuration(dur)
-        setTrimEndSec((prev) => (prev <= 0 ? dur : Math.min(prev, dur)))
-        if (dur >= 40) setTrimEnabled(true)
-      }
+    cancelProbe.current?.()
+    cancelProbe.current = probeDuration(normalized, duration => {
+      const dur = Math.round(duration * 10) / 10
+      setSourceDuration(dur)
+      setTrimEndSec((prev) => (prev <= 0 ? dur : Math.min(prev, dur)))
+      if (dur >= 40) setTrimEnabled(true)
     })
     onNotify(
       isZh
@@ -362,62 +379,30 @@ export function VocalCoverView({
     }
   }, [activeTarget, referenceText])
 
-  // Portal tuning popover state (shared across both SVC & Lyric Cover)
+  // Inline tuning drawer state (expands locally inside Card 2, shared across both SVC & Lyric Cover)
   const [numSteps, setNumSteps] = useState(36)
   const [guidanceScale, setGuidanceScale] = useState(1.8)
   const [vocalPolish, setVocalPolish] = useState(true)
   const [seedInput, setSeedInput] = useState('')
   const [tuningOpen, setTuningOpen] = useState(false)
-  const [tuningPos, setTuningPos] = useState<{ top: number; left: number } | null>(null)
-  const tuningBtnRef = useRef<HTMLButtonElement>(null)
-  const tuningPopoverRef = useRef<HTMLDivElement>(null)
+  const tuningPanelRef = useRef<HTMLDivElement>(null)
   const isTuningCustomized =
     numSteps !== 36 || Math.abs(guidanceScale - 1.8) > 0.01 || !vocalPolish || seedInput.trim() !== ''
 
-  const computeTuningPos = useCallback(() => {
-    const btn = tuningBtnRef.current
-    if (!btn) return
-    const rect = btn.getBoundingClientRect()
-    const popWidth = 288
-    const left = Math.max(12, Math.min(rect.right - popWidth, window.innerWidth - popWidth - 12))
-    const popHeight = 360
-    const spaceBelow = window.innerHeight - rect.bottom - 12
-    const top =
-      spaceBelow < popHeight && rect.top > popHeight + 12
-        ? Math.max(12, rect.top - popHeight - 8)
-        : Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - popHeight - 12))
-    setTuningPos({ top, left })
-  }, [])
-
   useEffect(() => {
     if (!tuningOpen) return
-    computeTuningPos()
-    const onResize = () => computeTuningPos()
-    const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (
-        tuningPopoverRef.current &&
-        !tuningPopoverRef.current.contains(target) &&
-        tuningBtnRef.current &&
-        !tuningBtnRef.current.contains(target)
-      ) {
-        setTuningOpen(false)
-      }
-    }
+    const timer = window.setTimeout(() => {
+      tuningPanelRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }, 60)
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setTuningOpen(false)
     }
-    window.addEventListener('resize', onResize)
-    window.addEventListener('scroll', onResize, true)
-    document.addEventListener('mousedown', onMouseDown)
     window.addEventListener('keydown', onKeyDown)
     return () => {
-      window.removeEventListener('resize', onResize)
-      window.removeEventListener('scroll', onResize, true)
-      document.removeEventListener('mousedown', onMouseDown)
+      window.clearTimeout(timer)
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [tuningOpen, computeTuningPos])
+  }, [tuningOpen])
 
   // Live conversion state
   const [converting, setConverting] = useState(false)
@@ -436,11 +421,11 @@ export function VocalCoverView({
   // Unmount-only cleanup: cancel active backend cover GPU job and revoke object URL
   useEffect(() => {
     return () => {
-      sourceProbeSeqRef.current += 1
+      cancelProbe.current?.()
       if (abortRef.current) {
         abortRef.current.abort()
         abortRef.current = null
-        void apiPost('/api/local/addons/task-cancel', {}).catch(() => {})
+        void apiPost('/api/local/addons/task-cancel?expected=cover,separate', {}).catch(() => {})
       }
       if (timerRef.current) window.clearInterval(timerRef.current)
       if (sourcePreviewUrlRef.current.startsWith('blob:')) {
@@ -466,21 +451,17 @@ export function VocalCoverView({
     setCoverError(null)
     playUiSound('pop', soundEnabled)
 
-    const probeSeq = ++sourceProbeSeqRef.current
-    const probe = new Audio(objUrl)
-    probe.addEventListener('loadedmetadata', () => {
-      if (sourceProbeSeqRef.current !== probeSeq) return
-      if (Number.isFinite(probe.duration) && probe.duration > 0) {
-        const dur = Math.round(probe.duration * 10) / 10
-        setSourceDuration(dur)
-        setTrimEndSec(dur)
-      }
+    cancelProbe.current?.()
+    cancelProbe.current = probeDuration(objUrl, duration => {
+      const dur = Math.round(duration * 10) / 10
+      setSourceDuration(dur)
+      setTrimEndSec(dur)
     })
   }
   handleLoadFileRef.current = handleLoadFile
 
   const handleClearSource = () => {
-    sourceProbeSeqRef.current += 1
+    cancelProbe.current?.()
     if (sourcePreviewUrlRef.current.startsWith('blob:')) {
       URL.revokeObjectURL(sourcePreviewUrlRef.current)
     }
@@ -528,7 +509,7 @@ export function VocalCoverView({
         )
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = formatDesktopError(err, isZh)
       onNotify(isZh ? `参考原文识别失败：${msg}` : `Transcribe failed: ${msg}`, 'error')
     } finally {
       setTranscribingRef(false)
@@ -584,7 +565,7 @@ export function VocalCoverView({
         'success',
       )
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = formatDesktopError(err, isZh)
       onNotify(isZh ? `重混失败：${msg}` : `Remix failed: ${msg}`, 'error')
     } finally {
       setRemixBusyId(null)
@@ -594,11 +575,10 @@ export function VocalCoverView({
   const handleCancel = () => {
     abortRef.current?.abort()
     abortRef.current = null
-    void apiPost('/api/local/addons/task-cancel', {}).catch((err) => {
+    void apiPost('/api/local/addons/task-cancel?expected=cover,separate', {}).catch((err) => {
+      const msg = formatDesktopError(err, isZh)
       onNotify(
-        isZh
-          ? `停止后台任务失败：${err instanceof Error ? err.message : String(err)}`
-          : `Cancel failed: ${err instanceof Error ? err.message : String(err)}`,
+        isZh ? `停止后台任务失败：${msg}` : `Cancel failed: ${msg}`,
         'warning',
       )
     })
@@ -612,19 +592,19 @@ export function VocalCoverView({
     onNotify(isZh ? '已取消 AI 翻唱' : 'Cancelled AI cover')
   }
 
+  const gate = modelGate(isZh, 'cover', mode === 'lyric_cover'
+    ? (isZh ? '改词翻唱需要安装人声模型' : 'A vocal model is required for lyric covers')
+    : (isZh ? '保留原词翻唱需要安装人声模型' : 'A vocal model is required for original-lyric covers'),
+    addonInstall(backend, mode === 'lyric_cover' ? 'yingmusic_singer_plus' : 'soulx_singer_svc'))
+  const missingInput = !hasSource ? (isZh ? '请先添加原曲或人声' : 'Add a song or vocal track')
+    : !activeTarget ? (isZh ? '请选择目标音色' : 'Select a voice')
+    : mode === 'lyric_cover' && !lyrics.trim() ? (isZh ? '请输入新歌词' : 'Enter new lyrics')
+    : mode === 'lyric_cover' && !referenceText.trim() ? (isZh ? '请填写参考音频原文' : 'Enter the reference transcript')
+    : undefined
   const handleStartCover = useCallback(async () => {
     if (converting) return
     if (!activeModeReady) {
-      onNotify(
-        mode === 'lyric_cover'
-          ? isZh
-            ? '请先在「引擎与模型」下载 YingMusic-Singer+ 改词翻唱模型'
-            : 'Install YingMusic-Singer+ Lyric Cover in Settings first'
-          : isZh
-            ? '请先在「引擎与模型」下载 SoulX-Singer 保留原词翻唱模型'
-            : 'Install SoulX-Singer SVC Cover in Settings first',
-        'warning',
-      )
+      onOpenSettings('cover')
       return
     }
     if (!hasSource) {
@@ -660,6 +640,8 @@ export function VocalCoverView({
     const ctrl = new AbortController()
     abortRef.current = ctrl
     setCoverError(null)
+    const job = { kind:'cover' as const, jobId:crypto.randomUUID() }
+    onTaskResult?.({...job,status:'running'})
     setConverting(true)
     setElapsedSec(0)
     const t0 = performance.now()
@@ -751,6 +733,7 @@ export function VocalCoverView({
         seed: parsedSeed,
       }
 
+      onTaskResult?.({...job,status:'done'})
       setState((prev) => ({
         ...prev,
         coverHistory: [newItem, ...prev.coverHistory].slice(0, HISTORY_LIMITS.cover),
@@ -797,8 +780,10 @@ export function VocalCoverView({
         'success',
       )
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      const msg = err instanceof Error ? err.message : String(err)
+      const isAbort = err instanceof DOMException && err.name === 'AbortError'
+      const msg = formatDesktopError(err, isZh)
+      onTaskResult?.({ ...job, status: isAbort ? 'cancelled' : 'failed', detail: isAbort ? undefined : msg })
+      if (isAbort) return
       setCoverError(msg)
       onNotify(isZh ? `AI 翻唱失败：${msg}` : `AI Cover failed: ${msg}`, 'error')
     } finally {
@@ -811,6 +796,7 @@ export function VocalCoverView({
     }
   }, [
     converting,
+    onOpenSettings,
     activeModeReady,
     mode,
     hasSource,
@@ -837,14 +823,15 @@ export function VocalCoverView({
     isZh,
     setState,
     onPlayTrack,
-    onNotify,
+    onNotify, onTaskResult,
   ])
 
-  // Wire Cmd/Ctrl+Enter shortcut for VocalCoverView (guarded against open dialogs)
+  // Wire Cmd/Ctrl+Enter shortcut for VocalCoverView (guarded against open dialogs & Agent chat inputs)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        if (document.querySelector('[role="dialog"]')) return
+      if (submitKey(e)) {
+        if (overlayOpen()) return
+        if ((e.target as HTMLElement | null)?.closest?.('[data-agent-chat]')) return
         e.preventDefault()
         void handleStartCover()
       }
@@ -941,14 +928,14 @@ export function VocalCoverView({
               label: revealInFolderLabel(isZh),
               onClick: () => {
                 revealExportedPath(res.savedPath).catch((err) =>
-                  onNotify(err instanceof Error ? err.message : String(err), 'error'),
+                  onNotify(formatDesktopError(err, isZh), 'error'),
                 )
               },
             }
           : undefined,
       )
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = formatDesktopError(err, isZh)
       onNotify(isZh ? `下载失败：${msg}` : `Download failed: ${msg}`, 'error')
     }
   }
@@ -983,121 +970,126 @@ export function VocalCoverView({
   const isSourceActive = Boolean(sourcePreviewUrl && player.track?.id === 'cover-source-preview')
   const isSourcePlaying = isSourceActive && player.isPlaying
 
-  const tuningPopover = (
-    <AnimatePresence>
-      {tuningOpen && tuningPos && (
+  const tuningPanel = (
+    <AnimatePresence initial={false}>
+      {tuningOpen && (
         <motion.div
-          ref={tuningPopoverRef}
-          role="dialog"
+          ref={tuningPanelRef}
+          role="region"
           aria-label={isZh ? '翻唱微调参数' : 'Cover Tuning'}
-          initial={{ opacity: 0, y: -6, scale: 0.97 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -4, scale: 0.97 }}
-          transition={BEUI_SPRING_SNAPPY}
-          style={{ top: tuningPos.top, left: tuningPos.left }}
-          className="fixed z-50 w-72 rounded-2xl bg-[#141720]/96 backdrop-blur-xl border border-white/[0.12] shadow-[0_20px_50px_rgba(0,0,0,0.65)] p-4 space-y-3.5"
+          initial={{ opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: 'auto' }}
+          exit={{ opacity: 0, height: 0 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          className="overflow-hidden shrink-0"
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#f4f5f8]">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-amber-300" />
-              <span>{isZh ? '翻唱微调' : 'Cover Tuning'}</span>
-            </div>
-            <div className="flex items-center gap-1">
-              {isTuningCustomized && (
+          <div className="rounded-xl bg-[var(--surface-recessed)] border border-[var(--status-amber-border)] p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-status-amber-ink" />
+                <span>{isZh ? '翻唱微调参数' : 'Cover Tuning'}</span>
+              </div>
+              <div className="flex items-center gap-1">
+                {isTuningCustomized && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiSound('tick', soundEnabled)
+                      setNumSteps(36)
+                      setGuidanceScale(1.8)
+                      setVocalPolish(true)
+                      setSeedInput('')
+                    }}
+                    className="text-[12px] px-2 py-0.5 rounded-lg text-status-amber-ink hover:bg-amber-500/15 transition-colors cursor-pointer"
+                  >
+                    {isZh ? '重置' : 'Reset'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    playUiSound('tick', soundEnabled)
-                    setNumSteps(36)
-                    setGuidanceScale(1.8)
-                    setVocalPolish(true)
-                    setSeedInput('')
-                  }}
-                  className="text-[11px] px-2 py-0.5 rounded-lg text-amber-300/90 hover:bg-amber-500/15 transition-colors cursor-pointer"
+                  onClick={() => setTuningOpen(false)}
+                  aria-label={isZh ? '收起微调' : 'Collapse tuning'}
+                  className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
                 >
-                  {isZh ? '重置' : 'Reset'}
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setTuningOpen(false)}
-                aria-label={isZh ? '关闭微调' : 'Close tuning'}
-                className="w-6 h-6 rounded-full flex items-center justify-center text-[#7a8296] hover:text-[#f4f5f8] hover:bg-white/[0.06] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Diffusion Steps */}
-          <div className="space-y-1.5">
-            <InlineSlider
-              label={isZh ? '扩散步数' : 'Diffusion Steps'}
-              min={10}
-              max={50}
-              step={2}
-              value={numSteps}
-              onValueChange={setNumSteps}
-              format={(v) => String(Math.round(v))}
-              showTicks={false}
-            />
-            <div className="text-[10.5px] text-[#6d7588]">
-              {isZh ? '20 极速 · 36 清晰均衡 · 48 精修' : '20 fast · 36 crisp balanced · 48 craft'}
-            </div>
-          </div>
-
-          {/* Guidance Scale (CFG) */}
-          <div className="space-y-1.5">
-            <InlineSlider
-              label={isZh ? '引导强度 (CFG)' : 'Guidance Scale'}
-              min={0}
-              max={6}
-              step={0.1}
-              value={guidanceScale}
-              onValueChange={setGuidanceScale}
-              format={(v) => v.toFixed(1)}
-              showTicks={false}
-            />
-            <div className="text-[10.5px] text-[#6d7588]">
-              {isZh ? '推荐 1.6–2.0 减少鼻音与金属颗粒感' : '1.6–2.0 reduces nasal & metallic artifacts'}
-            </div>
-          </div>
-
-          {/* Studio Vocal Mix Polish */}
-          <div className="rounded-xl bg-[#0b0d12] border border-white/[0.06] px-2.5 py-2 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[11.5px] font-medium text-[#e7eaf2]">
-                {isZh ? '棚录人声润色' : 'Studio Vocal Polish'}
-              </div>
-              <div className="text-[10px] text-[#757e92] truncate">
-                {isZh ? '轻柔去电话味 EQ + 微量混响粘合伴奏' : 'Softens 2–4kHz harshness & glues mix'}
               </div>
             </div>
-            <Switch
-              size="sm"
-              checked={vocalPolish}
-              ariaLabel={isZh ? '棚录人声润色' : 'Studio Vocal Polish'}
-              onCheckedChange={(v) => {
-                playUiSound('switch', soundEnabled)
-                setVocalPolish(v)
-              }}
-            />
-          </div>
 
-          {/* Seed */}
-          <div className="space-y-1">
-            <label htmlFor="cover-seed-input" className="text-[11.5px] text-[#9aa1b2] block">
-              {isZh ? '随机种子 (Seed)' : 'Random Seed'}
-            </label>
-            <input
-              id="cover-seed-input"
-              type="text"
-              inputMode="numeric"
-              value={seedInput}
-              onChange={(e) => setSeedInput(e.target.value.replace(/[^\d]/g, ''))}
-              placeholder={isZh ? '留空随机抽卡' : 'Leave blank for random'}
-              className="w-full h-8 px-3 rounded-xl bg-[#0b0d12] border border-white/[0.09] font-mono-tabular text-[12px] text-[#f4f5f8] placeholder:text-[#555e72] focus:outline-none focus:border-amber-400/50"
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Diffusion Steps */}
+              <div className="space-y-1.5">
+                <InlineSlider
+                  label={isZh ? '扩散步数' : 'Diffusion Steps'}
+                  min={10}
+                  max={50}
+                  step={2}
+                  value={numSteps}
+                  onValueChange={setNumSteps}
+                  format={(v) => String(Math.round(v))}
+                  showTicks={false}
+                />
+                <div className="text-[11.5px] text-[var(--ink-muted)]">
+                  {isZh ? '20 极速 · 36 清晰均衡 · 48 精修' : '20 fast · 36 crisp balanced · 48 craft'}
+                </div>
+              </div>
+
+              {/* Guidance Scale (CFG) */}
+              <div className="space-y-1.5">
+                <InlineSlider
+                  label={isZh ? '引导强度 (CFG)' : 'Guidance Scale'}
+                  min={0}
+                  max={6}
+                  step={0.1}
+                  value={guidanceScale}
+                  onValueChange={setGuidanceScale}
+                  format={(v) => v.toFixed(1)}
+                  showTicks={false}
+                />
+                <div className="text-[11.5px] text-[var(--ink-muted)]">
+                  {isZh ? '推荐 1.6–2.0 减少鼻音与金属颗粒感' : '1.6–2.0 reduces nasal & metallic artifacts'}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-stretch">
+              {/* Studio Vocal Mix Polish */}
+              <div className="rounded-xl bg-[var(--surface-card)] border border-[var(--border-subtle)] px-2.5 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                    {isZh ? '棚录人声润色' : 'Studio Vocal Polish'}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--ink-muted)] truncate">
+                    {isZh ? '去电话味 EQ + 微量混响粘合' : 'Softens 2–4kHz & glues mix'}
+                  </div>
+                </div>
+                <Switch
+                  size="sm"
+                  checked={vocalPolish}
+                  ariaLabel={isZh ? '棚录人声润色' : 'Studio Vocal Polish'}
+                  onCheckedChange={(v) => {
+                    playUiSound('switch', soundEnabled)
+                    setVocalPolish(v)
+                  }}
+                />
+              </div>
+
+              {/* Seed */}
+              <div className="space-y-1">
+                <label htmlFor="cover-seed-input" className="text-[11.5px] text-[var(--ink-secondary)] block">
+                  {isZh ? '随机种子 (Seed)' : 'Random Seed'}
+                </label>
+                <input
+                  id="cover-seed-input"
+                  type="text"
+                  inputMode="numeric"
+                  value={seedInput}
+                  onChange={(e) => setSeedInput(e.target.value.replace(/[^\d]/g, ''))}
+                  placeholder={isZh ? '留空随机抽卡' : 'Leave blank for random'}
+                  className="w-full h-8 px-3 rounded-xl bg-[var(--surface-card)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-amber-400/50"
+                />
+              </div>
+            </div>
           </div>
         </motion.div>
       )}
@@ -1107,54 +1099,21 @@ export function VocalCoverView({
   return (
     <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
       <div className="max-w-[1360px] mx-auto flex flex-col gap-4 lg:h-full lg:min-h-0">
-        {/* Full-Width Install Banner ABOVE the 2-column grid (preserves topDelta 0px / bottomDelta 0px) */}
-        {backend.checked && backend.ok && !activeModeReady && (
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
-            <span>
-              {mode === 'lyric_cover'
-                ? isZh
-                  ? '需要安装 YingMusic-Singer+ 改词翻唱模型（44.1kHz 立体声，含 BS-RoFormer，1.90 GB）'
-                  : 'YingMusic-Singer+ Lyric Cover model required (44.1kHz stereo + BS-RoFormer, 1.90 GB)'
-                : isZh
-                  ? '需要安装 SoulX-Singer 保留原词翻唱模型（含 BS-RoFormer 伴奏分离，1.8 GB）'
-                  : 'SoulX-Singer Original-Lyric Cover model required (includes BS-RoFormer separation, 1.8 GB)'}
-            </span>
-            <PillButton
-              size="xs"
-              variant="primary"
-              soundEnabled={soundEnabled}
-              onClick={() => onOpenSettings('cover')}
-            >
-              {isZh ? '前往引擎与设置下载' : 'Download in Settings'}
-            </PillButton>
-          </div>
-        )}
+        {backend.checked && backend.ok && !activeModeReady && <ModelNotice gate={gate} />}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
           {/* ==================== LEFT COLUMN: FLUSH FULL-HEIGHT COVER COMPOSER ==================== */}
-          <div className="lg:col-span-7 flex flex-col gap-2.5 xl:gap-3.5 lg:h-full lg:min-h-0 lg:overflow-y-auto subtle-scroll pr-0.5">
-            {/* CARD 1: TARGET SINGING VOICE + 2-MODE TOGGLE */}
+          <div className="lg:col-span-7 flex flex-col gap-2.5 xl:gap-3.5 lg:h-full lg:min-h-0 lg:overflow-hidden pr-0.5">
+            {/* CARD 1: TARGET SINGING VOICE */}
             <ConcentricCard level="outer" padding="none" className="shrink-0 p-3 xl:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2 xl:mb-3">
-                <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
                   {isZh ? '翻唱音色' : 'Cover Voice'}
                 </h2>
-                <SlidingTabs<CoverMode>
-                  layoutId="cover-mode-tabs"
-                  ariaLabel={txt(COPY.a11y.coverModeTabs, isZh)}
-                  size="sm"
-                  value={mode}
-                  onChange={setMode}
-                  soundEnabled={soundEnabled}
-                  options={[
-                    { value: 'svc', label: isZh ? '保留原词翻唱' : 'Original-Lyric Cover' },
-                    { value: 'lyric_cover', label: isZh ? '改词填词' : 'Lyric Cover' },
-                  ]}
-                />
               </div>
 
               {activeTarget && (
-                <div className="p-2.5 xl:p-3 rounded-2xl bg-[#161922] border border-white/[0.08] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] space-y-1.5 xl:space-y-2">
+                <div className="p-2.5 xl:p-3 rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] space-y-1.5 xl:space-y-2">
                   <div className="flex items-center gap-2.5">
                     <div
                       className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-bold text-[#08090d]"
@@ -1174,14 +1133,14 @@ export function VocalCoverView({
                       className="flex-1 min-w-0"
                     >
                       <SelectTrigger
-                        aria-label={isZh ? '选择翻唱音色' : 'Select Cover Voice'}
-                        className="h-9 px-3.5 bg-[#0b0d12] border-white/[0.09] text-[13.5px] font-medium text-[#f4f5f8]"
+                        title={isZh ? '选择翻唱音色' : 'Select Cover Voice'}
+                        className="h-9 px-3.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[13.5px] font-medium text-[var(--ink-primary)]"
                       >
-                        <SelectValue />
+                        <span className="sr-only">{isZh ? '选择翻唱音色' : 'Select Cover Voice'} </span><SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         {myGroup.length > 0 && (
-                          <div className="px-2.5 pt-1.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          <div className="px-2.5 pt-1.5 pb-1 text-[12px] font-semibold uppercase tracking-wider text-muted-foreground">
                             {isZh ? '我的声优（克隆 / 造音 / 收藏）' : 'My Voices'}
                           </div>
                         )}
@@ -1202,7 +1161,7 @@ export function VocalCoverView({
                             </SelectItem>
                           )
                         })}
-                        <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        <div className="px-2.5 pt-2 pb-1 text-[12px] font-semibold uppercase tracking-wider text-muted-foreground">
                           {isZh ? '内置预设 (01–09)' : 'Built-in Presets'}
                         </div>
                         {presetGroup.map((v) => {
@@ -1254,7 +1213,7 @@ export function VocalCoverView({
                     </PillButton>
                   </div>
                   {activeTarget.desc && (
-                    <p className="text-[11.5px] text-[#858d9f] truncate px-1">{activeTarget.desc}</p>
+                    <p className="text-[12px] text-[#858d9f] truncate px-1">{activeTarget.desc}</p>
                   )}
                 </div>
               )}
@@ -1267,41 +1226,62 @@ export function VocalCoverView({
               className="lg:flex-1 lg:min-h-0 flex flex-col justify-between gap-2.5 xl:gap-3 p-3.5 xl:p-5 overflow-hidden"
             >
               <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto subtle-scroll flex flex-col gap-2 xl:gap-2.5 pb-1 pr-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)] truncate">
+                    {mode === 'lyric_cover'
+                      ? isZh
+                        ? '原曲旋律与新歌词'
+                        : 'Melody & New Lyrics'
+                      : isZh
+                        ? '原曲与翻唱参数'
+                        : 'Source Song & Controls'}
+                  </h2>
+                  <SlidingTabs<CoverMode>
+                    layoutId="cover-mode-tabs"
+                    ariaLabel={txt(COPY.a11y.coverModeTabs, isZh)}
+                    size="sm"
+                    value={mode}
+                    onChange={(next) => {
+                      userPickedModeRef.current = true
+                      setMode(next)
+                    }}
+                    soundEnabled={soundEnabled}
+                    options={[
+                      { value: 'svc', label: isZh ? '保留原词翻唱' : 'Original-Lyric Cover' },
+                      { value: 'lyric_cover', label: isZh ? '改词填词' : 'Lyric Cover' },
+                    ]}
+                  />
+                </div>
+
                 <div className="flex items-center justify-between gap-2 shrink-0">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <h2 className="font-display text-[15px] font-semibold text-[#f4f5f8] truncate">
-                      {mode === 'lyric_cover'
-                        ? isZh
-                          ? '原曲旋律与新歌词'
-                          : 'Melody & New Lyrics'
-                        : isZh
-                          ? '原曲与翻唱参数'
-                          : 'Source Song & Controls'}
-                    </h2>
-                    <span className="hidden xl:inline-block font-mono-tabular text-[10.5px] px-2 py-0.5 rounded-lg bg-white/[0.04] border border-white/[0.07] text-[#8d95a7] shrink-0">
-                      {mode === 'lyric_cover' ? 'YingMusic-Singer+ · 44.1kHz' : 'SoulX-Singer SVC'}
-                    </span>
-                  </div>
+                  <span className="font-mono-tabular text-[11.5px] px-2 py-0.5 rounded-lg bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[var(--ink-muted)] truncate">
+                    {mode === 'lyric_cover' ? 'YingMusic-Singer+ · 44.1kHz' : 'SoulX-Singer SVC'}
+                  </span>
                   <button
-                    ref={tuningBtnRef}
                     type="button"
+                    aria-expanded={tuningOpen}
                     onClick={() => {
                       playUiSound('tap', soundEnabled)
                       setTuningOpen((v) => !v)
                     }}
-                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[6px] border text-[12px] font-medium transition-colors cursor-pointer shrink-0 ${
                       tuningOpen || isTuningCustomized
-                        ? 'bg-amber-500/14 border-amber-400/35 text-amber-200'
-                        : 'bg-white/[0.04] border-white/[0.08] text-[#9aa1b2] hover:text-[#f4f5f8] hover:border-white/[0.15]'
+                        ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                        : 'bg-transparent border-[var(--border-default)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                     }`}
                   >
                     <SlidersHorizontal className="w-3 h-3" />
                     <span>{isZh ? '翻唱微调' : 'Tuning'}</span>
                     {isTuningCustomized && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
                     )}
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform duration-200 ${tuningOpen ? 'rotate-180' : ''}`}
+                    />
                   </button>
                 </div>
+
+                {tuningPanel}
 
                 {/* Source File Dropzone or Loaded Preview */}
                 <input
@@ -1333,8 +1313,8 @@ export function VocalCoverView({
                         : 'lg:flex-1 py-2 px-3 xl:py-4 xl:px-4 flex-col justify-center gap-1 xl:gap-2'
                     } rounded-2xl border border-dashed flex items-center text-center transition-colors ${
                       dragOver
-                        ? 'bg-amber-500/10 border-amber-400/50 text-amber-200'
-                        : 'bg-[#0b0d12]/80 border-white/[0.12] hover:border-amber-400/35 text-[#a1a7b5]'
+                        ? 'bg-amber-500/10 border-amber-400/50 text-status-amber-ink'
+                        : 'bg-[var(--surface-recessed)]/80 border-[var(--border-default)] hover:border-amber-400/35 text-ink-secondary'
                     }`}
                   >
                     <button
@@ -1351,7 +1331,7 @@ export function VocalCoverView({
                           mode === 'lyric_cover'
                             ? 'w-7 h-7 rounded-xl'
                             : 'w-7 h-7 xl:w-9 xl:h-9 rounded-xl xl:rounded-2xl'
-                        } bg-amber-500/12 border border-amber-400/25 flex items-center justify-center text-amber-300 shrink-0`}
+                        } bg-amber-500/12 border border-amber-400/25 flex items-center justify-center text-status-amber-ink shrink-0`}
                       >
                         <Upload
                           className={
@@ -1362,7 +1342,7 @@ export function VocalCoverView({
                         />
                       </div>
                       <div className={mode === 'lyric_cover' ? 'text-left min-w-0' : ''}>
-                        <div className="text-[12.5px] font-medium text-[#e6e9f1]">
+                        <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">
                           {mode === 'lyric_cover'
                             ? isZh
                               ? '拖入或选择带旋律的原曲 / 干声 (WAV / MP3 / FLAC)'
@@ -1372,7 +1352,7 @@ export function VocalCoverView({
                               : 'Drop a song or dry vocal track, or click to browse'}
                         </div>
                         {mode === 'svc' && (
-                          <div className="text-[11.5px] text-[#757e92] mt-0.5">
+                          <div className="text-[12px] text-[var(--ink-muted)] mt-0.5">
                             {isZh
                               ? '支持直接上传带伴奏完整歌曲，自动分离原唱与伴奏后混回'
                               : 'Upload full songs directly — vocals & backing track are separated and remixed automatically'}
@@ -1390,7 +1370,7 @@ export function VocalCoverView({
                         {recordingMic ? (
                           <Square className="w-3 h-3 fill-current" />
                         ) : (
-                          <Mic className="w-3 h-3 text-amber-300" />
+                          <Mic className="w-3 h-3 opacity-80" />
                         )}
                         <span>
                           {recordingMic
@@ -1409,11 +1389,11 @@ export function VocalCoverView({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <FileAudio className="w-4 h-4 text-amber-300 shrink-0" />
-                        <span className="text-[12.5px] font-medium text-[#f4f5f8] truncate">
+                        <span className="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
                           {displaySourceName}
                         </span>
                         {sourceDuration > 0 && (
-                          <span className="font-mono-tabular text-[11px] text-[#7c8497] shrink-0">
+                          <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)] shrink-0">
                             {sourceDuration.toFixed(1)}s
                           </span>
                         )}
@@ -1438,10 +1418,10 @@ export function VocalCoverView({
                               return next
                             })
                           }}
-                          className={`inline-flex items-center gap-1 h-7 px-3 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                          className={`inline-flex items-center gap-1 h-7 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
                             trimEnabled
-                              ? 'bg-amber-400/15 text-amber-200 border-amber-400/40'
-                              : 'bg-white/[0.04] text-[#9aa1b2] border-white/[0.08] hover:text-white'
+                              ? 'bg-status-amber-bg text-status-amber-ink border-status-amber-border'
+                              : 'bg-[var(--surface-recessed)] text-[var(--ink-secondary)] border-[var(--border-default)] hover:text-[var(--ink-primary)]'
                           }`}
                         >
                           <Scissors className="w-3 h-3" />
@@ -1495,7 +1475,7 @@ export function VocalCoverView({
                           endHandleLabel={isZh ? '拖动调整翻唱终点' : 'Drag cover end'}
                         />
                         {sourceDuration >= 12 && (
-                          <div className="flex flex-wrap items-center justify-between gap-1.5 px-0.5 text-[10.5px]">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 px-0.5 text-[12px]">
                             <div className="flex items-center gap-1 flex-wrap">
                               {sourceDuration >= 28 && (
                                 <button
@@ -1506,7 +1486,7 @@ export function VocalCoverView({
                                     setTrimStartSec(s)
                                     setTrimEndSec(sourceDuration)
                                   }}
-                                  className="h-5.5 px-2 rounded-lg bg-white/[0.04] hover:bg-amber-400/14 border border-white/[0.08] text-[#9ea5b6] hover:text-amber-200 cursor-pointer"
+                                  className="h-5.5 px-2 rounded-lg bg-[var(--surface-recessed)] hover:bg-amber-400/14 border border-[var(--border-default)] text-[var(--ink-secondary)] hover:text-status-amber-ink cursor-pointer"
                                 >
                                   {isZh ? '跳过前 20s 前奏' : 'Skip 20s Intro'}
                                 </button>
@@ -1518,7 +1498,7 @@ export function VocalCoverView({
                                   setTrimStartSec(Math.round(sourceDuration * 0.45 * 2) / 2)
                                   setTrimEndSec(sourceDuration)
                                 }}
-                                className="h-5.5 px-2 rounded-lg bg-white/[0.04] hover:bg-amber-400/14 border border-white/[0.08] text-[#9ea5b6] hover:text-amber-200 cursor-pointer"
+                                className="h-5.5 px-2 rounded-lg bg-[var(--surface-recessed)] hover:bg-amber-400/14 border border-[var(--border-default)] text-[var(--ink-secondary)] hover:text-status-amber-ink cursor-pointer"
                               >
                                 {isZh ? '后半段副歌' : 'Second Half'}
                               </button>
@@ -1529,12 +1509,12 @@ export function VocalCoverView({
                                   setTrimStartSec(0)
                                   setTrimEndSec(sourceDuration)
                                 }}
-                                className="h-5.5 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[#848c9f] hover:text-white cursor-pointer"
+                                className="h-5.5 px-2 rounded-lg bg-[var(--surface-recessed)] hover:bg-[var(--surface-hover)] border border-[var(--border-default)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                               >
                                 {isZh ? '全曲' : 'Full'}
                               </button>
                             </div>
-                            <span className="font-mono-tabular text-[#8d95a7]">
+                            <span className="font-mono-tabular text-[var(--ink-muted)]">
                               {isZh ? '将送入' : 'Sending'}{' '}
                               {Math.max(
                                 1,
@@ -1607,15 +1587,15 @@ export function VocalCoverView({
                         }}
                         className={`flex items-center justify-between gap-2 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl border text-left transition-colors cursor-pointer select-none ${
                           preserveAccompaniment
-                            ? 'bg-amber-500/[0.08] border-amber-400/30 text-[#f4f5f8]'
-                            : 'bg-[#0b0d12]/80 border-white/[0.07] text-[#8d95a7]'
+                            ? 'bg-amber-500/[0.08] border-amber-400/30 text-[var(--ink-primary)]'
+                            : 'bg-[var(--surface-recessed)]/80 border-[var(--border-subtle)] text-[var(--ink-muted)]'
                         }`}
                       >
                         <div className="min-w-0">
                           <div className="text-[12px] xl:text-[12.5px] font-medium truncate">
                             {isZh ? '保留原伴奏' : 'Keep Backing'}
                           </div>
-                          <div className="text-[10.5px] text-[#757e92] leading-tight mt-0.5">
+                          <div className="text-[12px] text-[var(--ink-muted)] leading-tight mt-0.5">
                             {isZh ? 'BS-RoFormer 分离' : 'BS-RoFormer split'}
                           </div>
                         </div>
@@ -1639,15 +1619,15 @@ export function VocalCoverView({
                         }}
                         className={`flex items-center justify-between gap-2 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl border text-left transition-colors cursor-pointer select-none ${
                           autoPitchShift
-                            ? 'bg-amber-500/[0.08] border-amber-400/30 text-[#f4f5f8]'
-                            : 'bg-[#0b0d12]/80 border-white/[0.07] text-[#8d95a7]'
+                            ? 'bg-amber-500/[0.08] border-amber-400/30 text-[var(--ink-primary)]'
+                            : 'bg-[var(--surface-recessed)]/80 border-[var(--border-subtle)] text-[var(--ink-muted)]'
                         }`}
                       >
                         <div className="min-w-0">
                           <div className="text-[12px] xl:text-[12.5px] font-medium truncate">
                             {isZh ? '自动适配音域' : 'Auto Pitch Match'}
                           </div>
-                          <div className="text-[10.5px] text-[#757e92] leading-tight mt-0.5">
+                          <div className="text-[12px] text-[var(--ink-muted)] leading-tight mt-0.5">
                             {preserveAccompaniment
                               ? isZh
                                 ? '整八度对齐原调'
@@ -1674,8 +1654,8 @@ export function VocalCoverView({
                     {/* SVC Mode: Pitch Shift (-24..+24 st + Octave Presets) + Vocal Mix Gain */}
                     <div className="grid grid-cols-1 lg:grid-cols-[1.45fr_1fr] xl:grid-cols-2 gap-2 xl:gap-2.5 shrink-0">
                       <ConcentricCard level="recessed" padding="none" className="min-w-0 px-2.5 py-2 xl:p-3 space-y-1 xl:space-y-1.5 overflow-hidden">
-                        <div className="flex items-center justify-between gap-1 text-[11px] xl:text-[11.5px] min-w-0">
-                          <span className="text-[#9aa1b2] shrink-0 flex items-center gap-1">
+                        <div className="flex items-center justify-between gap-1 text-[12px] xl:text-[12px] min-w-0">
+                          <span className="text-[var(--ink-secondary)] shrink-0 flex items-center gap-1">
                             <span>
                               {isZh ? (
                                 <>
@@ -1732,18 +1712,18 @@ export function VocalCoverView({
                                     playUiSound('tick', soundEnabled)
                                     setPitchShift(preset.val)
                                   }}
-                                  className={`h-5 px-1.5 xl:px-2 rounded-full text-[10px] font-mono-tabular border transition-colors cursor-pointer ${
+                                  className={`h-5 px-1.5 xl:px-2 rounded-full text-[12px] font-mono-tabular border transition-colors cursor-pointer ${
                                     active
-                                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                                      : 'bg-white/[0.03] border-white/[0.08] text-[#8d95a7] hover:text-[#f4f5f8] hover:border-white/[0.16]'
+                                      ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                                      : 'bg-[var(--surface-inner)] border-[var(--border-default)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                                   }`}
                                 >
                                   {isZh ? preset.labelZh : preset.labelEn}
                                 </button>
                               )
                             })}
-                            <span className="font-mono-tabular text-amber-300 ml-0.5 text-[10.5px] xl:text-[11.5px] w-7 xl:w-8 text-right">
-                              {pitchShift > 0 ? `+${pitchShift}` : pitchShift}st
+                            <span className="font-mono-tabular text-status-amber-ink ml-0.5 text-[12px] min-w-[3rem] whitespace-nowrap text-right">
+                              {pitchShift > 0 ? `+${pitchShift}` : pitchShift} st
                             </span>
                           </div>
                         </div>
@@ -1768,8 +1748,8 @@ export function VocalCoverView({
                           preserveAccompaniment ? '' : 'opacity-45'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1 text-[11px] xl:text-[11.5px] whitespace-nowrap">
-                          <span className="text-[#9aa1b2]">
+                        <div className="flex items-center justify-between gap-1 text-[12px] xl:text-[12px] whitespace-nowrap">
+                          <span className="text-[var(--ink-secondary)]">
                             {isZh ? (
                               <>
                                 <span className="hidden xl:inline">人声</span>混音增益
@@ -1778,13 +1758,13 @@ export function VocalCoverView({
                               'Mix Gain'
                             )}
                           </span>
-                          <span className="font-mono-tabular text-amber-300">
+                          <span className="font-mono-tabular text-status-amber-ink">
                             {vocalGainDb > 0 ? `+${vocalGainDb}` : vocalGainDb} dB
                           </span>
                         </div>
                         <WaveSlider
-                          min={-6}
-                          max={6}
+                          min={-9}
+                          max={9}
                           step={0.5}
                           bars={24}
                           disabled={!preserveAccompaniment}
@@ -1800,11 +1780,11 @@ export function VocalCoverView({
                   <>
                     {/* Lyric Cover Mode (YingMusic-Singer+): New Lyrics + Reference Text + Alignment + Accomp/Gain */}
                     <div className="shrink-0 xl:flex-1 xl:min-h-0 flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between text-[11.5px] shrink-0">
-                        <label htmlFor="cover-new-lyrics" className="text-[#b4bac9] font-medium">
+                      <div className="flex items-center justify-between text-[12px] shrink-0">
+                        <label htmlFor="cover-new-lyrics" className="text-[var(--ink-secondary)] font-medium">
                           {isZh ? '新歌词' : 'New Lyrics'}
                         </label>
-                        <span className="text-[10.5px] text-[#757e92]">
+                        <span className="text-[12px] text-[var(--ink-muted)]">
                           {isZh ? '每行一句 · 自动保留原曲旋律' : 'One line per phrase · keeps original melody'}
                         </span>
                       </div>
@@ -1818,7 +1798,7 @@ export function VocalCoverView({
                             ? '每行一句新歌词，自动按原曲旋律演唱（纯中文免依赖直出 44.1kHz 立体声）'
                             : 'One lyric line per row — sung on the original melody (Chinese zero-dep 44.1kHz stereo)'
                         }
-                        className="w-full xl:flex-1 min-h-[64px] xl:min-h-[82px] px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-2xl bg-[#0b0d12]/90 border border-white/[0.09] text-[12.5px] xl:text-[13px] leading-relaxed text-[#f4f5f8] placeholder:text-[#555e72] focus:outline-none focus:border-amber-400/50 resize-none"
+                        className="w-full xl:flex-1 min-h-[64px] xl:min-h-[82px] px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-2xl bg-[var(--surface-recessed)]/90 border border-[var(--border-subtle)] text-[12.5px] xl:text-[13px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-amber-400/50 resize-none"
                       />
                     </div>
 
@@ -1834,7 +1814,7 @@ export function VocalCoverView({
                             ? '参考音色原文（选择我的声优自动填充，或点右侧识别）'
                             : 'Reference voice transcript (auto-filled or transcribe)'
                         }
-                        className="h-9 px-3.5 rounded-xl bg-[#0b0d12]/90 border border-white/[0.09] text-[12px] text-[#f4f5f8] placeholder:text-[#555e72] focus:outline-none focus:border-amber-400/50 min-w-0"
+                        className="h-9 px-3.5 rounded-xl bg-[var(--surface-recessed)]/90 border border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-amber-400/50 min-w-0"
                       />
                       <PillButton
                         variant="secondary"
@@ -1865,10 +1845,10 @@ export function VocalCoverView({
                         className="w-[116px] shrink-0"
                       >
                         <SelectTrigger
-                          aria-label={isZh ? '歌词对齐模式' : 'Lyric Alignment'}
-                          className="h-9 px-3 bg-[#0b0d12]/90 border-white/[0.09] text-[12px] text-[#e6e9f1]"
+                          title={isZh ? '歌词对齐模式' : 'Lyric Alignment'}
+                          className="h-9 px-3 bg-[var(--surface-recessed)]/90 border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)]"
                         >
-                          <SelectValue />
+                          <span className="sr-only">{isZh ? '歌词对齐模式' : 'Lyric Alignment'} </span><SelectValue />
                         </SelectTrigger>
                         <SelectContent className="min-w-[132px]">
                           <SelectItem value="sentence_level">
@@ -1895,15 +1875,15 @@ export function VocalCoverView({
                         }}
                         className={`flex items-center justify-between gap-2 px-3 py-1.5 xl:px-3.5 xl:py-2 rounded-xl border text-left transition-colors cursor-pointer select-none ${
                           preserveAccompaniment
-                            ? 'bg-amber-500/[0.08] border-amber-400/30 text-[#f4f5f8]'
-                            : 'bg-[#0b0d12]/80 border-white/[0.07] text-[#8d95a7]'
+                            ? 'bg-amber-500/[0.08] border-amber-400/30 text-[var(--ink-primary)]'
+                            : 'bg-[var(--surface-recessed)]/80 border-[var(--border-subtle)] text-[var(--ink-muted)]'
                         }`}
                       >
                         <div className="min-w-0">
                           <div className="text-[12px] font-medium leading-tight">
                             {isZh ? '保留原伴奏' : 'Keep Accompaniment'}
                           </div>
-                          <div className="text-[10.5px] text-[#757e92] leading-tight mt-0.5">
+                          <div className="text-[12px] text-[var(--ink-muted)] leading-tight mt-0.5">
                             {isZh ? 'BS-RoFormer 拆轨混回' : 'BS-RoFormer split & remix'}
                           </div>
                         </div>
@@ -1927,15 +1907,15 @@ export function VocalCoverView({
                           preserveAccompaniment ? '' : 'opacity-45'
                         }`}
                       >
-                        <div className="flex items-center justify-between text-[11.5px]">
-                          <span className="text-[#9aa1b2]">{isZh ? '人声混音增益' : 'Vocal Mix Gain'}</span>
-                          <span className="font-mono-tabular text-amber-300">
+                        <div className="flex items-center justify-between text-[12px]">
+                          <span className="text-[var(--ink-secondary)]">{isZh ? '人声混音增益' : 'Vocal Mix Gain'}</span>
+                          <span className="font-mono-tabular text-status-amber-ink">
                             {vocalGainDb > 0 ? `+${vocalGainDb}` : vocalGainDb} dB
                           </span>
                         </div>
                         <WaveSlider
-                          min={-6}
-                          max={6}
+                          min={-9}
+                          max={9}
                           step={0.5}
                           bars={24}
                           disabled={!preserveAccompaniment}
@@ -1955,10 +1935,10 @@ export function VocalCoverView({
                 {!converting && coverError && (
                   <div
                     role="alert"
-                    className="flex items-start justify-between gap-2 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-400/30 text-[12px] text-rose-200"
+                    className="flex items-start justify-between gap-2 px-3 py-2 rounded-xl bg-status-rose-bg border border-status-rose-border text-[12px] text-status-rose-ink"
                   >
                     <div className="flex items-start gap-2 min-w-0">
-                      <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                      <AlertTriangle className="w-4 h-4 text-status-rose-ink shrink-0 mt-0.5" />
                       <span className="leading-snug">{coverError}</span>
                     </div>
                     <button
@@ -1974,27 +1954,29 @@ export function VocalCoverView({
 
                 {converting && (
                   <div className="rounded-xl bg-status-amber-bg border border-status-amber-border px-3 py-2 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono-tabular text-status-amber-ink">
+                    <div className="flex items-center justify-between gap-2 text-[12px] font-mono-tabular text-status-amber-ink">
                       <span className="inline-flex items-center gap-2 min-w-0 flex-1">
                         <StatusIcon status="syncing" size={14} decorative className="text-status-amber-ink shrink-0" />
                         <span className="min-w-0 flex-1" title={coverTask.stage || undefined}>
-                          <TextShimmer className="block max-w-full truncate text-[11.5px] leading-tight">
+                          <TextShimmer className="block max-w-full truncate text-[12px] leading-tight">
                             {coverTask.stage ||
-                              (mode === 'lyric_cover'
-                                ? preserveAccompaniment
-                                  ? isZh
-                                    ? '分离伴奏 → 新词填唱 (44.1kHz) → 混音…'
-                                    : 'Separating → Lyric Singing (44.1kHz) → Mixing…'
-                                  : isZh
-                                    ? '正在按原曲旋律演唱新歌词…'
-                                    : 'Singing new lyrics on original melody…'
-                                : preserveAccompaniment
-                                  ? isZh
-                                    ? '分离伴奏 → 音色翻唱 → 混音…'
-                                    : 'Separating → Converting → Mixing…'
-                                  : isZh
-                                    ? '正在迁移歌唱音色…'
-                                    : 'Converting singing timbre…')}
+                              (elapsedSec > 0
+                                ? formatWaitPhase('cover', elapsedSec, isZh)
+                                : mode === 'lyric_cover'
+                                  ? preserveAccompaniment
+                                    ? isZh
+                                      ? '分离伴奏 → 新词填唱 (44.1kHz) → 混音…'
+                                      : 'Separating → Lyric Singing (44.1kHz) → Mixing…'
+                                    : isZh
+                                      ? '正在按原曲旋律演唱新歌词…'
+                                      : 'Singing new lyrics on original melody…'
+                                  : preserveAccompaniment
+                                    ? isZh
+                                      ? '分离伴奏 → 音色翻唱 → 混音…'
+                                      : 'Separating → Converting → Mixing…'
+                                    : isZh
+                                      ? '正在迁移歌唱音色…'
+                                      : 'Converting singing timbre…')}
                           </TextShimmer>
                         </span>
                       </span>
@@ -2003,9 +1985,9 @@ export function VocalCoverView({
                         {elapsedSec.toFixed(1)}s
                       </span>
                     </div>
-                    <div className="w-full h-1.5 rounded-full bg-black/10 dark:bg-white/[0.08] overflow-hidden">
+                    <div className="w-full h-1.5 rounded-full bg-black/10 dark:bg-[var(--surface-inner)] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                        className="h-full rounded-full bg-amber-400 transition-[width] duration-300"
                         style={{
                           width: `${Math.max(6, Math.min(100, coverTask.percent || 10))}%`,
                         }}
@@ -2014,35 +1996,50 @@ export function VocalCoverView({
                   </div>
                 )}
 
+                {!converting && activeModeReady && missingInput && (
+                  <p className="text-[12px] text-ink-muted px-1">
+                    {!hasSource
+                      ? isZh
+                        ? '请先上传原曲或录制清唱'
+                        : 'Upload a source song or record a dry vocal first'
+                      : missingInput}
+                  </p>
+                )}
+
                 <div className="flex items-center gap-2">
-                  <PillButton
-                    variant="primary"
-                    size="md"
-                    disabled={converting}
-                    soundEnabled={soundEnabled}
-                    onClick={() => void handleStartCover()}
-                    className="flex-1 h-9"
-                  >
-                    <Sparkles className={`w-3.5 h-3.5 ${converting ? 'animate-spin' : ''}`} />
-                    <span>
-                      {converting
-                        ? isZh
-                          ? `翻唱中 ${elapsedSec.toFixed(1)}s…`
-                          : `Covering ${elapsedSec.toFixed(1)}s…`
-                        : mode === 'lyric_cover'
+                  {backend.checked && backend.ok && !activeModeReady && !converting ? (
+                    <ModelAction gate={gate} open={onOpenSettings} sound={soundEnabled} className="flex-1" />
+                  ) : (
+                    <PillButton
+                      variant="primary"
+                      size="md"
+                      disabled={converting || !activeModeReady || !!missingInput}
+                      title={missingInput}
+                      soundEnabled={soundEnabled}
+                      onClick={() => void handleStartCover()}
+                      className="flex-1 h-9 disabled:border-[var(--border-default)]"
+                    >
+                      <Sparkles className={`w-3.5 h-3.5 ${converting ? 'animate-spin' : ''}`} />
+                      <span>
+                        {converting
                           ? isZh
-                            ? '开始改词翻唱'
-                            : 'Start Lyric Cover'
-                          : isZh
-                            ? '开始 AI 翻唱'
-                            : 'Start AI Cover'}
-                    </span>
-                    {!converting && (
-                      <kbd className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
-                        {modEnterShortcutLabel()}
-                      </kbd>
-                    )}
-                  </PillButton>
+                            ? `翻唱中 ${elapsedSec.toFixed(1)}s…`
+                            : `Covering ${elapsedSec.toFixed(1)}s…`
+                          : mode === 'lyric_cover'
+                            ? isZh
+                              ? '开始改词翻唱'
+                              : 'Start Lyric Cover'
+                            : isZh
+                              ? '开始 AI 翻唱'
+                              : 'Start AI Cover'}
+                      </span>
+                      {!converting && (
+                        <kbd className="font-mono-tabular text-[12px] px-1.5 py-0.5 rounded-md bg-current/12 text-current opacity-80">
+                          {modEnterShortcutLabel()}
+                        </kbd>
+                      )}
+                    </PillButton>
+                  )}
 
                   {converting && (
                     <PillButton
@@ -2067,13 +2064,51 @@ export function VocalCoverView({
               padding="none"
               className="lg:flex-1 lg:min-h-0 flex flex-col overflow-hidden"
             >
+              <AnimatePresence mode="wait" initial={false}>
+                {agentOpen ? (
+                  <motion.div
+                    key="cover-panel-agent"
+                    initial={{ opacity: 0, x: 16 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: 12 }}
+                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                    className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
+                  >
+                    <AgentChat
+                      profile="song"
+                      variant="panel"
+                      isZh={isZh}
+                      context={{
+                        ...(songAgentContext || {}),
+                        board: 'cover',
+                        cover_mode: mode,
+                        voice_id: targetVoiceId,
+                        voice_audio_url: activeTarget?.refAudio || '',
+                        source_audio_url: sourceRemoteUrl || '',
+                        lyrics,
+                      }}
+                      llm={agentLlm}
+                      active={agentOpen}
+                      onResult={onSongAgentResult}
+                      onClose={() => onAgentOpenChange?.(false)}
+                    />
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key="cover-panel-takes"
+                    initial={{ opacity: 0, x: -12 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -12 }}
+                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                    className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
+                  >
               {/* Fixed Non-Scrolling Header */}
-              <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-white/[0.06]">
+              <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--border-subtle)]">
                 <div className="flex items-center gap-2.5">
-                  <h3 className="font-display text-[15px] font-semibold text-[#f4f5f8]">
+                  <h3 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
                     {isZh ? '翻唱试听' : 'Cover Takes'}
                   </h3>
-                  <span className="font-mono-tabular text-[11.5px] text-ink-muted">
+                  <span className="font-mono-tabular text-[12px] text-ink-muted">
                     {coverHistory.length}
                   </span>
                 </div>
@@ -2091,16 +2126,16 @@ export function VocalCoverView({
               </div>
 
               {/* Inner Scrollable Card Body */}
-              <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3 subtle-scroll flex flex-col">
+              <ShortScrollArea className="flex-1 min-h-0" gutterClassName="pr-3.5" contentClassName="px-4 py-4 space-y-3 flex flex-col min-h-full">
                 {coverHistory.length === 0 ? (
                   <ConcentricCard level="recessed" padding="lg" className="flex-1 flex flex-col items-center justify-center text-center py-12 space-y-2.5">
-                    <div className="w-10 h-10 rounded-2xl bg-white/[0.04] border border-white/[0.08] mx-auto flex items-center justify-center text-[#7a8296]">
-                      <Music2 className="w-5 h-5" />
+                    <div className="mx-auto flex items-center justify-center text-[var(--mod-cover)] opacity-80">
+                      <Music2 className="w-7 h-7" />
                     </div>
-                    <p className="text-[13.5px] text-[#b4bac9]">
+                    <p className="text-[13.5px] text-[var(--ink-secondary)]">
                       {isZh ? '还没有翻唱成品' : 'No AI covers yet'}
                     </p>
-                    <p className="text-[12px] text-[#6d7588] max-w-xs mx-auto leading-relaxed">
+                    <p className="text-[13.5px] text-[var(--ink-muted)] max-w-xs mx-auto leading-relaxed">
                       {isZh
                         ? '支持保留原词翻唱与改词填词翻唱，完成后支持完整翻唱 / 纯人声 / 原曲即时切换对比'
                         : 'Supports SVC voice swap and lyric cover — compare full mix, vocals, and original in-place'}
@@ -2145,15 +2180,15 @@ export function VocalCoverView({
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
-                                <div className="font-display text-[14px] font-semibold text-[#f4f5f8] truncate">
+                                <div className="font-display text-[14px] font-semibold text-[var(--ink-primary)] truncate">
                                   {item.targetVoiceName}
                                 </div>
-                                <div className="flex flex-wrap items-center gap-1.5 mt-1 font-mono-tabular text-[10.5px]">
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1 font-mono-tabular text-[12px]">
                                   <span
                                     className={`px-2 py-0.5 rounded-lg border ${
                                       isLyricItem
-                                        ? 'bg-rose-500/12 border-rose-400/25 text-rose-300'
-                                        : 'bg-white/[0.04] border-white/[0.08] text-[#aeb5c5]'
+                                        ? 'bg-status-rose-bg border-status-rose-border text-status-rose-ink'
+                                        : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-ink-secondary'
                                     }`}
                                   >
                                     {isLyricItem
@@ -2164,33 +2199,33 @@ export function VocalCoverView({
                                         ? '保留原词翻唱'
                                         : 'SVC'}
                                   </span>
-                                  <span className="px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-[#9aa1b2]">
+                                  <span className="px-2 py-0.5 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[var(--ink-secondary)]">
                                     {item.duration.toFixed(1)}s
                                   </span>
                                   {item.separated && (
-                                    <span className="px-2 py-0.5 rounded-lg bg-emerald-500/12 border border-emerald-400/25 text-emerald-300">
+                                    <span className="px-2 py-0.5 rounded-lg bg-status-emerald-bg border border-status-emerald-border text-status-emerald-ink">
                                       {isZh ? '含伴奏' : 'Accomp'}
                                     </span>
                                   )}
                                   {!isLyricItem && item.pitchShift !== 0 && (
-                                    <span className="px-2 py-0.5 rounded-lg bg-amber-500/12 border border-amber-400/25 text-amber-300">
+                                    <span className="px-2 py-0.5 rounded-lg bg-status-amber-bg border border-status-amber-border text-status-amber-ink">
                                       {item.pitchShift > 0 ? `+${item.pitchShift}` : item.pitchShift} st
                                     </span>
                                   )}
                                 </div>
                                 {isLyricItem && item.lyrics && (
-                                  <p className="text-[11.5px] text-[#858d9f] truncate mt-1.5">
+                                  <p className="text-[12px] text-[#858d9f] truncate mt-1.5">
                                     “{item.lyrics.replace(/\n+/g, ' / ').slice(0, 64)}”
                                   </p>
                                 )}
                               </div>
-                              <span className="shrink-0 font-mono-tabular text-[11px] text-[#737c91]">
+                              <span className="shrink-0 font-mono-tabular text-[12px] text-[var(--ink-muted)]">
                                 {item.createdAt}
                               </span>
                             </div>
 
                             {/* Interactive Scrubbable Waveform */}
-                            <div className="rounded-xl bg-[#0b0d12]/90 border border-white/[0.06] px-3 py-2">
+                            <div className="rounded-xl bg-[var(--surface-recessed)]/90 border border-[var(--border-subtle)] px-3 py-2">
                               <WaveformPlayer
                                 audioUrl={stemInfo.url}
                                 duration={item.duration}
@@ -2246,7 +2281,7 @@ export function VocalCoverView({
                                   soundEnabled={soundEnabled}
                                   onClick={() => handleDownloadItem(item, activeStem)}
                                 >
-                                  <Download className="w-3 h-3 text-amber-300" />
+                                  <Download className="w-3 h-3" />
                                   <span>WAV</span>
                                 </PillButton>
                                 <PillButton
@@ -2256,7 +2291,7 @@ export function VocalCoverView({
                                   onClick={() => handleDeleteItem(item.id)}
                                   aria-label={txt(COPY.a11y.deleteCover, isZh)}
                                 >
-                                  <Trash2 className="w-3 h-3 text-[#7f8799] hover:text-rose-300" />
+                                  <Trash2 className="w-3 h-3 text-ink-muted hover:text-status-rose-ink" />
                                 </PillButton>
                               </div>
                             </div>
@@ -2266,7 +2301,7 @@ export function VocalCoverView({
                               item.separated &&
                               item.vocalsOnlyUrl &&
                               item.instrumentalUrl && (
-                                <div className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[#0b0d12]/90 border border-amber-400/25">
+                                <div className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[var(--surface-recessed)]/90 border border-amber-400/25">
                                   <div className="flex-1 min-w-0">
                                     <InlineSlider
                                       label={isZh ? '人声增益' : 'Vocal Gain'}
@@ -2302,13 +2337,14 @@ export function VocalCoverView({
                     })}
                   </AnimatePresence>
                 )}
-              </div>
+              </ShortScrollArea>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </ConcentricCard>
           </div>
         </div>
       </div>
-
-      {typeof document !== 'undefined' ? createPortal(tuningPopover, document.body) : tuningPopover}
     </div>
   )
 }
