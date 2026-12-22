@@ -318,11 +318,11 @@ jobs:
           test -s SHA256SUMS
           sha256sum --strict --check SHA256SUMS
 
-      - name: Publish GitHub Release (unsigned community preview)
+      - name: Publish GitHub Release (unsigned community build)
         uses: softprops/action-gh-release@v2
         with:
           draft: false
-          prerelease: true
+          prerelease: false
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
