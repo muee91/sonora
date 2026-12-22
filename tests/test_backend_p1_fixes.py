@@ -373,14 +373,15 @@ class Batch2CancelAndBoundsTests(unittest.TestCase):
         self.assertIn("volume=9.00dB", AudioCppAddonManager.build_cover_mix_filter(9.0, vocal_polish=False))
         client = TestClient(server.app)
         # ±10 dB must be rejected with 400 (range is -9..9 dB).
-        res = client.post(
-            "/api/music/cover",
-            data={
-                "source_song_url": "/demo_audio/casting/v01.wav",
-                "target_voice_id": "breeze_preset_01",
-                "vocal_gain_db": "10.0",
-            },
-        )
+        with patch.object(server.addon_manager, "is_installed", return_value=True):
+            res = client.post(
+                "/api/music/cover",
+                data={
+                    "source_song_url": "/demo_audio/casting/v01.wav",
+                    "target_voice_id": "breeze_preset_01",
+                    "vocal_gain_db": "10.0",
+                },
+            )
         self.assertEqual(res.status_code, 400)
         self.assertIn("-9 到 9 dB", res.text)
 

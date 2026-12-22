@@ -82,7 +82,10 @@ class YueTests(unittest.TestCase):
                 app, base_url="http://testserver/api/music/flash/"
             ) as client:
                 self.assertFalse(client.get("status").json()["yuePlan"]["ready"])
-                with patch("flash_native.NativeInstall.start"):
+                with (
+                    patch.object(native.sys, "platform", "darwin"),
+                    patch("flash_native.NativeInstall.start"),
+                ):
                     self.assertEqual(
                         client.post("models/install", json={"model": "yue2"}).json(),
                         {"installing": True},
