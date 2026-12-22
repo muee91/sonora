@@ -213,7 +213,7 @@ jobs:
           with socket.socket() as s:
               s.bind(("127.0.0.1", 0))
               port = s.getsockname()[1]
-          with tempfile.TemporaryDirectory() as td:
+          with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
               env = dict(os.environ, HOST="127.0.0.1", PORT=str(port), SONORA_DATA_DIR=td, SONORA_DISABLE_UPDATE_CHECK="1")
               proc = subprocess.Popen([str(bin_path)], cwd=td, env=env)
               try:
@@ -235,11 +235,19 @@ jobs:
                       assert r.status == 200 and b"<html" in r.read(4096).lower()
                   print(f"Sidecar smoke OK: version={data.get('version')} ffmpeg_ready={data.get('ffmpeg_ready')}")
               finally:
-                  proc.terminate()
+                  if os.name == "nt":
+                      subprocess.run(
+                          ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                          stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,
+                      )
+                  else:
+                      proc.terminate()
                   try:
                       proc.wait(timeout=5)
                   except subprocess.TimeoutExpired:
                       proc.kill()
+                      proc.wait(timeout=5)
           PY
 
       - name: Install cargo-binstall
