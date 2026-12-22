@@ -580,11 +580,14 @@ class ReleaseAuditP0P1RegressionTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertIn("is_git_repo", res.json())
 
+        import os
+        import tempfile
+
         self.assertTrue(server._STORAGE_MIGRATION_LOCK.acquire(blocking=False))
         try:
             r_lock = client.post(
                 "/api/storage/paths",
-                json={"models_dir": "/tmp/sonora_other_models_lock_test", "migrate": True},
+                json={"models_dir": os.path.join(tempfile.gettempdir(), "sonora_other_models_lock_test"), "migrate": True},
             )
             self.assertEqual(r_lock.status_code, 409)
         finally:

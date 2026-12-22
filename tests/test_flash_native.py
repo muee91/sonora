@@ -349,11 +349,14 @@ class NativeFlashTests(unittest.TestCase):
         prev = server._LAST_HEAVY_ACTIVITY.get("flash")
         try:
             server._LAST_HEAVY_ACTIVITY["flash"] = 1.0
-            with patch.object(server.flash_native, "worker", fake):
+            with (
+                patch.object(server.flash_native, "worker", fake),
+                patch.object(server.time, "monotonic", return_value=500.0),
+            ):
                 released = server._release_inactive_engines(stale_before=100.0)
             self.assertEqual(released, [])
             fake.release.assert_called_once_with(idle_grace_sec=120.0)
-            self.assertGreater(server._LAST_HEAVY_ACTIVITY["flash"], 100.0)
+            self.assertEqual(server._LAST_HEAVY_ACTIVITY["flash"], 500.0)
         finally:
             if prev is None:
                 server._LAST_HEAVY_ACTIVITY.pop("flash", None)
