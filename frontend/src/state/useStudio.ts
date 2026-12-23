@@ -10,6 +10,7 @@ import type {
   SchedulerStatus,
 } from '../api/client'
 
+export type WorkspaceView = 'song' | 'voice' | 'sfx' | 'process' | 'library' | 'models'
 export type StudioMode = 'scratchpad' | 'canvas'
 export type InspectorTab = 'clip' | 'producer' | 'compute'
 

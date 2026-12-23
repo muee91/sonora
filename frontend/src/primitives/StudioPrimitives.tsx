@@ -1,37 +1,68 @@
 import type { ReactNode } from 'react'
+import { AlertCircle, ArrowRight, CheckCircle2, Menu } from 'lucide-react'
+import { BrandMark } from '../components/BrandMark'
 
-/** Hard 3-zone studio shell eliminating scroll clipping and baseline drift by construction. */
-export function StudioFrame({
-  topBar,
-  main,
-  inspector,
-  inspectorOpen,
-  onCloseInspector,
+/** Left-navigation shell: fixed 220px sidebar on desktop, slide-over drawer on mobile. */
+export function AppShell({
+  sidebar,
+  sidebarOpen,
+  onOpenSidebar,
+  onCloseSidebar,
+  mobileTitle,
+  children,
+  bottomPlayer,
 }: {
-  topBar: ReactNode
-  main: ReactNode
-  inspector: ReactNode
-  inspectorOpen: boolean
-  onCloseInspector: () => void
+  sidebar: ReactNode
+  sidebarOpen: boolean
+  onOpenSidebar: () => void
+  onCloseSidebar: () => void
+  mobileTitle: string
+  children: ReactNode
+  bottomPlayer?: ReactNode
 }) {
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[var(--surface-canvas)] text-[var(--ink-primary)] select-none">
-      <header className="shrink-0 h-14 border-b border-[var(--border-subtle)] bg-[var(--surface-sidebar)] px-3.5 flex items-center">
-        {topBar}
-      </header>
-      <div className="flex-1 min-h-0 flex overflow-hidden relative">
-        <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">{main}</main>
-        {inspectorOpen && (
-          <>
-            <div
-              className="fixed inset-0 top-14 bg-black/40 z-30 lg:hidden"
-              onClick={onCloseInspector}
-              aria-hidden="true"
-            />
-            <aside className="fixed lg:static right-0 top-14 bottom-0 z-40 w-[360px] max-w-[92vw] lg:w-[380px] shrink-0 min-h-0 border-l border-[var(--border-subtle)] bg-[var(--surface-sidebar)] flex flex-col overflow-hidden shadow-2xl lg:shadow-none">
-              {inspector}
-            </aside>
-          </>
+    <div className="h-screen w-screen overflow-hidden flex bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex w-[220px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-sidebar)] select-none">
+        {sidebar}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {sidebarOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/50 lg:hidden"
+            onClick={onCloseSidebar}
+            aria-hidden="true"
+          />
+          <aside className="fixed inset-y-0 left-0 z-50 w-[248px] max-w-[82vw] flex flex-col border-r border-[var(--border-default)] bg-[var(--surface-sidebar)] shadow-2xl lg:hidden select-none">
+            {sidebar}
+          </aside>
+        </>
+      )}
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+        {/* Mobile Header */}
+        <header className="lg:hidden shrink-0 h-12 px-3 border-b border-[var(--border-subtle)] bg-[var(--surface-sidebar)] flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenSidebar}
+            aria-label="打开导航菜单"
+            className="w-8 h-8 rounded-[7px] flex items-center justify-center text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] cursor-pointer"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+          <BrandMark variant="tile" className="w-6 h-6" />
+          <span className="font-display text-[14px] font-semibold truncate">{mobileTitle}</span>
+        </header>
+
+        <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">{children}</main>
+
+        {bottomPlayer && (
+          <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-sidebar)]">
+            {bottomPlayer}
+          </div>
         )}
       </div>
     </div>
@@ -39,29 +70,7 @@ export function StudioFrame({
 }
 
 export function ActionBar({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <div className={`flex items-center gap-2 h-9 shrink-0 ${className}`}>{children}</div>
-}
-
-export function InspectorSection({
-  title,
-  action,
-  children,
-}: {
-  title: string
-  action?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <section className="px-4 py-3.5 border-b border-[var(--border-subtle)]">
-      <div className="flex items-center justify-between gap-2 mb-2.5">
-        <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-          {title}
-        </h3>
-        {action}
-      </div>
-      {children}
-    </section>
-  )
+  return <div className={`flex items-center gap-2 shrink-0 ${className}`}>{children}</div>
 }
 
 export function MetricPill({
@@ -89,7 +98,7 @@ export function MetricPill({
   )
 }
 
-export function LevelMeter({ level, width = 44 }: { level: number; width?: number }) {
+export function LevelMeter({ level, width = 56 }: { level: number; width?: number }) {
   const pct = Math.max(0, Math.min(100, Math.round(level * 100)))
   const color = pct > 88 ? '#f43f5e' : pct > 68 ? '#e59328' : '#10b981'
   return (
@@ -140,9 +149,54 @@ export function SegmentControl<T extends string>({
 
 export function InlineBadge({ dotColor, label }: { dotColor: string; label: string }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--ink-primary)] whitespace-nowrap">
+    <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--ink-secondary)] whitespace-nowrap">
       <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: dotColor }} />
       {label}
     </span>
+  )
+}
+
+/** Honest model availability strip displayed at the top of each creation workspace. */
+export function EngineStatusBanner({
+  ready,
+  label,
+  hint,
+  onOpenModels,
+}: {
+  ready: boolean
+  label: string
+  hint: string
+  onOpenModels: () => void
+}) {
+  return (
+    <div
+      className={`rounded-[10px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[12px] ${
+        ready
+          ? 'bg-[var(--status-emerald-bg)] text-[var(--status-emerald-ink)]'
+          : 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)]'
+      }`}
+    >
+      <div className="flex items-start sm:items-center gap-2 min-w-0">
+        {ready ? (
+          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+        ) : (
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+        )}
+        <div className="min-w-0">
+          <span className="font-medium">{label}</span>
+          {hint && <span className="opacity-85 hidden md:inline"> · {hint}</span>}
+        </div>
+      </div>
+      {!ready && (
+        <button
+          type="button"
+          onClick={onOpenModels}
+          className="h-6 px-2.5 rounded-[6px] bg-[var(--surface-card)]/90 text-[var(--ink-primary)] hover:bg-[var(--surface-card)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+        >
+          去安装模型
+          <ArrowRight className="w-3 h-3" />
+        </button>
+      )}
+    </div>
   )
 }

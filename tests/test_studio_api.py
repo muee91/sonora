@@ -103,3 +103,62 @@ class TestStudioApi(unittest.TestCase):
         proc = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "gen_contract.py"), "--check"], capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, f"Contract drift: {proc.stderr or proc.stdout}")
         self.assertTrue(os.path.exists(REPO_ROOT / "frontend" / "src" / "api" / "schema.generated.ts"))
+
+    def test_download_workspace_params_and_stems(self) -> None:
+        demo = self.client.post("/api/projects/demo")
+        self.assertEqual(demo.status_code, 200)
+        pid = demo.json()["id"]
+        try:
+            gen = self.client.post(
+                f"/api/projects/{pid}/scratchpad/generate",
+                json={
+                    "prompt": "温暖木吉他旋律",
+                    "lyrics": "[主歌] 晚风吹过",
+                    "role": "music",
+                    "duration_s": 2.5,
+                    "instrumental": False,
+                    "bpm": 96,
+                    "instructions": "轻柔舒缓",
+                    "track_type": "bgm",
+                },
+            )
+            self.assertEqual(gen.status_code, 200)
+            body = gen.json()
+            clip_id = body["clip_id"]
+            asset_id = body["asset_id"]
+            self.assertTrue(clip_id and asset_id)
+
+            # Safe WAV download
+            dl = self.client.get(f"/api/media/{asset_id}/download?filename=my_song")
+            self.assertEqual(dl.status_code, 200)
+            self.assertIn("audio/wav", dl.headers.get("content-type", ""))
+            self.assertIn("my_song.wav", dl.headers.get("content-disposition", ""))
+
+            # Path traversal filename must be sanitized
+            dl_unsafe = self.client.get(f"/api/media/{asset_id}/download?filename=../../evil.wav")
+            self.assertEqual(dl_unsafe.status_code, 200)
+            cd = dl_unsafe.headers.get("content-disposition", "")
+            self.assertNotIn("..", cd)
+            self.assertNotIn("/", cd)
+
+            # Region action with explicit prompt text
+            reg = self.client.post(
+                f"/api/projects/{pid}/clips/{clip_id}/region-action",
+                json={"action": "lyric_fix", "start_s": 0.2, "end_s": 1.2, "prompt": "改为：月光落在窗台"},
+            )
+            self.assertEqual(reg.status_code, 200)
+            updated_clip = next(
+                cl for tr in reg.json()["project"]["tracks"] for cl in tr["clips"] if cl["id"] == clip_id
+            )
+            self.assertEqual(updated_clip["takes"][-1]["prompt"], "改为：月光落在窗台")
+
+            # Separate stems returns both stem_clip_ids and stem_asset_ids
+            split = self.client.post(f"/api/projects/{pid}/clips/{clip_id}/separate-stems")
+            self.assertEqual(split.status_code, 200)
+            sb = split.json()
+            self.assertEqual(len(sb["stem_clip_ids"]), 2)
+            self.assertIn("vocal", sb["stem_asset_ids"])
+            self.assertIn("backing", sb["stem_asset_ids"])
+        finally:
+            self.client.delete(f"/api/projects/{pid}")
+

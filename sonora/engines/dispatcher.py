@@ -72,6 +72,11 @@ class CapabilityDispatcher:
         seed: Optional[int],
         dst_path: Path,
         preferred_engine: Optional[str] = None,
+        instructions: str = "",
+        ref_audio_path: Optional[Path] = None,
+        instrumental: Optional[bool] = None,
+        bpm: Optional[float] = None,
+        track_type: str = "sfx",
     ) -> str:
         cap: CapabilityId = "sfx.generate" if role == "sfx" else ("voice.tts" if role in ("vocal", "voice", "adr") else "music.generate")
         engine_id = self.resolve_engine(cap, preferred_engine=preferred_engine)
@@ -80,29 +85,48 @@ class CapabilityDispatcher:
             try:
                 with self.scheduler.acquire(engine_id):
                     if engine_id == "breeze_tts_2":
-                        wav_bytes = self.engines.breeze.synthesize(text=lyrics.strip() or prompt, instructions="", seed=seed)
+                        wav_bytes = self.engines.breeze.synthesize(
+                            text=lyrics.strip() or prompt,
+                            instructions=instructions,
+                            ref_audio_path=ref_audio_path,
+                            seed=seed,
+                        )
                         dst_path.write_bytes(wav_bytes)
                         return engine_id
                     if engine_id == "stable_audio_3":
-                        self.engines.sfx.generate(prompt=prompt, out_path=dst_path, duration=duration_s, seed=seed, track_type="sfx")
+                        self.engines.sfx.generate(
+                            prompt=prompt,
+                            out_path=dst_path,
+                            duration=duration_s,
+                            seed=seed,
+                            track_type=track_type or "sfx",
+                        )
                         if dst_path.is_file() and dst_path.stat().st_size > 44:
                             return engine_id
                     if engine_id == "ace_music_flash_gguf":
                         addon_id = "ace_music" if self.engines.addons.is_installed("ace_music") else "ace_music_q4"
+                        is_inst = bool(instrumental) if instrumental is not None else (not bool(lyrics.strip()))
+                        style = prompt
+                        if bpm and "bpm" not in style.lower():
+                            style = f"{style}, {int(round(bpm))} BPM"
                         wav_bytes, _sr = self.engines.addons.generate_song_ace_music(
-                            lyrics=lyrics,
-                            style_prompt=prompt,
+                            lyrics="" if is_inst else lyrics,
+                            style_prompt=style,
                             duration_sec=duration_s,
-                            instrumental=not bool(lyrics.strip()),
+                            instrumental=is_inst,
                             seed=seed,
                             addon_id=addon_id,
                         )
                         dst_path.write_bytes(wav_bytes)
                         return engine_id
                     if engine_id == "ace_step_1_5":
+                        is_inst = bool(instrumental) if instrumental is not None else (not bool(lyrics.strip()))
+                        style = prompt
+                        if bpm and "bpm" not in style.lower():
+                            style = f"{style}, {int(round(bpm))} BPM"
                         wav_bytes, _sr = self.engines.addons.generate_song_ace_step(
-                            lyrics=lyrics or "[Instrumental]",
-                            style_prompt=prompt,
+                            lyrics="[Instrumental]" if is_inst else (lyrics or "[Instrumental]"),
+                            style_prompt=style,
                             duration_sec=duration_s,
                             seed=seed,
                         )
@@ -126,6 +150,8 @@ class CapabilityDispatcher:
         dst_path: Path,
         target_lufs: float = -14.0,
         preferred_engine: Optional[str] = None,
+        prompt: str = "",
+        ref_audio_path: Optional[Path] = None,
     ) -> str:
         cap_map: Dict[str, CapabilityId] = {
             "repaint": "music.repaint",
@@ -147,6 +173,54 @@ class CapabilityDispatcher:
                     return "bs_roformer"
             except Exception as exc:
                 logger.warning("BS-RoFormer isolation failed (%s); falling back to studio_dsp.", exc)
+
+        if self.engines is not None and engine_id == "cosyvoice_3" and action == "voice_convert" and ref_audio_path and ref_audio_path.is_file():
+            try:
+                with self.scheduler.acquire("cosyvoice_3"):
+                    vc_bytes = self.engines.addons.run_voice_conversion(src_path, ref_audio_path)
+                    dst_path.write_bytes(vc_bytes)
+                    return "cosyvoice_3"
+            except Exception as exc:
+                logger.warning("CosyVoice3 voice conversion failed (%s); falling back to studio_dsp.", exc)
+
+        if self.engines is not None and engine_id == "breeze_tts_2" and action == "adr_patch" and prompt.strip():
+            rep_tmp = dst_path.parent / "adr_replacement.wav"
+            try:
+                with self.scheduler.acquire("breeze_tts_2"):
+                    wav_bytes = self.engines.breeze.synthesize(
+                        text=prompt.strip(),
+                        instructions=str((params or {}).get("instructions") or ""),
+                        ref_audio_path=ref_audio_path,
+                    )
+                    rep_tmp.write_bytes(wav_bytes)
+                from sonora.media.dsp import splice_region_crossfade
+
+                splice_region_crossfade(src_path, rep_tmp, start_s, end_s, dst_path)
+                return "breeze_tts_2"
+            except Exception as exc:
+                logger.warning("Breeze-TTS-2 ADR patch failed (%s); falling back to studio_dsp.", exc)
+            finally:
+                rep_tmp.unlink(missing_ok=True)
+
+        if self.engines is not None and engine_id == "stable_audio_3" and action == "sfx_bed" and prompt.strip():
+            rep_tmp = dst_path.parent / "sfx_replacement.wav"
+            try:
+                with self.scheduler.acquire("stable_audio_3"):
+                    self.engines.sfx.generate(
+                        prompt=prompt.strip(),
+                        out_path=rep_tmp,
+                        duration=max(1.0, end_s - start_s),
+                        track_type="sfx",
+                    )
+                if rep_tmp.is_file() and rep_tmp.stat().st_size > 44:
+                    from sonora.media.dsp import splice_region_crossfade
+
+                    splice_region_crossfade(src_path, rep_tmp, start_s, end_s, dst_path)
+                    return "stable_audio_3"
+            except Exception as exc:
+                logger.warning("Stable Audio 3 region SFX failed (%s); falling back to studio_dsp.", exc)
+            finally:
+                rep_tmp.unlink(missing_ok=True)
 
         with self.scheduler.acquire("studio_dsp"):
             transform_region_dsp(src_path, start_s, end_s, action, params, dst_path, target_lufs=target_lufs)

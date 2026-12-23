@@ -335,6 +335,26 @@ def build_api_router(rt: "SonoraAppRuntime") -> APIRouter:
             _raise_http(exc)
             raise
 
+    @router.get("/media/{asset_id}/download")
+    def download_media_audio(asset_id: str, filename: Optional[str] = Query(default=None, max_length=180)) -> FileResponse:
+        try:
+            blob_path = cas.resolve_blob_path(asset_id)
+            raw_name = (filename or "").strip()
+            # Strip path separators, quotes, traversal dots, and control chars.
+            cleaned = raw_name.replace("/", "_").replace("\\", "_").replace('"', "").replace("\x00", "")
+            cleaned = "".join(ch for ch in cleaned if ch.isprintable() and ch not in ("\r", "\n"))
+            cleaned = cleaned.replace("..", "_").strip(" ._")
+            if not cleaned:
+                safe_name = f"sonora_{asset_id[:8]}.wav"
+            elif cleaned.lower().endswith(".wav"):
+                safe_name = cleaned
+            else:
+                safe_name = f"{cleaned}.wav"
+            return FileResponse(blob_path, media_type="audio/wav", filename=safe_name, headers={"X-Content-Type-Options": "nosniff"})
+        except Exception as exc:
+            _raise_http(exc)
+            raise
+
     @router.get("/media/{asset_id}/peaks")
     def get_media_peaks(asset_id: str) -> Dict[str, Any]:
         try:

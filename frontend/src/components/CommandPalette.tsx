@@ -78,7 +78,7 @@ export function CommandPalette({
                 onClose()
               }
             }}
-            placeholder="输入命令：切换灵感/画布、制作人诊断、分轨、混缩、算力..."
+            placeholder="输入命令：写歌、配音、音效、音频处理、素材库、模型与设置..."
             className="flex-1 bg-transparent text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
           <span className="text-[10.5px] font-mono-tabular text-[var(--ink-muted)]">ESC</span>

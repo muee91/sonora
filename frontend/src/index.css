@@ -40,6 +40,7 @@
     --surface-hover: rgba(255, 255, 255, 0.055);
     --signal-accent: #e59328;
     --signal-accent-soft: #f0a848;
+    --signal-accent-ink: #0b0c0e;
     --ink-primary: #f2f3f5;
     --ink-secondary: #b1b7c3;
     --ink-muted: #858c9a;
@@ -70,6 +71,7 @@
     --surface-hover: rgba(28, 27, 25, 0.05);
     --signal-accent: #c9581f;
     --signal-accent-soft: #b64e19;
+    --signal-accent-ink: #ffffff;
     --ink-primary: #1c1b19;
     --ink-secondary: #4e4942;
     --ink-muted: #6e6860;

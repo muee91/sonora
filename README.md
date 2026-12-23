@@ -13,10 +13,10 @@
 
 ## 相比 `main` 的核心重构
 
-- **一个作品画布，告别 10 个割裂页面**：打开 `/` 直接进入统一工作室——在 **「灵感 Scratchpad」**（一句话出声 + 试听架）与 **「画布 Canvas」**（HiDPI 多轨非破坏式时间轴）间自由切换；拖拽波形选区即可触发重绘编曲、改词重唱、换声线、ADR 补字、音效铺底、人声隔离、拆轨分轨与 4x 过采样响度母带，每次操作派生为支持**响度对齐瞬时 A/B 切换**的 Take 分支。
-- **后端 SQLite WAL + CAS 单一真相源**：彻底移除 20MB `studio_state.json` 全量同步；项目图谱、资产血缘链、跨重启线性撤销/重做与 SSE 事件流全由后端 SQLite 统一驱动；SHA-256 内容寻址媒体库（CAS）支持精确 SQL 引用计数软回收与 `.sonora` 便携工程包导入导出（亦提供旧版 `studio_state.json` 只读迁移入口）。
-- **统一算力调度器 + 保留并直连全部核心本地引擎**：`server.py` 从 12,900+ 行瘦身至约 **160 行**，所有核心引擎（`breeze_engine.py`、`sfx_engine.py`、`audiocpp_addons.py`、`local_llm_engine.py`、`flash_native.py`、`audio_mastering.py`）统一注册到内存预算 LRU 调度器中，支持在右侧「算力 Compute」一键安装/预热/释放；未下载神经权重时自动回退至零显存内置 DSP，开箱即用。
-- **长了耳朵的跨领域制作人（Audio-in-the-Loop）**：先用真实波形检测 LUFS、峰值、削波、直流偏置、静音空档与跨轨掩蔽，再生成可逐项勾选、并在时间轴虚线预览的 **Timeline Diff 提案**，应用后合并为单步 `⌘Z` 整体撤销检查点。
+- **4 个独立心智工作台 + 统一素材库与模型中心**：打开 `/` 即可在左侧一眼看到 **写歌 / 配音 / 音效 / 音频处理 / 素材库 / 模型与设置** 六个入口；每个工作台只保留当前任务真正需要的表单、常驻可见的操作按钮与内联参数栏（如改词重唱、选段补字、换声线、响度母带规整、人声/伴奏分离），不再把不同创作心智强行揉进同一张多轨时间轴，也不再堆砌底层工程术语。
+- **诚实透明的本地模型状态与一键导出**：每个工作台顶部明确提示对应本地模型是否已安装（未安装时说明为内置试听/处理模式并提供一键跳转安装），所有音频均支持响度对齐 A/B 试听与直连 `GET /api/media/{id}/download` 导出 WAV / 分轨。
+- **后端 SQLite WAL + CAS 单一真相源**：彻底移除 20MB `studio_state.json` 全量同步；项目、音频资产、版本历史、跨重启撤销/重做与 SSE 事件流全由后端 SQLite 统一驱动；SHA-256 内容寻址媒体库（CAS）支持精确引用计数清理与 `.sonora` 备份导入导出（含旧版 `studio_state.json` 只读迁移）。
+- **统一算力调度器 + 保留并直连全部核心本地引擎**：`server.py` 从 12,900+ 行瘦身至约 **160 行**，所有核心引擎（`breeze_engine.py`、`sfx_engine.py`、`audiocpp_addons.py`、`local_llm_engine.py`、`flash_native.py`、`audio_mastering.py`）统一注册到内存预算 LRU 调度器中，支持在「模型与设置」一键安装/取消/预热/释放/删除权重；未下载神经权重时自动回退至零显存内置 DSP，开箱即用。
 - **单一契约自动生成**：后端 Pydantic v2 Schema 通过 `scripts/gen_contract.py` 自动生成 `frontend/src/api/schema.generated.ts`，杜绝前后端手写类型漂移。
 
 完整架构说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

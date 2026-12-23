@@ -118,6 +118,8 @@ class DagPipelineRunner:
         raw_wav, norm_wav = tmp_dir / "raw.wav", tmp_dir / "norm.wav"
         target_lufs = -12.0 if req.role == "music" else (-18.0 if req.role == "sfx" else project.target_lufs)
 
+        ref_audio_path: Optional[Path] = self.cas.resolve_blob_path(req.ref_asset_id) if req.ref_asset_id else None
+
         try:
             def _resolve(ctx: Dict[str, Any]) -> str:
                 cap = "sfx.generate" if req.role == "sfx" else ("voice.tts" if req.role in ("vocal", "voice", "adr") else "music.generate")
@@ -127,8 +129,18 @@ class DagPipelineRunner:
 
             def _gen(ctx: Dict[str, Any]) -> str:
                 eid = self.dispatcher.generate_audio(
-                    prompt=req.prompt, lyrics=req.lyrics, role=req.role,
-                    duration_s=req.duration_s, seed=req.seed, dst_path=raw_wav, preferred_engine=ctx.get("engine_id"),
+                    prompt=req.prompt,
+                    lyrics=req.lyrics,
+                    role=req.role,
+                    duration_s=req.duration_s,
+                    seed=req.seed,
+                    dst_path=raw_wav,
+                    preferred_engine=ctx.get("engine_id"),
+                    instructions=req.instructions,
+                    ref_audio_path=ref_audio_path,
+                    instrumental=req.instrumental,
+                    bpm=req.bpm,
+                    track_type=req.track_type,
                 )
                 ctx["engine_id"] = eid
                 return f"生成 {req.duration_s:.1f}s ({eid})"
@@ -146,10 +158,21 @@ class DagPipelineRunner:
                 asset = self.store.upsert_media_asset(self.cas.ingest_file(norm_wav, filename=f"{req.role}_idea.wav", target_lufs=target_lufs))
                 track_id = req.track_id or self.store.ensure_track_for_role(project_id, req.role).id
                 title = (req.clip_name or req.prompt.strip().splitlines()[0][:28] or f"{req.role.title()} Idea").strip()
+                take_params: Dict[str, Any] = {"duration_s": req.duration_s, "seed": req.seed, "role": req.role}
+                if req.instructions:
+                    take_params["instructions"] = req.instructions
+                if req.ref_asset_id:
+                    take_params["ref_asset_id"] = req.ref_asset_id
+                if req.instrumental is not None:
+                    take_params["instrumental"] = req.instrumental
+                if req.bpm is not None:
+                    take_params["bpm"] = req.bpm
+                if req.track_type:
+                    take_params["track_type"] = req.track_type
                 clip, take = self.store.create_clip_with_take(
                     project_id, track_id, asset, title, start_s=req.start_s, label="Take 1",
                     engine_id=str(ctx.get("engine_id") or "studio_dsp"), prompt=req.prompt,
-                    params={"duration_s": req.duration_s, "seed": req.seed, "role": req.role},
+                    params=take_params,
                     operation="scratchpad_generate", record_undo=record_undo,
                 )
                 ctx.update({"clip_id": clip.id, "take_id": take.id, "asset_id": asset.asset_id})
@@ -181,9 +204,15 @@ class DagPipelineRunner:
             raise ValueError("Region end_s must be greater than start_s.")
 
         src_blob = self.cas.resolve_blob_path(active.asset_id)
+        raw_ref_id = str((req.params or {}).get("ref_asset_id") or "").strip()
+        ref_audio_path: Optional[Path] = self.cas.resolve_blob_path(raw_ref_id) if raw_ref_id else None
         tmp_dir = Path(tempfile.mkdtemp(prefix="sonora_reg_"))
         spliced_wav, norm_wav = tmp_dir / "spliced.wav", tmp_dir / "norm.wav"
-        target_lufs = project.target_lufs
+        raw_lufs = (req.params or {}).get("target_lufs")
+        try:
+            target_lufs = max(-30.0, min(-5.0, float(raw_lufs))) if raw_lufs is not None else project.target_lufs
+        except (TypeError, ValueError):
+            target_lufs = project.target_lufs
         labels = {
             "repaint": "重绘编曲", "lyric_fix": "改词重唱", "voice_convert": "换声线",
             "adr_patch": "ADR 补字", "sfx_bed": "音效铺底", "isolate": "人声隔离",
@@ -199,7 +228,8 @@ class DagPipelineRunner:
             def _proc(ctx: Dict[str, Any]) -> str:
                 eid = self.dispatcher.process_region(
                     src_path=src_blob, start_s=req.start_s, end_s=req.end_s, action=req.action,
-                    params=req.params, dst_path=spliced_wav, target_lufs=target_lufs, preferred_engine=req.preferred_engine,
+                    params=req.params, dst_path=spliced_wav, target_lufs=target_lufs,
+                    preferred_engine=req.preferred_engine, prompt=req.prompt, ref_audio_path=ref_audio_path,
                 )
                 ctx["engine_id"] = eid
                 return f"{req.start_s:.2f}s–{req.end_s:.2f}s · {label_zh}"
@@ -266,16 +296,26 @@ class DagPipelineRunner:
                 v_cl, v_tk = self.store.create_clip_with_take(
                     project_id, v_tr.id, v_asset, f"{clip.name} (Vocal)", start_s=clip.start_s,
                     label="Stem · Vocal", engine_id=str(ctx.get("engine_id") or "studio_dsp"),
-                    parent_asset_id=active.asset_id, operation="separate_stems", record_undo=False,
+                    parent_asset_id=active.asset_id, operation="separate_stems",
+                    params={"source_clip_id": clip.id, "stem_kind": "vocal"}, record_undo=False,
                 )
-                self.store.create_clip_with_take(
+                b_cl, _b_tk = self.store.create_clip_with_take(
                     project_id, b_tr.id, b_asset, f"{clip.name} (Backing)", start_s=clip.start_s,
                     label="Stem · Backing", engine_id=str(ctx.get("engine_id") or "studio_dsp"),
-                    parent_asset_id=active.asset_id, operation="separate_stems", record_undo=False,
+                    parent_asset_id=active.asset_id, operation="separate_stems",
+                    params={"source_clip_id": clip.id, "stem_kind": "backing"}, record_undo=False,
                 )
                 if before_snap is not None:
                     self.store.commit_snapshot_checkpoint(project_id, f"分轨拆轨：{clip.name}", before_snap)
-                ctx.update({"clip_id": v_cl.id, "take_id": v_tk.id, "asset_id": v_asset.asset_id})
+                ctx.update({
+                    "clip_id": v_cl.id,
+                    "take_id": v_tk.id,
+                    "asset_id": v_asset.asset_id,
+                    "vocal_clip_id": v_cl.id,
+                    "backing_clip_id": b_cl.id,
+                    "vocal_asset_id": v_asset.asset_id,
+                    "backing_asset_id": b_asset.asset_id,
+                })
                 return "已生成人声轨与伴奏轨"
 
             run, ctx = self._execute_dag(project_id, f"分轨拆轨 · {clip.name}", [
@@ -285,10 +325,18 @@ class DagPipelineRunner:
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
+        stem_clip_ids = [cid for cid in (ctx.get("vocal_clip_id"), ctx.get("backing_clip_id")) if cid]
+        stem_asset_ids: Dict[str, str] = {}
+        if ctx.get("vocal_asset_id"):
+            stem_asset_ids["vocal"] = str(ctx["vocal_asset_id"])
+        if ctx.get("backing_asset_id"):
+            stem_asset_ids["backing"] = str(ctx["backing_asset_id"])
+
         return PipelineActionResponse(
             project=self.store.get_project_graph(project_id), pipeline=run,
             clip_id=ctx.get("clip_id"), take_id=ctx.get("take_id"),
             asset_id=ctx.get("asset_id"), engine_id=ctx.get("engine_id"),
+            stem_clip_ids=stem_clip_ids, stem_asset_ids=stem_asset_ids,
         )
 
     def run_mixdown_pipeline(self, project_id: str, req: MixdownRequest) -> PipelineActionResponse:

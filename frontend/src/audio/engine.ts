@@ -38,6 +38,13 @@ interface TrackNodes {
   buf: Uint8Array<ArrayBuffer>
 }
 
+interface SinglePlaybackState {
+  assetId: string
+  lufs: number | null | undefined
+  referenceLufs: number
+  durationS: number
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null
   private masterGain: GainNode | null = null
@@ -50,6 +57,7 @@ export class AudioEngine {
   private playStartedCtxTime = 0
   private playOffsetSec = 0
   private lastProject: ProjectGraph | null = null
+  private currentSingle: SinglePlaybackState | null = null
   private loudnessMatch = true
   private soloAssetId: string | null = null
   private loopRange: { start: number; end: number } | null = null
@@ -83,6 +91,14 @@ export class AudioEngine {
 
   setLoudnessMatch(enabled: boolean): void {
     this.loudnessMatch = enabled
+    if (this.currentSingle && this.ctx) {
+      const active = this.activeSources.get('single')
+      if (active) {
+        const gain = computeLoudnessMatchGain(this.currentSingle.lufs, this.currentSingle.referenceLufs, enabled)
+        active.clipGain.gain.setTargetAtTime(gain, this.ctx.currentTime, 0.02)
+      }
+      return
+    }
     if (this.isPlayingState && this.lastProject && !this.soloAssetId) {
       const t = this.getCurrentTime()
       this.stopSources()
@@ -121,9 +137,79 @@ export class AudioEngine {
     for (const tr of project.tracks ?? []) this.getOrCreateTrackNodes(tr, hasSolo)
   }
 
+  async playAsset(
+    assetId: string,
+    opts?: {
+      lufs?: number | null
+      referenceLufs?: number
+      startSec?: number
+      durationS?: number
+      loopRange?: { start: number; end: number } | null
+    },
+  ): Promise<void> {
+    this.stopSources()
+    const ctx = this.ensureContext()
+    const buf = await this.loadBuffer(assetId)
+    const refLufs = opts?.referenceLufs ?? -14
+    const dur = Math.max(0.1, opts?.durationS || buf.duration)
+    const startAt = Math.max(0, Math.min(dur - 0.02, opts?.startSec ?? 0))
+    if (opts && 'loopRange' in opts) {
+      this.setLoopRange(opts.loopRange ?? null)
+    }
+    this.currentSingle = {
+      assetId,
+      lufs: opts?.lufs,
+      referenceLufs: refLufs,
+      durationS: buf.duration || dur,
+    }
+    this.soloAssetId = assetId
+
+    const src = ctx.createBufferSource()
+    src.buffer = buf
+    const clipGain = ctx.createGain()
+    clipGain.gain.value = computeLoudnessMatchGain(opts?.lufs, refLufs, this.loudnessMatch)
+    src.connect(clipGain)
+    clipGain.connect(this.masterGain!)
+
+    this.playStartedCtxTime = ctx.currentTime
+    this.playOffsetSec = startAt
+    this.isPlayingState = true
+    src.onended = () => {
+      // Only clear if this exact source is still the active single source (not superseded by seek/swap).
+      if (this.activeSources.get('single')?.source === src) {
+        if (this.loopRange && this.currentSingle) {
+          void this.playAsset(this.currentSingle.assetId, {
+            lufs: this.currentSingle.lufs,
+            referenceLufs: this.currentSingle.referenceLufs,
+            startSec: this.loopRange.start,
+            durationS: this.currentSingle.durationS,
+          })
+          return
+        }
+        this.isPlayingState = false
+        this.playOffsetSec = 0
+        this.activeSources.delete('single')
+      }
+    }
+    src.start(ctx.currentTime, startAt)
+    this.activeSources.set('single', { clipId: 'single', trackId: 'single', source: src, clipGain })
+  }
+
+  async switchSingleTakeLive(take: Take, referenceLufs = -14): Promise<void> {
+    if (!this.isPlayingState || !this.currentSingle) return
+    const cur = this.getCurrentTime()
+    await this.playAsset(take.asset_id, {
+      lufs: take.lufs,
+      referenceLufs,
+      startSec: cur,
+      durationS: take.duration_s ?? undefined,
+    })
+  }
+
   async play(project: ProjectGraph, fromSec = 0): Promise<void> {
     this.stopSources()
     this.soloAssetId = null
+    this.currentSingle = null
     this.lastProject = project
     const ctx = this.ensureContext()
     const startAt = Math.max(0, fromSec)
@@ -166,27 +252,13 @@ export class AudioEngine {
   }
 
   async auditionTake(take: Take, referenceLufs = -14): Promise<void> {
-    this.stopSources()
-    const ctx = this.ensureContext()
-    const buf = await this.loadBuffer(take.asset_id)
-    const src = ctx.createBufferSource()
-    src.buffer = buf
-    const clipGain = ctx.createGain()
-    clipGain.gain.value = computeLoudnessMatchGain(take.lufs, referenceLufs, this.loudnessMatch)
-    src.connect(clipGain)
-    clipGain.connect(this.masterGain!)
-    this.soloAssetId = take.asset_id
-    this.isPlayingState = true
-    this.playStartedCtxTime = ctx.currentTime
-    this.playOffsetSec = 0
-    src.onended = () => {
-      if (this.soloAssetId === take.asset_id) {
-        this.isPlayingState = false
-        this.soloAssetId = null
-      }
-    }
-    src.start(ctx.currentTime)
-    this.activeSources.set(`audition:${take.id}`, { clipId: `audition:${take.id}`, trackId: 'audition', source: src, clipGain })
+    await this.playAsset(take.asset_id, {
+      lufs: take.lufs,
+      referenceLufs,
+      startSec: 0,
+      durationS: take.duration_s ?? undefined,
+      loopRange: null,
+    })
   }
 
   async switchActiveTakeLive(project: ProjectGraph, take: Take): Promise<void> {
@@ -200,6 +272,7 @@ export class AudioEngine {
   private stopSources(): void {
     for (const active of this.activeSources.values()) {
       try {
+        active.source.onended = null
         active.source.stop()
         active.source.disconnect()
         active.clipGain.disconnect()
@@ -214,7 +287,6 @@ export class AudioEngine {
     const pos = this.getCurrentTime()
     this.stopSources()
     this.isPlayingState = false
-    this.soloAssetId = null
     this.playOffsetSec = pos
     return pos
   }
@@ -222,6 +294,15 @@ export class AudioEngine {
   seek(sec: number): void {
     const clamped = Math.max(0, sec)
     this.playOffsetSec = clamped
+    if (this.isPlayingState && this.currentSingle) {
+      void this.playAsset(this.currentSingle.assetId, {
+        lufs: this.currentSingle.lufs,
+        referenceLufs: this.currentSingle.referenceLufs,
+        startSec: clamped,
+        durationS: this.currentSingle.durationS,
+      })
+      return
+    }
     if (this.isPlayingState && this.lastProject && !this.soloAssetId) {
       void this.play(this.lastProject, clamped)
     }
@@ -229,6 +310,32 @@ export class AudioEngine {
 
   tickLoopIfNeeded(): number {
     const cur = this.getCurrentTime()
+    if (this.isPlayingState && this.currentSingle) {
+      if (this.loopRange && cur >= this.loopRange.end) {
+        void this.playAsset(this.currentSingle.assetId, {
+          lufs: this.currentSingle.lufs,
+          referenceLufs: this.currentSingle.referenceLufs,
+          startSec: this.loopRange.start,
+          durationS: this.currentSingle.durationS,
+        })
+        return this.loopRange.start
+      }
+      if (this.currentSingle.durationS > 0 && cur >= this.currentSingle.durationS + 0.08) {
+        if (this.loopRange) {
+          void this.playAsset(this.currentSingle.assetId, {
+            lufs: this.currentSingle.lufs,
+            referenceLufs: this.currentSingle.referenceLufs,
+            startSec: this.loopRange.start,
+            durationS: this.currentSingle.durationS,
+          })
+          return this.loopRange.start
+        }
+        this.pause()
+        this.playOffsetSec = 0
+        return 0
+      }
+      return cur
+    }
     if (this.isPlayingState && !this.soloAssetId && this.lastProject) {
       if (this.loopRange && cur >= this.loopRange.end) {
         void this.play(this.lastProject, this.loopRange.start)
@@ -246,6 +353,11 @@ export class AudioEngine {
       }
     }
     return cur
+  }
+
+  getDuration(): number {
+    if (this.currentSingle) return this.currentSingle.durationS
+    return this.lastProject?.duration_s ?? 0
   }
 
   getCurrentTime(): number {

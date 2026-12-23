@@ -217,6 +217,8 @@ export interface PipelineActionResponse {
   take_id?: string | null
   asset_id?: string | null
   engine_id?: string | null
+  stem_clip_ids?: string[]
+  stem_asset_ids?: Record<string, string>
 }
 
 export interface PipelineNodeStatus {
@@ -323,6 +325,11 @@ export interface ScratchpadGenerateRequest {
   track_id?: string | null
   clip_name?: string | null
   start_s?: number
+  instructions?: string
+  ref_asset_id?: string | null
+  instrumental?: boolean | null
+  bpm?: number | null
+  track_type?: string
 }
 
 export interface SilenceRange {

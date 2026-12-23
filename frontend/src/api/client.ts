@@ -47,7 +47,9 @@ export type {
   ProjectAuditResponse,
   ProjectGraph,
   ProjectSummary,
+  RegionActionRequest,
   SchedulerStatus,
+  ScratchpadGenerateRequest,
   StudioEvent,
   Take,
   Track,
@@ -88,6 +90,10 @@ function patchJson<T>(url: string, body: unknown): Promise<T> {
 
 export const studioApi = {
   mediaAudioUrl: (assetId: string) => `${BASE}/media/${encodeURIComponent(assetId)}/audio`,
+  mediaDownloadUrl: (assetId: string, filename?: string) => {
+    const base = `${BASE}/media/${encodeURIComponent(assetId)}/download`
+    return filename ? `${base}?filename=${encodeURIComponent(filename)}` : base
+  },
   exportBundleUrl: (projectId: string) => `${BASE}/projects/${encodeURIComponent(projectId)}/export`,
 
   listProjects: () => reqJson<ProjectSummary[]>(`${BASE}/projects`),

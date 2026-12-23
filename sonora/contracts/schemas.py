@@ -266,6 +266,11 @@ class ScratchpadGenerateRequest(BaseModel):
     track_id: Optional[str] = None
     clip_name: Optional[str] = Field(default=None, max_length=200)
     start_s: float = Field(default=0.0, ge=0.0, le=7200.0)
+    instructions: str = Field(default="", max_length=1000)
+    ref_asset_id: Optional[str] = None
+    instrumental: Optional[bool] = None
+    bpm: Optional[float] = Field(default=None, ge=40.0, le=240.0)
+    track_type: str = Field(default="sfx", max_length=32)
 
 
 class RegionActionRequest(BaseModel):
@@ -433,6 +438,8 @@ class PipelineActionResponse(BaseModel):
     take_id: Optional[str] = None
     asset_id: Optional[str] = None
     engine_id: Optional[str] = None
+    stem_clip_ids: List[str] = Field(default_factory=list)
+    stem_asset_ids: Dict[str, str] = Field(default_factory=dict)
 
 
 class CloudSettingsStatus(BaseModel):
