@@ -55,9 +55,9 @@ DEFAULT_ASR_MODEL = "qwen3_asr"
 QWEN3_FORCED_ALIGNER_SUPPORTED_LANGS = frozenset({
     "zh", "en", "yue", "fr", "de", "it", "ja", "ko", "pt", "ru", "es",
 })
-# Shared with the studio. The JSON is also bundled by build_sidecar.py.
+# Backend-owned song engine registry (also bundled by build_sidecar.py).
 SONG_REGISTRY = json.loads(
-    (Path(__file__).parent / "frontend/src/lib/songRegistry.json").read_text(encoding="utf-8")
+    (Path(__file__).parent / "sonora" / "engines" / "song_registry.json").read_text(encoding="utf-8")
 )
 STUDIO_ADDONS = tuple(k for k, v in SONG_REGISTRY.items() if v["runtime"] == "audiocpp")
 ACE_STEP_DIT_MODEL_PATHS = {k: SONG_REGISTRY[k]["dit"] for k in STUDIO_ADDONS if SONG_REGISTRY[k]["family"] == "ace_step"}

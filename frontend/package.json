@@ -1,17 +1,13 @@
 {
   "name": "sonora-frontend",
   "private": true,
-  "version": "2.1.0",
+  "version": "3.0.0-beta.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "vitest run",
-    "a11y:audit": "node scripts/a11y-audit.mjs",
-    "audit:desktop": "node scripts/deslop-audit.mjs",
-    "audit:baseline": "node scripts/deslop-baseline-assertion-test.mjs",
-    "e2e:remote": "node scripts/remote-e2e-audit.mjs"
+    "test": "vitest run"
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",

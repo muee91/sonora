@@ -748,28 +748,48 @@ class TestStageFfmpegAndCli(unittest.TestCase):
                 allow_dynamic_ffmpeg=True,
             )
 
-    def test_hidden_imports_includes_remote_control(self) -> None:
-        self.assertIn("remote_control", build_sidecar.HIDDEN_IMPORTS)
+    def test_hidden_imports_includes_sonora_domain_packages(self) -> None:
+        required_sonora = (
+            "sonora",
+            "sonora.config",
+            "sonora.contracts.schemas",
+            "sonora.media.dsp",
+            "sonora.media.cas",
+            "sonora.events.bus",
+            "sonora.projects.store",
+            "sonora.projects.bundle",
+            "sonora.engines.scheduler",
+            "sonora.engines.runtime",
+            "sonora.engines.dispatcher",
+            "sonora.pipeline.dag",
+            "sonora.agent.auditor",
+            "sonora.agent.producer",
+            "sonora.api.router",
+            "sonora.api.runtime",
+        )
+        for mod in required_sonora:
+            self.assertIn(mod, build_sidecar.HIDDEN_IMPORTS, f"missing sonora hidden import: {mod}")
 
-    def test_hidden_imports_includes_agent_native_and_media_modules(self) -> None:
-        self.assertNotIn("agent_llm", build_sidecar.HIDDEN_IMPORTS)
+    def test_hidden_imports_includes_native_and_engine_modules(self) -> None:
+        for removed in ("agent_llm", "agent_runtime", "remote_control", "media_assets", "song_projects"):
+            self.assertNotIn(removed, build_sidecar.HIDDEN_IMPORTS)
         required = (
-            "agent_runtime",
-            "agent_server_backend",
-            "agent_store",
-            "agent_tools",
-            "agent_verifier",
-            "media_assets",
-            "cloud_media",
+            "audiocpp_addons",
+            "audio_mastering",
+            "breeze_engine",
+            "local_llm_engine",
+            "sfx_engine",
+            "sfx_worker",
+            "flash_native",
+            "ace_native",
             "native_audio",
             "native_install",
             "native_lifecycle",
             "native_storage",
-            "song_projects",
-            "sfx_worker",
         )
         for mod in required:
             self.assertIn(mod, build_sidecar.HIDDEN_IMPORTS, f"missing hidden import: {mod}")
+
 
     def test_resolve_ffmpeg_pair_skips_path_ffprobe_when_ffmpeg_env_explicit(self) -> None:
         with tempfile.TemporaryDirectory() as td:

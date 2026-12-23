@@ -340,28 +340,17 @@ class NativeFlashTests(unittest.TestCase):
         self.flash.request = Mock(side_effect=[{"out": str(self.root / "outputs")}, {}])
         self.assertEqual(self.flash.release(), {"ok": True})
 
-    def test_idle_reaper_refreshes_flash_activity_on_busy_409(self):
-        import server
+    def test_scheduler_protects_actively_leased_flash_slot(self):
+        from sonora.engines.scheduler import ResourceBusyError, UnifiedEngineScheduler
 
-        fake = Mock()
-        fake.running.return_value = True
-        fake.release.side_effect = HTTPException(409, "请先停止生成或等待完成")
-        prev = server._LAST_HEAVY_ACTIVITY.get("flash")
-        try:
-            server._LAST_HEAVY_ACTIVITY["flash"] = 1.0
-            with (
-                patch.object(server.flash_native, "worker", fake),
-                patch.object(server.time, "monotonic", return_value=500.0),
-            ):
-                released = server._release_inactive_engines(stale_before=100.0)
-            self.assertEqual(released, [])
-            fake.release.assert_called_once_with(idle_grace_sec=120.0)
-            self.assertEqual(server._LAST_HEAVY_ACTIVITY["flash"], 500.0)
-        finally:
-            if prev is None:
-                server._LAST_HEAVY_ACTIVITY.pop("flash", None)
-            else:
-                server._LAST_HEAVY_ACTIVITY["flash"] = prev
+        sched = UnifiedEngineScheduler(budget_mb=7000)
+        with sched.acquire("ace_music_flash_mlx"):
+            with self.assertRaises(ResourceBusyError):
+                sched.evict_engine("ace_music_flash_mlx")
+            with self.assertRaises(ResourceBusyError):
+                sched.load_engine("breeze_tts_2")
+        sched.evict_engine("ace_music_flash_mlx")
+        self.assertEqual(sched.get_status().used_mb, 0)
 
     def test_save_calls_normalize_only_for_non_edit_songs(self):
         import json

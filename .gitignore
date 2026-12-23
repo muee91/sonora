@@ -56,6 +56,8 @@ workspace_audio/.*.tmp
 remote_state.json
 src-tauri/resources/ace-native.tar.gz
 
-# Runtime local agent DB & song project drafts (anchored to repo root so frontend/src/components/agent/ stays tracked)
+# Runtime local studio SQLite/CAS data & legacy dirs
+/studio/
 /agent/
 /song-projects/
+

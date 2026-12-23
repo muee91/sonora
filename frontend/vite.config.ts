@@ -13,15 +13,8 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        // Keep the audited remote filename without pulling shared desktop helpers
-        // (and consequently the entire mobile UI) into one manual chunk.
-        chunkFileNames: chunk => chunk.facadeModuleId?.endsWith('/remote/RemoteApp.tsx')
-          ? 'assets/remote-[hash].js' : 'assets/[name]-[hash].js',
         manualChunks(id) {
-          if (id.includes('vite/preload-helper')) return 'preload'
-          if (id.includes('/src/lib/copy.ts')) return 'copy'
           if (!id.includes('node_modules')) return undefined
-          if (id.includes('abcjs')) return 'abcjs'
           if (id.includes('framer-motion') || id.includes('motion-dom') || id.includes('motion-utils')) return 'motion'
           if (id.includes('lucide-react')) return 'icons'
           if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) return 'react-vendor'
@@ -38,7 +31,6 @@ export default defineConfig({
       return {
         '/api': target,
         '/demo_audio': target,
-        '/workspace_audio': target,
       }
     })(),
   },

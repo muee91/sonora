@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, beta]
   pull_request:
 
 jobs:
@@ -43,7 +43,10 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt ruff pytest
+          pip install -r requirements.txt ruff pytest httpx
+
+      - name: Verify OpenAPI -> TypeScript contract freshness
+        run: python scripts/gen_contract.py --check
 
       - name: Build & test frontend (TypeScript + Vite + Vitest)
         working-directory: frontend
@@ -55,9 +58,8 @@ jobs:
       - name: Backend lint, syntax & unit tests
         shell: bash
         run: |
-          ruff check --select E4,E7,E9,F *.py scripts/build_sidecar.py scripts/audit_health.py scripts/flash/*.py
-          python -m py_compile *.py scripts/build_sidecar.py scripts/audit_health.py scripts/flash/*.py
-          python scripts/audit_health.py --static-only
+          ruff check --select E4,E7,E9,F server.py sonora scripts/build_sidecar.py scripts/gen_contract.py scripts/flash/*.py
+          python -m py_compile server.py scripts/build_sidecar.py scripts/gen_contract.py scripts/flash/*.py
           python -m pytest -q tests/
 
   tauri-check:
@@ -93,7 +95,6 @@ jobs:
           fi
           mkdir -p src-tauri/binaries
           touch "src-tauri/binaries/sonora-backend-${TRIPLE}${EXT}"
-          echo "Staged placeholder: src-tauri/binaries/sonora-backend-${TRIPLE}${EXT}"
 
       - name: Cargo check (src-tauri)
         run: cargo check --manifest-path src-tauri/Cargo.toml

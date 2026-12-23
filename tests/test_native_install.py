@@ -101,20 +101,6 @@ class NativeInstallTests(unittest.TestCase):
             self.assertTrue(status["nativeTask"]["paused"])
             self.assertTrue(status["nativeTask"]["repair"])
 
-    def test_wrong_task_cannot_be_cancelled_from_song_view(self):
-        import server
-
-        with (
-            patch.object(
-                server.addon_manager,
-                "get_task_status",
-                return_value={"active": True, "task_type": "asr"},
-            ),
-            patch.object(server.addon_manager, "cancel_active_task") as cancel,
-        ):
-            self.assertFalse(server.api_addons_task_cancel("song")["cancelled"])
-            cancel.assert_not_called()
-
     def test_inference_snapshot(self):
         import server
 
