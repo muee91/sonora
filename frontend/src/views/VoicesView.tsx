@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { speechTightRhythm } from '../lib/speechCapabilities'
+import { buildSpeechTtsPayload, isSpeechEngineReady, resolveSpeechCapabilities, speechTightRhythm } from '../lib/speechCapabilities'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
@@ -167,9 +167,10 @@ export function VoicesView({
   const [cosySpeed, setCosySpeed] = useState<number>(1.0)
 
   const isCompatible = (compat: UnifiedVoiceCard['compatibility'], refAudio?: string): boolean => {
-    if (engine === 'cosyvoice3-tts') return (compat === 'breeze' || compat === 'both') && Boolean(refAudio)
-    if (engine === 'breeze-tts-2') return compat === 'breeze' || compat === 'both'
-    return compat === 'gemini' || compat === 'both'
+    const engineCaps = resolveSpeechCapabilities(engine)
+    if (!engineCaps.isLocal) return compat === 'gemini' || compat === 'both'
+    if (engineCaps.requiresSpeakerRef) return (compat === 'breeze' || compat === 'both') && Boolean(refAudio)
+    return compat === 'breeze' || compat === 'both'
   }
 
   // Pick the model that can actually synthesize this voice when the active engine is incompatible.
@@ -302,7 +303,7 @@ export function VoicesView({
         persona: preset.persona,
         canRename: false,
         canDelete: false,
-        canRemix: isLocalPreset || engine === 'breeze-tts-2' || (engine === 'cosyvoice3-tts' && Boolean(preset.audio)),
+        canRemix: isLocalPreset || resolveSpeechCapabilities(engine).supportsVoiceDesign || (resolveSpeechCapabilities(engine).isLocal && Boolean(preset.audio)),
       })
     }
 
@@ -358,26 +359,26 @@ export function VoicesView({
       ? '有些故事，不需要大声宣讲，时间会替它说话。'
       : 'Every great story begins with a voice that feels unmistakably real.'
     const effModel = resolveVoiceModel(voice)
-    if (effModel === 'cosyvoice3-tts' && !voice.refAudio) {
-      throw new Error(isZh ? 'CosyVoice3 需要带参考音频的音色，文字配方音色暂不支持 CosyVoice3 实时试听' : 'CosyVoice3 requires a voice with reference audio')
+    const effCaps = resolveSpeechCapabilities(effModel)
+    if (effCaps.requiresSpeakerRef && !voice.refAudio) {
+      throw new Error(isZh ? `${effCaps.displayNameZh} 需要带参考音频的音色` : `${effCaps.displayNameEn} requires a voice with reference audio`)
     }
-    const isPureBreeze = effModel === 'breeze-tts-2'
     const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
       '/api/tts/synthesize',
-      {
+      buildSpeechTtsPayload({
         model: effModel,
-        voice_id: voice.id,
+        voiceId: voice.id,
         text: sampleText,
         style: '',
-        ref_audio: voice.refAudio || null,
-        ref_text: voice.refText || '',
-        voice_persona: voice.refAudio ? '' : voice.persona || '',
+        refAudio: voice.refAudio || null,
+        refText: voice.refText || '',
+        voicePersona: voice.refAudio ? '' : voice.persona || '',
         language: voice.lang,
-        guidance_scale: isPureBreeze ? state.breeze.guidanceScale : null,
-        tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
-        polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
+        guidanceScale: effCaps.supportsGuidanceScale ? state.breeze.guidanceScale : null,
+        tightRhythm: speechTightRhythm(state.breeze.tightRhythm),
+        polyphoneFixes: effCaps.supportsPolyphoneFixes ? getEffectivePolyphoneMap(state.breeze) : null,
         speed: effModel === 'cosyvoice3-tts' ? cosySpeed : null,
-      },
+      }),
     )
     const hit = { url: normalizeAudioUrl(res.audio_url), dur: res.duration || 5.0 }
     setCachedPreviews((prev) => ({ ...prev, [voice.id]: hit }))
@@ -424,31 +425,28 @@ export function VoicesView({
           dur = res.duration || 5.0
         } else {
           const effModel = resolveVoiceModel(voice)
-          if (effModel === 'cosyvoice3-tts' && !voice.refAudio) {
-            throw new Error(isZh ? 'CosyVoice3 需要带参考音频的音色，请切换 Breeze 或选择克隆/预设音色' : 'CosyVoice3 requires a voice with reference audio')
+          const effCaps = resolveSpeechCapabilities(effModel)
+          if (effCaps.requiresSpeakerRef && !voice.refAudio) {
+            throw new Error(isZh ? `${effCaps.displayNameZh} 需要带参考音频的音色，请切换 Breeze 或选择克隆/预设音色` : `${effCaps.displayNameEn} requires a voice with reference audio`)
           }
-          const isPureBreeze = effModel === 'breeze-tts-2'
           const parsedSeed = Number.parseInt(state.breeze.seed.trim(), 10)
           const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
             '/api/tts/synthesize',
-            {
+            buildSpeechTtsPayload({
               model: effModel,
               text: customText,
               style: '',
-              voice_id: voice.id,
-              ref_audio: voice.refAudio || null,
-              ref_text: voice.refText || '',
-              voice_persona: voice.refAudio ? '' : voice.persona || '',
+              voiceId: voice.id,
+              refAudio: voice.refAudio || null,
+              refText: voice.refText || '',
+              voicePersona: voice.refAudio ? '' : voice.persona || '',
               language: voice.lang,
-              guidance_scale: isPureBreeze ? state.breeze.guidanceScale : null,
-              seed:
-                isPureBreeze && Number.isFinite(parsedSeed) && parsedSeed >= 0
-                  ? parsedSeed
-                  : null,
-              tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
-              polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
+              guidanceScale: effCaps.supportsGuidanceScale ? state.breeze.guidanceScale : null,
+              seed: Number.isFinite(parsedSeed) && parsedSeed >= 0 ? parsedSeed : null,
+              tightRhythm: speechTightRhythm(state.breeze.tightRhythm),
+              polyphoneFixes: effCaps.supportsPolyphoneFixes ? getEffectivePolyphoneMap(state.breeze) : null,
               speed: effModel === 'cosyvoice3-tts' ? cosySpeed : null,
-            },
+            }),
           )
           if (auditionTokenRef.current !== token) return
           audioUrl = normalizeAudioUrl(res.audio_url)
@@ -502,7 +500,7 @@ export function VoicesView({
   }
 
   const cleanupOrphanVoiceRefs = (deletedId: string) => {
-    const isBreeze = state.model === 'breeze-tts-2' || state.model === 'cosyvoice3-tts'
+    const isBreeze = resolveSpeechCapabilities(state.model).isLocal
     setState((prev) => ({
       ...prev,
       localBreezeVoices: prev.localBreezeVoices.filter((v) => v.id !== deletedId),
@@ -729,10 +727,11 @@ export function VoicesView({
 
   const buildRemixPayload = (previewOnly: boolean) => {
     if (!remixSource) return null
+    const activeLocal = resolveSpeechCapabilities(state.model).isLocal
     const isBreeze =
       remixSource.kind === 'local_saved' ||
       remixSource.kind === 'local_preset' ||
-      (remixSource.kind === 'recipe' && (state.model === 'breeze-tts-2' || state.model === 'cosyvoice3-tts')) ||
+      (remixSource.kind === 'recipe' && activeLocal) ||
       remixSource.id.startsWith('breeze_')
     return {
       base_voice: remixSource.id,
@@ -745,7 +744,7 @@ export function VoicesView({
       pace_shift: remixPace,
       note: remixNote.trim(),
       audition_text: remixAuditionText.trim(),
-      model: isBreeze ? (state.model === 'cosyvoice3-tts' ? 'cosyvoice3-tts' : 'breeze-tts-2') : resolveDefaultCloudTtsModel(backend),
+      model: isBreeze ? (activeLocal ? state.model : 'breeze-tts-2') : resolveDefaultCloudTtsModel(backend),
       ref_audio: remixSource.refAudio || null,
       ref_text: remixSource.refText || '',
       preview_only: previewOnly,
@@ -1282,12 +1281,12 @@ export function VoicesView({
                                 : !voice.refAudio
                                   ? backend.breeze_ready
                                     ? 'breeze-tts-2'
-                                    : null
-                                  : backend.breeze_ready
-                                    ? 'breeze-tts-2'
-                                    : backend.cosyvoice3_tts_ready || backend.vc_ready
-                                      ? 'cosyvoice3-tts'
+                                    : isSpeechEngineReady('voxcpm2', backend)
+                                      ? 'voxcpm2'
                                       : null
+                                  : (['breeze-tts-2', 'voxcpm2', 'fish-s2-pro', 'indextts-2.5', 'cosyvoice3-tts'] as const).find(
+                                      (m) => isSpeechEngineReady(m, backend),
+                                    ) ?? null
                             if (!targetModel) {
                               return (
                                 <span className="shrink-0 text-[12px] font-medium px-2 py-0.5 rounded-lg border bg-rose-500/10 border-rose-400/25 text-rose-300">
@@ -1295,21 +1294,12 @@ export function VoicesView({
                                 </span>
                               )
                             }
+                            const targetCaps = resolveSpeechCapabilities(targetModel)
                             const readableModel = isGeminiTtsModel(targetModel)
                               ? 'Gemini'
-                              : targetModel === 'cosyvoice3-tts'
-                                ? 'CosyVoice3'
-                                : 'Breeze-TTS-2'
-                            const labelZh = isGeminiTtsModel(targetModel)
-                              ? '切至 Gemini'
-                              : targetModel === 'cosyvoice3-tts'
-                                ? '切至 CosyVoice3'
-                                : '切至 Breeze'
-                            const labelEn = isGeminiTtsModel(targetModel)
-                              ? 'Use Gemini'
-                              : targetModel === 'cosyvoice3-tts'
-                                ? 'Use CosyVoice3'
-                                : 'Use Breeze'
+                              : targetCaps.displayNameZh
+                            const labelZh = `切至 ${targetCaps.shortLabel}`
+                            const labelEn = `Use ${targetCaps.shortLabel}`
                             return (
                               <button
                                 type="button"

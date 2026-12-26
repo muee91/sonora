@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { ArrowLeft, Bookmark, Plus, Search, Sparkles, Trash2, Wand2, X } from 'lucide-react'
 import { Drawer } from '@/components/motion/drawer'
-import { ENGINE_CUES, STYLE_PRESETS } from '../../lib/storage'
+import { getEngineCues, STYLE_PRESETS } from '../../lib/storage'
 import { COPY, txt } from '../../lib/copy'
 import type { CustomCuePreset, CustomStylePreset, EngineId, Locale, VocalCueItem } from '../../types'
 import {
@@ -46,14 +46,13 @@ export function VocalCuePanel({
   const isZh = locale === 'zh'
   const isCosyVoice3 = engine === 'cosyvoice3-tts'
   const isBreeze = engine === 'breeze-tts-2'
+  const isFishS2 = engine === 'fish-s2-pro'
+  const isIndexTts = engine === 'indextts-2.5'
+  const isVoxCpm = engine === 'voxcpm2'
   const [newLabel, setNewLabel] = useState('')
   const [newTag, setNewTag] = useState('')
 
-  const cues = isCosyVoice3
-    ? ENGINE_CUES.cosyvoice3
-    : isBreeze
-      ? ENGINE_CUES.breeze
-      : ENGINE_CUES.gemini
+  const cues = getEngineCues(engine)
 
   const groups: { key: VocalCueItem['category']; zh: string; en: string; hintZh?: string; hintEn?: string }[] = [
     {
@@ -93,13 +92,25 @@ export function VocalCuePanel({
     ? isZh
       ? 'CosyVoice3 使用内置词表，点击下方原生标签插入光标处。'
       : 'CosyVoice3 uses native tokens — click to insert at cursor.'
-    : isBreeze
+    : isFishS2
       ? isZh
-        ? 'Breeze 支持中文方括号标签、停顿标点与英文括号动作，点击即插入台词光标处。'
-        : 'Breeze supports Chinese tags, pause punctuation, and English parenthetical cues.'
-      : isZh
-        ? '尖括号事件标签，中英文台词通用，点击即插入光标处。'
-        : 'Angle-bracket event tags for multilingual delivery — click to insert.'
+        ? 'Fish Audio S2 Pro 无独立语气指令框，直接把英文表演标签写进台词光标处即可生效。'
+        : 'Fish Audio S2 Pro uses inline acting tags inside the script — click to insert at cursor.'
+      : isIndexTts
+        ? isZh
+          ? 'IndexTTS-2.5 支持 <文字|发音> 句内纠音（带声调拼音、ARPAbet 或假名）。'
+          : 'IndexTTS-2.5 supports inline <word|pronunciation> overrides (pinyin, ARPAbet, kana).'
+        : isVoxCpm
+          ? isZh
+            ? 'VoxCPM2 主要由前缀描述控制风格，句内用中文标点控制停顿节奏。'
+            : 'VoxCPM2 uses a (style) prefix for direction and punctuation for pacing.'
+          : isBreeze
+            ? isZh
+              ? 'Breeze 支持中文方括号标签、停顿标点与英文括号动作，点击即插入台词光标处。'
+              : 'Breeze supports Chinese tags, pause punctuation, and English parenthetical cues.'
+            : isZh
+              ? '尖括号事件标签，中英文台词通用，点击即插入光标处。'
+              : 'Angle-bracket event tags for multilingual delivery — click to insert.'
 
   const addCustom = () => {
     if (!onAddCustomCue || !newLabel.trim() || !newTag.trim()) return
@@ -256,7 +267,7 @@ export function VocalCuePanel({
                         addCustom()
                       }
                     }}
-                    placeholder={isBreeze ? '[小声嘟囔]' : '<chuckle>'}
+                    placeholder={isFishS2 ? '[whisper]' : isIndexTts ? '<重|chong2>' : isBreeze ? '[小声嘟囔]' : '<chuckle>'}
                     className={`min-w-0 font-mono-tabular ${STUDIO_DRAWER_INPUT_CLS}`}
                   />
                 </div>
@@ -304,15 +315,9 @@ export function VocalCuePicker({
   panelActive = false,
 }: VocalCuePickerProps) {
   const isZh = locale === 'zh'
-  const isCosyVoice3 = engine === 'cosyvoice3-tts'
-  const isBreeze = engine === 'breeze-tts-2'
   const [open, setOpen] = useState(false)
 
-  const cues = isCosyVoice3
-    ? ENGINE_CUES.cosyvoice3
-    : isBreeze
-      ? ENGINE_CUES.breeze
-      : ENGINE_CUES.gemini
+  const cues = getEngineCues(engine)
 
   const active = onRequestPanel ? panelActive : open
 

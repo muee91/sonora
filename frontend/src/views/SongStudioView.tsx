@@ -78,6 +78,7 @@ import {
   Minimize2,
   Music2,
   Paperclip,
+  Pause,
   Play,
   Plus,
   SlidersHorizontal,
@@ -109,7 +110,9 @@ export function SongStudioView(props: SongStudioViewProps) {
     generating, handleAiCompose, handleExecuteAgentPlan, hasLlm, setStylePrompt, stepFamily,
     isAceMusic, yue, language, setLanguage, durationOptions, durationSec, setDurationSec,
     maxDurationSec,
-    bothSongEnginesReady, enginePicker, songEngineOptions, handleSwitchSongEngine, switchingEngine, isNative, flash, songTask, elapsed, abortRef, onNotify,
+    bothSongEnginesReady, enginePicker, songEngineOptions, handleSwitchSongEngine, switchingEngine, isNative, flash, songTask,
+    ggufPreviewAvailable, ggufPreviewSeconds, ggufPreviewPlaying, toggleGgufLivePreview,
+    elapsed, abortRef, onNotify,
     agentPlanning, lyricsExpanded, styleExpanded, effectiveRoute, setRepaintMode,
     setRepaintStrength, repaintStart, repaintEnd, sourceSongDuration, setRepaintStart,
     setRepaintEnd, nativeStep, setExtendDraftPending, setExtendTuneOpen, setRoute, canEdit,
@@ -2941,11 +2944,40 @@ export function SongStudioView(props: SongStudioViewProps) {
                         style={{ width: percent == null ? undefined : `${percent}%` }}
                       />
                     </div>
-                    <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[12px] text-[var(--ink-muted)]">
+                    <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--ink-muted)]">
                       <span className="min-w-0 flex-1 truncate">
-                        {isZh ? '生成完成后将自动保存至列表' : 'Saves automatically when complete'}
+                        {ggufPreviewAvailable
+                          ? isZh
+                            ? `已生成 ${ggufPreviewSeconds.toFixed(1)}s，可边写边听`
+                            : `${ggufPreviewSeconds.toFixed(1)}s buffered — listen live`
+                          : isZh
+                            ? '生成完成后将自动保存至列表'
+                            : 'Saves automatically when complete'}
                       </span>
-                      <div className="shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {ggufPreviewAvailable && (
+                          <PillButton
+                            size="xs"
+                            variant={ggufPreviewPlaying ? 'emerald' : 'secondary'}
+                            soundEnabled={soundEnabled}
+                            onClick={toggleGgufLivePreview}
+                          >
+                            {ggufPreviewPlaying ? (
+                              <Pause className="w-3 h-3 fill-current" />
+                            ) : (
+                              <Play className="w-3 h-3 fill-current" />
+                            )}
+                            <span>
+                              {ggufPreviewPlaying
+                                ? isZh
+                                  ? `暂停试听 · ${ggufPreviewSeconds.toFixed(0)}s`
+                                  : `Pause Live · ${ggufPreviewSeconds.toFixed(0)}s`
+                                : isZh
+                                  ? `边写边听 · ${ggufPreviewSeconds.toFixed(0)}s`
+                                  : `Listen Live · ${ggufPreviewSeconds.toFixed(0)}s`}
+                            </span>
+                          </PillButton>
+                        )}
                         <PillButton size="xs" variant="danger" soundEnabled={soundEnabled} onClick={cancelSong}>
                           {isZh ? '取消' : 'Cancel'}
                         </PillButton>

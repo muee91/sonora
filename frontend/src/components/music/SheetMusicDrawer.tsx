@@ -3,11 +3,16 @@ import { flashApi } from './useFlash'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/motion/select'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Activity,
+  ChevronDown,
   Download,
   FileMusic,
+  Loader2,
   Maximize2,
+  Mic,
   Minimize2,
   Music2,
+  Play,
   Sparkles,
   Upload,
   X,
@@ -22,8 +27,10 @@ import {
   serializeNotesToAbc,
   type PianoRollNote,
 } from '../../lib/abcPianoRoll'
-import { apiGet, apiPost, downloadBlob, safeFileStem } from '../../lib/api'
-import type { Locale } from '../../types'
+import { apiGet, apiPost, downloadAudioFile, downloadBlob, safeFileStem } from '../../lib/api'
+import { normalizeAudioUrl } from '../../lib/audio'
+import { CASTING_POOL } from '../../lib/storage'
+import type { AudioTrack, BeatGridData, LocalVoice, Locale, SettingsFocusTarget } from '../../types'
 import { PillButton } from '../beui/PillButton'
 import { SlidingTabs } from '../beui/SlidingTabs'
 import { playUiSound } from '../beui/uiSound'
@@ -41,6 +48,12 @@ export interface SheetMusicDrawerProps {
   onFlashScore?: (score: string) => void
   onFlashBar?: (prefix: string, bar: number) => void
   sheetsage2Ready: boolean
+  muscriptorReady?: boolean
+  beatsReady?: boolean
+  soulxSvsReady?: boolean
+  localVoices?: LocalVoice[]
+  onPlayTrack?: (track: AudioTrack, seekTime?: number) => void
+  onOpenAddonSettings?: (target: SettingsFocusTarget) => void
   onSaveAbc?: (abc: string) => void
   rt2Ready?: boolean
   onSetupRoll?: () => void
@@ -77,7 +90,9 @@ export function SheetMusicDrawer({
   audioUrl,
   initialAbc = '',
   songId, onFlashScore, onFlashBar,
-  sheetsage2Ready, rt2Ready, onSetupRoll, onRoll,
+  sheetsage2Ready, muscriptorReady = false, beatsReady = false, soulxSvsReady = false,
+  localVoices = [], onPlayTrack, onOpenAddonSettings,
+  rt2Ready, onSetupRoll, onRoll,
   onSaveAbc,
   onOpenSettings,
   onNotify,
@@ -92,6 +107,37 @@ export function SheetMusicDrawer({
   const [retryScore, setRetryScore] = useState(0)
   const [renderError, setRenderError] = useState('')
   const [elapsed, setElapsed] = useState(0)
+
+  // Tier 3 progressive-disclosure tools: MuScriptor polyphonic MIDI, Beat This! beat grid, SoulX-Singer SVS
+  const [studioToolsOpen, setStudioToolsOpen] = useState(false)
+  const [midiInstrument, setMidiInstrument] = useState<string>('')
+  const [midiBusy, setMidiBusy] = useState(false)
+  const [midiResult, setMidiResult] = useState<{ midiUrl: string; modelId: string; instruments: string } | null>(null)
+  const [beatsBusy, setBeatsBusy] = useState(false)
+  const [beatGrid, setBeatGrid] = useState<BeatGridData | null>(null)
+  const [svsOpen, setSvsOpen] = useState(false)
+  const [svsBusy, setSvsBusy] = useState(false)
+  const [svsLyrics, setSvsLyrics] = useState('')
+  const [svsPitchShift, setSvsPitchShift] = useState(0)
+  const [svsVoiceUrl, setSvsVoiceUrl] = useState<string>(() => {
+    const firstLocal = localVoices.find((v) => v.refAudio)?.refAudio
+    const firstPreset = CASTING_POOL.find((p) => p.hasRealAudio && p.audio)?.audio
+    return normalizeAudioUrl(firstLocal || firstPreset || 'demo_audio/casting/v06.wav')
+  })
+  const [svsResult, setSvsResult] = useState<{ audioUrl: string; duration: number } | null>(null)
+
+  const svsVoiceOptions = useMemo(() => {
+    const out: Array<{ label: string; url: string }> = []
+    for (const lv of localVoices) {
+      if (!lv.refAudio) continue
+      out.push({ label: `${lv.name} (${isZh ? '我的声优' : 'Saved'})`, url: normalizeAudioUrl(lv.refAudio) })
+    }
+    for (const p of CASTING_POOL) {
+      if (!p.hasRealAudio || !p.audio) continue
+      out.push({ label: isZh ? `${p.nameZh} (#${p.num})` : `${p.nameEn} (#${p.num})`, url: normalizeAudioUrl(p.audio) })
+    }
+    return out
+  }, [localVoices, isZh])
   const abortRef = useRef<AbortController | null>(null)
   const paperRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -125,6 +171,9 @@ export function SheetMusicDrawer({
       setMuted([])
       setAbcText(initialAbc || '')
       setRenderError('')
+      setMidiResult(null)
+      setBeatGrid(null)
+      setSvsResult(null)
       setViewMode((initialAbc || '').trim() ? 'piano' : 'score')
     }
   }, [open, title, audioUrl, initialAbc])
@@ -403,6 +452,141 @@ export function SheetMusicDrawer({
     playUiSound('success', soundEnabled)
   }
 
+  const handleTranscribeMidi = async () => {
+    if (!audioUrl || midiBusy) return
+    if (!muscriptorReady) {
+      if (onOpenAddonSettings) onOpenAddonSettings('muscriptor_large')
+      else {
+        onOpenChange(false)
+        onOpenSettings?.()
+      }
+      return
+    }
+    setMidiBusy(true)
+    playUiSound('spark', soundEnabled)
+    try {
+      const res = await apiPost<{
+        ok?: boolean
+        midi_url: string
+        notes_json?: string
+        model_id?: string
+        instruments?: string
+      }>('/api/music/score/transcribe-midi', {
+        audio_url: audioUrl,
+        instruments: midiInstrument,
+        model_id: 'muscriptor_large',
+      })
+      if (!res.midi_url) throw new Error(isZh ? '未返回 MIDI 文件' : 'No MIDI file returned')
+      setMidiResult({
+        midiUrl: normalizeAudioUrl(res.midi_url),
+        modelId: res.model_id || 'muscriptor_large',
+        instruments: res.instruments || midiInstrument,
+      })
+      playUiSound('success', soundEnabled)
+      onNotify?.(isZh ? '多乐器复调 MIDI 提取完成，可立即下载 .mid' : 'Polyphonic MIDI ready to download', 'success')
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setMidiBusy(false)
+    }
+  }
+
+  const handleAnalyzeBeats = async () => {
+    if (!audioUrl || beatsBusy) return
+    if (!beatsReady) {
+      if (onOpenAddonSettings) onOpenAddonSettings('beats')
+      else {
+        onOpenChange(false)
+        onOpenSettings?.()
+      }
+      return
+    }
+    setBeatsBusy(true)
+    playUiSound('spark', soundEnabled)
+    try {
+      const res = await apiPost<{
+        ok?: boolean
+        beats: number[]
+        downbeats: number[]
+        bpm: number
+        meter: string
+      }>('/api/music/analyze-beats', { audio_url: audioUrl })
+      const nextGrid: BeatGridData = {
+        beats: Array.isArray(res.beats) ? res.beats : [],
+        downbeats: Array.isArray(res.downbeats) ? res.downbeats : [],
+        bpm: Number(res.bpm) || parsedScore.meta.bpm || 120,
+        meter: res.meter || '4/4',
+      }
+      setBeatGrid(nextGrid)
+      setViewMode('piano')
+      playUiSound('success', soundEnabled)
+      onNotify?.(
+        isZh
+          ? `节拍网格分析完成：${nextGrid.bpm.toFixed(1)} BPM · ${nextGrid.meter}（${nextGrid.beats.length} 拍）`
+          : `Beat grid ready: ${nextGrid.bpm.toFixed(1)} BPM · ${nextGrid.meter} (${nextGrid.beats.length} beats)`,
+        'success',
+      )
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBeatsBusy(false)
+    }
+  }
+
+  const handleSynthesizeSvs = async () => {
+    if (svsBusy) return
+    if (!soulxSvsReady) {
+      if (onOpenAddonSettings) onOpenAddonSettings('soulx_singer_svs')
+      else {
+        onOpenChange(false)
+        onOpenSettings?.()
+      }
+      return
+    }
+    if (!svsLyrics.trim()) {
+      onNotify?.(isZh ? '请先输入要演唱的歌词' : 'Enter lyrics to sing first', 'warning')
+      return
+    }
+    if (!trimmedAbc && !audioUrl) {
+      onNotify?.(isZh ? '需要乐谱 (ABC) 或参考音频驱动旋律' : 'Provide an ABC score or source audio first', 'warning')
+      return
+    }
+    setSvsBusy(true)
+    playUiSound('spark', soundEnabled)
+    try {
+      const res = await apiPost<{ ok?: boolean; audio_url: string; duration?: number }>(
+        '/api/music/singing/svs',
+        {
+          voice_ref_url: svsVoiceUrl,
+          lyrics: svsLyrics.trim(),
+          abc_score: trimmedAbc || undefined,
+          source_audio_url: !trimmedAbc && audioUrl ? audioUrl : undefined,
+          pitch_shift: svsPitchShift,
+          guidance_scale: 3.0,
+          num_steps: 32,
+        },
+      )
+      if (!res.audio_url) throw new Error(isZh ? '未返回演唱音频' : 'No singing audio returned')
+      const url = normalizeAudioUrl(res.audio_url)
+      const dur = Number(res.duration) || 8
+      setSvsResult({ audioUrl: url, duration: dur })
+      playUiSound('success', soundEnabled)
+      onPlayTrack?.({
+        id: `svs-${Date.now()}`,
+        url,
+        title: `${title || (isZh ? '乐谱演唱' : 'Score SVS')} · SoulX SVS`,
+        subtitle: svsLyrics.trim().slice(0, 60),
+        duration: dur,
+        source: 'cover',
+      })
+      onNotify?.(isZh ? '乐谱直出演唱完成，已载入播放器' : 'Score-to-singing track ready', 'success')
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSvsBusy(false)
+    }
+  }
+
   return (
     <Drawer
       open={open}
@@ -425,11 +609,16 @@ export function SheetMusicDrawer({
             <h2 className="font-display text-[15px] font-semibold text-ink-primary truncate">
               {title || (isZh ? '乐谱 / 扒谱' : 'Sheet Music')}
             </h2>
-            <div className="flex items-center gap-2 text-[11px] font-mono-tabular text-ink-muted mt-0.5">
+            <div className="flex items-center gap-2 text-[11px] font-mono-tabular text-ink-muted mt-0.5 flex-wrap">
               <span>{isZh ? 'ABC 五线谱' : 'ABC Notation'}</span>
               {headerMeta.key && <span>· K:{headerMeta.key}</span>}
               {headerMeta.meter && <span>· M:{headerMeta.meter}</span>}
               {headerMeta.tempo && <span>· Q:{headerMeta.tempo}</span>}
+              {beatGrid && (
+                <span className="px-1.5 py-0.25 rounded-md bg-amber-500/15 border border-amber-400/35 text-amber-300">
+                  {beatGrid.bpm.toFixed(1)} BPM · {beatGrid.meter} · {beatGrid.beats.length} {isZh ? '拍' : 'beats'}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -515,8 +704,231 @@ export function SheetMusicDrawer({
               </button>
             )
           )}
+          <button
+            type="button"
+            aria-expanded={studioToolsOpen}
+            onClick={() => {
+              playUiSound('tick', soundEnabled)
+              setStudioToolsOpen((v) => !v)
+            }}
+            className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer ${
+              studioToolsOpen || Boolean(midiResult) || Boolean(beatGrid) || Boolean(svsResult)
+                ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                : 'bg-surface-inner border-border-default text-ink-secondary hover:text-ink-primary'
+            }`}
+          >
+            <Activity className="w-3 h-3" />
+            <span>{isZh ? 'MIDI / 节拍 / 演唱' : 'MIDI · Beats · SVS'}</span>
+            <ChevronDown className={`w-3 h-3 transition-transform ${studioToolsOpen ? 'rotate-180' : ''}`} />
+          </button>
         </div>
       </div>
+
+      {/* Tier 3 Progressive-Disclosure Studio Tools: MuScriptor Polyphonic MIDI, Beat This! Grid, SoulX-Singer SVS */}
+      {studioToolsOpen && (
+        <div className="shrink-0 px-5 py-3 border-b border-border-subtle bg-surface-recessed/30 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 1. MuScriptor Polyphonic MIDI */}
+            {audioUrl && (
+              <div className="inline-flex items-center gap-1.5">
+                <Select
+                  value={midiInstrument || '__all__'}
+                  onValueChange={(v) => setMidiInstrument(v === '__all__' ? '' : v)}
+                  className="w-[120px]"
+                >
+                  <SelectTrigger
+                    aria-label={isZh ? 'MIDI 乐器筛选' : 'MIDI instrument filter'}
+                    className="h-7 px-2 bg-surface-card border-border-default text-[11.5px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__all__">{isZh ? '全乐器复调' : 'All Polyphonic'}</SelectItem>
+                    <SelectItem value="acoustic_piano">{isZh ? '钢琴' : 'Piano'}</SelectItem>
+                    <SelectItem value="acoustic_guitar">{isZh ? '吉他' : 'Guitar'}</SelectItem>
+                    <SelectItem value="electric_bass">{isZh ? '贝斯' : 'Bass'}</SelectItem>
+                    <SelectItem value="strings">{isZh ? '弦乐' : 'Strings'}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <PillButton
+                  size="xs"
+                  variant="secondary"
+                  disabled={midiBusy}
+                  soundEnabled={soundEnabled}
+                  onClick={() => void handleTranscribeMidi()}
+                >
+                  {midiBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <FileMusic className="w-3 h-3 text-amber-400" />}
+                  <span>
+                    {midiBusy
+                      ? isZh ? '提取 MIDI 中…' : 'Transcribing…'
+                      : muscriptorReady
+                        ? isZh ? '多乐器复调转 MIDI' : 'Polyphonic MIDI'
+                        : isZh ? '安装 MuScriptor' : 'Install MuScriptor'}
+                  </span>
+                </PillButton>
+                {midiResult && (
+                  <PillButton
+                    size="xs"
+                    variant="emerald"
+                    soundEnabled={soundEnabled}
+                    onClick={() => {
+                      const fname = `${safeFileStem(title, 'sonora_midi')}.mid`
+                      void downloadAudioFile(midiResult.midiUrl, fname).catch((err) =>
+                        onNotify?.(err instanceof Error ? err.message : String(err), 'error'),
+                      )
+                    }}
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>{isZh ? '下载 .mid' : 'Download .mid'}</span>
+                  </PillButton>
+                )}
+              </div>
+            )}
+
+            {/* 2. Beat This! Beat & Downbeat Grid */}
+            {audioUrl && (
+              <PillButton
+                size="xs"
+                variant={beatGrid ? 'emerald' : 'secondary'}
+                disabled={beatsBusy}
+                soundEnabled={soundEnabled}
+                onClick={() => void handleAnalyzeBeats()}
+              >
+                {beatsBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Activity className="w-3 h-3 text-amber-400" />}
+                <span>
+                  {beatsBusy
+                    ? isZh ? '分析节拍中…' : 'Analyzing…'
+                    : beatsReady
+                      ? beatGrid
+                        ? isZh
+                          ? `节拍网格 ${beatGrid.bpm.toFixed(1)} BPM`
+                          : `Beats ${beatGrid.bpm.toFixed(1)} BPM`
+                        : isZh ? '节拍/强拍网格 (Beat This!)' : 'Beat Grid (Beat This!)'
+                      : isZh ? '安装 Beat This!' : 'Install Beat This!'}
+                </span>
+              </PillButton>
+            )}
+
+            {/* 3. SoulX-Singer SVS Toggle */}
+            <PillButton
+              size="xs"
+              variant={svsOpen || svsResult ? 'primary' : 'secondary'}
+              soundEnabled={soundEnabled}
+              onClick={() => {
+                if (!soulxSvsReady) {
+                  if (onOpenAddonSettings) onOpenAddonSettings('soulx_singer_svs')
+                  else {
+                    onOpenChange(false)
+                    onOpenSettings?.()
+                  }
+                  return
+                }
+                setSvsOpen((v) => !v)
+              }}
+            >
+              <Mic className="w-3 h-3" />
+              <span>
+                {soulxSvsReady
+                  ? isZh ? '乐谱直出演唱 (SoulX SVS)' : 'Score to Singing (SVS)'
+                  : isZh ? '安装 SoulX-Singer SVS' : 'Install SoulX SVS'}
+              </span>
+            </PillButton>
+          </div>
+
+          {svsOpen && soulxSvsReady && (
+            <div className="rounded-xl bg-surface-card border border-border-default p-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Select value={svsVoiceUrl} onValueChange={setSvsVoiceUrl} className="w-[210px]">
+                  <SelectTrigger
+                    aria-label={isZh ? 'SVS 演唱音色' : 'SVS singer voice'}
+                    className="h-7.5 px-2.5 bg-surface-recessed border-border-subtle text-[12px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {svsVoiceOptions.map((opt) => (
+                      <SelectItem key={opt.url} value={opt.url}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <div className="inline-flex items-center gap-1.5 text-[11.5px] text-ink-muted">
+                  <span>{isZh ? '移调' : 'Pitch'}</span>
+                  <input
+                    type="number"
+                    min={-12}
+                    max={12}
+                    value={svsPitchShift}
+                    onChange={(e) => setSvsPitchShift(Math.max(-12, Math.min(12, Number(e.target.value) || 0)))}
+                    className="w-14 h-7 px-2 rounded-lg bg-surface-recessed border border-border-subtle font-mono-tabular text-[12px] text-ink-primary text-center"
+                  />
+                  <span>st</span>
+                </div>
+                <PillButton
+                  size="xs"
+                  variant="primary"
+                  disabled={svsBusy || !svsLyrics.trim()}
+                  soundEnabled={soundEnabled}
+                  onClick={() => void handleSynthesizeSvs()}
+                  className="ml-auto"
+                >
+                  {svsBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                  <span>{svsBusy ? (isZh ? '演唱合成中…' : 'Singing…') : isZh ? '生成演唱轨' : 'Sing Score'}</span>
+                </PillButton>
+              </div>
+              <textarea
+                rows={2}
+                value={svsLyrics}
+                onChange={(e) => setSvsLyrics(e.target.value)}
+                placeholder={isZh ? '输入按当前乐谱旋律演唱的歌词…' : 'Enter lyrics to sing along this score…'}
+                className="w-full px-3 py-1.5 rounded-lg bg-surface-recessed border border-border-subtle text-[12px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-amber-400/50 resize-none"
+              />
+              {svsResult && (
+                <div className="flex items-center justify-between gap-2 pt-1 text-[12px]">
+                  <span className="font-mono-tabular text-emerald-400">
+                    {isZh ? `演唱轨已就绪 (${svsResult.duration.toFixed(1)}s)` : `Vocal track ready (${svsResult.duration.toFixed(1)}s)`}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <PillButton
+                      size="xs"
+                      variant="secondary"
+                      soundEnabled={soundEnabled}
+                      onClick={() =>
+                        onPlayTrack?.({
+                          id: `svs-play-${svsResult.audioUrl}`,
+                          url: svsResult.audioUrl,
+                          title: `${title || (isZh ? '乐谱演唱' : 'Score SVS')} · SoulX SVS`,
+                          subtitle: svsLyrics.trim().slice(0, 60),
+                          duration: svsResult.duration,
+                          source: 'cover',
+                        })
+                      }
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>{isZh ? '播放' : 'Play'}</span>
+                    </PillButton>
+                    <PillButton
+                      size="xs"
+                      variant="ghost"
+                      soundEnabled={soundEnabled}
+                      onClick={() =>
+                        void downloadAudioFile(
+                          svsResult.audioUrl,
+                          `${safeFileStem(title, 'sonora_svs')}_svs.wav`,
+                        ).catch(() => {})
+                      }
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>WAV</span>
+                    </PillButton>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 5-preset quick transpose bar */}
       {trimmedAbc && (
@@ -620,7 +1032,8 @@ export function SheetMusicDrawer({
             audible={audible}
             notes={parsedScore.notes}
             chords={parsedScore.chords}
-            bpm={parsedScore.meta.bpm}
+            beatGrid={beatGrid}
+            bpm={beatGrid?.bpm || parsedScore.meta.bpm}
             meterNum={parsedScore.meta.meterNum * 4 / parsedScore.meta.meterDen}
             totalBeats={Math.max(...tracks.map(t => t.totalBeats))}
             isZh={isZh}

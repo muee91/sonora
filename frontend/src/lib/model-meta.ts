@@ -1,4 +1,4 @@
-import type { BackendHealth, LicenseTier } from '../types'
+import type { BackendHealth, LicenseTier, LocalLlmTierInfo } from '../types'
 
 /** Canonical speech model constants & helpers (kept aligned with server.py). */
 export const DEFAULT_GEMINI_TTS_MODEL = 'gemini-3.8-flash-tts'
@@ -8,8 +8,19 @@ export const COSYVOICE3_SPEED_PRESETS = [0.5, 0.75, 0.85, 0.9, 1.0, 1.15, 1.3, 1
 export const COSYVOICE3_VC_STEPS_MIN = 1
 export const COSYVOICE3_VC_STEPS_MAX = 30
 
+export const LOCAL_SPEECH_MODELS = [
+  'breeze-tts-2',
+  'cosyvoice3-tts',
+  'fish-s2-pro',
+  'indextts-2.5',
+  'voxcpm2',
+] as const
+
+export type LocalSpeechModelId = (typeof LOCAL_SPEECH_MODELS)[number]
+
 export function isLocalSpeechModel(model?: string | null): boolean {
-  return model === 'breeze-tts-2' || model === 'cosyvoice3-tts'
+  if (typeof model !== 'string') return false
+  return (LOCAL_SPEECH_MODELS as readonly string[]).includes(model.trim())
 }
 
 export const KNOWN_GEMINI_TTS_MODELS = [
@@ -135,6 +146,74 @@ export interface OnboardingGoalMeta {
 
 function formatGb(gb: number): string {
   return (Math.round(gb * 10) / 10).toFixed(1)
+}
+
+/**
+ * Verified Local LLM multi-tier catalog (`unsloth/Qwen3.5-{4B,9B}-GGUF`, Apache-2.0).
+ * Exact tier IDs & sizes match `local_llm_engine.py` (`LOCAL_LLM_TIERS`).
+ */
+export const LOCAL_LLM_TIERS: readonly LocalLlmTierInfo[] = [
+  {
+    id: 'qwen3.5-4b-q4',
+    label_zh: 'Qwen3.5-4B · Q4_K_M（轻量兼容）',
+    label_en: 'Qwen3.5-4B · Q4_K_M (Legacy Light)',
+    desc_zh: '8–16 GB 内存轻量版，兼容历史缓存',
+    desc_en: 'Lightweight 4-bit, compatible with existing cache',
+    filename: 'Qwen3.5-4B-Q4_K_M.gguf',
+    size_gb: 2.55,
+    min_ram_gb: 8,
+  },
+  {
+    id: 'qwen3.5-4b-ud-q4',
+    label_zh: 'Qwen3.5-4B · UD-Q4（省内存动态量化）',
+    label_en: 'Qwen3.5-4B · UD-Q4 (Dynamic 4-bit)',
+    desc_zh: 'Unsloth Dynamic 2.0，8–16 GB 内存更稳',
+    desc_en: 'Unsloth Dynamic 2.0, better for 8–16 GB RAM',
+    filename: 'Qwen3.5-4B-UD-Q4_K_XL.gguf',
+    size_gb: 2.71,
+    min_ram_gb: 8,
+  },
+  {
+    id: 'qwen3.5-4b-q8',
+    label_zh: 'Qwen3.5-4B · Q8（推荐高质 4B）',
+    label_en: 'Qwen3.5-4B · Q8 (Recommended 4B)',
+    desc_zh: '无损级 8-bit 精度，词曲与导演指令更准',
+    desc_en: 'Quality-first 8-bit 4B for lyrics & director tasks',
+    filename: 'Qwen3.5-4B-Q8_0.gguf',
+    size_gb: 4.17,
+    min_ram_gb: 16,
+    recommended: true,
+  },
+  {
+    id: 'qwen3.5-9b-ud-q6',
+    label_zh: 'Qwen3.5-9B · UD-Q6 Pro（推荐 9B）',
+    label_en: 'Qwen3.5-9B · UD-Q6 Pro (Recommended 9B)',
+    desc_zh: '24 GB+ 内存 Pro 首选，写词推理大幅跃升',
+    desc_en: 'Pro 9B Dynamic 6-bit XL for 24 GB+ RAM',
+    filename: 'Qwen3.5-9B-UD-Q6_K_XL.gguf',
+    size_gb: 8.16,
+    min_ram_gb: 24,
+    recommended: true,
+  },
+  {
+    id: 'qwen3.5-9b-q8',
+    label_zh: 'Qwen3.5-9B · Q8（满血 9B）',
+    label_en: 'Qwen3.5-9B · Q8 (Full 8-bit 9B)',
+    desc_zh: '32 GB+ 内存最高精度 9B 统一 8-bit',
+    desc_en: 'Uniform 8-bit 9B for 32 GB+ RAM',
+    filename: 'Qwen3.5-9B-Q8_0.gguf',
+    size_gb: 8.87,
+    min_ram_gb: 32,
+  },
+] as const
+
+export function getLocalLlmTierMeta(tierId?: string | null): LocalLlmTierInfo {
+  const id = (tierId || '').trim()
+  return (
+    LOCAL_LLM_TIERS.find((t) => t.id === id) ||
+    LOCAL_LLM_TIERS.find((t) => t.id === 'qwen3.5-4b-q8') ||
+    LOCAL_LLM_TIERS[0]
+  )
 }
 
 export const ONBOARDING_GOALS: OnboardingGoalMeta[] = [

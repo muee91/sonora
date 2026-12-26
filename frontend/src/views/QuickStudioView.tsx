@@ -1,15 +1,26 @@
 import { modelGate, ModelAction, ModelNotice, addonInstall } from '../components/beui/ModelGate'
-import { speechTightRhythm } from '../lib/speechCapabilities'
+import {
+  buildSpeechTtsPayload,
+  FISH_S2_INLINE_TAGS,
+  INDEXTTS_EMOTION_AXES,
+  isSpeechEngineReady,
+  resolveSpeechCapabilities,
+  speechTightRhythm,
+  type IndexTtsEmotionMode,
+} from '../lib/speechCapabilities'
+import { SpeechStreamUnavailableError, streamSpeechTts } from '../lib/speechStream'
 import { submitKey, overlayOpen } from '@/lib/shortcuts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  ArrowLeft,
   AudioLines,
   BookmarkCheck,
   BookmarkPlus,
   Check,
   Download,
   FolderOpen,
+  Heart,
   Loader2,
   Mic,
   Pause,
@@ -22,6 +33,7 @@ import {
   Trophy,
   Upload,
   Wand2,
+  X,
   Zap,
 } from 'lucide-react'
 import {
@@ -43,6 +55,7 @@ import {
 import { AgentChat } from '@/components/agent/AgentChat'
 import type { AgentLlmFields, AgentRunResult } from '@/lib/sonoraAgent'
 import { Checkbox } from '@/components/motion/checkbox'
+import { InlineSlider } from '@/components/motion/range-slider-inline'
 import { COSYVOICE3_SPEED_PRESETS } from '../lib/model-meta'
 import {
   Combobox,
@@ -80,7 +93,7 @@ import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import {
   CASTING_POOL,
-  ENGINE_CUES,
+  getEngineCues,
   STARTER_RECIPES,
   HISTORY_LIMITS,
   getEffectivePolyphoneMap,
@@ -183,32 +196,76 @@ export function QuickStudioView({
   isActiveView = true,
 }: QuickStudioViewProps) {
   const isZh = locale === 'zh'
+  const caps = resolveSpeechCapabilities(state.model)
   const isCosyVoice3 = state.model === 'cosyvoice3-tts'
   const isPureBreeze = state.model === 'breeze-tts-2'
-  const isBreeze = isPureBreeze || isCosyVoice3
-  const cloneEngineModel = isCosyVoice3 ? 'cosyvoice3-tts' : 'breeze-tts-2'
-  const cloneEngineReady = isCosyVoice3
-    ? Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
-    : Boolean(backend.breeze_ready)
+  const isFishS2 = state.model === 'fish-s2-pro'
+  const isIndexTts = state.model === 'indextts-2.5'
+  const isVoxCpm = state.model === 'voxcpm2'
+  const isBreeze = caps.isLocal
+  const cloneEngineModel = caps.supportsZeroShotClone ? state.model : 'breeze-tts-2'
+  const cloneEngineReady = isSpeechEngineReady(cloneEngineModel, backend)
   const speechEngineReady =
-    quickMode === 'clone'
-      ? cloneEngineReady
-      : isCosyVoice3
-        ? Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
-        : state.model === 'breeze-tts-2'
-          ? Boolean(backend.breeze_ready)
-          : Boolean(backend.has_gemini_key)
+    quickMode === 'clone' ? cloneEngineReady : isSpeechEngineReady(state.model, backend)
+  const fishBf16Installed = Boolean(
+    backend.addons?.addons?.some((a) => a.id === 'fish_s2_pro_bf16' && a.ready),
+  )
+  const gateModel = quickMode === 'clone' ? cloneEngineModel : state.model
   const gate =
-    quickMode === 'clone'
-      ? isCosyVoice3
-        ? modelGate(isZh, 'cosyvoice3', isZh ? '本地克隆需要 CosyVoice3（2.1 GB）' : 'Local cloning requires CosyVoice3 (2.1 GB)', addonInstall(backend, 'cosyvoice3_vc'))
-        : modelGate(isZh, 'breeze', isZh ? '本地克隆需要 Breeze-TTS-2（5.1 GB）' : 'Local cloning requires Breeze-TTS-2 (5.1 GB)', backend.breeze?.install)
-      : isCosyVoice3
-        ? modelGate(isZh, 'cosyvoice3', isZh ? '配音需要 CosyVoice3（2.1 GB）' : 'CosyVoice3 required (2.1 GB)', addonInstall(backend, 'cosyvoice3_vc'))
-        : modelGate(isZh, isPureBreeze ? 'breeze' : 'api', isZh ? '配音需要 Breeze-TTS-2（5.1 GB）' : 'Breeze-TTS-2 required (5.1 GB)', backend.breeze?.install)
+    gateModel === 'cosyvoice3-tts'
+      ? modelGate(
+          isZh,
+          'cosyvoice3',
+          quickMode === 'clone'
+            ? isZh ? '本地克隆需要 CosyVoice3（2.1 GB）' : 'Local cloning requires CosyVoice3 (2.1 GB)'
+            : isZh ? '配音需要 CosyVoice3（2.1 GB）' : 'CosyVoice3 required (2.1 GB)',
+          addonInstall(backend, 'cosyvoice3_vc'),
+        )
+      : gateModel === 'fish-s2-pro'
+        ? modelGate(
+            isZh,
+            'fish_s2_pro',
+            isZh ? '需要安装 Fish Audio S2 Pro（6.3 GB）' : 'Fish Audio S2 Pro required (6.3 GB)',
+            addonInstall(backend, 'fish_s2_pro'),
+          )
+        : gateModel === 'indextts-2.5'
+          ? modelGate(
+              isZh,
+              'indextts25',
+              isZh ? '需要安装 IndexTTS-2.5（4.5 GB）' : 'IndexTTS-2.5 required (4.5 GB)',
+              addonInstall(backend, 'indextts25'),
+            )
+          : gateModel === 'voxcpm2'
+            ? modelGate(
+                isZh,
+                'voxcpm2',
+                isZh ? '需要安装 VoxCPM2（4.8 GB）' : 'VoxCPM2 required (4.8 GB)',
+                addonInstall(backend, 'voxcpm2'),
+              )
+            : modelGate(
+                isZh,
+                gateModel === 'breeze-tts-2' ? 'breeze' : 'api',
+                quickMode === 'clone'
+                  ? isZh ? '本地克隆需要 Breeze-TTS-2（5.1 GB）' : 'Local cloning requires Breeze-TTS-2 (5.1 GB)'
+                  : isZh ? '配音需要 Breeze-TTS-2（5.1 GB）' : 'Breeze-TTS-2 required (5.1 GB)',
+                backend.breeze?.install,
+              )
   const soundEnabled = state.uiSound
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const emotionAudioInputRef = useRef<HTMLInputElement>(null)
+
+  // Engine-specific progressive-disclosure options (Fish S2 BF16, VoxCPM2 Ultimate Clone, IndexTTS-2.5 Emotion)
+  const [preferBf16, setPreferBf16] = useState(false)
+  const [ultimateClone, setUltimateClone] = useState(false)
+  const [emotionMode, setEmotionMode] = useState<IndexTtsEmotionMode>('none')
+  const [emotionText, setEmotionText] = useState('')
+  const [emotionAudioUrl, setEmotionAudioUrl] = useState('')
+  const [emotionAudioName, setEmotionAudioName] = useState('')
+  const [emotionUploading, setEmotionUploading] = useState(false)
+  const [emotionAlpha, setEmotionAlpha] = useState(0.8)
+  const [emotionVector, setEmotionVector] = useState<number[]>([0, 0, 0, 0, 0, 0, 0, 0.5])
+  const [streamBufferedSec, setStreamBufferedSec] = useState(0)
 
   // Clone workbench state (real upload + mic + denoise + retranscribe)
   const [cloneRecording, setCloneRecording] = useState(false)
@@ -244,17 +301,17 @@ export function QuickStudioView({
   const [arenaPicking, setArenaPicking] = useState(false)
 
   // Right-column in-place inspector alternation (zero blur, keeps script fully visible)
-  const [rightPanel, setRightPanel] = useState<'takes' | 'cues' | 'presets' | 'tune'>('takes')
-  const effectiveRightPanel: 'takes' | 'cues' | 'presets' | 'tune' | 'agent' =
+  const [rightPanel, setRightPanel] = useState<'takes' | 'cues' | 'presets' | 'tune' | 'emotion'>('takes')
+  const effectiveRightPanel: 'takes' | 'cues' | 'presets' | 'tune' | 'emotion' | 'agent' =
     agentOpen && rightPanel === 'takes' ? 'agent' : rightPanel
   useEffect(() => {
     if (agentOpen) setRightPanel('takes')
   }, [agentOpen])
   useEffect(() => {
-    if (isCosyVoice3 && quickMode === 'design') {
+    if (!caps.supportsVoiceDesign && quickMode === 'design') {
       setQuickMode('preset')
     }
-  }, [isCosyVoice3, quickMode, setQuickMode])
+  }, [caps.supportsVoiceDesign, quickMode, setQuickMode])
   useEffect(() => {
     if (!isActiveView || rightPanel === 'takes') return
     const onKeyDown = (e: KeyboardEvent) => {
@@ -277,9 +334,10 @@ export function QuickStudioView({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isActiveView, rightPanel])
   useEffect(() => {
-    if (rightPanel === 'tune' && state.model !== 'breeze-tts-2') setRightPanel('takes')
-    if (rightPanel === 'presets' && quickMode === 'design') setRightPanel('takes')
-  }, [rightPanel, state.model, quickMode])
+    if (rightPanel === 'tune' && !caps.supportsGuidanceScale) setRightPanel('takes')
+    if (rightPanel === 'presets' && (!caps.supportsInstructions || quickMode === 'design')) setRightPanel('takes')
+    if (rightPanel === 'emotion' && !caps.supportsDisentangledEmotion) setRightPanel('takes')
+  }, [rightPanel, caps.supportsGuidanceScale, caps.supportsInstructions, caps.supportsDisentangledEmotion, quickMode])
 
   // Synthesis state with real AbortController + elapsed timer
   const [isSynthesizing, setIsSynthesizing] = useState(false)
@@ -328,7 +386,7 @@ export function QuickStudioView({
         const activeModel = activeSynthModelRef.current
         if (activeModel === 'breeze-tts-2') {
           void apiPost('/api/local/breeze/cancel', {}).catch(() => {})
-        } else if (activeModel === 'cosyvoice3-tts') {
+        } else if (activeModel && resolveSpeechCapabilities(activeModel).addonId) {
           void apiPost('/api/local/addons/task-cancel?expected=tts', {}).catch(() => {})
         }
       }
@@ -360,7 +418,7 @@ export function QuickStudioView({
   const voiceOptions = useMemo<UnifiedVoiceOption[]>(() => {
     if (isBreeze) {
       const mine: UnifiedVoiceOption[] = state.localBreezeVoices
-        .filter((lv) => !isCosyVoice3 || Boolean(lv.refAudio))
+        .filter((lv) => !caps.requiresSpeakerRef || Boolean(lv.refAudio))
         .map((lv) => ({
         id: lv.id,
         name: lv.name,
@@ -415,7 +473,7 @@ export function QuickStudioView({
       }
     })
     return clouds
-  }, [isBreeze, isCosyVoice3, state.localBreezeVoices, cloudVoices, isZh])
+  }, [isBreeze, caps.requiresSpeakerRef, state.localBreezeVoices, cloudVoices, isZh])
 
   const activeVoice = useMemo<UnifiedVoiceOption | null>(() => {
     const exact = voiceOptions.find((v) => v.id === selectedVoiceId)
@@ -428,17 +486,17 @@ export function QuickStudioView({
     }
   }, [activeVoice, selectedVoiceId, setSelectedVoiceId])
 
-  // BreezeTuning adapter for BreezeTunePopover
+  // BreezeTuning adapter for BreezeTunePopover (shared with VoxCPM2 guidance_scale)
   const tuning: BreezeTuning = useMemo(() => {
     const rawSeed = String(state.breeze.seed || '').trim()
     return {
       mode: state.breeze.guidanceScale == null ? 'auto' : 'custom',
-      cfg: state.breeze.guidanceScale ?? 1.3,
+      cfg: state.breeze.guidanceScale ?? caps.defaultGuidanceClone,
       seed: rawSeed === '' ? null : Number(rawSeed),
       polyphoneFixEnabled: state.breeze.polyphoneFixEnabled,
       polyphoneRules: state.breeze.polyphoneRules,
     }
-  }, [state.breeze])
+  }, [state.breeze, caps.defaultGuidanceClone])
 
   const handleTuningChange = (next: BreezeTuning) => {
     setState((prev) => ({
@@ -764,8 +822,31 @@ export function QuickStudioView({
     if (cancelModel === 'breeze-tts-2') {
       // Also stop the backend inference; otherwise an immediate retry queues behind the old job.
       void apiPost('/api/local/breeze/cancel', {}).catch(() => {})
-    } else if (cancelModel === 'cosyvoice3-tts') {
+    } else if (cancelModel && resolveSpeechCapabilities(cancelModel).addonId) {
       void apiPost('/api/local/addons/task-cancel?expected=tts', {}).catch(() => {})
+    }
+  }
+
+  const handleUploadEmotionAudio = async (file: File) => {
+    setEmotionUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('source_audio', file, file.name)
+      const res = await apiPostForm<{ ok: boolean; audio_url?: string; ref_audio?: string }>(
+        '/api/music/song/upload-source',
+        fd,
+      )
+      const uploaded = res.audio_url || res.ref_audio || ''
+      if (!uploaded) throw new Error(isZh ? '上传未返回音频地址' : 'Missing uploaded audio URL')
+      setEmotionAudioUrl(normalizeAudioUrl(uploaded))
+      setEmotionAudioName(file.name)
+      setEmotionMode('audio')
+      playUiSound('success', soundEnabled)
+      onNotify(isZh ? `已载入情感参考音「${file.name}」` : `Loaded emotion ref "${file.name}"`, 'success')
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setEmotionUploading(false)
     }
   }
 
@@ -929,7 +1010,7 @@ export function QuickStudioView({
         return
       }
 
-      // Preset / Saved OR Clone synthesis -> POST /api/tts/synthesize
+      // Preset / Saved OR Clone synthesis -> Live SSE stream (when supported) with /api/tts/synthesize fallback
       const effectiveVoiceId =
         quickMode === 'clone' ? 'breeze_clone_live' : activeVoice?.id || 'breeze_preset_06'
       const effectiveRefAudio =
@@ -940,35 +1021,109 @@ export function QuickStudioView({
         state.breeze.seed.trim() === '' ? null : Number(state.breeze.seed.trim())
 
       const effectiveModel = quickMode === 'clone' ? cloneEngineModel : state.model
-      const effectiveIsPureBreeze = effectiveModel === 'breeze-tts-2'
-      const effectiveIsCosy = effectiveModel === 'cosyvoice3-tts'
-      const res = await apiPost<{
-        ok: boolean
+      const effectiveCaps = resolveSpeechCapabilities(effectiveModel)
+      if (effectiveCaps.requiresSpeakerRef && !effectiveRefAudio) {
+        onNotify(
+          isZh
+            ? `${effectiveCaps.displayNameZh} 需要带参考音频的音色，请先上传参考音或选择内置预设`
+            : `${effectiveCaps.displayNameEn} requires a speaker reference audio`,
+          'warning',
+        )
+        return
+      }
+      if (effectiveCaps.supportsUltimateClone && ultimateClone && effectiveRefAudio && !effectiveRefText) {
+        onNotify(
+          isZh
+            ? 'VoxCPM2 终极克隆需要填写参考音频对应的逐字台词（或关闭终极克隆切换为可控克隆）'
+            : 'VoxCPM2 Ultimate Clone requires the exact reference transcript (or turn off Ultimate Clone)',
+          'warning',
+        )
+        return
+      }
+
+      const payload = buildSpeechTtsPayload({
+        model: effectiveModel,
+        voiceId: effectiveVoiceId,
+        text: cleanText,
+        style: stylePrompt.trim(),
+        voicePersona: quickMode === 'clone' ? '' : activeVoice?.persona || '',
+        refAudio: effectiveRefAudio || null,
+        refText: effectiveRefText,
+        language:
+          quickMode === 'clone'
+            ? state.lang === 'en'
+              ? 'en-US'
+              : 'zh-CN'
+            : activeVoice?.lang || (state.lang === 'en' ? 'en-US' : 'zh-CN'),
+        guidanceScale: effectiveCaps.supportsGuidanceScale ? state.breeze.guidanceScale : null,
+        seed: Number.isFinite(parsedSeed) ? parsedSeed : null,
+        tightRhythm: state.breeze.tightRhythm,
+        polyphoneFixes: effectiveCaps.supportsPolyphoneFixes
+          ? getEffectivePolyphoneMap(state.breeze)
+          : null,
+        speed: effectiveCaps.supportsSpeed ? cosySpeed : null,
+        ultimateClone: effectiveCaps.supportsUltimateClone && Boolean(effectiveRefAudio) && ultimateClone,
+        preferBf16: effectiveCaps.supportsPreferBf16 && fishBf16Installed && preferBf16,
+        emotion: effectiveCaps.supportsDisentangledEmotion
+          ? {
+              mode: emotionMode,
+              emotionText,
+              emotionAudioUrl,
+              emotionVector,
+              emotionAlpha,
+            }
+          : undefined,
+      })
+
+      setStreamBufferedSec(0)
+      let res: {
         audio_url: string
         duration: number
         asr_warning?: string
         translation_note?: string
-      }>(
-        '/api/tts/synthesize',
-        {
-          model: effectiveModel,
-          voice_id: effectiveVoiceId,
-          text: cleanText,
-          style: stylePrompt.trim(),
-          voice_persona: quickMode === 'clone' ? '' : activeVoice?.persona || '',
-          ref_audio: effectiveRefAudio || null,
-          ref_text: effectiveRefText,
-          language: quickMode === 'clone'
-            ? (state.lang === 'en' ? 'en-US' : 'zh-CN')
-            : activeVoice?.lang || (state.lang === 'en' ? 'en-US' : 'zh-CN'),
-          guidance_scale: effectiveIsPureBreeze ? state.breeze.guidanceScale : null,
-          seed: effectiveIsPureBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
-          tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
-          polyphone_fixes: effectiveIsPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
-          speed: effectiveIsCosy ? cosySpeed : null,
-        },
-        { signal: controller.signal },
-      )
+      }
+      let streamedSeconds = 0
+      let playedSeconds = 0
+
+      if (effectiveCaps.streaming) {
+        try {
+          const streamRes = await streamSpeechTts(
+            payload,
+            {
+              onChunk: ({ bufferedSeconds }) => {
+                setStreamBufferedSec(bufferedSeconds)
+              },
+            },
+            {
+              signal: controller.signal,
+              defaultSampleRate: effectiveCaps.sampleRate,
+            },
+          )
+          res = streamRes
+          streamedSeconds = streamRes.streamedSeconds
+          playedSeconds = streamRes.playedSeconds
+        } catch (streamErr) {
+          if (streamErr instanceof SpeechStreamUnavailableError) {
+            res = await apiPost<{
+              ok: boolean
+              audio_url: string
+              duration: number
+              asr_warning?: string
+              translation_note?: string
+            }>('/api/tts/synthesize', payload, { signal: controller.signal })
+          } else {
+            throw streamErr
+          }
+        }
+      } else {
+        res = await apiPost<{
+          ok: boolean
+          audio_url: string
+          duration: number
+          asr_warning?: string
+          translation_note?: string
+        }>('/api/tts/synthesize', payload, { signal: controller.signal })
+      }
 
       if (res.asr_warning) onNotify(res.asr_warning, 'warning')
       else if (res.translation_note) onNotify(res.translation_note, 'default')
@@ -978,20 +1133,21 @@ export function QuickStudioView({
           ? cloneSaveName.trim() || (isZh ? '即时克隆声源' : 'Zero-Shot Clone')
           : activeVoice?.name || 'Sonora Voice'
 
+      const finalDuration = res.duration || streamedSeconds || 4
       const newTake: QuickTake = {
         id: `take-${Date.now()}`,
         text: cleanText,
-        style: stylePrompt.trim() || undefined,
+        style: effectiveCaps.supportsInstructions ? stylePrompt.trim() || undefined : undefined,
         voiceId: effectiveVoiceId,
         voiceName: voiceLabel,
-        model: quickMode === 'clone' ? (isCosyVoice3 ? 'cosyvoice3-tts' : 'breeze-tts-2') : state.model,
+        model: effectiveModel,
         audioUrl: res.audio_url,
-        duration: res.duration || 4,
+        duration: finalDuration,
         createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         refAudio: effectiveRefAudio || res.audio_url,
         refText: effectiveRefText || cleanText,
-        guidanceScale: effectiveIsPureBreeze ? state.breeze.guidanceScale : null,
-        seed: effectiveIsPureBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
+        guidanceScale: effectiveCaps.supportsGuidanceScale ? state.breeze.guidanceScale : null,
+        seed: effectiveCaps.supportsSeed && Number.isFinite(parsedSeed) ? parsedSeed : null,
       }
 
       setState((prev) => ({
@@ -999,16 +1155,33 @@ export function QuickStudioView({
         quickHistory: [newTake, ...prev.quickHistory].slice(0, HISTORY_LIMITS.quick),
       }))
       playUiSound('success', soundEnabled)
-      onPlayTrack({
-        id: newTake.id,
-        url: newTake.audioUrl,
-        title: newTake.voiceName,
-        subtitle: newTake.text,
-        duration: newTake.duration,
-        source: 'quick',
-      })
+      // Hand off mastered audio_url to Sonora's unified player without duplicating playback (Rule 2)
+      const finishedLivePlayback =
+        streamedSeconds > 0 && playedSeconds >= Math.max(0.25, finalDuration - 0.35)
+      if (!finishedLivePlayback && newTake.audioUrl) {
+        const handoffSeek =
+          streamedSeconds > 0 && playedSeconds > 0.25 && playedSeconds < finalDuration - 0.35
+            ? playedSeconds
+            : undefined
+        onPlayTrack(
+          {
+            id: newTake.id,
+            url: newTake.audioUrl,
+            title: newTake.voiceName,
+            subtitle: newTake.text,
+            duration: newTake.duration,
+            source: 'quick',
+          },
+          handoffSeek,
+        )
+      }
       onTaskResult?.({...job,status:'done'})
-      onNotify(isZh ? '语音合成完成' : 'Synthesis complete', 'success')
+      onNotify(
+        streamedSeconds > 0
+          ? isZh ? '流式播报完成，已保存母带' : 'Streamed & mastered take saved'
+          : isZh ? '语音合成完成' : 'Synthesis complete',
+        'success',
+      )
     } catch (err) {
       const isAbort = (err as Error)?.name === 'AbortError'
       onTaskResult?.({
@@ -1025,6 +1198,7 @@ export function QuickStudioView({
       stopTimer()
       synthAbortRef.current = null
       activeSynthModelRef.current = null
+      setStreamBufferedSec(0)
       setIsSynthesizing(false)
     }
   }
@@ -1255,13 +1429,14 @@ export function QuickStudioView({
     onNotify(isZh ? '已清空历史记录' : 'History cleared')
   }
 
-  const cues = isCosyVoice3
-    ? ENGINE_CUES.cosyvoice3
-    : isBreeze
-      ? ENGINE_CUES.breeze
-      : ENGINE_CUES.gemini
+  const cues = getEngineCues(state.model)
   const myGroup = voiceOptions.filter((v) => v.group === 'mine')
   const presetGroup = voiceOptions.filter((v) => v.group !== 'mine')
+  const emotionActive =
+    isIndexTts &&
+    ((emotionMode === 'text' && Boolean(emotionText.trim())) ||
+      (emotionMode === 'audio' && Boolean(emotionAudioUrl)) ||
+      emotionMode === 'vector')
 
   return (
     <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
@@ -1285,7 +1460,7 @@ export function QuickStudioView({
                 options={[
                   { value: 'preset', label: isZh ? '选声优' : 'Select' },
                   { value: 'clone', label: isZh ? '克隆声音' : 'Clone' },
-                  ...(!isCosyVoice3 ? [{ value: 'design' as const, label: isZh ? '文字造音' : 'Design' }] : []),
+                  ...(caps.supportsVoiceDesign ? [{ value: 'design' as const, label: isZh ? '文字造音' : 'Design' }] : []),
                 ]}
               />
             </div>
@@ -1684,7 +1859,17 @@ export function QuickStudioView({
                   <div>
                     <div className="flex items-center justify-between mb-1.5 px-1">
                       <label className="text-[12px] font-medium text-[var(--ink-secondary)]">
-                        {isZh ? '参考音频台词（校对可大幅提升克隆还原度）' : 'Reference Transcript'}
+                        {isIndexTts
+                          ? isZh
+                            ? '参考音频台词（IndexTTS-2.5 免填，可选留空）'
+                            : 'Reference Transcript (optional for IndexTTS-2.5)'
+                          : isVoxCpm && !ultimateClone
+                            ? isZh
+                              ? '参考音频台词（可控克隆免填；开启终极克隆时必填）'
+                              : 'Reference Transcript (optional unless Ultimate Clone is ON)'
+                            : isZh
+                              ? '参考音频台词（校对可大幅提升克隆还原度）'
+                              : 'Reference Transcript'}
                       </label>
                       <div className="flex items-center gap-2">
                         <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
@@ -1973,8 +2158,9 @@ export function QuickStudioView({
                   <Zap className="w-3 h-3 shrink-0" />
                   <span>{isZh ? '紧凑节奏' : 'Tight Pacing'}</span>
                 </button>
-                {state.model === 'breeze-tts-2' && (
+                {caps.supportsGuidanceScale && (
                   <BreezeTunePopover
+                    engine={state.model}
                     tuning={tuning}
                     onChange={handleTuningChange}
                     locale={locale}
@@ -1985,6 +2171,78 @@ export function QuickStudioView({
                       setRightPanel((p) => (p === 'tune' ? 'takes' : 'tune'))
                     }}
                   />
+                )}
+                {isFishS2 && fishBf16Installed && (
+                  <button
+                    type="button"
+                    aria-pressed={preferBf16}
+                    title={
+                      isZh
+                        ? '使用 Fish Audio S2 Pro BF16 最高精度权重（需 ≥24 GB 内存）'
+                        : 'Use Fish Audio S2 Pro BF16 full precision weights (24 GB+ RAM)'
+                    }
+                    onClick={() => {
+                      playUiSound('switch', soundEnabled)
+                      setPreferBf16((v) => !v)
+                    }}
+                    className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-[6px] font-mono-tabular text-[12px] font-medium border transition-colors cursor-pointer ${
+                      preferBf16
+                        ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
+                        : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <span>BF16</span>
+                  </button>
+                )}
+                {isVoxCpm && (quickMode === 'clone' || Boolean(activeVoice?.refAudio)) && (
+                  <button
+                    type="button"
+                    aria-pressed={ultimateClone}
+                    title={
+                      isZh
+                        ? '终极克隆：使用参考音频与逐字文本原样延续韵律和口音（关闭时可用风格前缀控制语气）'
+                        : 'Ultimate Clone: continue exact prosody/accent using reference audio & transcript'
+                    }
+                    onClick={() => {
+                      playUiSound('switch', soundEnabled)
+                      setUltimateClone((v) => !v)
+                    }}
+                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
+                      ultimateClone
+                        ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
+                        : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>{isZh ? '终极克隆' : 'Ultimate Clone'}</span>
+                  </button>
+                )}
+                {isIndexTts && (
+                  <button
+                    type="button"
+                    aria-expanded={rightPanel === 'emotion'}
+                    onClick={() => {
+                      playUiSound('tap', soundEnabled)
+                      onAgentOpenChange?.(false)
+                      setRightPanel((p) => (p === 'emotion' ? 'takes' : 'emotion'))
+                    }}
+                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
+                      rightPanel === 'emotion' || emotionActive
+                        ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
+                        : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <Heart className="w-3 h-3 shrink-0 text-[var(--mod-voice)]" />
+                    <span>
+                      {emotionActive
+                        ? isZh
+                          ? `情感控制 · ${Math.round(emotionAlpha * 100)}%`
+                          : `Emotion · ${Math.round(emotionAlpha * 100)}%`
+                        : isZh
+                          ? '情感控制'
+                          : 'Emotion'}
+                    </span>
+                  </button>
                 )}
                 {isCosyVoice3 && (
                   <div className="inline-flex items-center gap-1.5">
@@ -2037,9 +2295,16 @@ export function QuickStudioView({
 
               <div className="shrink-0 flex items-center gap-1.5 flex-wrap pt-2 mt-1.5">
                 <span className="text-[12px] text-[var(--ink-muted)] mr-1">
-                  {isZh ? '插入提示:' : 'Insert cue:'}
+                  {isFishS2
+                    ? isZh ? '表演标签:' : 'Acting tags:'
+                    : isIndexTts
+                      ? isZh ? '多音字:' : 'Pronunciation:'
+                      : isZh ? '插入提示:' : 'Insert cue:'}
                 </span>
-                {cues.slice(0, 3).map((c) => (
+                {(isFishS2
+                  ? FISH_S2_INLINE_TAGS.map((t) => ({ labelZh: t.labelZh, labelEn: t.labelEn, tag: t.tag }))
+                  : cues.slice(0, 3)
+                ).map((c) => (
                   <motion.button
                     key={c.tag}
                     type="button"
@@ -2049,7 +2314,7 @@ export function QuickStudioView({
                     title={c.tag}
                     className="h-6 px-2.5 rounded-[6px] bg-transparent border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] font-mono-tabular text-[12px] text-[var(--ink-secondary)] transition-colors cursor-pointer"
                   >
-                    {isZh ? `${c.labelZh} ${c.tag}` : c.labelEn}
+                    {isFishS2 ? c.tag : isZh ? `${c.labelZh} ${c.tag}` : c.labelEn}
                   </motion.button>
                 ))}
                 <VocalCuePicker
@@ -2082,7 +2347,7 @@ export function QuickStudioView({
               </div>
             </div>
 
-            {quickMode !== 'design' && (
+            {quickMode !== 'design' && caps.supportsInstructions && !(isVoxCpm && ultimateClone) && (
               <div className="shrink-0 space-y-2.5">
                 <div className="flex items-center gap-2">
                   <input
@@ -2095,9 +2360,13 @@ export function QuickStudioView({
                         ? isZh
                           ? '语气 / 情绪 / 方言指令（可自由写）：例如「用四川话开心吐槽」或「压低声音带悬念」'
                           : 'Style / emotion / dialect (free-form): e.g. Sichuanese cheerful or hushed suspense'
-                        : isZh
-                          ? '语气 / 情绪指令（可自由写）：例如「语速稍缓，语气平静克制」'
-                          : 'Delivery style (free-form): e.g. slow cadence, calm and restrained'
+                        : isVoxCpm
+                          ? isZh
+                            ? '音色与风格前缀（自动加括号）：例如「温柔知性年轻女声，语速偏慢，带一点睡前故事感」'
+                            : 'Style prefix (auto-parenthesized): e.g. gentle warm female narrator, slow bedtime cadence'
+                          : isZh
+                            ? '语气 / 情绪指令（可自由写）：例如「语速稍缓，语气平静克制」'
+                            : 'Delivery style (free-form): e.g. slow cadence, calm and restrained'
                     }
                     className="flex-1 min-w-0 h-9 px-3.5 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
@@ -2130,6 +2399,13 @@ export function QuickStudioView({
                     }
                   />
                 </div>
+              </div>
+            )}
+            {quickMode !== 'design' && isVoxCpm && ultimateClone && (
+              <div className="shrink-0 text-[12px] text-[var(--ink-muted)] px-1">
+                {isZh
+                  ? '已开启 VoxCPM2 终极克隆：自动延续参考音频原韵律与口音（不使用风格前缀）。'
+                  : 'VoxCPM2 Ultimate Clone active: preserves reference prosody & accent directly (no style prefix).'}
               </div>
             )}
 
@@ -2167,7 +2443,7 @@ export function QuickStudioView({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap ml-auto shrink-0">
-                {quickMode === 'design' && !isSynthesizing && (
+                {quickMode === 'design' && caps.supportsCastArena && !isSynthesizing && (
                   <PillButton
                     variant="secondary"
                     size="lg"
@@ -2198,7 +2474,11 @@ export function QuickStudioView({
                     <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                     <span className="font-mono-tabular text-[12px] font-medium text-status-amber-ink inline-flex items-center gap-1.5">
                       <TextShimmer className="text-[12px]">
-                        {formatWaitPhase('speech', synthElapsed, isZh)}
+                        {streamBufferedSec > 0
+                          ? isZh
+                            ? `流式播报 · ${streamBufferedSec.toFixed(1)}s`
+                            : `Streaming · ${streamBufferedSec.toFixed(1)}s`
+                          : formatWaitPhase('speech', synthElapsed, isZh)}
                       </TextShimmer>
                       <span>· {synthElapsed.toFixed(1)}s</span>
                     </span>
@@ -2357,12 +2637,181 @@ export function QuickStudioView({
                 >
                   <BreezeTunePanel
                     inline
+                    engine={state.model}
                     tuning={tuning}
                     onChange={handleTuningChange}
                     locale={locale}
                     soundEnabled={soundEnabled}
                     onClose={() => setRightPanel('takes')}
                   />
+                </motion.div>
+              ) : rightPanel === 'emotion' ? (
+                <motion.div
+                  key="panel-emotion"
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 12 }}
+                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  className="lg:h-full lg:min-h-0 flex flex-col"
+                >
+                  <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--border-subtle)]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <button
+                        type="button"
+                        aria-label={isZh ? '返回生成与试听' : 'Back to Takes'}
+                        onClick={() => {
+                          playUiSound('tap', soundEnabled)
+                          setRightPanel('takes')
+                        }}
+                        className="w-6.5 h-6.5 -ml-1 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer transition-colors shrink-0"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                      <div className="min-w-0">
+                        <h2 className="font-display text-[14.5px] font-semibold text-[var(--ink-primary)] truncate">
+                          {isZh ? 'IndexTTS-2.5 情感解耦控制' : 'IndexTTS-2.5 Disentangled Emotion'}
+                        </h2>
+                        <p className="text-[11.5px] text-[var(--ink-muted)] truncate">
+                          {isZh ? '保持原音色不变，独立驱动喜怒哀乐与情绪强弱' : 'Drive emotion independently while locking speaker timbre'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={isZh ? '关闭情感面板' : 'Close emotion panel'}
+                      onClick={() => setRightPanel('takes')}
+                      className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 min-h-0 overflow-y-auto subtle-scroll px-5 py-4 space-y-4">
+                    <SlidingTabs<IndexTtsEmotionMode>
+                      layoutId="indextts-emotion-mode"
+                      ariaLabel={isZh ? '情感驱动方式' : 'Emotion control mode'}
+                      size="xs"
+                      soundEnabled={soundEnabled}
+                      value={emotionMode}
+                      onChange={setEmotionMode}
+                      options={[
+                        { value: 'none', label: isZh ? '默认' : 'Default' },
+                        { value: 'text', label: isZh ? '文本驱动' : 'Text' },
+                        { value: 'audio', label: isZh ? '参考音' : 'Ref Audio' },
+                        { value: 'vector', label: isZh ? '8 维向量' : '8D Vector' },
+                      ]}
+                    />
+
+                    {emotionMode !== 'none' && (
+                      <div className="rounded-[10px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3">
+                        <InlineSlider
+                          label={isZh ? '情感注入强度 (Alpha)' : 'Emotion Alpha'}
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={emotionAlpha}
+                          onValueChange={setEmotionAlpha}
+                          format={(v) => `${Math.round(v * 100)}%`}
+                          showTicks={false}
+                        />
+                      </div>
+                    )}
+
+                    {emotionMode === 'text' && (
+                      <div className="space-y-2">
+                        <label className="text-[12px] text-[var(--ink-secondary)] font-medium block">
+                          {isZh ? '自然语言情感描述' : 'Natural-Language Emotion Prompt'}
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={emotionText}
+                          onChange={(e) => setEmotionText(e.target.value)}
+                          placeholder={
+                            isZh
+                              ? '例如：委屈哽咽，声音微微发抖；或压低嗓音带着冷笑'
+                              : 'e.g. choked up with quiet grief, trembling slightly'
+                          }
+                          className="w-full px-3 py-2 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-default)] text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--ring)] resize-none"
+                        />
+                      </div>
+                    )}
+
+                    {emotionMode === 'audio' && (
+                      <div className="space-y-2.5">
+                        <div className="text-[12px] text-[var(--ink-secondary)] font-medium">
+                          {isZh ? '独立情感表演参考音（音色仍取左侧声优）' : 'Separate Emotion Reference Clip'}
+                        </div>
+                        <input
+                          ref={emotionAudioInputRef}
+                          type="file"
+                          accept="audio/*"
+                          hidden
+                          onChange={(e) => {
+                            const f = e.target.files?.[0]
+                            e.target.value = ''
+                            if (f) void handleUploadEmotionAudio(f)
+                          }}
+                        />
+                        <div className="flex items-center gap-2">
+                          <PillButton
+                            size="sm"
+                            variant="secondary"
+                            disabled={emotionUploading}
+                            soundEnabled={soundEnabled}
+                            onClick={() => emotionAudioInputRef.current?.click()}
+                          >
+                            {emotionUploading ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isZh ? '上传情感参考音' : 'Upload Emotion Audio'}</span>
+                          </PillButton>
+                          {emotionAudioUrl && (
+                            <PillButton
+                              size="xs"
+                              variant="ghost"
+                              soundEnabled={soundEnabled}
+                              onClick={() => {
+                                setEmotionAudioUrl('')
+                                setEmotionAudioName('')
+                              }}
+                            >
+                              {isZh ? '清除' : 'Clear'}
+                            </PillButton>
+                          )}
+                        </div>
+                        {emotionAudioName && (
+                          <div className="text-[12px] font-mono-tabular text-[var(--ink-muted)] truncate">
+                            {emotionAudioName}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {emotionMode === 'vector' && (
+                      <div className="space-y-2.5">
+                        {INDEXTTS_EMOTION_AXES.map((axis, idx) => (
+                          <div
+                            key={axis.key}
+                            className="rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-3 py-2"
+                          >
+                            <InlineSlider
+                              label={isZh ? axis.labelZh : axis.labelEn}
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              value={emotionVector[idx] ?? 0}
+                              onValueChange={(v) =>
+                                setEmotionVector((prev) => prev.map((x, i) => (i === idx ? v : x)))
+                              }
+                              format={(v) => v.toFixed(2)}
+                              showTicks={false}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </motion.div>
               ) : (
                 <motion.div

@@ -1,5 +1,10 @@
 import { addonInstall, modelGate, ModelAction, ModelNotice } from '../components/beui/ModelGate'
-import { speechTightRhythm } from '../lib/speechCapabilities'
+import {
+  isSpeechEngineReady,
+  resolveSpeechCapabilities,
+  speechRequestSeed,
+  speechTightRhythm,
+} from '../lib/speechCapabilities'
 import { COSYVOICE3_SPEED_PRESETS, isGeminiTtsModel } from '../lib/model-meta'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -43,7 +48,7 @@ import {
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
-import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { ApiError, apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
 import { revealInFolderLabel } from '../lib/platform'
 import { COPY, txt } from '../lib/copy'
@@ -73,19 +78,33 @@ export function AdrView({
   const isZh = locale === 'zh'
   const soundEnabled = state.uiSound
   const adrLang = state.adrLanguage
+  const caps = resolveSpeechCapabilities(state.model)
   const isGemini = isGeminiTtsModel(state.model)
   const isCosy = state.model === 'cosyvoice3-tts'
   const isPureBreeze = state.model === 'breeze-tts-2'
+  const isIndexTts = state.model === 'indextts-2.5'
+  const mossSeReady = Boolean(
+    backend.mossformer2_se_48k_ready ||
+      backend.addons?.addons?.some((a) => a.id === 'mossformer2_se_48k' && a.ready),
+  )
+  const mossSrReady = Boolean(
+    backend.mossformer2_sr_48k_ready ||
+      backend.addons?.addons?.some((a) => a.id === 'mossformer2_sr_48k' && a.ready),
+  )
   const gate = isCosy
     ? modelGate(isZh, 'cosyvoice3', isZh ? '局部补录需要 CosyVoice3（2.1 GB）' : 'Patching requires CosyVoice3 (2.1 GB)', addonInstall(backend, 'cosyvoice3_vc'))
-    : modelGate(isZh, isGemini ? 'api' : 'breeze', isZh ? '局部补录需要 Breeze-TTS-2（5.1 GB）' : 'Patching requires Breeze-TTS-2 (5.1 GB)', backend.breeze?.install)
-  const patchModelReady = isGemini
-    ? Boolean(backend.has_gemini_key)
-    : isCosy
-      ? Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
-      : Boolean(backend.breeze_ready)
+    : state.model === 'fish-s2-pro'
+      ? modelGate(isZh, 'fish_s2_pro', isZh ? '局部补录需要 Fish Audio S2 Pro（6.3 GB）' : 'Patching requires Fish Audio S2 Pro (6.3 GB)', addonInstall(backend, 'fish_s2_pro'))
+      : isIndexTts
+        ? modelGate(isZh, 'indextts25', isZh ? '局部补录需要 IndexTTS-2.5（4.5 GB）' : 'Patching requires IndexTTS-2.5 (4.5 GB)', addonInstall(backend, 'indextts25'))
+        : state.model === 'voxcpm2'
+          ? modelGate(isZh, 'voxcpm2', isZh ? '局部补录需要 VoxCPM2（4.8 GB）' : 'Patching requires VoxCPM2 (4.8 GB)', addonInstall(backend, 'voxcpm2'))
+          : modelGate(isZh, isGemini ? 'api' : 'breeze', isZh ? '局部补录需要 Breeze-TTS-2（5.1 GB）' : 'Patching requires Breeze-TTS-2 (5.1 GB)', backend.breeze?.install)
+  const patchModelReady = isSpeechEngineReady(state.model, backend)
 
   const [monitorMode, setMonitorMode] = useState<AdrMonitorMode>('patched')
+  const [denoiseEngine, setDenoiseEngine] = useState<'voice_isolator' | 'mossformer2_se_48k' | 'mossformer2_sr_48k'>('voice_isolator')
+  const [durationScale, setDurationScale] = useState<number>(1.0)
   const [isImporting, setIsImporting] = useState(false)
   const [isDenoising, setIsDenoising] = useState(false)
   const [exportingSub, setExportingSub] = useState<'srt' | 'ass' | null>(null)
@@ -556,27 +575,65 @@ export function AdrView({
     setIsDenoising(true)
     playUiSound('spark', soundEnabled)
     try {
-      const res = await apiPost<{
+      const effectiveEnhancer =
+        (denoiseEngine === 'mossformer2_se_48k' && mossSeReady) ||
+        (denoiseEngine === 'mossformer2_sr_48k' && mossSrReady)
+          ? denoiseEngine
+          : 'voice_isolator'
+
+      let res: {
         ok: boolean
-        clean_audio: string
+        clean_audio?: string
+        audio_url?: string
         duration?: number
         method?: string
         engine?: string
         asr_warning?: string
-      }>('/api/audio/denoise', {
-        audio_url: adrSession.origAudioUrl,
-        strength: 'standard',
-        language_code: adrSession.language || adrLang,
-        re_transcribe: false,
-        asr_engine: state.asrEngine,
-      })
+      }
 
-      pushUndoSnapshot(isZh ? '棚录降噪' : 'Denoise')
+      if (effectiveEnhancer !== 'voice_isolator') {
+        try {
+          res = await apiPost('/api/audio/isolate', {
+            audio_url: adrSession.origAudioUrl,
+            engine: effectiveEnhancer,
+          })
+        } catch (isoErr) {
+          if (isoErr instanceof ApiError && (isoErr.status === 404 || isoErr.status === 405)) {
+            res = await apiPost('/api/audio/denoise', {
+              audio_url: adrSession.origAudioUrl,
+              strength: 'standard',
+              engine: effectiveEnhancer,
+              language_code: adrSession.language || adrLang,
+              re_transcribe: false,
+              asr_engine: state.asrEngine,
+            })
+          } else {
+            throw isoErr
+          }
+        }
+      } else {
+        res = await apiPost('/api/audio/denoise', {
+          audio_url: adrSession.origAudioUrl,
+          strength: 'standard',
+          language_code: adrSession.language || adrLang,
+          re_transcribe: false,
+          asr_engine: state.asrEngine,
+        })
+      }
+
+      const cleanedUrl = normalizeAudioUrl(res.clean_audio || res.audio_url || adrSession.origAudioUrl)
+      pushUndoSnapshot(
+        effectiveEnhancer === 'mossformer2_se_48k'
+          ? isZh ? '去混响降噪' : 'Dereverb + Denoise'
+          : effectiveEnhancer === 'mossformer2_sr_48k'
+            ? isZh ? '48kHz 超分修复' : '48kHz Super-Res'
+            : isZh ? '人声隔离' : 'Voice Isolate',
+      )
       setAdrSession((prev) =>
         prev
           ? {
               ...prev,
-              workingAudioUrl: normalizeAudioUrl(res.clean_audio),
+              workingAudioUrl: cleanedUrl,
               patchedAudioUrl: null,
               duration: res.duration || prev.duration,
               denoised: true,
@@ -588,11 +645,23 @@ export function AdrView({
       playUiSound('success', soundEnabled)
       if (res.asr_warning) {
         onNotify(res.asr_warning, 'warning')
+      } else if (res.engine === 'mossformer2_se_48k' || effectiveEnhancer === 'mossformer2_se_48k') {
+        onNotify(
+          isZh
+            ? 'MossFormer2 48K 棚录降噪 + 去混响完成'
+            : 'MossFormer2 48K studio denoise + dereverb complete',
+          'success',
+        )
+      } else if (res.engine === 'mossformer2_sr_48k' || effectiveEnhancer === 'mossformer2_sr_48k') {
+        onNotify(
+          isZh ? 'MossFormer2 48kHz 超分修复完成' : 'MossFormer2 48kHz super-resolution complete',
+          'success',
+        )
       } else if (res.engine === 'voice_isolator') {
         onNotify(
           isZh
-            ? '人声隔离完成（已去除背景环境音）'
-            : 'Studio vocal isolation complete',
+            ? '人声降噪隔离完成（去除背景噪音与音乐，保留自然混响）'
+            : 'Foreground voice isolation complete (preserves natural room acoustics)',
           'success',
         )
       } else {
@@ -735,8 +804,10 @@ export function AdrView({
         engine: isGemini ? 'gemini_api' : 'breeze_local',
         model: state.model,
         voice_id: isGemini ? selectedCloudVoiceId : '',
-        style: patchStyle.trim(), // Never inject "calm, natural" when blank
-        seed: isPureBreeze ? Math.floor(1 + Math.random() * 2147483646) : null,
+        style: caps.supportsInstructions ? patchStyle.trim() : '',
+        emotion_text: isIndexTts && patchStyle.trim() ? patchStyle.trim() : undefined,
+        duration_scale: caps.supportsDurationScale ? durationScale : undefined,
+        seed: speechRequestSeed(state.model, Math.floor(1 + Math.random() * 2147483646)),
         speed: isCosy ? adrSpeed : null,
         tight_rhythm: speechTightRhythm(adrTightRhythm),
         polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
@@ -1235,32 +1306,67 @@ export function AdrView({
             </div>
 
             {adrSession && (
-              <PillButton
-                variant={adrSession.denoised ? 'emerald' : 'secondary'}
-                size="sm"
-                disabled={isDenoising}
-                soundEnabled={soundEnabled}
-                onClick={handleDenoise}
-              >
-                {isDenoising ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <ShieldCheck className="w-3.5 h-3.5" />
+              <div className="inline-flex items-center gap-1.5 flex-wrap">
+                {(mossSeReady || mossSrReady) && (
+                  <Select
+                    value={denoiseEngine}
+                    onValueChange={(v) =>
+                      setDenoiseEngine(v as 'voice_isolator' | 'mossformer2_se_48k' | 'mossformer2_sr_48k')
+                    }
+                    className="w-[238px] shrink-0"
+                  >
+                    <SelectTrigger
+                      aria-label={isZh ? '选择人声增强模式' : 'Select voice enhancer'}
+                      className="h-8 px-3 bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="min-w-[250px]">
+                      <SelectItem value="voice_isolator">
+                        {isZh ? '人声降噪隔离 (保留自然混响)' : 'Voice Isolation (keeps reverb)'}
+                      </SelectItem>
+                      {mossSeReady && (
+                        <SelectItem value="mossformer2_se_48k">
+                          {isZh ? '棚录降噪+去混响 (MossFormer2 48K)' : 'Studio Denoise+Dereverb (MossFormer2)'}
+                        </SelectItem>
+                      )}
+                      {mossSrReady && (
+                        <SelectItem value="mossformer2_sr_48k">
+                          {isZh ? '48kHz 超分修复 (MossFormer2 SR)' : '48kHz Super-Res (MossFormer2 SR)'}
+                        </SelectItem>
+                      )}
+                    </SelectContent>
+                  </Select>
                 )}
-                <span>
-                  {isDenoising
-                    ? isZh
-                      ? '降噪中…'
-                      : 'Denoising…'
-                    : adrSession.denoised
+                <PillButton
+                  variant={adrSession.denoised ? 'emerald' : 'secondary'}
+                  size="sm"
+                  disabled={isDenoising}
+                  soundEnabled={soundEnabled}
+                  onClick={handleDenoise}
+                >
+                  {isDenoising ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isDenoising
                       ? isZh
-                        ? '已人声降噪'
-                        : 'Denoised'
-                      : isZh
-                        ? '人声降噪'
-                        : 'Vocal Denoise'}
-                </span>
-              </PillButton>
+                        ? '处理中…'
+                        : 'Processing…'
+                      : adrSession.denoised
+                        ? isZh
+                          ? '已增强处理'
+                          : 'Enhanced'
+                        : denoiseEngine === 'mossformer2_se_48k' && mossSeReady
+                          ? isZh ? '降噪+去混响' : 'Dereverb'
+                          : denoiseEngine === 'mossformer2_sr_48k' && mossSrReady
+                            ? isZh ? '48kHz 超分' : '48k Super-Res'
+                            : isZh ? '人声降噪隔离' : 'Voice Isolate'}
+                  </span>
+                </PillButton>
+              </div>
             )}
           </div>
         </div>
@@ -1397,22 +1503,57 @@ export function AdrView({
               </div>
             )}
 
-            <div className="flex-1 min-w-[220px] flex items-center gap-2">
-              <span className="text-[12px] text-[var(--ink-muted)] shrink-0">
-                {isZh ? '补录语气（可选）' : 'Style (optional)'}
-              </span>
-              <input
-                type="text"
-                value={patchStyle}
-                onChange={(e) => setPatchStyle(e.target.value)}
-                placeholder={
-                  isZh
-                    ? '留空自动贴合原录音语气；每次重录自动换新随机效果'
-                    : 'Leave blank to match original tone; varies slightly on each retry'
-                }
-                className="flex-1 h-8 px-3.5 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
-              />
-            </div>
+            {(caps.supportsInstructions || isIndexTts) && (
+              <div className="flex-1 min-w-[220px] flex items-center gap-2">
+                <span className="text-[12px] text-[var(--ink-muted)] shrink-0">
+                  {isIndexTts
+                    ? isZh ? '情感描述（可选）' : 'Emotion (optional)'
+                    : isZh ? '补录语气（可选）' : 'Style (optional)'}
+                </span>
+                <input
+                  type="text"
+                  value={patchStyle}
+                  onChange={(e) => setPatchStyle(e.target.value)}
+                  placeholder={
+                    isIndexTts
+                      ? isZh
+                        ? '留空贴合原声；或填写情感词如「克制低沉」「焦急」'
+                        : 'Leave blank to match original; or describe emotion'
+                      : isZh
+                        ? '留空自动贴合原录音语气；每次重录自动换新随机效果'
+                        : 'Leave blank to match original tone; varies slightly on each retry'
+                  }
+                  className="flex-1 h-8 px-3.5 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)] placeholder:text-ink-muted focus:outline-none focus:border-amber-400/45"
+                />
+              </div>
+            )}
+            {caps.supportsDurationScale && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[12px] text-[var(--ink-muted)]">
+                  {isZh ? '时长缩放' : 'Duration'}
+                </span>
+                <Select
+                  value={String(durationScale)}
+                  onValueChange={(v) => setDurationScale(Number(v))}
+                  rounded="pill"
+                  className="w-[88px] shrink-0"
+                >
+                  <SelectTrigger
+                    aria-label={isZh ? 'ADR 时长缩放比例' : 'ADR duration scale'}
+                    className="h-8 px-2.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] font-mono-tabular text-[12px] text-amber-200"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="min-w-[84px]">
+                    {[0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5].map((sc) => (
+                      <SelectItem key={sc} value={String(sc)}>
+                        {`${sc.toFixed(sc % 0.1 === 0 ? 1 : 2)}x`}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             {isCosy && (
               <div className="flex items-center gap-1.5 shrink-0">
                 <span className="text-[12px] text-[var(--ink-muted)]">{isZh ? '语速' : 'Speed'}</span>

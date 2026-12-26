@@ -1,5 +1,10 @@
 import { canApplyRender } from '../lib/batchRender'
-import { speechRequestSeed, speechTightRhythm } from '../lib/speechCapabilities'
+import {
+  buildSpeechTtsPayload,
+  isSpeechEngineReady,
+  resolveSpeechCapabilities,
+  speechRequestSeed,
+} from '../lib/speechCapabilities'
 import { type TextareaHTMLAttributes, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -153,14 +158,11 @@ export function LongformView({
   onBatchRender,
 }: LongformViewProps) {
   const isZh = locale === 'zh'
+  const caps = resolveSpeechCapabilities(state.model)
   const isCosyVoice3 = state.model === 'cosyvoice3-tts'
   const isPureBreeze = state.model === 'breeze-tts-2'
-  const isBreeze = isPureBreeze || isCosyVoice3
-  const speechEngineReady = isCosyVoice3
-    ? Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
-    : isPureBreeze
-      ? Boolean(backend.breeze_ready)
-      : Boolean(backend.has_gemini_key)
+  const isBreeze = caps.isLocal
+  const speechEngineReady = isSpeechEngineReady(state.model, backend)
   const [localCosySpeed, setLocalCosySpeed] = useState<number>(1.0)
   const cosySpeed = cosySpeedProp ?? localCosySpeed
   const setCosySpeed = setCosySpeedProp ?? setLocalCosySpeed
@@ -518,21 +520,24 @@ export function LongformView({
         audio_url: string
         duration: number
         asr_warning?: string
-      }>('/api/tts/synthesize', {
-        model: state.model,
-        voice_id: role?.voiceId || voiceChoice.id,
-        text: seg.text.trim(),
-        style: seg.style.trim(),
-        voice_persona: role?.persona || voiceChoice?.persona || '',
-        ref_audio: role?.refAudio || voiceChoice?.refAudio || null,
-        ref_text: role?.refText ?? voiceChoice?.refText ?? '',
-        language: role?.lang || project.lang || 'zh-CN',
-        guidance_scale: isPureBreeze ? state.breeze.guidanceScale : null,
-        seed: speechRequestSeed(state.model, parsedSeed),
-        speed: isCosyVoice3 ? cosySpeed : null,
-        tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
-        polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
-      })
+      }>(
+        '/api/tts/synthesize',
+        buildSpeechTtsPayload({
+          model: state.model,
+          voiceId: role?.voiceId || voiceChoice.id,
+          text: seg.text.trim(),
+          style: seg.style.trim(),
+          voicePersona: role?.persona || voiceChoice?.persona || '',
+          refAudio: role?.refAudio || voiceChoice?.refAudio || null,
+          refText: role?.refText ?? voiceChoice?.refText ?? '',
+          language: role?.lang || project.lang || 'zh-CN',
+          guidanceScale: caps.supportsGuidanceScale ? state.breeze.guidanceScale : null,
+          seed: parsedSeed,
+          speed: isCosyVoice3 ? cosySpeed : null,
+          tightRhythm: state.breeze.tightRhythm,
+          polyphoneFixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
+        }),
+      )
 
       if (res.asr_warning) onNotify(res.asr_warning, 'warning')
 
@@ -1645,14 +1650,15 @@ export function LongformView({
                         </Select>
                       </div>
                     )}
-                    {state.model === 'breeze-tts-2' && (
+                    {caps.supportsGuidanceScale && (
                       <div>
                         <div className="text-[12px] text-[var(--ink-muted)] mb-2">
-                          {isZh ? '本地 Breeze 统一引导参数' : 'Shared Breeze Guidance'}
+                          {isZh ? '语气引导与随机微调参数' : 'Shared Guidance & Seed'}
                         </div>
                         <BreezeTunePopover
                           fullWidth
                           align="right"
+                          engine={state.model}
                           tuning={tuning}
                           onChange={handleTuningChange}
                           locale={locale}

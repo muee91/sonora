@@ -74,8 +74,23 @@ interface TargetVoiceOption {
 }
 
 type CoverMode = 'svc' | 'lyric_cover'
+type SvcEngineOption = 'soulx_singer_svc' | 'vevo2' | 'seed_vc'
+type Vevo2RouteOption =
+  | 'style_preserved_svc'
+  | 'style_converted_svc'
+  | 'singing_style_conversion'
+  | 'humming_to_singing'
+  | 'instrument_to_singing'
 type LyricAlignmentMode = 'sentence_level' | 'put_to_front'
 type CoverStemView = 'mix' | 'vocals' | 'source'
+
+const VEVO2_ROUTES: Array<{ id: Vevo2RouteOption; zh: string; en: string; needsStyleRef?: boolean }> = [
+  { id: 'style_preserved_svc', zh: '保留原唱风格翻唱', en: 'Style-Preserved SVC' },
+  { id: 'style_converted_svc', zh: '目标风格迁移翻唱', en: 'Style-Converted SVC' },
+  { id: 'singing_style_conversion', zh: '参考唱腔风格迁移', en: 'Singing Style Conversion', needsStyleRef: true },
+  { id: 'humming_to_singing', zh: '哼唱转人声演唱', en: 'Humming to Singing' },
+  { id: 'instrument_to_singing', zh: '乐器旋律转演唱', en: 'Instrument to Singing' },
+]
 
 const ACCENTS = ['#f59e0b', '#10b981', '#38bdf8', '#a855f7', '#fb7185', '#14b8a6']
 
@@ -118,29 +133,91 @@ export function VocalCoverView({
 
   const soulxReady = Boolean(
     backend.soulx_ready ??
-      backend.addons?.addons?.find((a) => a.id === 'soulx_singer_svc')?.ready ??
+      backend.addons?.addons?.some(
+        (a) => (a.id === 'soulx_singer_svc' || a.id === 'soulx_singer_svc_f16') && a.ready,
+      ) ??
       backend.cover_ready,
+  )
+  const vevo2Ready = Boolean(
+    backend.vevo2_ready || backend.addons?.addons?.some((a) => a.id === 'vevo2' && a.ready),
+  )
+  const seedVcReady = Boolean(
+    backend.seed_vc_ready || backend.addons?.addons?.some((a) => a.id === 'seed_vc' && a.ready),
   )
   const yingmusicReady = Boolean(
     backend.yingmusic_ready ??
-      backend.addons?.addons?.find((a) => a.id === 'yingmusic_singer_plus')?.ready,
+      backend.addons?.addons?.some(
+        (a) => (a.id === 'yingmusic_singer_plus' || a.id === 'yingmusic_singer_plus_f32') && a.ready,
+      ),
   )
 
+  const installedSvcEngines = useMemo<SvcEngineOption[]>(() => {
+    const list: SvcEngineOption[] = []
+    if (soulxReady) list.push('soulx_singer_svc')
+    if (vevo2Ready) list.push('vevo2')
+    if (seedVcReady) list.push('seed_vc')
+    return list
+  }, [soulxReady, vevo2Ready, seedVcReady])
+
+  const [svcEngine, setSvcEngine] = useState<SvcEngineOption>(() => {
+    if (backend.cover_model === 'vevo2' && vevo2Ready) return 'vevo2'
+    if (backend.cover_model === 'seed_vc' && seedVcReady) return 'seed_vc'
+    if (soulxReady) return 'soulx_singer_svc'
+    if (vevo2Ready) return 'vevo2'
+    if (seedVcReady) return 'seed_vc'
+    return 'soulx_singer_svc'
+  })
+  useEffect(() => {
+    if (installedSvcEngines.length > 0 && !installedSvcEngines.includes(svcEngine)) {
+      setSvcEngine(installedSvcEngines[0])
+    }
+  }, [installedSvcEngines, svcEngine])
+
+  const [vevo2Route, setVevo2Route] = useState<Vevo2RouteOption>('style_preserved_svc')
+  const [vevo2StyleFile, setVevo2StyleFile] = useState<File | null>(null)
+  const [vevo2StyleUrl, setVevo2StyleUrl] = useState('')
+  const [vevo2StyleUploading, setVevo2StyleUploading] = useState(false)
+  const vevo2StyleInputRef = useRef<HTMLInputElement>(null)
+
+  const handleUploadVevo2StyleRef = async (file: File) => {
+    setVevo2StyleUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('source_audio', file)
+      const res = await apiPostForm<{ audio_url: string; duration?: number }>(
+        '/api/music/song/upload-source',
+        fd,
+      )
+      setVevo2StyleFile(file)
+      setVevo2StyleUrl(normalizeAudioUrl(res.audio_url))
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh ? `已载入唱腔风格参考「${file.name}」` : `Loaded style ref "${file.name}"`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setVevo2StyleUploading(false)
+    }
+  }
+
+  const anySvcReady = soulxReady || vevo2Ready || seedVcReady
   const [mode, setMode] = useState<CoverMode>(() =>
-    backend.cover_model === 'yingmusic_singer_plus' && yingmusicReady && !soulxReady
+    backend.cover_model === 'yingmusic_singer_plus' && yingmusicReady && !anySvcReady
       ? 'lyric_cover'
       : 'svc',
   )
   const userPickedModeRef = useRef(false)
   useEffect(() => {
     if (!backend.checked || userPickedModeRef.current) return
-    if (mode === 'svc' && !soulxReady && yingmusicReady) {
+    if (mode === 'svc' && !anySvcReady && yingmusicReady) {
       setMode('lyric_cover')
-    } else if (mode === 'lyric_cover' && !yingmusicReady && soulxReady) {
+    } else if (mode === 'lyric_cover' && !yingmusicReady && anySvcReady) {
       setMode('svc')
     }
-  }, [backend.checked, soulxReady, yingmusicReady, mode])
-  const activeModeReady = mode === 'lyric_cover' ? yingmusicReady : soulxReady
+  }, [backend.checked, anySvcReady, yingmusicReady, mode])
+  const activeModeReady = mode === 'lyric_cover' ? yingmusicReady : anySvcReady
 
   // Target voices with real local audio (saved local voices + built-in presets 01-09)
   const targetVoices = useMemo<TargetVoiceOption[]>(() => {
@@ -680,6 +757,17 @@ export function VocalCoverView({
       if (mode === 'svc') {
         fd.append('auto_pitch_shift', autoPitchShift ? 'true' : 'false')
         fd.append('pitch_shift', String(pitchShift))
+        if (svcEngine === 'vevo2') {
+          fd.append('engine', 'vevo2')
+          fd.append('vevo2_route', vevo2Route)
+          fd.append('use_prosody_code', 'true')
+          fd.append('source_shift_steps', String(pitchShift))
+          if (vevo2StyleUrl) {
+            fd.append('style_ref_url', vevo2StyleUrl)
+          }
+        } else if (svcEngine === 'seed_vc') {
+          fd.append('engine', 'seed_vc')
+        }
       } else {
         fd.append('lyrics', lyrics.trim())
         fd.append('reference_text', referenceText.trim())
@@ -727,7 +815,10 @@ export function VocalCoverView({
         createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         mode: effectiveMode,
         lyrics: effectiveMode === 'lyric_cover' ? lyrics.trim() : undefined,
-        modelId: res.model_id || (effectiveMode === 'lyric_cover' ? 'yingmusic_singer_plus' : 'soulx_singer_svc'),
+        modelId:
+          res.model_id ||
+          (effectiveMode === 'lyric_cover' ? 'yingmusic_singer_plus' : svcEngine),
+        vevo2Route: effectiveMode === 'svc' && svcEngine === 'vevo2' ? vevo2Route : undefined,
         numSteps,
         guidanceScale,
         seed: parsedSeed,
@@ -799,6 +890,9 @@ export function VocalCoverView({
     onOpenSettings,
     activeModeReady,
     mode,
+    svcEngine,
+    vevo2Route,
+    vevo2StyleUrl,
     hasSource,
     sourceFile,
     sourceRemoteUrl,
@@ -1253,10 +1347,47 @@ export function VocalCoverView({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-2 shrink-0">
-                  <span className="font-mono-tabular text-[11.5px] px-2 py-0.5 rounded-lg bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[var(--ink-muted)] truncate">
-                    {mode === 'lyric_cover' ? 'YingMusic-Singer+ · 44.1kHz' : 'SoulX-Singer SVC'}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  {mode === 'svc' && installedSvcEngines.length > 1 ? (
+                    <div className="inline-flex items-center gap-1 rounded-[8px] bg-[var(--surface-recessed)] p-0.5 border border-[var(--border-subtle)]">
+                      {installedSvcEngines.map((eng) => {
+                        const active = svcEngine === eng
+                        const label =
+                          eng === 'vevo2'
+                            ? 'Vevo2'
+                            : eng === 'seed_vc'
+                              ? 'SeedVC 44.1k'
+                              : 'SoulX-Singer'
+                        return (
+                          <button
+                            key={eng}
+                            type="button"
+                            onClick={() => {
+                              playUiSound('switch', soundEnabled)
+                              setSvcEngine(eng)
+                            }}
+                            className={`h-6 px-2.5 rounded-[6px] font-mono-tabular text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[var(--seg-active-bg)] border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)] text-[var(--ink-primary)]'
+                                : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <span className="font-mono-tabular text-[11.5px] px-2 py-0.5 rounded-lg bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[var(--ink-muted)] truncate">
+                      {mode === 'lyric_cover'
+                        ? 'YingMusic-Singer+ · 44.1kHz'
+                        : svcEngine === 'vevo2'
+                          ? 'Vevo2 · Singing Style SVC'
+                          : svcEngine === 'seed_vc'
+                            ? 'SeedVC · 44.1kHz SVC'
+                            : 'SoulX-Singer SVC'}
+                    </span>
+                  )}
                   <button
                     type="button"
                     aria-expanded={tuningOpen}
@@ -1280,6 +1411,80 @@ export function VocalCoverView({
                     />
                   </button>
                 </div>
+
+                {mode === 'svc' && svcEngine === 'vevo2' && (
+                  <div className="rounded-xl bg-[var(--surface-recessed)]/90 border border-[var(--border-subtle)] p-2.5 space-y-2 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                        {isZh ? 'Vevo2 演唱路由' : 'Vevo2 Route'}
+                      </span>
+                      <Select
+                        value={vevo2Route}
+                        onValueChange={(v) => setVevo2Route(v as Vevo2RouteOption)}
+                        className="w-[210px] shrink-0"
+                      >
+                        <SelectTrigger
+                          aria-label={isZh ? 'Vevo2 演唱路由' : 'Vevo2 singing route'}
+                          className="h-7.5 px-2.5 bg-[var(--surface-card)] border-[var(--border-default)] text-[12px] text-[var(--ink-primary)]"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="min-w-[220px]">
+                          {VEVO2_ROUTES.map((r) => (
+                            <SelectItem key={r.id} value={r.id}>
+                              {isZh ? r.zh : r.en}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <input
+                        ref={vevo2StyleInputRef}
+                        type="file"
+                        accept="audio/*,.wav,.mp3,.m4a,.flac"
+                        hidden
+                        onChange={(e) => {
+                          const f = e.target.files?.[0]
+                          e.target.value = ''
+                          if (f) void handleUploadVevo2StyleRef(f)
+                        }}
+                      />
+                      <span className="text-[11.5px] text-[var(--ink-muted)] truncate min-w-0 flex-1">
+                        {vevo2StyleFile
+                          ? `${isZh ? '唱腔参考' : 'Style ref'}: ${vevo2StyleFile.name}`
+                          : isZh
+                            ? '唱腔参考音（可选，用于风格迁移）'
+                            : 'Optional style reference audio'}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <PillButton
+                          size="xs"
+                          variant="secondary"
+                          disabled={vevo2StyleUploading || converting}
+                          soundEnabled={soundEnabled}
+                          onClick={() => vevo2StyleInputRef.current?.click()}
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>{vevo2StyleUploading ? '…' : isZh ? '上传风格音' : 'Style Ref'}</span>
+                        </PillButton>
+                        {vevo2StyleUrl && (
+                          <PillButton
+                            size="xs"
+                            variant="ghost"
+                            soundEnabled={soundEnabled}
+                            onClick={() => {
+                              setVevo2StyleFile(null)
+                              setVevo2StyleUrl('')
+                            }}
+                          >
+                            {isZh ? '清除' : 'Clear'}
+                          </PillButton>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {tuningPanel}
 

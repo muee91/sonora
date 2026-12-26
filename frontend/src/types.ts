@@ -15,7 +15,16 @@ export type SettingsFocusTarget =
   | 'models'
   | 'breeze'
   | 'cosyvoice3'
+  | 'fish_s2_pro'
+  | 'indextts25'
+  | 'voxcpm2'
+  | 'mossformer2_se_48k'
   | 'sheetsage2'
+  | 'muscriptor_large'
+  | 'beats'
+  | 'soulx_singer_svs'
+  | 'vevo2'
+  | 'seed_vc'
   | 'magenta_rt2'
   | 'magenta_rt3'
   | 'sfx'
@@ -27,13 +36,22 @@ export type SettingsFocusTarget =
   | 'remote'
   | 'storage'
   | 'updates'
-export type SongModelId = AddonEngine | 'yue2' | 'mulacover' | 'heartmula'
+export type SongModelId = AddonEngine | 'ace_music_f16' | 'yue2' | 'mulacover' | 'heartmula'
 export type AsrModelId = 'qwen3_asr' | 'qwen3_asr_1_7b'
-export type CoverModelId = 'soulx_singer_svc' | 'yingmusic_singer_plus'
+export type CoverModelId =
+  | 'soulx_singer_svc'
+  | 'soulx_singer_svc_f16'
+  | 'yingmusic_singer_plus'
+  | 'yingmusic_singer_plus_f32'
+  | 'vevo2'
+  | 'seed_vc'
 export type QuickVoiceMode = 'preset' | 'clone' | 'design'
 export type EngineId =
   | 'breeze-tts-2'
   | 'cosyvoice3-tts'
+  | 'fish-s2-pro'
+  | 'indextts-2.5'
+  | 'voxcpm2'
   | 'gemini-3.8-flash-tts'
   | 'gemini-3.8-flash-lite-tts'
   | (string & {})
@@ -41,7 +59,16 @@ export type AsrEngine = 'auto' | 'qwen3_asr' | 'gemini_transcribe' | 'openai_tra
 export type LicenseTier = 'commercial' | 'community_commercial' | 'non_commercial'
 export type AddonId =
   | 'cosyvoice3_vc'
+  | 'fish_s2_pro'
+  | 'fish_s2_pro_bf16'
+  | 'indextts25'
+  | 'voxcpm2'
   | 'voice_isolator'
+  | 'mossformer2_se_48k'
+  | 'mossformer2_sr_48k'
+  | 'mel_band_roformer'
+  | 'bs_roformer_6stem'
+  | 'bs_roformer_6stem_f32'
   | 'qwen3_asr'
   | 'qwen3_asr_1_7b'
   | 'ace_step'
@@ -50,16 +77,24 @@ export type AddonId =
   | 'ace_step_xl_turbo_q8dit'
   | 'ace_step_xl_sft_q8dit'
   | 'ace_music'
+  | 'ace_music_f16'
   | 'ace_music_q4'
   | 'yue2'
   | 'mulacover'
   | 'sheetsage2'
+  | 'muscriptor_large'
+  | 'muscriptor_medium'
   | 'magenta_rt2'
   | 'magenta_rt3'
-  | 'bs_roformer_6stem'
   | 'heartmula'
   | 'soulx_singer_svc'
+  | 'soulx_singer_svc_f16'
+  | 'soulx_singer_svs'
+  | 'rosvot'
   | 'yingmusic_singer_plus'
+  | 'yingmusic_singer_plus_f32'
+  | 'vevo2'
+  | 'seed_vc'
 
 export interface AddonModelInfo {
   id: AddonId
@@ -140,6 +175,8 @@ export interface BreezeStatus {
   binary_path?: string
   model_path?: string
   model_size_gb?: number
+  model_variant?: 'q8_0' | 'bf16' | string
+  available_variants?: string[]
   install?: BreezeInstallState
   license_tier?: LicenseTier
   license_label_zh?: string
@@ -194,6 +231,21 @@ export interface SfxStatus {
   license_note?: string
 }
 
+export interface LocalLlmTierInfo {
+  id: string
+  label_zh: string
+  label_en: string
+  desc_zh?: string
+  desc_en?: string
+  filename: string
+  size_gb: number
+  size_bytes?: number
+  min_ram_gb?: number
+  recommended?: boolean
+  installed?: boolean
+  active?: boolean
+}
+
 export interface LocalLlmStatus {
   binary_ready: boolean
   binary_version?: string
@@ -205,11 +257,32 @@ export interface LocalLlmStatus {
   partial_mb?: number
   model_label_zh?: string
   model_label_en?: string
+  active_tier?: string
+  tiers?: LocalLlmTierInfo[]
   install?: AddonsInstallState | null
   license_tier?: LicenseTier
   license_label_zh?: string
   license_label_en?: string
   license_note?: string
+}
+
+export interface BeatTrackerStatus {
+  installed: boolean
+  ready: boolean
+  running?: boolean
+  size_mb?: number
+  onnxruntime_ready?: boolean
+  install?: AddonsInstallState | null
+  license_tier?: LicenseTier
+  license_label_zh?: string
+  license_label_en?: string
+}
+
+export interface BeatGridData {
+  beats: number[]
+  downbeats: number[]
+  bpm: number
+  meter: string
 }
 
 export interface SystemProfile {
@@ -331,9 +404,22 @@ export interface BackendHealth {
   yue2_ready?: boolean
   mulacover_ready?: boolean
   cosyvoice3_tts_ready?: boolean
+  fish_s2_pro_ready?: boolean
+  indextts25_ready?: boolean
+  voxcpm2_ready?: boolean
+  mossformer2_se_48k_ready?: boolean
+  mossformer2_sr_48k_ready?: boolean
+  mel_band_roformer_ready?: boolean
   cover_ready?: boolean
   soulx_ready?: boolean
+  soulx_svs_ready?: boolean
+  rosvot_ready?: boolean
   yingmusic_ready?: boolean
+  vevo2_ready?: boolean
+  seed_vc_ready?: boolean
+  muscriptor_ready?: boolean
+  beats_ready?: boolean
+  beats?: BeatTrackerStatus | null
   song_model?: SongModelId
   cover_model?: CoverModelId
   addons?: AddonsStatus | null
@@ -397,6 +483,8 @@ export interface AddonTaskStatus {
   percent: number
   stage: string
   elapsed_sec: number
+  preview_url?: string
+  preview_seconds?: number
   error?: string
 }
 
@@ -429,6 +517,7 @@ export interface SfxSettings {
   normalize: boolean
   loopCrossfade?: boolean
   sfxNativeZhMigrated?: boolean
+  sfxAutoTranslateV2Migrated?: boolean
 }
 
 export type LlmProvider = 'local_llm' | 'gemini' | 'openai' | 'openai_compat'
@@ -639,6 +728,7 @@ export interface CoverHistoryItem {
   mode?: 'svc' | 'lyric_cover'
   lyrics?: string
   modelId?: string
+  vevo2Route?: string
   separated: boolean
   autoPitchShift: boolean
   pitchShift: number
