@@ -64,6 +64,114 @@ LOCAL_LLM_MODEL_SIZE_GB = round(LOCAL_LLM_MODEL_SIZE_BYTES / (1024.0 ** 3), 2)
 LOCAL_LLM_LABEL_ZH = "Qwen3.5-4B · 本地写词与导演"
 LOCAL_LLM_LABEL_EN = "Qwen3.5-4B · Local Lyrics & Director"
 
+QWEN35_4B_REPO = "unsloth/Qwen3.5-4B-GGUF"
+QWEN35_4B_REVISION = "e87f176479d0855a907a41277aca2f8ee7a09523"
+QWEN35_9B_REPO = "unsloth/Qwen3.5-9B-GGUF"
+QWEN35_9B_REVISION = "3885219b6810b007914f3a7950a8d1b469d598a5"
+
+DEFAULT_LOCAL_LLM_TIER = "qwen3.5-4b-q8"
+LEGACY_LOCAL_LLM_TIER = "qwen3.5-4b-q4"
+
+LOCAL_LLM_TIERS: Dict[str, Dict[str, Any]] = {
+    "qwen3.5-4b-q4": {
+        "id": "qwen3.5-4b-q4",
+        "model_id": "qwen3.5-4b",
+        "repo": QWEN35_4B_REPO,
+        "revision": QWEN35_4B_REVISION,
+        "filename": LOCAL_LLM_MODEL_FILENAME,
+        "url": LOCAL_LLM_MODEL_URL,
+        "size_bytes": LOCAL_LLM_MODEL_SIZE_BYTES,
+        "size_gb": round(LOCAL_LLM_MODEL_SIZE_BYTES / (1024.0 ** 3), 2),
+        "sha256": LOCAL_LLM_MODEL_SHA256,
+        "min_ram_gb": 8,
+        "recommended": False,
+        "label_zh": "Qwen3.5-4B Q4_K_M · 轻量兼容",
+        "label_en": "Qwen3.5-4B Q4_K_M · Compact Legacy",
+        "desc_zh": "经典 4-bit 量化（2.55 GiB），已有模型无缝兼容",
+        "desc_en": "Classic 4-bit quant (2.55 GiB), seamless legacy compatibility",
+    },
+    "qwen3.5-4b-ud-q4": {
+        "id": "qwen3.5-4b-ud-q4",
+        "model_id": "qwen3.5-4b",
+        "repo": QWEN35_4B_REPO,
+        "revision": QWEN35_4B_REVISION,
+        "filename": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+        "url": (
+            f"https://huggingface.co/{QWEN35_4B_REPO}/resolve/"
+            f"{QWEN35_4B_REVISION}/Qwen3.5-4B-UD-Q4_K_XL.gguf"
+        ),
+        "size_bytes": 2912109728,
+        "size_gb": round(2912109728 / (1024.0 ** 3), 2),
+        "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
+        "min_ram_gb": 8,
+        "recommended": False,
+        "label_zh": "Qwen3.5-4B UD-Q4_K_XL · 8–16GB 动态 4-bit",
+        "label_en": "Qwen3.5-4B UD-Q4_K_XL · Low-RAM Dynamic 4-bit",
+        "desc_zh": "Unsloth Dynamic 2.0 保留敏感 SSM 层高精度（2.71 GiB），适合 8–16 GB 内存",
+        "desc_en": "Unsloth Dynamic 2.0 preserving sensitive SSM precision (2.71 GiB, 8–16 GB RAM)",
+    },
+    "qwen3.5-4b-q8": {
+        "id": "qwen3.5-4b-q8",
+        "model_id": "qwen3.5-4b",
+        "repo": QWEN35_4B_REPO,
+        "revision": QWEN35_4B_REVISION,
+        "filename": "Qwen3.5-4B-Q8_0.gguf",
+        "url": (
+            f"https://huggingface.co/{QWEN35_4B_REPO}/resolve/"
+            f"{QWEN35_4B_REVISION}/Qwen3.5-4B-Q8_0.gguf"
+        ),
+        "size_bytes": 4482403488,
+        "size_gb": round(4482403488 / (1024.0 ** 3), 2),
+        "sha256": "10cc391b403021dd11c614679d2fd92f611c3681d29e29651b717316965d61e1",
+        "min_ram_gb": 16,
+        "recommended": True,
+        "label_zh": "Qwen3.5-4B Q8_0 · 推荐高质 4B",
+        "label_en": "Qwen3.5-4B Q8_0 · Recommended Quality 4B",
+        "desc_zh": "高保真 8-bit 量化（4.17 GiB），质量优先默认 4B 档位",
+        "desc_en": "High-fidelity 8-bit quant (4.17 GiB), recommended quality-first 4B",
+    },
+    "qwen3.5-9b-ud-q6": {
+        "id": "qwen3.5-9b-ud-q6",
+        "model_id": "qwen3.5-9b",
+        "repo": QWEN35_9B_REPO,
+        "revision": QWEN35_9B_REVISION,
+        "filename": "Qwen3.5-9B-UD-Q6_K_XL.gguf",
+        "url": (
+            f"https://huggingface.co/{QWEN35_9B_REPO}/resolve/"
+            f"{QWEN35_9B_REVISION}/Qwen3.5-9B-UD-Q6_K_XL.gguf"
+        ),
+        "size_bytes": 8756929760,
+        "size_gb": round(8756929760 / (1024.0 ** 3), 2),
+        "sha256": "33b0050fb9c19abcf815647a78464dad959a06dadaecb0b96af798669f9074d4",
+        "min_ram_gb": 24,
+        "recommended": False,
+        "label_zh": "Qwen3.5-9B UD-Q6_K_XL · 9B Pro 旗舰",
+        "label_en": "Qwen3.5-9B UD-Q6_K_XL · 9B Pro Quality",
+        "desc_zh": "9B 动态 6-bit XL（8.16 GiB），写词编曲与导演推理更强（建议 ≥24 GB 内存）",
+        "desc_en": "9B Dynamic 6-bit XL (8.16 GiB), flagship songwriting & Agent reasoning (>=24 GB RAM)",
+    },
+    "qwen3.5-9b-q8": {
+        "id": "qwen3.5-9b-q8",
+        "model_id": "qwen3.5-9b",
+        "repo": QWEN35_9B_REPO,
+        "revision": QWEN35_9B_REVISION,
+        "filename": "Qwen3.5-9B-Q8_0.gguf",
+        "url": (
+            f"https://huggingface.co/{QWEN35_9B_REPO}/resolve/"
+            f"{QWEN35_9B_REVISION}/Qwen3.5-9B-Q8_0.gguf"
+        ),
+        "size_bytes": 9527502048,
+        "size_gb": round(9527502048 / (1024.0 ** 3), 2),
+        "sha256": "809626574d0cb43d4becfa56169980da2bb448f2299270f7be443cb89d0a6ae4",
+        "min_ram_gb": 32,
+        "recommended": False,
+        "label_zh": "Qwen3.5-9B Q8_0 · 9B 全 8-bit 满血",
+        "label_en": "Qwen3.5-9B Q8_0 · 9B Uniform 8-bit",
+        "desc_zh": "9B 均匀 8-bit 高精度（8.87 GiB），适合 ≥32 GB 内存工作站",
+        "desc_en": "9B uniform 8-bit precision (8.87 GiB), ideal for >=32 GB RAM workstations",
+    },
+}
+
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -302,7 +410,7 @@ def read_llama_binary_version(base_dir: Path, models_dir: Optional[Path] = None)
 
 
 class LocalLlmManager:
-    """Lazy-started offline `llama-server` manager running `Qwen3.5-4B-Q4_K_M.gguf` on `:17872`."""
+    """Lazy-started offline `llama-server` manager running Qwen3.5 4B/9B GGUF tiers on `:17872`."""
 
     def __init__(self, base_dir: Path, work_dir: Optional[Path] = None, models_dir: Optional[Path] = None) -> None:
         self.base_dir = Path(base_dir)
@@ -316,15 +424,18 @@ class LocalLlmManager:
         self._start_lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
+        self._running_tier_id: Optional[str] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
         self._cancel_event: Optional[threading.Event] = None
         self._worker_thread: Optional[threading.Thread] = None
+        init_spec = self.active_tier_spec()
         self._install_state: Dict[str, Any] = {
             "state": "idle",
             "addon_id": "local_llm",
+            "tier_id": init_spec["id"],
             "percent": 0,
             "downloaded_mb": 0.0,
-            "total_mb": round(LOCAL_LLM_MODEL_SIZE_BYTES / (1024.0 * 1024.0), 1),
+            "total_mb": round(init_spec["size_bytes"] / (1024.0 * 1024.0), 1),
             "speed_mbps": 0.0,
             "eta_sec": None,
             "message": "",
@@ -351,8 +462,141 @@ class LocalLlmManager:
     def bin_dir(self) -> Path:
         return self.models_dir() / "bin"
 
-    def model_path(self) -> Path:
-        return self.models_dir() / LOCAL_LLM_MODEL_FILENAME
+    def _tier_file(self) -> Path:
+        return self.work_dir / "tier.json"
+
+    def _tier_model_path(self, tier_id: str) -> Path:
+        spec = LOCAL_LLM_TIERS[tier_id]
+        return self.models_dir() / spec["filename"]
+
+    def _is_tier_installed(self, tier_id: str) -> bool:
+        mp = self._tier_model_path(tier_id)
+        try:
+            return mp.is_file() and mp.stat().st_size > 0
+        except OSError:
+            return False
+
+    def _tier_partial_mb(self, tier_id: str) -> float:
+        if self._is_tier_installed(tier_id):
+            return 0.0
+        mp = self._tier_model_path(tier_id)
+        part = mp.with_suffix(mp.suffix + ".part")
+        if part.is_file():
+            try:
+                return round(part.stat().st_size / (1024.0 * 1024.0), 1)
+            except OSError:
+                return 0.0
+        return 0.0
+
+    def get_active_tier(self) -> str:
+        """Return active tier ID, honoring `work_dir/tier.json`, auto-detecting legacy Q4_K_M, or defaulting to 4B Q8."""
+        tf = self._tier_file()
+        try:
+            if tf.is_file():
+                data = json.loads(tf.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    raw = str(data.get("tier_id") or data.get("active_tier") or "").strip()
+                    if raw in LOCAL_LLM_TIERS:
+                        return raw
+        except Exception:
+            pass
+        # Auto-detect existing installed weights so legacy Q4_K_M users keep working seamlessly.
+        if self._is_tier_installed(DEFAULT_LOCAL_LLM_TIER):
+            return DEFAULT_LOCAL_LLM_TIER
+        if self._is_tier_installed(LEGACY_LOCAL_LLM_TIER):
+            return LEGACY_LOCAL_LLM_TIER
+        for tid in LOCAL_LLM_TIERS:
+            if self._is_tier_installed(tid):
+                return tid
+        return DEFAULT_LOCAL_LLM_TIER
+
+    def active_tier_spec(self) -> Dict[str, Any]:
+        return LOCAL_LLM_TIERS[self.get_active_tier()]
+
+    def _write_tier_selection(self, tier_id: str) -> str:
+        tid = str(tier_id or "").strip()
+        if tid not in LOCAL_LLM_TIERS:
+            raise ValueError(
+                f"Unsupported local LLM tier: {tier_id!r} (expected one of {list(LOCAL_LLM_TIERS.keys())})"
+            )
+        tf = self._tier_file()
+        tf.parent.mkdir(parents=True, exist_ok=True)
+        tmp = tf.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"tier_id": tid}, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, tf)
+        return tid
+
+    def list_model_tiers(self) -> List[dict]:
+        """List all verified Qwen3.5 4B/9B quality tiers with install/active state."""
+        active_id = self.get_active_tier()
+        out: List[dict] = []
+        for tid, spec in LOCAL_LLM_TIERS.items():
+            out.append({
+                "id": tid,
+                "model_id": spec["model_id"],
+                "repo": spec["repo"],
+                "revision": spec["revision"],
+                "filename": spec["filename"],
+                "url": spec["url"],
+                "size_bytes": spec["size_bytes"],
+                "size_gb": spec["size_gb"],
+                "sha256": spec["sha256"],
+                "min_ram_gb": spec["min_ram_gb"],
+                "recommended": spec["recommended"],
+                "label_zh": spec["label_zh"],
+                "label_en": spec["label_en"],
+                "desc_zh": spec["desc_zh"],
+                "desc_en": spec["desc_en"],
+                "installed": self._is_tier_installed(tid),
+                "partial_mb": self._tier_partial_mb(tid),
+                "active": tid == active_id,
+            })
+        return out
+
+    def set_active_tier(self, tier_id: str) -> dict:
+        """Persist selected local LLM tier in `work_dir/tier.json` and return updated status."""
+        tid = str(tier_id or "").strip()
+        if tid not in LOCAL_LLM_TIERS:
+            raise ValueError(
+                f"Unsupported local LLM tier: {tier_id!r} (expected one of {list(LOCAL_LLM_TIERS.keys())})"
+            )
+        with self._lock:
+            if self._install_state.get("state") in ("running", "queued"):
+                raise RuntimeError("正在下载本地大模型，请先暂停或等待下载完成后再切换档位。")
+            prev = self.get_active_tier()
+            self._write_tier_selection(tid)
+            spec = LOCAL_LLM_TIERS[tid]
+            tot_mb = round(spec["size_bytes"] / (1024.0 * 1024.0), 1)
+            partial_mb = self._tier_partial_mb(tid)
+            pct = (
+                100
+                if self._is_tier_installed(tid)
+                else (
+                    max(0, min(95, int(round((partial_mb / tot_mb) * 100))))
+                    if (partial_mb > 0 and tot_mb > 0)
+                    else 0
+                )
+            )
+            self._install_state = {
+                "state": "idle",
+                "addon_id": "local_llm",
+                "tier_id": tid,
+                "percent": pct,
+                "downloaded_mb": partial_mb,
+                "total_mb": tot_mb,
+                "speed_mbps": 0.0,
+                "eta_sec": None,
+                "message": "",
+                "error": "",
+            }
+        if prev != tid and self.is_running() and not self.is_busy():
+            self.shutdown(fast=True)
+        self.invalidate_status_cache()
+        return self.get_status(force=True)
+
+    def model_path(self, tier_id: Optional[str] = None) -> Path:
+        tid = tier_id if (tier_id and tier_id in LOCAL_LLM_TIERS) else self.get_active_tier()
+        return self._tier_model_path(tid)
 
     def _pid_file(self) -> Path:
         return self.work_dir / "llama_server.pid"
@@ -363,31 +607,24 @@ class LocalLlmManager:
     def is_binary_ready(self) -> bool:
         return find_llama_binary(self.base_dir, models_dir=self.models_root) is not None
 
-    def is_model_installed(self) -> bool:
-        mp = self.model_path()
+    def is_model_installed(self, tier_id: Optional[str] = None) -> bool:
+        mp = self.model_path(tier_id)
         try:
             return mp.is_file() and mp.stat().st_size > 0
         except OSError:
             return False
 
     def is_installed(self) -> bool:
-        """True when both `llama-server` binary and `Qwen3.5-4B-Q4_K_M.gguf` are ready for offline inference."""
+        """True when both `llama-server` binary and active tier GGUF are ready for offline inference."""
         return bool(self.is_binary_ready() and self.is_model_installed())
 
-    def _partial_mb(self) -> float:
-        if self.is_model_installed():
-            return 0.0
-        mp = self.model_path()
-        part = mp.with_suffix(mp.suffix + ".part")
-        if part.is_file():
-            try:
-                return round(part.stat().st_size / (1024.0 * 1024.0), 1)
-            except OSError:
-                return 0.0
-        return 0.0
+    def _partial_mb(self, tier_id: Optional[str] = None) -> float:
+        tid = tier_id if (tier_id and tier_id in LOCAL_LLM_TIERS) else self.get_active_tier()
+        return self._tier_partial_mb(tid)
 
-    def _model_size_gb(self) -> float:
-        mp = self.model_path()
+    def _model_size_gb(self, tier_id: Optional[str] = None) -> float:
+        tid = tier_id if (tier_id and tier_id in LOCAL_LLM_TIERS) else self.get_active_tier()
+        mp = self._tier_model_path(tid)
         if mp.is_file():
             try:
                 sz = mp.stat().st_size
@@ -395,7 +632,7 @@ class LocalLlmManager:
                     return round(sz / (1024.0 ** 3), 2)
             except OSError:
                 pass
-        return LOCAL_LLM_MODEL_SIZE_GB
+        return float(LOCAL_LLM_TIERS[tid]["size_gb"])
 
     @staticmethod
     def _compute_eta_sec(cur_bytes: int, total_bytes: int, speed_mbps: float) -> Optional[int]:
@@ -568,10 +805,14 @@ class LocalLlmManager:
 
         bin_ready = self.is_binary_ready()
         bin_ver = read_llama_binary_version(self.base_dir, models_dir=self.models_root) if bin_ready else ""
-        model_inst = self.is_model_installed()
+        active_tier = self.get_active_tier()
+        spec = LOCAL_LLM_TIERS[active_tier]
+        tiers = self.list_model_tiers()
+        model_inst = self.is_model_installed(active_tier)
         ready = bool(bin_ready and model_inst)
         running = self.is_running()
         memory_mb = self._get_process_rss_mb() if running else 0
+        family_name = "Qwen3.5-9B" if spec["model_id"] == "qwen3.5-9b" else "Qwen3.5-4B"
         res = {
             "binary_ready": bin_ready,
             "binary_version": bin_ver,
@@ -579,16 +820,18 @@ class LocalLlmManager:
             "ready": ready,
             "running": running,
             "memory_mb": memory_mb,
-            "model_size_gb": self._model_size_gb(),
-            "partial_mb": self._partial_mb(),
-            "model_label_zh": LOCAL_LLM_LABEL_ZH,
-            "model_label_en": LOCAL_LLM_LABEL_EN,
+            "active_tier": active_tier,
+            "tiers": tiers,
+            "model_size_gb": self._model_size_gb(active_tier),
+            "partial_mb": self._partial_mb(active_tier),
+            "model_label_zh": spec["label_zh"],
+            "model_label_en": spec["label_en"],
             "port": self._port,
             "install": inst_copy,
             "license_tier": "commercial",
             "license_label_zh": "Apache-2.0 可商用",
             "license_label_en": "Apache-2.0",
-            "license_note": "Qwen3.5-4B: Apache-2.0 License · llama.cpp: MIT",
+            "license_note": f"{family_name}: Apache-2.0 License · llama.cpp: MIT",
         }
         self._status_cache = (now, dict(res))
         return res
@@ -604,6 +847,7 @@ class LocalLlmManager:
         eta_sec: Optional[int] = None,
         error: str = "",
         expected_cancel_ev: Optional[threading.Event] = None,
+        tier_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             if expected_cancel_ev is not None and self._cancel_event is not expected_cancel_ev:
@@ -612,6 +856,7 @@ class LocalLlmManager:
             entry: Dict[str, Any] = {
                 "state": state,
                 "addon_id": "local_llm",
+                "tier_id": tier_id or prev.get("tier_id") or self.get_active_tier(),
                 "percent": max(0, min(100, int(percent))),
                 "downloaded_mb": round(
                     float(prev.get("downloaded_mb", 0.0) if downloaded_mb is None else downloaded_mb), 1
@@ -628,7 +873,16 @@ class LocalLlmManager:
             self.invalidate_status_cache()
             return dict(entry)
 
-    def start_install(self) -> dict:
+    def start_install(self, tier_id: Optional[str] = None) -> dict:
+        if tier_id is not None:
+            req_tid = str(tier_id or "").strip()
+            if req_tid not in LOCAL_LLM_TIERS:
+                raise ValueError(
+                    f"Unsupported local LLM tier: {tier_id!r} (expected one of {list(LOCAL_LLM_TIERS.keys())})"
+                )
+        else:
+            req_tid = None
+
         prev_worker: Optional[threading.Thread] = None
         with self._lock:
             if self._install_state.get("state") in ("running", "queued"):
@@ -638,13 +892,22 @@ class LocalLlmManager:
             prev_worker.join(timeout=1.5)
             if prev_worker.is_alive():
                 raise RuntimeError("正在停止上一次下载，请稍候。")
+        need_shutdown = False
         with self._lock:
             if self._install_state.get("state") in ("running", "queued"):
                 return dict(self._install_state)
             if self._worker_thread is not None and self._worker_thread.is_alive():
                 raise RuntimeError("正在停止上一次下载，请稍候。")
-            tot_mb = round(LOCAL_LLM_MODEL_SIZE_BYTES / (1024.0 * 1024.0), 1)
-            partial_mb = self._partial_mb()
+            if req_tid is not None:
+                prev_tid = self.get_active_tier()
+                self._write_tier_selection(req_tid)
+                need_shutdown = prev_tid != req_tid
+                target_tid = req_tid
+            else:
+                target_tid = self.get_active_tier()
+            spec = dict(LOCAL_LLM_TIERS[target_tid])
+            tot_mb = round(spec["size_bytes"] / (1024.0 * 1024.0), 1)
+            partial_mb = self._tier_partial_mb(target_tid)
             init_pct = (
                 max(0, min(95, int(round((partial_mb / tot_mb) * 100))))
                 if (partial_mb > 0 and tot_mb > 0)
@@ -655,23 +918,26 @@ class LocalLlmManager:
             entry: Dict[str, Any] = {
                 "state": "running",
                 "addon_id": "local_llm",
+                "tier_id": target_tid,
                 "percent": init_pct,
                 "downloaded_mb": partial_mb,
                 "total_mb": tot_mb,
                 "speed_mbps": 0.0,
                 "eta_sec": None,
-                "message": "正在准备下载 Qwen3.5-4B…",
+                "message": f"正在准备下载 {spec['label_zh']}…",
                 "error": "",
             }
             self._install_state = entry
             self.invalidate_status_cache()
             worker = threading.Thread(
                 target=self._install_worker,
-                args=(cancel_ev,),
+                args=(cancel_ev, spec),
                 daemon=True,
                 name="sonora-local-llm-install",
             )
             self._worker_thread = worker
+        if need_shutdown and self.is_running() and not self.is_busy():
+            self.shutdown(fast=True)
         worker.start()
         return dict(entry)
 
@@ -679,8 +945,12 @@ class LocalLlmManager:
         with self._lock:
             if self._cancel_event is not None:
                 self._cancel_event.set()
-            tot_mb = round(LOCAL_LLM_MODEL_SIZE_BYTES / (1024.0 * 1024.0), 1)
-            partial_mb = self._partial_mb()
+            active_tid = self._install_state.get("tier_id") or self.get_active_tier()
+            if active_tid not in LOCAL_LLM_TIERS:
+                active_tid = self.get_active_tier()
+            spec = LOCAL_LLM_TIERS[active_tid]
+            tot_mb = round(spec["size_bytes"] / (1024.0 * 1024.0), 1)
+            partial_mb = self._tier_partial_mb(active_tid)
             pct = (
                 max(0, min(95, int(round((partial_mb / tot_mb) * 100))))
                 if (partial_mb > 0 and tot_mb > 0)
@@ -689,6 +959,7 @@ class LocalLlmManager:
             self._install_state = {
                 "state": "idle",
                 "addon_id": "local_llm",
+                "tier_id": active_tid,
                 "percent": pct,
                 "downloaded_mb": partial_mb,
                 "total_mb": tot_mb,
@@ -848,8 +1119,10 @@ class LocalLlmManager:
             "其他平台可自行安装 llama-server 并设置 SONORA_LLAMA_SERVER_BIN，或接入本机 Ollama。"
         )
 
-    def _install_worker(self, cancel_ev: threading.Event) -> None:
-        tot_mb = round(LOCAL_LLM_MODEL_SIZE_BYTES / (1024.0 * 1024.0), 1)
+    def _install_worker(self, cancel_ev: threading.Event, tier_spec: Optional[Dict[str, Any]] = None) -> None:
+        spec = dict(tier_spec) if tier_spec is not None else dict(self.active_tier_spec())
+        tid = spec["id"]
+        tot_mb = round(spec["size_bytes"] / (1024.0 * 1024.0), 1)
         try:
             if not self.is_binary_ready():
                 self._install_llama_binary(cancel_ev)
@@ -857,33 +1130,34 @@ class LocalLlmManager:
             if cancel_ev.is_set():
                 raise _DownloadCancelled()
 
-            mp = self.model_path()
-            if not self.is_model_installed():
+            mp = self._tier_model_path(tid)
+            if not self._is_tier_installed(tid):
                 self._download_file_with_resume(
-                    LOCAL_LLM_MODEL_URL,
+                    spec["url"],
                     mp,
-                    "Qwen3.5-4B-Q4_K_M.gguf",
+                    spec["filename"],
                     pct_min=10,
                     pct_max=99,
                     cancel_event=cancel_ev,
-                    expected_bytes=LOCAL_LLM_MODEL_SIZE_BYTES,
-                    expected_digest=LOCAL_LLM_MODEL_SHA256,
+                    expected_bytes=spec["size_bytes"],
+                    expected_digest=spec["sha256"],
                 )
 
             final_mb = round(mp.stat().st_size / (1024.0 * 1024.0), 1) if mp.is_file() else tot_mb
             self._set_install(
                 "done",
                 100,
-                "Qwen3.5-4B 离线大脑已就绪。",
+                f"{spec['label_zh']} 已就绪。",
                 downloaded_mb=final_mb,
                 total_mb=final_mb,
                 speed_mbps=0.0,
                 eta_sec=0,
                 error="",
                 expected_cancel_ev=cancel_ev,
+                tier_id=tid,
             )
         except _DownloadCancelled:
-            partial_mb = self._partial_mb()
+            partial_mb = self._tier_partial_mb(tid)
             pct = (
                 max(0, min(95, int(round((partial_mb / tot_mb) * 100))))
                 if (partial_mb > 0 and tot_mb > 0)
@@ -899,10 +1173,11 @@ class LocalLlmManager:
                 eta_sec=None,
                 error="",
                 expected_cancel_ev=cancel_ev,
+                tier_id=tid,
             )
         except Exception as exc:
             if cancel_ev.is_set():
-                partial_mb = self._partial_mb()
+                partial_mb = self._tier_partial_mb(tid)
                 pct = (
                     max(0, min(95, int(round((partial_mb / tot_mb) * 100))))
                     if (partial_mb > 0 and tot_mb > 0)
@@ -918,6 +1193,7 @@ class LocalLlmManager:
                     eta_sec=None,
                     error="",
                     expected_cancel_ev=cancel_ev,
+                    tier_id=tid,
                 )
             else:
                 self._set_install(
@@ -928,6 +1204,7 @@ class LocalLlmManager:
                     eta_sec=None,
                     error=str(exc),
                     expected_cancel_ev=cancel_ev,
+                    tier_id=tid,
                 )
         finally:
             with self._lock:
@@ -946,17 +1223,22 @@ class LocalLlmManager:
 
     def ensure_running(self, startup_timeout: float = 90.0) -> None:
         with self._start_lock:
+            spec = self.active_tier_spec()
+            active_tid = spec["id"]
             if self.is_running():
-                return
+                if self._running_tier_id is not None and self._running_tier_id != active_tid:
+                    self.shutdown(fast=True)
+                else:
+                    return
             binary = find_llama_binary(self.base_dir, models_dir=self.models_root)
             if binary is None:
                 raise RuntimeError(
-                    "尚未安装内置 llama-server 引擎。请前往「引擎与设置 → 引擎与模型」一键下载 Qwen3.5-4B。"
+                    f"尚未安装内置 llama-server 引擎。请前往「引擎与设置 → 引擎与模型」一键下载 {spec['label_zh']}。"
                 )
             mp = self.model_path()
             if not self.is_model_installed():
                 raise RuntimeError(
-                    "尚未下载 Qwen3.5-4B 离线模型。请前往「引擎与设置 → 引擎与模型」一键下载。"
+                    f"尚未下载 {spec['label_zh']} 离线模型。请前往「引擎与设置 → 引擎与模型」一键下载。"
                 )
 
             self.shutdown(fast=True)
@@ -1004,6 +1286,7 @@ class LocalLlmManager:
                             **_subprocess_kwargs(new_group=True),
                         )
                         self._proc = proc
+                        self._running_tier_id = active_tid
                         try:
                             self._pid_file().write_text(f"{proc.pid}\n", encoding="utf-8")
                         except OSError:
@@ -1042,7 +1325,7 @@ class LocalLlmManager:
                 break
 
             self.shutdown(fast=True)
-            raise RuntimeError(f"内置 Qwen3.5-4B 在 {int(startup_timeout)} 秒内未能完成加载启动。")
+            raise RuntimeError(f"内置 {spec['label_zh']} 在 {int(startup_timeout)} 秒内未能完成加载启动。")
 
     def warmup(self) -> dict:
         with self._infer_lock:
@@ -1057,12 +1340,13 @@ class LocalLlmManager:
     ) -> str:
         with self._infer_lock:
             self.ensure_running()
+            spec = self.active_tier_spec()
             messages: List[Dict[str, str]] = []
             if system_prompt and system_prompt.strip():
                 messages.append({"role": "system", "content": system_prompt.strip()})
             messages.append({"role": "user", "content": prompt})
             payload: Dict[str, Any] = {
-                "model": LOCAL_LLM_MODEL_ID,
+                "model": spec["model_id"],
                 "messages": messages,
                 "temperature": 0.7,
                 "max_tokens": 2048,
@@ -1075,12 +1359,12 @@ class LocalLlmManager:
             )
             choices = res.get("choices")
             if not isinstance(choices, list) or not choices:
-                raise RuntimeError("本地 Qwen3.5-4B 未返回有效回复。")
+                raise RuntimeError(f"本地 {spec['label_zh']} 未返回有效回复。")
             msg = choices[0].get("message") if isinstance(choices[0], dict) else None
             content = msg.get("content") if isinstance(msg, dict) else None
             cleaned = strip_thinking_and_fences(str(content or ""))
             if not cleaned:
-                raise RuntimeError("本地 Qwen3.5-4B 返回了空内容。")
+                raise RuntimeError(f"本地 {spec['label_zh']} 返回了空内容。")
             self.invalidate_status_cache()
             return cleaned
 
@@ -1094,6 +1378,7 @@ class LocalLlmManager:
     ) -> dict:
         with self._infer_lock:
             self.ensure_running()
+            spec = self.active_tier_spec()
             sys_msg = (system_prompt or "").strip()
             if json_schema:
                 schema_hint = (
@@ -1134,7 +1419,7 @@ class LocalLlmManager:
                 else {"type": "json_object"}
             )
             payload: Dict[str, Any] = {
-                "model": LOCAL_LLM_MODEL_ID,
+                "model": spec["model_id"],
                 "messages": messages,
                 "temperature": 0.6,
                 "max_tokens": eff_max_tokens,
@@ -1164,7 +1449,7 @@ class LocalLlmManager:
                     raise
             choices = res.get("choices")
             if not isinstance(choices, list) or not choices:
-                raise RuntimeError("本地 Qwen3.5-4B 未返回有效回复。")
+                raise RuntimeError(f"本地 {spec['label_zh']} 未返回有效回复。")
             msg = choices[0].get("message") if isinstance(choices[0], dict) else None
             content = msg.get("content") if isinstance(msg, dict) else None
             self.invalidate_status_cache()
@@ -1178,31 +1463,42 @@ class LocalLlmManager:
             self.shutdown(fast=False)
             return self.get_status(force=True)
 
-    def delete_model(self) -> dict:
-        self.cancel_install()
-        worker = self._worker_thread
-        if worker is not None and worker.is_alive():
-            worker.join(timeout=2.5)
+    def delete_model(self, tier_id: Optional[str] = None) -> dict:
+        if tier_id is not None and tier_id not in LOCAL_LLM_TIERS:
+            raise ValueError(
+                f"Unsupported local LLM tier: {tier_id!r} (expected one of {list(LOCAL_LLM_TIERS.keys())})"
+            )
+        target_tid = tier_id or self.get_active_tier()
+        is_active = target_tid == self.get_active_tier()
+        if is_active:
+            self.cancel_install()
+            worker = self._worker_thread
+            if worker is not None and worker.is_alive():
+                worker.join(timeout=2.5)
         with self._infer_lock:
-            self.shutdown(fast=True)
-            mp = self.model_path()
+            if is_active or self._running_tier_id == target_tid:
+                self.shutdown(fast=True)
+            mp = self._tier_model_path(target_tid)
             for cand in (mp, mp.with_suffix(mp.suffix + ".part")):
                 try:
                     cand.unlink(missing_ok=True)
                 except OSError:
                     pass
             with self._lock:
-                self._install_state = {
-                    "state": "idle",
-                    "addon_id": "local_llm",
-                    "percent": 0,
-                    "downloaded_mb": 0.0,
-                    "total_mb": round(LOCAL_LLM_MODEL_SIZE_BYTES / (1024.0 * 1024.0), 1),
-                    "speed_mbps": 0.0,
-                    "eta_sec": None,
-                    "message": "",
-                    "error": "",
-                }
+                if is_active:
+                    spec = LOCAL_LLM_TIERS[target_tid]
+                    self._install_state = {
+                        "state": "idle",
+                        "addon_id": "local_llm",
+                        "tier_id": target_tid,
+                        "percent": 0,
+                        "downloaded_mb": 0.0,
+                        "total_mb": round(spec["size_bytes"] / (1024.0 * 1024.0), 1),
+                        "speed_mbps": 0.0,
+                        "eta_sec": None,
+                        "message": "",
+                        "error": "",
+                    }
                 self.invalidate_status_cache()
             return self.get_status(force=True)
 
@@ -1212,6 +1508,7 @@ class LocalLlmManager:
         with self._lock:
             proc = self._proc
             self._proc = None
+            self._running_tier_id = None
             if proc is not None and proc.poll() is None:
                 proc.terminate()
                 try:

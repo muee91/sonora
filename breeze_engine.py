@@ -11,6 +11,7 @@ import hashlib
 import http.client
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -24,10 +25,11 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import model_download
 from download_mirrors import resolve_download_urls
+from speech_addons import parse_speech_sse_line
 
 logger = logging.getLogger("sonora.breeze")
 IS_WINDOWS = sys.platform == "win32"
@@ -61,7 +63,7 @@ def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str,
     return kw
 
 AUDIOCPP_MAC_VERSION = "v0.9.9-97ec890"
-AUDIOCPP_WIN_VERSION = "v0.9.8-mr3-acemusic"
+AUDIOCPP_WIN_VERSION = "v0.9.9"
 AUDIOCPP_VERSION = (
     AUDIOCPP_MAC_VERSION
     if (sys.platform == "darwin" and platform.machine() == "arm64")
@@ -78,18 +80,28 @@ AUDIOCPP_MAC_ARM64_SHA256 = (
     "3a7bafddbfe10ed120d4002954f8e3b755e4265ba6386a1468a6c0a01bdcb03a"
 )
 AUDIOCPP_WIN_VULKAN_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/"
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-vulkan-portable.zip"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/"
+    "audio-v0.9.9-bin-windows-x64-vulkan-portable.zip"
 )
+AUDIOCPP_WIN_VULKAN_SIZE_BYTES = 59411087
 AUDIOCPP_WIN_VULKAN_SHA256 = (
-    "654ca7de4f4b1ba484f3ec2a097971f419c1174ae7cbe361c56f0dc9b3b4d17f"
+    "99e8a05111441e504b9c3df7a4f8c4a3d79abc3fd2c4ea14e50d09e11718295f"
 )
 AUDIOCPP_WIN_CPU_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/"
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cpu-portable.zip"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/"
+    "audio-v0.9.9-bin-windows-x64-cpu-portable.zip"
 )
+AUDIOCPP_WIN_CPU_SIZE_BYTES = 42075187
 AUDIOCPP_WIN_CPU_SHA256 = (
-    "a124ca7aa72a06384d69088bd8473320f45f787d2446cc34e975db6d57b49786"
+    "ff5bd6f59d5ab11b765f0b1253df74da63b4edf153845d68064ddfa2decc410f"
+)
+AUDIOCPP_WIN_CUDA_URL = (
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/"
+    "audio-v0.9.9-bin-windows-x64-cuda12.4.zip"
+)
+AUDIOCPP_WIN_CUDA_SIZE_BYTES = 479185945
+AUDIOCPP_WIN_CUDA_SHA256 = (
+    "76410953f6097e766d4d2c7898839da9de444da4ce47e0853f9caeca9c512645"
 )
 
 HF_MODEL_REPO = "audio-cpp/audio.cpp-gguf"
@@ -101,6 +113,42 @@ HF_MODEL_URL = (
 # Pinned SHA-256 / size of breeze-tts-2-q8_0.gguf at HF_MODEL_REVISION (HuggingFace LFS oid).
 HF_MODEL_SHA256 = "0de52d61560f9f6b2dfeca79f9100f8fce0c2b17c52ec30622e23e150df1ad88"
 HF_MODEL_SIZE_BYTES = 5079668352
+
+# Updated audio-cpp/audio.cpp-gguf commit with optional max-quality BF16 weights.
+HF_MODEL_BF16_REVISION = "b0cc520b36ebcf0434a97184224a670677379895"
+HF_MODEL_BF16_SUBPATH = "Breeze-TTS-2-GGUF/breeze-tts-2-bf16.gguf"
+HF_MODEL_BF16_URL = (
+    f"https://huggingface.co/{HF_MODEL_REPO}/resolve/{HF_MODEL_BF16_REVISION}/{HF_MODEL_BF16_SUBPATH}"
+)
+HF_MODEL_BF16_SHA256 = "5620623371e2011e9bb22389f12252d3969061adad139b3cdda6b1473a82a0d5"
+HF_MODEL_BF16_SIZE_BYTES = 7342918784
+HF_MODEL_Q8_UPDATED_SIZE_BYTES = 5079670336
+HF_MODEL_Q8_UPDATED_SHA256 = "b17b89b1c21107c44e8d556ab0a856d7acd06bdd0c914e68e0e57f6e33f555a3"
+
+BREEZE_SAMPLE_RATE = 24000
+BREEZE_MODEL_VARIANTS = ("q8_0", "bf16")
+BREEZE_MODEL_VARIANT_SPECS: Dict[str, Dict[str, Any]] = {
+    "q8_0": {
+        "id": "q8_0",
+        "filename": "breeze-tts-2-q8_0.gguf",
+        "url": HF_MODEL_URL,
+        "size_bytes": HF_MODEL_SIZE_BYTES,
+        "sha256": HF_MODEL_SHA256,
+        "size_gb": round(HF_MODEL_SIZE_BYTES / (1024.0 ** 3), 2),
+        "label_zh": "Q8_0 标准高质量 (4.73 GB)",
+        "label_en": "Q8_0 Standard High Quality (4.73 GB)",
+    },
+    "bf16": {
+        "id": "bf16",
+        "filename": "breeze-tts-2-bf16.gguf",
+        "url": HF_MODEL_BF16_URL,
+        "size_bytes": HF_MODEL_BF16_SIZE_BYTES,
+        "sha256": HF_MODEL_BF16_SHA256,
+        "size_gb": round(HF_MODEL_BF16_SIZE_BYTES / (1024.0 ** 3), 2),
+        "label_zh": "BF16 原精度最高音质 (6.84 GB)",
+        "label_en": "BF16 Full Precision Max Quality (6.84 GB)",
+    },
+}
 
 DEFAULT_BREEZE_PORT = 17868
 DEFAULT_MODEL_ID = "breeze-tts-2-local"
@@ -235,21 +283,36 @@ def find_audiocpp_binary(base_dir: Path, models_dir: Optional[Path] = None) -> O
     return None
 
 
-def find_breeze_model(base_dir: Path, models_dir: Optional[Path] = None) -> Optional[Path]:
-    """Locate breeze-tts-2-q8_0.gguf from env, workspace, or HuggingFace cache."""
+def find_breeze_model(
+    base_dir: Path,
+    models_dir: Optional[Path] = None,
+    variant: Optional[str] = None,
+) -> Optional[Path]:
+    """Locate Breeze-TTS-2 GGUF (`q8_0` or `bf16`) from env, workspace, or HuggingFace cache."""
     models_root = Path(models_dir) if models_dir is not None else (base_dir / "models")
+    var = str(variant or "q8_0").strip().lower()
+    if var not in BREEZE_MODEL_VARIANT_SPECS:
+        var = "q8_0"
+    target_filename = BREEZE_MODEL_VARIANT_SPECS[var]["filename"]
+
     for env_key in ("BREEZE_MODEL_PATH", "OMNIVOICE_AUDIOCPP_MODEL"):
         val = os.environ.get(env_key, "").strip()
         if val:
             p = Path(val)
             if p.is_file():
-                return p
+                low_name = p.name.lower()
+                if variant is None:
+                    return p
+                if var == "bf16" and "bf16" in low_name:
+                    return p
+                if var == "q8_0" and "bf16" not in low_name:
+                    return p
             if p.is_dir():
-                inner = p / "breeze-tts-2-q8_0.gguf"
+                inner = p / target_filename
                 if inner.is_file():
                     return inner
 
-    ws_model = models_root / "breeze" / "breeze-tts-2-q8_0.gguf"
+    ws_model = models_root / "breeze" / target_filename
     if ws_model.is_file():
         return ws_model
 
@@ -266,16 +329,25 @@ def find_breeze_model(base_dir: Path, models_dir: Optional[Path] = None) -> Opti
             bdir = snap / "Breeze-TTS-2-GGUF"
             if not bdir.is_dir():
                 continue
-            for name in (
-                "breeze-tts-2-q8_0.gguf",
-                f".breeze-tts-2-q8_0-{HF_MODEL_REVISION[:12]}.audiocpp.gguf",
-            ):
-                cand = bdir / name
-                if cand.is_file():
-                    return cand
-            for cand in sorted(bdir.glob("*.gguf")):
-                if cand.is_file():
-                    return cand
+            if var == "bf16":
+                for name in (
+                    "breeze-tts-2-bf16.gguf",
+                    f".breeze-tts-2-bf16-{HF_MODEL_BF16_REVISION[:12]}.audiocpp.gguf",
+                ):
+                    cand = bdir / name
+                    if cand.is_file():
+                        return cand
+            else:
+                for name in (
+                    "breeze-tts-2-q8_0.gguf",
+                    f".breeze-tts-2-q8_0-{HF_MODEL_REVISION[:12]}.audiocpp.gguf",
+                ):
+                    cand = bdir / name
+                    if cand.is_file():
+                        return cand
+                for cand in sorted(bdir.glob("*.gguf")):
+                    if cand.is_file() and "bf16" not in cand.name.lower():
+                        return cand
     return None
 
 
@@ -341,6 +413,11 @@ def parse_devices_output(output: str) -> dict:
     if metal_devs:
         chosen = metal_devs[0]
         return {"backend": "metal", "device": chosen["index"], "device_name": chosen["name"] or "Apple Metal", "devices": devices}
+    gpu_devs = [d for d in devices if d["backend"] in ("cuda", "vulkan", "hip", "rocm") and d["kind"] != "CPU"]
+    if gpu_devs:
+        gpu_devs.sort(key=lambda d: 0 if d["backend"] == "cuda" else 1)
+        chosen = gpu_devs[0]
+        return {"backend": chosen["backend"], "device": chosen["index"], "device_name": chosen["name"] or chosen["backend"].upper(), "devices": devices}
     cpu_devs = [d for d in devices if d["backend"] == "cpu"]
     if cpu_devs:
         chosen = cpu_devs[0]
@@ -421,23 +498,59 @@ def build_speech_payload(
     ref_text: str = "",
     guidance_scale: Optional[float] = None,
     seed: Optional[int] = None,
+    stream: bool = False,
+    text_chunk_mode: str = "tag_aware",
+    stream_chunk_policy: str = "grow",
+    stream_frames_per_event: int = 16,
+    stream_lookahead_margin: int = 0,
+    options: Optional[Dict[str, Any]] = None,
 ) -> dict:
-    """Build the exact audio.cpp `/v1/audio/speech` JSON payload."""
+    """Build the verified audio.cpp `/v1/audio/speech` JSON payload for Breeze-TTS-2.
+
+    Contracts enforced:
+    - Always sets `options.text_chunk_mode` (default `"tag_aware"`) so inline cues
+      like `[笑]` / `[叹气]` / `(laugh)` are never split across chunk boundaries.
+    - Never sends both `"instruct"` and `"instructions"` (top-level uses `"instructions"` only).
+    - Validates `guidance_scale >= 0.0` when provided.
+    - When `stream=True`, sets `stream=True`, `stream_format="sse"`, `response_format="pcm"`
+      (never `"json"`), plus `stream_chunk_policy`, `stream_frames_per_event`, and
+      `stream_lookahead_margin` inside `options`.
+    """
+    opts: Dict[str, Any] = dict(options or {})
+    chunk_mode = str(text_chunk_mode or "tag_aware").strip() or "tag_aware"
+    opts["text_chunk_mode"] = chunk_mode
+
     payload: Dict[str, Any] = {
         "model": model_id,
         "input": text,
-        "response_format": "json",
     }
     if instructions and instructions.strip():
         payload["instructions"] = instructions.strip()
+        # Never send conflicting instruct alongside instructions.
+        opts.pop("instruct", None)
     if ref_audio_path is not None:
         payload["voice_ref"] = {"type": "path", "path": str(ref_audio_path)}
         if ref_text and ref_text.strip():
             payload["reference_text"] = ref_text.strip()
     if guidance_scale is not None:
-        payload["guidance_scale"] = float(guidance_scale)
+        gs = float(guidance_scale)
+        if not math.isfinite(gs) or gs < 0.0:
+            raise ValueError(f"guidance_scale must be >= 0.0, got {guidance_scale}")
+        payload["guidance_scale"] = gs
     if seed is not None:
         payload["seed"] = int(seed)
+
+    if stream:
+        payload["stream"] = True
+        payload["stream_format"] = "sse"
+        payload["response_format"] = "pcm"
+        opts["stream_chunk_policy"] = str(stream_chunk_policy or "grow")
+        opts["stream_frames_per_event"] = int(stream_frames_per_event)
+        opts["stream_lookahead_margin"] = int(stream_lookahead_margin)
+    else:
+        payload["response_format"] = "json"
+
+    payload["options"] = opts
     return payload
 
 
@@ -458,6 +571,7 @@ class BreezeTTSManager:
         self._proc: Optional[subprocess.Popen] = None
         self._port: int = self._resolve_port()
         self._model_id: str = DEFAULT_MODEL_ID
+        self._running_variant: Optional[str] = None
         self._device_info: Optional[dict] = None
         self._probe_started: bool = False
         self._probe_started_at: float = 0.0
@@ -696,6 +810,58 @@ class BreezeTTSManager:
         except Exception:
             return False
 
+    def _variant_file(self) -> Path:
+        return self.work_dir / "variant.json"
+
+    def get_model_variant(self) -> str:
+        """Return active Breeze-TTS-2 weight variant (`"q8_0"` or `"bf16"`)."""
+        vf = self._variant_file()
+        try:
+            if vf.is_file():
+                data = json.loads(vf.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    raw = str(data.get("variant") or "").strip().lower()
+                    if raw in BREEZE_MODEL_VARIANT_SPECS:
+                        return raw
+        except Exception:
+            pass
+        # Preserve backward compatibility: prefer existing Q8_0 if installed; auto-detect BF16 if only BF16 exists.
+        if find_breeze_model(self.base_dir, models_dir=self.models_root, variant="q8_0") is not None:
+            return "q8_0"
+        if find_breeze_model(self.base_dir, models_dir=self.models_root, variant="bf16") is not None:
+            return "bf16"
+        return "q8_0"
+
+    def _write_model_variant(self, variant: str) -> str:
+        var = str(variant or "").strip().lower()
+        if var not in BREEZE_MODEL_VARIANT_SPECS:
+            raise ValueError(
+                f"Unsupported Breeze-TTS-2 variant: {variant!r} (expected one of {BREEZE_MODEL_VARIANTS})"
+            )
+        vf = self._variant_file()
+        vf.parent.mkdir(parents=True, exist_ok=True)
+        tmp = vf.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"variant": var}, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, vf)
+        return var
+
+    def set_model_variant(self, variant: str) -> dict:
+        """Select active Breeze-TTS-2 weight variant (`"q8_0"` or `"bf16"`) and persist it."""
+        var = str(variant or "").strip().lower()
+        if var not in BREEZE_MODEL_VARIANT_SPECS:
+            raise ValueError(
+                f"Unsupported Breeze-TTS-2 variant: {variant!r} (expected one of {BREEZE_MODEL_VARIANTS})"
+            )
+        with self._lock:
+            if self._install_state.get("state") == "running":
+                raise RuntimeError("Breeze-TTS-2 正在下载中，请等待下载完成后再切换精度档位。")
+            prev = self.get_model_variant()
+            self._write_model_variant(var)
+        if prev != var and self.is_running() and not self.is_busy():
+            self.shutdown(fast=True)
+        self.invalidate_status_cache()
+        return self.get_status(force=True)
+
     def get_status(self, force: bool = False) -> dict:
         with self._lock:
             inst_copy = dict(self._install_state)
@@ -711,8 +877,9 @@ class BreezeTTSManager:
             return cached
 
         ext = self._external_url()
+        active_variant = self.get_model_variant()
         binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
-        model = find_breeze_model(self.base_dir, models_dir=self.models_root)
+        model = find_breeze_model(self.base_dir, models_dir=self.models_root, variant=active_variant)
         running = self.is_running()
         if self._device_info is not None:
             dev_info = self._device_info
@@ -734,12 +901,32 @@ class BreezeTTSManager:
             except OSError:
                 pass
         binary_ver = probe_binary_version(binary) if binary else ""
+        variants_info = []
+        for vid in BREEZE_MODEL_VARIANTS:
+            vspec = BREEZE_MODEL_VARIANT_SPECS[vid]
+            vpath = model if vid == active_variant else find_breeze_model(
+                self.base_dir, models_dir=self.models_root, variant=vid
+            )
+            variants_info.append({
+                "id": vid,
+                "filename": vspec["filename"],
+                "size_bytes": vspec["size_bytes"],
+                "size_gb": vspec["size_gb"],
+                "label_zh": vspec["label_zh"],
+                "label_en": vspec["label_en"],
+                "installed": bool(vpath),
+                "active": vid == active_variant,
+            })
         res = {
             "ready": bool(ext or (binary and model)),
             "binary_ready": bool(binary),
             "binary_version": binary_ver,
             "binary_target_version": AUDIOCPP_VERSION,
             "model_ready": bool(model),
+            "model_variant": active_variant,
+            "model_variants": variants_info,
+            "sample_rate": BREEZE_SAMPLE_RATE,
+            "supports_streaming": True,
             "running": running,
             "model_loaded": (self._query_model_loaded() if running else False),
             "memory_mb": (self._get_process_rss_mb() if running else 0),
@@ -778,31 +965,46 @@ class BreezeTTSManager:
                 except Exception as exc:
                     raise RuntimeError(f"External Breeze-TTS-2 server unavailable at {ext}: {exc}") from exc
 
+            active_variant = self.get_model_variant()
             if self.is_running():
-                try:
-                    _, models = self._loopback_request("/v1/models", method="GET", timeout=2)
-                    data = models.get("data") or []
-                    if data and data[0].get("id"):
-                        self._model_id = str(data[0]["id"])
-                except Exception:
-                    pass
-                return self._model_id
+                if self._running_variant is not None and self._running_variant != active_variant:
+                    self.shutdown(fast=True)
+                else:
+                    try:
+                        _, models = self._loopback_request("/v1/models", method="GET", timeout=2)
+                        data = models.get("data") or []
+                        if data and data[0].get("id"):
+                            self._model_id = str(data[0]["id"])
+                    except Exception:
+                        pass
+                    return self._model_id
 
             binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             if not binary:
                 raise RuntimeError(
                     "本机尚未安装 Breeze-TTS-2 的推理运行时。请前往「引擎与设置 → 引擎与模型」下载 Breeze-TTS-2。"
                 )
-            model = find_breeze_model(self.base_dir, models_dir=self.models_root)
+            model = find_breeze_model(self.base_dir, models_dir=self.models_root, variant=active_variant)
             if not model:
+                vspec = BREEZE_MODEL_VARIANT_SPECS[active_variant]
                 raise RuntimeError(
-                    "本机尚未下载 Breeze-TTS-2 语音模型（约 5.1 GB）。请前往「引擎与设置 → 引擎与模型」下载。"
+                    f"本机尚未下载 Breeze-TTS-2 ({active_variant.upper()}，约 {vspec['size_gb']} GB) 语音模型。请前往「引擎与设置 → 引擎与模型」下载。"
                 )
 
             mat_model = materialize_gguf_path(model)
             dev_info = self._device_info or probe_devices(binary)
             self._device_info = dev_info
             self._model_id = DEFAULT_MODEL_ID
+
+            model_entry: Dict[str, Any] = {
+                "id": self._model_id,
+                "family": "breeze_tts",
+                "path": str(mat_model),
+                "task": "tts",
+                "mode": "streaming",
+            }
+            if os.environ.get("BREEZE_BF16_ACTIVATIONS", "").strip().lower() in ("1", "true", "on"):
+                model_entry["options"] = {"breeze_tts.bf16_activations": "on"}
 
             server_cfg = {
                 "host": "127.0.0.1",
@@ -812,15 +1014,7 @@ class BreezeTTSManager:
                 "threads": 1,
                 "lazy_load": True,
                 "max_loaded_models": 1,
-                "models": [
-                    {
-                        "id": self._model_id,
-                        "family": "breeze_tts",
-                        "path": str(mat_model),
-                        "task": "tts",
-                        "mode": "offline",
-                    }
-                ],
+                "models": [model_entry],
             }
             cfg_path = self.work_dir / "server.json"
             cfg_path.write_text(json.dumps(server_cfg, indent=2), encoding="utf-8")
@@ -837,6 +1031,7 @@ class BreezeTTSManager:
                         **_subprocess_kwargs(new_group=True),
                     )
                     self._proc = proc
+                    self._running_variant = active_variant
                     try:
                         self._pid_file().write_text(f"{proc.pid}\n", encoding="utf-8")
                     except OSError:
@@ -865,6 +1060,86 @@ class BreezeTTSManager:
 
             self.shutdown()
             raise RuntimeError("Breeze-TTS-2 语音引擎启动超时（45 秒），请检查内存是否充足后重试。")
+
+    def synthesize_stream(
+        self,
+        text: str,
+        instructions: str = "",
+        ref_audio_path: Optional[Path] = None,
+        ref_text: str = "",
+        guidance_scale: Optional[float] = None,
+        seed: Optional[int] = None,
+        timeout: int = 240,
+    ) -> Iterator[bytes]:
+        """Stream live 24000 Hz mono `pcm_s16le` audio chunks via `POST /v1/audio/speech` SSE."""
+        with self._infer_lock:
+            model_id = self.ensure_running()
+            payload = build_speech_payload(
+                model_id=model_id,
+                text=text,
+                instructions=instructions,
+                ref_audio_path=ref_audio_path,
+                ref_text=ref_text,
+                guidance_scale=guidance_scale,
+                seed=seed,
+                stream=True,
+            )
+            url = f"{self._base_url()}/v1/audio/speech"
+            data = json.dumps(payload).encode("utf-8")
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+            }
+            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+            yielded_any = False
+            seen_done = False
+            try:
+                with _LOOPBACK_OPENER.open(req, timeout=timeout) as resp:
+                    ctype = str(resp.headers.get("Content-Type") or "").lower()
+                    if "application/octet-stream" in ctype:
+                        while True:
+                            chunk = resp.read(8192)
+                            if not chunk:
+                                break
+                            yielded_any = True
+                            yield chunk
+                        seen_done = True
+                    else:
+                        for raw_line in resp:
+                            ev = parse_speech_sse_line(raw_line)
+                            if ev is None:
+                                continue
+                            ev_type = ev.get("type")
+                            if ev_type == "delta":
+                                pcm = ev.get("pcm") or b""
+                                if pcm:
+                                    yielded_any = True
+                                    yield pcm
+                            elif ev_type == "done":
+                                seen_done = True
+                            elif ev_type == "eof":
+                                seen_done = True
+                                break
+            except urllib.error.HTTPError as e:
+                body = e.read().decode("utf-8", errors="ignore")[:400]
+                raise RuntimeError(f"audio.cpp HTTP {e.code}: {body}") from e
+            except TimeoutError as exc:
+                self.shutdown()
+                raise RuntimeError(
+                    "Breeze-TTS-2 流式合成超时（文本可能过长），引擎已自动重置；请缩短单段文本或改用「长篇剧本」分段合成。"
+                ) from exc
+            except (urllib.error.URLError, http.client.HTTPException, ConnectionError) as e:
+                if isinstance(getattr(e, "reason", None), TimeoutError):
+                    self.shutdown()
+                    raise RuntimeError(
+                        "Breeze-TTS-2 流式合成超时（文本可能过长），引擎已自动重置；请缩短单段文本或改用「长篇剧本」分段合成。"
+                    ) from e
+                raise RuntimeError(f"audio.cpp connection error: {e}") from e
+            finally:
+                self.invalidate_status_cache()
+
+            if not yielded_any and not seen_done:
+                raise RuntimeError("Breeze-TTS-2 流式响应未返回任何音频数据。")
 
     def synthesize(
         self,
@@ -930,6 +1205,7 @@ class BreezeTTSManager:
         with self._lock:
             proc = self._proc
             self._proc = None
+            self._running_variant = None
             if proc is not None and proc.poll() is None:
                 proc.terminate()
                 try:
@@ -962,22 +1238,32 @@ class BreezeTTSManager:
                 pass
             self.invalidate_status_cache()
 
-    def start_install(self) -> None:
+    def start_install(self, variant: Optional[str] = None) -> None:
+        if variant is not None:
+            var = str(variant or "").strip().lower()
+            if var not in BREEZE_MODEL_VARIANT_SPECS:
+                raise ValueError(
+                    f"Unsupported Breeze-TTS-2 variant: {variant!r} (expected one of {BREEZE_MODEL_VARIANTS})"
+                )
         with self._lock:
             if self._install_state.get("state") == "running":
                 return
+            if variant is not None:
+                self._write_model_variant(variant)
+            target_variant = self.get_model_variant()
             self._install_state = {
                 "state": "running",
                 "stage": "preparing",
+                "variant": target_variant,
                 "percent": 0,
                 "downloaded_mb": 0.0,
                 "total_mb": 0.0,
                 "speed_mbps": 0.0,
-                "message": "正在准备安装 Breeze-TTS-2…",
+                "message": f"正在准备安装 Breeze-TTS-2 ({target_variant.upper()})…",
                 "error": "",
             }
             self.invalidate_status_cache()
-        t = threading.Thread(target=self._run_install, daemon=True)
+        t = threading.Thread(target=self._run_install, args=(target_variant,), daemon=True)
         t.start()
 
     def _download_with_progress(
@@ -1023,9 +1309,11 @@ class BreezeTTSManager:
 
         pinned = {
             HF_MODEL_URL: (HF_MODEL_SIZE_BYTES, HF_MODEL_SHA256),
+            HF_MODEL_BF16_URL: (HF_MODEL_BF16_SIZE_BYTES, HF_MODEL_BF16_SHA256),
             AUDIOCPP_MAC_ARM64_URL: (22596189, AUDIOCPP_MAC_ARM64_GZ_SHA256),
-            AUDIOCPP_WIN_CPU_URL: (41084349, AUDIOCPP_WIN_CPU_SHA256),
-            AUDIOCPP_WIN_VULKAN_URL: (58397746, AUDIOCPP_WIN_VULKAN_SHA256),
+            AUDIOCPP_WIN_CPU_URL: (AUDIOCPP_WIN_CPU_SIZE_BYTES, AUDIOCPP_WIN_CPU_SHA256),
+            AUDIOCPP_WIN_VULKAN_URL: (AUDIOCPP_WIN_VULKAN_SIZE_BYTES, AUDIOCPP_WIN_VULKAN_SHA256),
+            AUDIOCPP_WIN_CUDA_URL: (AUDIOCPP_WIN_CUDA_SIZE_BYTES, AUDIOCPP_WIN_CUDA_SHA256),
         }
         if url in pinned:
             size, digest = pinned[url]
@@ -1233,6 +1521,12 @@ class BreezeTTSManager:
                 candidates = [(env_url, "audiocpp_server.exe")]
             elif win_pref == "cpu":
                 candidates = [(AUDIOCPP_WIN_CPU_URL, f"audiocpp_server {AUDIOCPP_VERSION} (CPU)")]
+            elif win_pref == "cuda":
+                candidates = [
+                    (AUDIOCPP_WIN_CUDA_URL, f"audiocpp_server {AUDIOCPP_VERSION} (CUDA 12.4)"),
+                    (AUDIOCPP_WIN_VULKAN_URL, f"audiocpp_server {AUDIOCPP_VERSION} (Vulkan)"),
+                    (AUDIOCPP_WIN_CPU_URL, f"audiocpp_server {AUDIOCPP_VERSION} (CPU)"),
+                ]
             else:
                 candidates = [
                     (AUDIOCPP_WIN_VULKAN_URL, f"audiocpp_server {AUDIOCPP_VERSION} (Vulkan)"),
@@ -1255,6 +1549,8 @@ class BreezeTTSManager:
                             for sib in list(srv.parent.iterdir()):
                                 if sib.is_file() and (sib.name.lower() == "audiocpp_server.exe" or sib.suffix.lower() == ".dll"):
                                     shutil.copy2(sib, stage_dir / sib.name)
+                                elif sib.is_dir() and sib.name == "model_specs" and not (stage_dir / "model_specs").exists():
+                                    shutil.copytree(sib, stage_dir / "model_specs")
                             break
                     if not (stage_dir / "audiocpp_server.exe").is_file():
                         raise RuntimeError(f"audiocpp_server.exe not found inside {AUDIOCPP_VERSION} zip.")
@@ -1301,8 +1597,12 @@ class BreezeTTSManager:
             self._install_state.update({"state": "running", "message": message})
             self.invalidate_status_cache()
 
-    def _run_install(self) -> None:
+    def _run_install(self, variant: Optional[str] = None) -> None:
         try:
+            target_variant = (variant or self.get_model_variant()).strip().lower()
+            if target_variant not in BREEZE_MODEL_VARIANT_SPECS:
+                target_variant = "q8_0"
+            vspec = BREEZE_MODEL_VARIANT_SPECS[target_variant]
             models_dir = self.models_root / "breeze"
             with self._infer_lock:
                 existing_bin = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
@@ -1310,29 +1610,37 @@ class BreezeTTSManager:
                     self._stop_all_before_binary_swap()
                     self._install_audiocpp_binary()
 
-            gguf_path = models_dir / "breeze-tts-2-q8_0.gguf"
-            existing_model = find_breeze_model(self.base_dir, models_dir=self.models_root)
+            gguf_path = models_dir / vspec["filename"]
+            existing_model = find_breeze_model(
+                self.base_dir, models_dir=self.models_root, variant=target_variant
+            )
+            valid_sizes = (
+                (HF_MODEL_SIZE_BYTES, HF_MODEL_Q8_UPDATED_SIZE_BYTES)
+                if target_variant == "q8_0"
+                else (HF_MODEL_BF16_SIZE_BYTES,)
+            )
             model_ok = False
             if existing_model is not None:
                 try:
                     same_default_file = existing_model.resolve() == gguf_path.resolve()
                     # Managed default weight must match the pinned size; verify full SHA-256 when installing.
-                    model_ok = (not same_default_file) or (existing_model.stat().st_size == HF_MODEL_SIZE_BYTES)
+                    model_ok = (not same_default_file) or (existing_model.stat().st_size in valid_sizes)
                 except OSError:
                     model_ok = False
             if not model_ok:
-                self._download_with_progress(HF_MODEL_URL, gguf_path, "breeze-tts-2-q8_0.gguf")
+                self._download_with_progress(vspec["url"], gguf_path, vspec["filename"])
 
             with self._lock:
                 final_mb = float(self._install_state.get("total_mb") or self._install_state.get("downloaded_mb") or 0.0)
                 self._install_state = {
                     "state": "done",
                     "stage": "complete",
+                    "variant": target_variant,
                     "percent": 100,
                     "downloaded_mb": round(final_mb, 1),
                     "total_mb": round(final_mb, 1),
                     "speed_mbps": 0.0,
-                    "message": "Breeze-TTS-2 已就绪。",
+                    "message": f"Breeze-TTS-2 ({target_variant.upper()}) 已就绪。",
                     "error": "",
                 }
                 self.invalidate_status_cache()
@@ -1349,3 +1657,6 @@ class BreezeTTSManager:
                     "error": str(exc),
                 }
                 self.invalidate_status_cache()
+
+
+BreezeEngineManager = BreezeTTSManager
