@@ -169,7 +169,10 @@ def check_static_invariants(repo_root: Path) -> list[CheckResult]:
     agent_rt = repo_root / "agent_runtime.py"
     if agent_rt.is_file():
         art_src = _read_text(agent_rt)
-        m_decide = re.search(r"user_prompt = json\.dumps\((.*?)\n        \)", art_src, re.S)
+        m_decide = (
+            re.search(r"user_payload\s*=\s*\{(.*?)\n        \}", art_src, re.S)
+            or re.search(r"user_prompt = (?:json\.dumps|self\._budget_planner_payload)\((.*?)\n        \)", art_src, re.S)
+        )
         if m_decide:
             body = m_decide.group(1)
             cmd_pos = body.find('"command":')
@@ -406,6 +409,7 @@ def check_audio_artifacts(samples: int = 5) -> list[CheckResult]:
     home = Path.home()
     songs_dir = home / "Music/Sonora/Projects/songs"
     takes_dir = home / "Music/Sonora/Projects/takes"
+    sfx_dir = home / "Music/Sonora/Projects/sfx"
 
     if songs_dir.is_dir():
         stem_prefixes = (
@@ -456,6 +460,20 @@ def check_audio_artifacts(samples: int = 5) -> list[CheckResult]:
                 results.append(CheckResult("audio", f"take:{t.name}", "WARN", detail))
             else:
                 results.append(CheckResult("audio", f"take:{t.name}", "PASS", detail))
+
+    if sfx_dir.is_dir():
+        sfx_files = sorted(sfx_dir.glob("*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)[: max(1, samples)]
+        for fx in sfx_files:
+            lufs, peak = _probe_ebur128(ffmpeg_bin, fx)
+            issues = []
+            if peak is not None and peak > -0.5:
+                issues.append(f"TP={peak:.1f}dBTP (> -0.5)")
+            detail = f"LUFS={lufs if lufs is not None else '?'} TP={peak if peak is not None else '?'}"
+            if issues:
+                detail += " | " + ", ".join(issues)
+                results.append(CheckResult("audio", f"sfx:{fx.name}", "WARN", detail))
+            else:
+                results.append(CheckResult("audio", f"sfx:{fx.name}", "PASS", detail))
 
     return results
 

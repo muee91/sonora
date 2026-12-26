@@ -79,11 +79,26 @@ def _fmt_size_mb(v: float) -> str:
 
 
 def strip_thinking_and_fences(raw_text: str) -> str:
-    """Strip any stray <think>...</think> blocks and markdown code fences from LLM output."""
+    """Strip any stray <think>...</think> blocks (including truncated unclosed tags) and markdown code fences."""
     text = str(raw_text or "").strip()
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S | re.I).strip()
+    # If max_tokens cut off mid-thought before </think>, strip the unclosed CoT prefix too.
+    text = re.sub(r"<think>[\s\S]*$", "", text, flags=re.I).strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S | re.I).strip()
     return text
+
+
+def _extract_balanced_json_dict(text: str) -> Optional[dict]:
+    """Scan for the first balanced JSON object `{...}` outside string literals."""
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", text):
+        try:
+            obj, _ = decoder.raw_decode(text[match.start():])
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            continue
+    return None
 
 
 def parse_llm_json_text(raw_text: str) -> dict:
@@ -97,14 +112,9 @@ def parse_llm_json_text(raw_text: str) -> dict:
             return parsed
     except json.JSONDecodeError:
         pass
-    m = re.search(r"\{.*\}", cleaned, flags=re.S)
-    if m:
-        try:
-            parsed = json.loads(m.group(0))
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            pass
+    balanced = _extract_balanced_json_dict(cleaned)
+    if balanced is not None:
+        return balanced
     raise RuntimeError("本地 Qwen3.5-4B 返回了无法解析的 JSON 格式。")
 
 
@@ -805,7 +815,26 @@ class LocalLlmManager:
                     )
                     self._set_install("running", 9, f"正在解压 {label}…", expected_cancel_ev=cancel_ev)
                     self.shutdown(fast=True)
-                    return extract_llama_zip(zpath, bdir)
+                    extracted = extract_llama_zip(zpath, bdir)
+                    # Probe binary startup so missing vulkan-1.dll (0xC0000135) falls back to CPU zip.
+                    try:
+                        probe = subprocess.run(
+                            [str(extracted), "--version"],
+                            capture_output=True,
+                            timeout=10,
+                            check=False,
+                            cwd=str(extracted.parent),
+                            **_subprocess_kwargs(),
+                        )
+                        if probe.returncode != 0:
+                            err_out = (probe.stderr or probe.stdout or b"").decode("utf-8", errors="ignore").strip()[:240]
+                            raise RuntimeError(
+                                f"{label} 启动自检失败 (exit {probe.returncode}){': ' + err_out if err_out else ''}"
+                            )
+                    except Exception:
+                        shutil.rmtree(bdir, ignore_errors=True)
+                        raise
+                    return extracted
                 except _DownloadCancelled:
                     raise
                 except Exception as exc:
@@ -935,63 +964,82 @@ class LocalLlmManager:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             self._truncate_log_if_large(log_path)
 
-            cmd = [
-                str(binary),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(self._port),
-                "-m",
-                str(mp),
-                "-c",
-                "8192",
-                "-ngl",
-                "99",
-                "--jinja",
-                "--chat-template-kwargs",
-                '{"enable_thinking":false}',
-                "--reasoning-budget",
-                "0",
-                "--no-webui",
-            ]
-            log_fh = open(log_path, "ab")
-            try:
-                with self._lock:
-                    proc = subprocess.Popen(
-                        cmd,
-                        stdout=log_fh,
-                        stderr=subprocess.STDOUT,
-                        cwd=str(binary.parent),
-                        **_subprocess_kwargs(new_group=True),
-                    )
-                    self._proc = proc
-                    try:
-                        self._pid_file().write_text(f"{proc.pid}\n", encoding="utf-8")
-                    except OSError:
-                        pass
-            finally:
-                log_fh.close()
+            ngl_env = os.environ.get("SONORA_LLAMA_NGL", "").strip()
+            if ngl_env.lstrip("-").isdigit():
+                ngl_candidates = [ngl_env]
+            else:
+                ngl_candidates = ["99", "0"]
 
-            deadline = time.monotonic() + float(startup_timeout)
-            while time.monotonic() < deadline:
-                if proc.poll() is not None:
-                    tail = ""
-                    try:
-                        tail = log_path.read_text(encoding="utf-8", errors="ignore")[-500:]
-                    except OSError:
-                        pass
-                    self.invalidate_status_cache()
-                    raise RuntimeError(
-                        f"llama-server 意外退出（exit {proc.returncode}）：{tail}"
-                    )
+            last_exit_err: Optional[RuntimeError] = None
+            for idx, ngl_val in enumerate(ngl_candidates):
+                if idx > 0:
+                    self.shutdown(fast=True)
+                cmd = [
+                    str(binary),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(self._port),
+                    "-m",
+                    str(mp),
+                    "-c",
+                    "8192",
+                    "-ngl",
+                    ngl_val,
+                    "--jinja",
+                    "--chat-template-kwargs",
+                    '{"enable_thinking":false}',
+                    "--reasoning-budget",
+                    "0",
+                    "--no-webui",
+                ]
+                log_fh = open(log_path, "ab")
                 try:
-                    status, body = self._loopback_request("/health", method="GET", timeout=2.0)
-                    if status == 200 and str(body.get("status") or "").lower() == "ok":
+                    with self._lock:
+                        proc = subprocess.Popen(
+                            cmd,
+                            stdout=log_fh,
+                            stderr=subprocess.STDOUT,
+                            cwd=str(binary.parent),
+                            **_subprocess_kwargs(new_group=True),
+                        )
+                        self._proc = proc
+                        try:
+                            self._pid_file().write_text(f"{proc.pid}\n", encoding="utf-8")
+                        except OSError:
+                            pass
+                finally:
+                    log_fh.close()
+
+                deadline = time.monotonic() + float(startup_timeout)
+                exited_early = False
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        tail = ""
+                        try:
+                            tail = log_path.read_text(encoding="utf-8", errors="ignore")[-500:]
+                        except OSError:
+                            pass
                         self.invalidate_status_cache()
-                        return
-                except Exception:
-                    pass
-                time.sleep(0.3)
+                        last_exit_err = RuntimeError(
+                            f"llama-server (-ngl {ngl_val}) 意外退出（exit {proc.returncode}）：{tail}"
+                        )
+                        exited_early = True
+                        break
+                    try:
+                        status, body = self._loopback_request("/health", method="GET", timeout=2.0)
+                        if status == 200 and str(body.get("status") or "").lower() == "ok":
+                            self.invalidate_status_cache()
+                            return
+                    except Exception:
+                        pass
+                    time.sleep(0.3)
+
+                if exited_early and idx + 1 < len(ngl_candidates):
+                    continue
+                if last_exit_err is not None and exited_early:
+                    raise last_exit_err
+                break
 
             self.shutdown(fast=True)
             raise RuntimeError(f"内置 Qwen3.5-4B 在 {int(startup_timeout)} 秒内未能完成加载启动。")
@@ -1030,7 +1078,7 @@ class LocalLlmManager:
                 raise RuntimeError("本地 Qwen3.5-4B 未返回有效回复。")
             msg = choices[0].get("message") if isinstance(choices[0], dict) else None
             content = msg.get("content") if isinstance(msg, dict) else None
-            cleaned = re.sub(r"<think>.*?</think>", "", str(content or ""), flags=re.S | re.I).strip()
+            cleaned = strip_thinking_and_fences(str(content or ""))
             if not cleaned:
                 raise RuntimeError("本地 Qwen3.5-4B 返回了空内容。")
             self.invalidate_status_cache()
@@ -1042,6 +1090,7 @@ class LocalLlmManager:
         system_prompt: str = "",
         json_schema: Optional[dict] = None,
         timeout: float = 120.0,
+        max_tokens: Optional[int] = None,
     ) -> dict:
         with self._infer_lock:
             self.ensure_running()
@@ -1056,19 +1105,63 @@ class LocalLlmManager:
             if sys_msg:
                 messages.append({"role": "system", "content": sys_msg})
             messages.append({"role": "user", "content": prompt})
+            if isinstance(max_tokens, int) and max_tokens > 0:
+                eff_max_tokens = max(64, min(int(max_tokens), 4096))
+            elif (
+                isinstance(json_schema, dict)
+                and isinstance(json_schema.get("properties"), dict)
+                and {"thought", "tool", "arguments", "final"} <= set(json_schema["properties"].keys())
+            ):
+                # Agent planner step decisions are compact JSON (<400 tokens); capping at 768
+                # leaves >=7,400 input tokens inside the 8,192 context window.
+                eff_max_tokens = 768
+            else:
+                eff_max_tokens = 2048
+            has_strict_schema = (
+                isinstance(json_schema, dict)
+                and bool(json_schema.get("properties") or json_schema.get("anyOf") or json_schema.get("oneOf"))
+            )
+            response_format: Dict[str, Any] = (
+                {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "sonora_schema",
+                        "strict": True,
+                        "schema": json_schema,
+                    },
+                }
+                if has_strict_schema
+                else {"type": "json_object"}
+            )
             payload: Dict[str, Any] = {
                 "model": LOCAL_LLM_MODEL_ID,
                 "messages": messages,
                 "temperature": 0.6,
-                "max_tokens": 2048,
-                "response_format": {"type": "json_object"},
+                "max_tokens": eff_max_tokens,
+                "response_format": response_format,
             }
-            _, res = self._loopback_request(
-                "/v1/chat/completions",
-                payload=payload,
-                method="POST",
-                timeout=timeout,
-            )
+            try:
+                _, res = self._loopback_request(
+                    "/v1/chat/completions",
+                    payload=payload,
+                    method="POST",
+                    timeout=timeout,
+                )
+            except RuntimeError as exc:
+                # Fall back to generic json_object only if the server rejects the GBNF schema.
+                err_low = str(exc).lower()
+                if has_strict_schema and any(
+                    tok in err_low for tok in ("http 400", "http 422", "json_schema", "grammar", "schema")
+                ):
+                    fallback_payload = {**payload, "response_format": {"type": "json_object"}}
+                    _, res = self._loopback_request(
+                        "/v1/chat/completions",
+                        payload=fallback_payload,
+                        method="POST",
+                        timeout=timeout,
+                    )
+                else:
+                    raise
             choices = res.get("choices")
             if not isinstance(choices, list) or not choices:
                 raise RuntimeError("本地 Qwen3.5-4B 未返回有效回复。")
@@ -1133,7 +1226,7 @@ class LocalLlmManager:
                 if IS_WINDOWS:
                     try:
                         subprocess.run(
-                            ["taskkill", "/F", "/PID", str(pid)],
+                            ["taskkill", "/F", "/T", "/PID", str(pid)],
                             capture_output=True,
                             timeout=3,
                             check=False,

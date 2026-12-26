@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+import threading
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -13,6 +15,58 @@ from pydantic import BaseModel, Field
 from agent_store import AgentStore, TERMINAL_RUN_STATUSES
 from agent_runtime import AgentRuntime
 from agent_profiles import normalize_profile, public_profiles, allowed_tools
+
+_SHUTDOWN_EVENT = threading.Event()
+_UVICORN_HOOK_INSTALLED = False
+
+
+def signal_shutdown() -> None:
+    """Signal all open Agent SSE streams to exit immediately during server shutdown."""
+    _SHUTDOWN_EVENT.set()
+
+
+def reset_shutdown() -> None:
+    """Clear the process-wide SSE shutdown flag (used by tests)."""
+    _SHUTDOWN_EVENT.clear()
+
+
+def _install_uvicorn_shutdown_hook() -> None:
+    """Observe uvicorn SIGTERM/SIGINT (`Server.handle_exit`) so SSE streams never stall exit."""
+    global _UVICORN_HOOK_INSTALLED
+    if _UVICORN_HOOK_INSTALLED:
+        return
+    _UVICORN_HOOK_INSTALLED = True
+    try:
+        uvicorn_server = sys.modules.get("uvicorn.server")
+        if uvicorn_server is None:
+            import uvicorn.server as uvicorn_server  # type: ignore
+        server_cls = getattr(uvicorn_server, "Server", None)
+        orig = getattr(server_cls, "handle_exit", None)
+        if server_cls is not None and callable(orig) and not getattr(orig, "_sonora_sse_hook", False):
+            def _wrapped_handle_exit(self, sig, frame):  # type: ignore[no-untyped-def]
+                _SHUTDOWN_EVENT.set()
+                return orig(self, sig, frame)
+
+            _wrapped_handle_exit._sonora_sse_hook = True  # type: ignore[attr-defined]
+            server_cls.handle_exit = _wrapped_handle_exit
+    except Exception:
+        pass
+
+
+def _is_server_shutting_down(request: Request, runtime: AgentRuntime) -> bool:
+    if _SHUTDOWN_EVENT.is_set():
+        return True
+    if bool(getattr(runtime, "shutting_down", False)):
+        return True
+    app = getattr(request, "app", None)
+    app_state = getattr(app, "state", None) if app is not None else None
+    if app_state is not None:
+        if bool(getattr(app_state, "shutting_down", False)):
+            return True
+        ev = getattr(app_state, "shutdown_event", None)
+        if ev is not None and callable(getattr(ev, "is_set", None)) and ev.is_set():
+            return True
+    return False
 
 
 class AgentSessionReq(BaseModel):
@@ -190,31 +244,37 @@ def agent_router(store: AgentStore, runtime: AgentRuntime, backend: Any = None) 
 
     @routes.get("/runs/{run_id}/stream")
     async def stream_run(run_id: str, request: Request, after: int = Query(default=0, ge=0)):
+        _install_uvicorn_shutdown_hook()
         run = store.get_run(run_id)
         if run is None:
             raise HTTPException(404, "运行不存在")
 
         async def event_generator():
             cursor = max(0, int(after or 0))
-            while True:
-                if await request.is_disconnected():
-                    break
-                events = store.list_events(run_id, after=cursor, limit=200)
-                terminal_sent = False
-                for ev in events:
-                    cursor = int(ev["seq"])
-                    data = json.dumps(ev, ensure_ascii=False)
-                    yield f"id: {cursor}\nevent: {ev['type']}\ndata: {data}\n\n"
-                    if ev["type"] in {"run.completed", "run.failed", "run.cancelled"}:
-                        terminal_sent = True
-                if terminal_sent:
-                    return
-                current = store.get_run(run_id)
-                if current is None or current["status"] in TERMINAL_RUN_STATUSES:
-                    if not events:
-                        yield f"event: run.done\ndata: {json.dumps({'run_id': run_id, 'status': current['status'] if current else 'missing'}, ensure_ascii=False)}\n\n"
-                    return
-                await asyncio.sleep(0.15)
+            try:
+                while True:
+                    if _is_server_shutting_down(request, runtime) or await request.is_disconnected():
+                        break
+                    events = store.list_events(run_id, after=cursor, limit=200)
+                    terminal_sent = False
+                    for ev in events:
+                        cursor = int(ev["seq"])
+                        data = json.dumps(ev, ensure_ascii=False)
+                        yield f"id: {cursor}\nevent: {ev['type']}\ndata: {data}\n\n"
+                        if ev["type"] in {"run.completed", "run.failed", "run.cancelled"}:
+                            terminal_sent = True
+                    if terminal_sent:
+                        return
+                    current = store.get_run(run_id)
+                    if current is None or current["status"] in TERMINAL_RUN_STATUSES:
+                        if not events:
+                            yield f"event: run.done\ndata: {json.dumps({'run_id': run_id, 'status': current['status'] if current else 'missing'}, ensure_ascii=False)}\n\n"
+                        return
+                    if _is_server_shutting_down(request, runtime):
+                        break
+                    await asyncio.sleep(0.15)
+            except (asyncio.CancelledError, GeneratorExit):
+                return
 
         return StreamingResponse(
             event_generator(),

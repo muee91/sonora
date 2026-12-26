@@ -8,7 +8,25 @@
   "remote": {
     "urls": [
       "http://127.0.0.1:8788/*",
-      "http://localhost:8788/*"
+      "http://127.0.0.1:8789/*",
+      "http://127.0.0.1:8790/*",
+      "http://127.0.0.1:8791/*",
+      "http://127.0.0.1:8792/*",
+      "http://127.0.0.1:8793/*",
+      "http://127.0.0.1:8794/*",
+      "http://127.0.0.1:8795/*",
+      "http://127.0.0.1:8796/*",
+      "http://127.0.0.1:8797/*",
+      "http://localhost:8788/*",
+      "http://localhost:8789/*",
+      "http://localhost:8790/*",
+      "http://localhost:8791/*",
+      "http://localhost:8792/*",
+      "http://localhost:8793/*",
+      "http://localhost:8794/*",
+      "http://localhost:8795/*",
+      "http://localhost:8796/*",
+      "http://localhost:8797/*"
     ]
   },
   "permissions": [

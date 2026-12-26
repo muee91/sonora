@@ -747,7 +747,7 @@ class RemoteControlSecurityAndApiTests(unittest.TestCase):
         self.assertEqual(r_range.status_code, 206)
         self.assertEqual(len(r_range.content), 64)
         self.assertTrue(r_range.headers.get("content-range", "").startswith("bytes 0-63/"))
-        self.assertIn("no-store", r_range.headers.get("cache-control", ""))
+        self.assertEqual(r_range.headers.get("cache-control", ""), "private, max-age=300, must-revalidate")
 
         # Cover handle streaming
         r_cover = client_a.get(f"/api/remote/media/{cover_h}")
