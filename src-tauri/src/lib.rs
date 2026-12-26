@@ -22,6 +22,7 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const DEFAULT_PORT: u16 = 8788;
+const FALLBACK_PORT_END: u16 = 8797;
 const HEALTH_POLL_TIMEOUT_SECS: u64 = 60;
 const HEALTH_POLL_INTERVAL_MS: u64 = 200;
 
@@ -264,7 +265,14 @@ fn addons_task_active(port: u16) -> Option<bool> {
             .and_then(|x| x.get("busy"))
             .and_then(|x| x.as_bool())
             .unwrap_or(false);
-        return Some(flash_busy || addons_busy || addons_task || breeze_busy || sfx_busy);
+        let local_llm_busy = v
+            .get("local_llm")
+            .and_then(|x| x.get("busy"))
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        return Some(
+            flash_busy || addons_busy || addons_task || breeze_busy || sfx_busy || local_llm_busy,
+        );
     }
     let v = http_get_json(
         port,
@@ -315,12 +323,26 @@ fn terminate_pid(pid: u32) {
     if pid == 0 || pid == std::process::id() {
         return;
     }
-    let _ = Command::new("/bin/kill")
-        .args(["-TERM", &pid.to_string()])
+    // Sidecars are spawned in their own process group (process_group(0)); prefer signaling
+    // `-pid` so child ffmpeg/audiocpp/llama-server processes also receive SIGTERM, falling
+    // back to the individual `pid` if the target is not a process-group leader.
+    let group = format!("-{pid}");
+    let signaled_group = Command::new("/bin/kill")
+        .args(["-TERM", &group])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !signaled_group {
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -365,6 +387,24 @@ fn allocate_ephemeral_port() -> Result<u16, String> {
     Ok(port)
 }
 
+/// Probe the bounded fallback range `8788..=8797` declared in `capabilities/default.json`
+/// so Tauri 2 window capabilities (startDragging / toggleMaximize) remain granted even when
+/// `DEFAULT_PORT` is occupied. Falls back to an ephemeral port only if all 10 are busy.
+fn allocate_fallback_port(skip_default: bool) -> Result<u16, String> {
+    let start = if skip_default {
+        DEFAULT_PORT + 1
+    } else {
+        DEFAULT_PORT
+    };
+    for port in start..=FALLBACK_PORT_END {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            drop(listener);
+            return Ok(port);
+        }
+    }
+    allocate_ephemeral_port()
+}
+
 fn pick_port() -> Result<(u16, bool), String> {
     if let Some((pid, launcher_pid)) = probe_backend_identity(DEFAULT_PORT) {
         let self_pid = std::process::id();
@@ -377,8 +417,8 @@ fn pick_port() -> Result<(u16, bool), String> {
             ExistingBackendDecision::Adopt => return Ok((DEFAULT_PORT, true)),
             ExistingBackendDecision::AvoidBusyOrphan => {
                 // Never kill a backend mid-generation (or of unknown task state): leave it
-                // untouched and run our own fresh backend on a separate local port.
-                return Ok((allocate_ephemeral_port()?, false));
+                // untouched and run our own fresh backend on a bounded fallback local port.
+                return Ok((allocate_fallback_port(true)?, false));
             }
             ExistingBackendDecision::ReplaceOrphanIdle => {
                 // Stale/orphan backend (e.g. started outside the app or from an older build):
@@ -387,7 +427,7 @@ fn pick_port() -> Result<(u16, bool), String> {
                 if wait_port_released(DEFAULT_PORT, Duration::from_secs(3)) {
                     return Ok((DEFAULT_PORT, false));
                 }
-                return Ok((allocate_ephemeral_port()?, false));
+                return Ok((allocate_fallback_port(true)?, false));
             }
         }
     }
@@ -397,7 +437,7 @@ fn pick_port() -> Result<(u16, bool), String> {
         return Ok((DEFAULT_PORT, false));
     }
 
-    Ok((allocate_ephemeral_port()?, false))
+    Ok((allocate_fallback_port(true)?, false))
 }
 
 fn is_real_binary(path: &Path) -> bool {
@@ -872,6 +912,17 @@ mod tests {
     fn test_allocate_ephemeral_port_returns_nonzero_port() {
         let port = allocate_ephemeral_port().expect("ephemeral port");
         assert!(port > 0);
+    }
+
+    #[test]
+    fn test_allocate_fallback_port_uses_capability_range() {
+        let port = allocate_fallback_port(true).expect("fallback port");
+        assert!(
+            (DEFAULT_PORT + 1..=FALLBACK_PORT_END).contains(&port),
+            "expected port in {}..={}, got {port}",
+            DEFAULT_PORT + 1,
+            FALLBACK_PORT_END
+        );
     }
 }
 

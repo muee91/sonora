@@ -792,8 +792,9 @@ class MediaHandleRegistry:
             existing_h = self._reuse_index.get(reuse_key)
             if existing_h and existing_h in self._by_handle:
                 rec = self._by_handle[existing_h]
-                if rec.expires_at_mono > now + 60.0:
+                if rec.expires_at_mono > now:
                     rec.download_stem = download_stem or rec.download_stem
+                    rec.expires_at_mono = now + self._ttl_sec
                     return existing_h
 
             # Enforce per-session handle cap
@@ -839,6 +840,9 @@ class MediaHandleRegistry:
                 raise HTTPException(status_code=403, detail="无权访问该资源句柄。")
             if rec.purpose not in allowed_purposes:
                 raise HTTPException(status_code=403, detail="资源句柄用途不匹配。")
+            # Sliding TTL refresh on active media/download reads so mobile playback
+            # does not hit spurious 404s across long listens or byte-range seeks.
+            rec.expires_at_mono = now + self._ttl_sec
             return rec
 
     def revoke_session(self, session_id: str) -> None:
@@ -981,23 +985,24 @@ class RemoteTaskQueue:
         prompt_preview: str,
         runner: Callable[[], Coroutine[Any, Any, Dict[str, Any]]],
         owner_session_id: str = "",
+        task_id: Optional[str] = None,
     ) -> RemoteTaskRecord:
         with self._lock:
             queued_count = sum(1 for t in self._tasks.values() if t.status in ("queued", "running"))
             if queued_count >= MAX_QUEUED_TASKS:
                 raise HTTPException(status_code=429, detail="远程生成队列已满，请等待当前任务完成后再试。")
             # High-entropy CSPRNG task ID (128 bits, non-enumerable).
-            task_id = f"rtask_{secrets.token_urlsafe(16)}"
+            tid = (task_id or "").strip() or f"rtask_{secrets.token_urlsafe(16)}"
             rec = RemoteTaskRecord(
-                task_id=task_id,
+                task_id=tid,
                 kind=kind,
                 title=sanitize_remote_text(title, max_len=80, fallback=kind.upper()),
                 prompt_preview=sanitize_remote_text(prompt_preview, max_len=120),
                 owner_session_id=(owner_session_id or "").strip(),
             )
-            self._tasks[task_id] = rec
-            self._order.append(task_id)
-            self._pending.append((task_id, runner))
+            self._tasks[tid] = rec
+            self._order.append(tid)
+            self._pending.append((tid, runner))
             self._prune_history_locked()
 
         self._ensure_worker_started()
@@ -1069,9 +1074,10 @@ class RemoteTaskQueue:
                 rec.finished_mono = time.monotonic()
             elif rec.status == "running":
                 rec.stage = "cancelling"
-                trigger_running_cancel = True
-                if self._active_task_id == task_id and self._active_run_task is not None:
-                    active_task_to_cancel = self._active_run_task
+                if self._active_task_id == task_id:
+                    trigger_running_cancel = True
+                    if self._active_run_task is not None:
+                        active_task_to_cancel = self._active_run_task
 
         if trigger_running_cancel:
             if self._on_cancel_running is not None:
@@ -1477,6 +1483,12 @@ class ServerBackendBridge:
 
     def __init__(self, server_module: Any) -> None:
         self._srv = server_module
+        self._owner_lock = threading.Lock()
+        self._active_engine_owner: Dict[str, Optional[str]] = {
+            "tts": None,
+            "sfx": None,
+            "song": None,
+        }
 
     def get_web_dist_dir(self) -> Path:
         return self._srv._get_web_dist_dir()
@@ -1551,6 +1563,61 @@ class ServerBackendBridge:
             except Exception:
                 return {}
 
+    def persist_remote_item(self, kind: str, item: Dict[str, Any]) -> bool:
+        """Persist a completed remote creation directly into STUDIO_STATE_FILE.
+
+        Ensures headless / disconnected-desktop mobile creations survive restarts instead of
+        vanishing when no desktop WebView WS is connected to receive `generation_completed`.
+        """
+        if not isinstance(item, dict):
+            return False
+        list_key = {
+            "tts": "quickHistory",
+            "sfx": "sfxHistory",
+            "song": "songHistory",
+        }.get(str(kind or "").strip().lower())
+        if not list_key:
+            return False
+        item_id = str(item.get("id") or "").strip()
+        if not item_id:
+            return False
+        state_lock = getattr(self._srv, "_STATE_LOCK", None)
+        sf = getattr(self._srv, "STUDIO_STATE_FILE", None)
+        if state_lock is None or sf is None:
+            return False
+        max_bytes = int(getattr(self._srv, "MAX_STUDIO_STATE_BYTES", 10 * 1024 * 1024) or (10 * 1024 * 1024))
+        with state_lock:
+            state_obj: Dict[str, Any] = {}
+            if sf.is_file():
+                try:
+                    loaded = json.loads(sf.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        state_obj = loaded
+                    else:
+                        return False
+                except Exception as exc:
+                    logger.warning("Failed reading %s while persisting remote %s item: %s", sf, kind, exc)
+                    return False
+            raw_list = state_obj.get(list_key)
+            existing = [x for x in raw_list if isinstance(x, dict)] if isinstance(raw_list, list) else []
+            state_obj[list_key] = [dict(item), *[x for x in existing if x.get("id") != item_id]][:120]
+            payload = json.dumps(state_obj, ensure_ascii=False).encode("utf-8")
+            if len(payload) > max_bytes:
+                logger.warning("Skipped remote state persist for %s/%s: state exceeds size limit", kind, item_id)
+                return False
+            atomic_write = getattr(self._srv, "_atomic_write_bytes", None)
+            if callable(atomic_write):
+                atomic_write(sf, payload)
+            else:
+                sf.parent.mkdir(parents=True, exist_ok=True)
+                tmp = sf.with_name(f"{sf.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
+                tmp.write_bytes(payload)
+                os.replace(tmp, sf)
+            write_meta = getattr(self._srv, "_write_state_saved_at", None)
+            if callable(write_meta):
+                write_meta(time.time() * 1000.0)
+            return True
+
     def _song_addon_ids(self) -> Set[str]:
         ids: Set[str] = {str(x) for x in (getattr(self._srv, "SONG_MODEL_IDS", ()) or ()) if x}
         registry = getattr(self._srv, "SONG_REGISTRY", {}) or {}
@@ -1611,6 +1678,7 @@ class ServerBackendBridge:
             tts_engines.append("cosyvoice3-tts")
         if has_gemini:
             tts_engines.extend([self._srv.DEFAULT_GEMINI_TTS_MODEL, self._srv.DEFAULT_GEMINI_TTS_LITE_MODEL])
+        registry = getattr(self._srv, "SONG_REGISTRY", {}) or {}
         song_addon_ids = self._song_addon_ids()
         addons_list = [a for a in (addons_st.get("addons") or []) if isinstance(a, dict)]
         gguf_song_models = [
@@ -1619,17 +1687,29 @@ class ServerBackendBridge:
                 "label_zh": sanitize_remote_text(a.get("label_zh"), max_len=64),
                 "label_en": sanitize_remote_text(a.get("label_en"), max_len=64),
                 "ready": bool(a.get("ready")),
+                "max_duration": float(
+                    (registry.get(str(a.get("id") or "")) or {}).get("maxDuration")
+                    or a.get("max_duration")
+                    or 240.0
+                ),
             }
             for a in addons_list
             if str(a.get("id") or "") in song_addon_ids and bool(a.get("ready"))
         ]
         native_song_models = self._native_song_models()
+        for nm in native_song_models:
+            spec = registry.get(nm["id"]) if isinstance(registry.get(nm["id"]), dict) else {}
+            nm["max_duration"] = float(spec.get("maxDuration") or 360.0)
         song_models = gguf_song_models + native_song_models
         song_ready = bool(song_models) or (not addons_list and bool(addons_st.get("song_ready")))
         active_model = str(addons_st.get("song_model") or "ace_step")
         ready_ids = {m["id"] for m in song_models}
         if ready_ids and active_model not in ready_ids:
             active_model = song_models[0]["id"]
+        active_song_max = next(
+            (float(m.get("max_duration") or 240.0) for m in song_models if m["id"] == active_model),
+            float((registry.get(active_model) or {}).get("maxDuration") or 240.0),
+        )
         return {
             "tts": bool(tts_engines),
             "tts_engines": tts_engines,
@@ -1641,6 +1721,7 @@ class ServerBackendBridge:
             "sfx_max_duration": float(sfx_st.get("max_duration") or 60.0),
             "song": song_ready,
             "song_active_model": active_model,
+            "song_max_duration": active_song_max,
             "song_models": song_models,
         }
 
@@ -1658,7 +1739,61 @@ class ServerBackendBridge:
             "error": sanitize_remote_text(raw.get("error"), max_len=200) if raw.get("error") else "",
         }
 
-    def cancel_addon_task(self) -> Dict[str, Any]:
+    def _is_engine_busy(self, kind: str, *, model: str = "") -> bool:
+        """Return True if the underlying local engine is currently held by another (e.g. desktop) job."""
+        if kind == "tts":
+            breeze_mgr = getattr(self._srv, "breeze_manager", None)
+            if (not model or model == "breeze-tts-2") and breeze_mgr is not None:
+                is_busy = getattr(breeze_mgr, "is_busy", None)
+                if callable(is_busy) and bool(is_busy()):
+                    return True
+            addon_mgr = getattr(self._srv, "addon_manager", None)
+            if (not model or model == "cosyvoice3-tts") and addon_mgr is not None:
+                is_busy = getattr(addon_mgr, "is_busy", None)
+                if callable(is_busy) and bool(is_busy()):
+                    return True
+            return False
+        if kind == "sfx":
+            sfx_mgr = getattr(self._srv, "sfx_manager", None)
+            if sfx_mgr is not None:
+                is_busy = getattr(sfx_mgr, "is_busy", None)
+                if callable(is_busy):
+                    return bool(is_busy())
+                lock = getattr(sfx_mgr, "_infer_lock", None)
+                if lock is not None and hasattr(lock, "locked"):
+                    return bool(lock.locked())
+            return False
+        if kind == "song":
+            addon_mgr = getattr(self._srv, "addon_manager", None)
+            if addon_mgr is not None:
+                is_busy = getattr(addon_mgr, "is_busy", None)
+                if callable(is_busy):
+                    return bool(is_busy())
+            return False
+        return False
+
+    def _owns_engine(self, kind: str, task_id: Optional[str]) -> bool:
+        if task_id is None:
+            return True
+        with self._owner_lock:
+            return self._active_engine_owner.get(kind) == task_id
+
+    def _claim_engine(self, kind: str, task_id: Optional[str]) -> None:
+        if task_id is None:
+            return
+        with self._owner_lock:
+            self._active_engine_owner[kind] = task_id
+
+    def _release_engine(self, kind: str, task_id: Optional[str]) -> None:
+        if task_id is None:
+            return
+        with self._owner_lock:
+            if self._active_engine_owner.get(kind) == task_id:
+                self._active_engine_owner[kind] = None
+
+    def cancel_addon_task(self, *, task_id: Optional[str] = None) -> Dict[str, Any]:
+        if not self._owns_engine("song", task_id):
+            return {"ok": True, "cancelled": False, "was_busy": False}
         res = self._srv.addon_manager.cancel_active_task()
         return {
             "ok": bool(res.get("ok", True)),
@@ -1666,7 +1801,9 @@ class ServerBackendBridge:
             "was_busy": bool(res.get("was_busy", False)),
         }
 
-    def cancel_tts_task(self) -> Dict[str, Any]:
+    def cancel_tts_task(self, *, task_id: Optional[str] = None) -> Dict[str, Any]:
+        if not self._owns_engine("tts", task_id):
+            return {"ok": True, "cancelled": False, "was_busy": False}
         cancelled = False
         was_busy = False
         breeze_mgr = getattr(self._srv, "breeze_manager", None)
@@ -1687,7 +1824,9 @@ class ServerBackendBridge:
                     cancelled = True
         return {"ok": True, "cancelled": cancelled, "was_busy": was_busy}
 
-    def cancel_sfx_task(self) -> Dict[str, Any]:
+    def cancel_sfx_task(self, *, task_id: Optional[str] = None) -> Dict[str, Any]:
+        if not self._owns_engine("sfx", task_id):
+            return {"ok": True, "cancelled": False, "was_busy": False}
         fn = getattr(self._srv, "api_sfx_cancel", None)
         if callable(fn):
             res = fn()
@@ -1699,27 +1838,52 @@ class ServerBackendBridge:
                 }
         return {"ok": True, "cancelled": False, "was_busy": False}
 
+    async def _wait_for_desktop_engine_idle(self, kind: str, *, model: str = "") -> None:
+        """Yield cleanly while an unrelated desktop render holds the engine, without claiming ownership."""
+        while self._is_engine_busy(kind, model=model):
+            await asyncio.sleep(0.15)
+
     async def execute_tts(
         self,
         req_kwargs: Dict[str, Any],
         *,
         thread_runner: Optional[Callable[..., Coroutine[Any, Any, Any]]] = None,
+        task_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        model = str(req_kwargs.get("model") or "")
+        if task_id is not None:
+            await self._wait_for_desktop_engine_idle("tts", model=model)
         synth_req = self._srv.SynthesizeReq(**req_kwargs)
         runner = thread_runner or asyncio.to_thread
-        return await runner(self._srv.api_synthesize, synth_req)
+        self._claim_engine("tts", task_id)
+        try:
+            return await runner(self._srv.api_synthesize, synth_req)
+        finally:
+            self._release_engine("tts", task_id)
 
     async def execute_sfx(
         self,
         req_kwargs: Dict[str, Any],
         *,
         thread_runner: Optional[Callable[..., Coroutine[Any, Any, Any]]] = None,
+        task_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if task_id is not None:
+            await self._wait_for_desktop_engine_idle("sfx")
         sfx_req = self._srv.SfxGenerateReq(**req_kwargs)
         runner = thread_runner or asyncio.to_thread
-        return await runner(self._srv.api_sfx_generate, sfx_req)
+        self._claim_engine("sfx", task_id)
+        try:
+            return await runner(self._srv.api_sfx_generate, sfx_req)
+        finally:
+            self._release_engine("sfx", task_id)
 
-    async def execute_song(self, req_kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    async def execute_song(
+        self,
+        req_kwargs: Dict[str, Any],
+        *,
+        task_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         model_id = str(req_kwargs.get("model_id") or "auto").strip()
         native_ids = [m["id"] for m in self._native_song_models()]
         addons_st = self._srv.addon_manager.get_status()
@@ -1736,17 +1900,31 @@ class ServerBackendBridge:
             from agent_server_backend import SonoraAgentBackend
 
             backend = SonoraAgentBackend(self._srv)
-            return await asyncio.to_thread(backend.generate, payload=dict(req_kwargs))
+            self._claim_engine("song", task_id)
+            try:
+                return await asyncio.to_thread(backend.generate, payload=dict(req_kwargs))
+            finally:
+                self._release_engine("song", task_id)
         if model_id == "auto" and not gguf_ready and native_ids:
             from agent_server_backend import SonoraAgentBackend
 
             backend = SonoraAgentBackend(self._srv)
             routed = dict(req_kwargs)
             routed["model_id"] = native_ids[0]
-            return await asyncio.to_thread(backend.generate, payload=routed)
+            self._claim_engine("song", task_id)
+            try:
+                return await asyncio.to_thread(backend.generate, payload=routed)
+            finally:
+                self._release_engine("song", task_id)
 
+        if task_id is not None:
+            await self._wait_for_desktop_engine_idle("song")
         song_req = self._srv.MusicSongReq(**req_kwargs)
-        return await self._srv.api_music_song(song_req)
+        self._claim_engine("song", task_id)
+        try:
+            return await self._srv.api_music_song(song_req)
+        finally:
+            self._release_engine("song", task_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1776,7 +1954,7 @@ class RemoteGenerateTtsReq(BaseModel):
 class RemoteGenerateSfxReq(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=600)
     negative_prompt: Optional[str] = Field(default=None, max_length=300)
-    duration: float = Field(default=8.0, ge=1.0, le=60.0)
+    duration: float = Field(default=8.0, ge=1.0, le=380.0)
     track_type: Literal["sfx", "music", "instrument"] = "sfx"
     steps: int = Field(default=12, ge=4, le=24)
     cfg_scale: float = Field(default=2.5, ge=1.0, le=7.0)
@@ -1790,7 +1968,7 @@ class RemoteGenerateSongReq(BaseModel):
     style_prompt: str = Field(..., min_length=1, max_length=600)
     lyrics: str = Field(default="", max_length=4000)
     instrumental: bool = False
-    duration_sec: float = Field(default=60.0, ge=15.0, le=240.0)
+    duration_sec: float = Field(default=60.0, ge=15.0, le=600.0)
     language: str = Field(default="zh", max_length=16)
     model_id: Literal[
         "auto",
@@ -2895,21 +3073,32 @@ class RemoteControlManager:
     def _on_cancel_running_task(self, rec: RemoteTaskRecord) -> None:
         if rec.kind == "song":
             try:
-                self.bridge.cancel_addon_task()
+                fn = getattr(self.bridge, "cancel_addon_task", None)
+                if callable(fn):
+                    try:
+                        fn(task_id=rec.task_id)
+                    except TypeError:
+                        fn()
             except Exception:
                 pass
         elif rec.kind == "tts":
             try:
                 fn = getattr(self.bridge, "cancel_tts_task", None)
                 if callable(fn):
-                    fn()
+                    try:
+                        fn(task_id=rec.task_id)
+                    except TypeError:
+                        fn()
             except Exception:
                 pass
         elif rec.kind == "sfx":
             try:
                 fn = getattr(self.bridge, "cancel_sfx_task", None)
                 if callable(fn):
-                    fn()
+                    try:
+                        fn(task_id=rec.task_id)
+                    except TypeError:
+                        fn()
             except Exception:
                 pass
 
@@ -2930,6 +3119,12 @@ class RemoteControlManager:
 
     async def _on_generation_completed(self, rec: RemoteTaskRecord) -> None:
         if rec.desktop_item:
+            persist_fn = getattr(self.bridge, "persist_remote_item", None)
+            if callable(persist_fn):
+                try:
+                    await asyncio.to_thread(persist_fn, rec.kind, dict(rec.desktop_item))
+                except Exception as exc:
+                    logger.warning("Failed persisting remote %s item to studio state: %s", rec.kind, exc)
             await self.hub.send_to_desktop(
                 {
                     "type": "generation_completed",
@@ -3081,13 +3276,14 @@ class RemoteControlManager:
             "voices": voices,
             "sfx_defaults": {
                 "duration": 8.0,
-                "max_duration": min(60.0, float(caps.get("sfx_max_duration") or 60.0)),
+                "max_duration": float(caps.get("sfx_max_duration") or 60.0),
                 "track_types": ["sfx", "music", "instrument"],
             },
             "song_defaults": {
                 "active_model": str(caps.get("song_active_model") or "ace_step"),
                 "duration_sec": 60.0,
-                "languages": ["zh", "en", "ja", "ko", "auto"],
+                "max_duration": float(caps.get("song_max_duration") or 240.0),
+                "languages": ["zh", "yue", "en", "ja", "ko", "auto"],
             },
         }
 
@@ -3344,7 +3540,7 @@ class RemoteControlManager:
             )
 
         def _serve_remote_html() -> FileResponse:
-            dist_root = mgr.bridge.get_web_dist_dir()
+            dist_root = mgr.bridge.get_web_dist_dir().resolve()
             target = (dist_root / "index.html").resolve()
             if not target.is_file() or not target.is_relative_to(dist_root):
                 raise HTTPException(
@@ -3365,17 +3561,17 @@ class RemoteControlManager:
 
         # ---- Static Entry (Strictly /remote, /assets/*, /favicon.ico) ----
 
-        @sub.get("/remote")
+        @sub.api_route("/remote", methods=["GET", "HEAD"])
         def remote_index_root():
             return _serve_remote_html()
 
-        @sub.get("/remote/{sub_path:path}")
+        @sub.api_route("/remote/{sub_path:path}", methods=["GET", "HEAD"])
         def remote_index_subpath(sub_path: str):
             if "\x00" in sub_path or ".." in sub_path.split("/"):
                 raise HTTPException(status_code=404, detail="Not found.")
             return _serve_remote_html()
 
-        @sub.get("/assets/{file_path:path}")
+        @sub.api_route("/assets/{file_path:path}", methods=["GET", "HEAD"])
         def remote_serve_asset(file_path: str):
             if not file_path or "\x00" in file_path or "\\" in file_path:
                 raise HTTPException(status_code=404, detail="Asset not found.")
@@ -3627,8 +3823,14 @@ class RemoteControlManager:
                 "speed": req.speed,
             }
 
+            task_id = f"rtask_{secrets.token_urlsafe(16)}"
+
             async def _runner() -> Dict[str, Any]:
-                res = await mgr.bridge.execute_tts(synth_kwargs, thread_runner=mgr.tasks.run_in_thread)
+                res = await mgr.bridge.execute_tts(
+                    synth_kwargs,
+                    thread_runner=mgr.tasks.run_in_thread,
+                    task_id=task_id,
+                )
                 item_id = f"take_{uuid.uuid4().hex[:8]}"
                 desktop_item = {
                     "id": item_id,
@@ -3654,6 +3856,7 @@ class RemoteControlManager:
                 prompt_preview=req.text.strip()[:100],
                 runner=_runner,
                 owner_session_id=session.session_id,
+                task_id=task_id,
             )
             return {"ok": True, "task_id": rec.task_id, "task": mgr._serialize_task_dto(rec, session_id=session.session_id)}
 
@@ -3663,6 +3866,12 @@ class RemoteControlManager:
             caps = mgr.bridge.get_capabilities()
             if not caps.get("sfx"):
                 raise HTTPException(status_code=503, detail="本地音效引擎尚未安装或未就绪。")
+            sfx_max_dur = float(caps.get("sfx_max_duration") or 60.0)
+            if req.duration > sfx_max_dur:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"当前音效引擎最长支持 {int(sfx_max_dur)} 秒，请调短时长。",
+                )
 
             sfx_kwargs: Dict[str, Any] = {
                 "prompt": req.prompt.strip(),
@@ -3677,8 +3886,14 @@ class RemoteControlManager:
                 "auto_translate": False,
             }
 
+            task_id = f"rtask_{secrets.token_urlsafe(16)}"
+
             async def _runner() -> Dict[str, Any]:
-                res = await mgr.bridge.execute_sfx(sfx_kwargs, thread_runner=mgr.tasks.run_in_thread)
+                res = await mgr.bridge.execute_sfx(
+                    sfx_kwargs,
+                    thread_runner=mgr.tasks.run_in_thread,
+                    task_id=task_id,
+                )
                 item_id = str(res.get("id") or f"sfx_{uuid.uuid4().hex[:8]}")
                 desktop_item = {
                     "id": item_id,
@@ -3711,6 +3926,7 @@ class RemoteControlManager:
                 prompt_preview=req.prompt.strip()[:100],
                 runner=_runner,
                 owner_session_id=session.session_id,
+                task_id=task_id,
             )
             return {"ok": True, "task_id": rec.task_id, "task": mgr._serialize_task_dto(rec, session_id=session.session_id)}
 
@@ -3722,6 +3938,21 @@ class RemoteControlManager:
                 raise HTTPException(status_code=503, detail="本地歌曲生成引擎尚未安装或未就绪。")
             if not req.instrumental and not req.lyrics.strip():
                 raise HTTPException(status_code=400, detail="请填写歌词，或开启纯音乐模式。")
+            target_mid = (
+                str(caps.get("song_active_model") or "ace_step")
+                if req.model_id == "auto"
+                else req.model_id
+            )
+            song_models = caps.get("song_models") if isinstance(caps.get("song_models"), list) else []
+            song_max_dur = next(
+                (float(m.get("max_duration") or 0) for m in song_models if isinstance(m, dict) and m.get("id") == target_mid),
+                0.0,
+            ) or float(caps.get("song_max_duration") or 600.0)
+            if req.duration_sec > song_max_dur:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"当前歌曲引擎最长支持 {int(song_max_dur)} 秒，请调短时长。",
+                )
 
             song_title = req.title.strip() or req.style_prompt.strip()[:36]
             song_kwargs: Dict[str, Any] = {
@@ -3737,8 +3968,10 @@ class RemoteControlManager:
                 "route": "text2music",
             }
 
+            task_id = f"rtask_{secrets.token_urlsafe(16)}"
+
             async def _runner() -> Dict[str, Any]:
-                res = await mgr.bridge.execute_song(song_kwargs)
+                res = await mgr.bridge.execute_song(song_kwargs, task_id=task_id)
                 item_id = str(res.get("id") or f"song_{uuid.uuid4().hex[:8]}")
                 desktop_item = {
                     "id": item_id,
@@ -3769,6 +4002,7 @@ class RemoteControlManager:
                 prompt_preview=req.style_prompt.strip()[:100],
                 runner=_runner,
                 owner_session_id=session.session_id,
+                task_id=task_id,
             )
             return {"ok": True, "task_id": rec.task_id, "task": mgr._serialize_task_dto(rec, session_id=session.session_id)}
 
@@ -3783,7 +4017,7 @@ class RemoteControlManager:
             session = mgr.require_session(request, require_csrf=False)
             return mgr._build_library_dto(session_id=session.session_id, kind_filter=kind, limit=limit)
 
-        @sub.get("/api/remote/media/{handle}")
+        @sub.api_route("/api/remote/media/{handle}", methods=["GET", "HEAD"])
         def remote_media(handle: str, request: Request):
             session = mgr.require_session(request, require_csrf=False)
             rec = mgr.handles.resolve(
@@ -3798,13 +4032,13 @@ class RemoteControlManager:
                 rec.path,
                 media_type=rec.media_type,
                 headers={
-                    "Cache-Control": "private, no-store",
+                    "Cache-Control": "private, max-age=300, must-revalidate",
                     "X-Content-Type-Options": "nosniff",
                     "Referrer-Policy": "no-referrer",
                 },
             )
 
-        @sub.get("/api/remote/download/{handle}")
+        @sub.api_route("/api/remote/download/{handle}", methods=["GET", "HEAD"])
         def remote_download(handle: str, request: Request):
             session = mgr.require_session(request, require_csrf=False)
             rec = mgr.handles.resolve(

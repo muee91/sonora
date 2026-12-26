@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import array
 import math
+import struct
 import sys
-import wave
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -62,8 +62,133 @@ def _decode_pcm_samples(raw: bytes, sample_width: int) -> Iterable[int]:
     raise ValueError(f"unsupported sample width: {sample_width}")
 
 
+WAVE_FORMAT_PCM = 0x0001
+WAVE_FORMAT_IEEE_FLOAT = 0x0003
+WAVE_FORMAT_EXTENSIBLE = 0xFFFE
+# Window used for frame-accurate tail-silence tracking (50 ms).
+_TAIL_WINDOW_SEC = 0.05
+_SILENT_RMS = 0.002
+
+
+def _parse_wav_header(fh) -> Dict[str, Any]:
+    """Parse a RIFF/RF64-less WAVE header, returning fmt + data chunk location.
+
+    Supports PCM (1), IEEE float (3) and WAVE_FORMAT_EXTENSIBLE wrapping either.
+    The stdlib ``wave`` module rejects float WAVs (``unknown format: 3``), which are
+    what several native engines write before mastering.
+    """
+    head = fh.read(12)
+    if len(head) < 12 or head[0:4] not in (b"RIFF", b"RIFX") or head[8:12] != b"WAVE":
+        raise ValueError("file does not start with RIFF/WAVE id")
+    if head[0:4] == b"RIFX":
+        raise ValueError("big-endian RIFX wav is not supported")
+    fmt: Optional[Dict[str, Any]] = None
+    while True:
+        chunk = fh.read(8)
+        if len(chunk) < 8:
+            break
+        cid = chunk[0:4]
+        size = struct.unpack("<I", chunk[4:8])[0]
+        if cid == b"fmt ":
+            body = fh.read(size)
+            if len(body) < 16:
+                raise ValueError("fmt chunk too short")
+            audio_format, channels, sample_rate, _byte_rate, block_align, bits = struct.unpack("<HHIIHH", body[:16])
+            if audio_format == WAVE_FORMAT_EXTENSIBLE and len(body) >= 26:
+                # cbSize(2) validBits(2) channelMask(4) SubFormat GUID(16): first 2 bytes = format tag.
+                audio_format = struct.unpack("<H", body[24:26])[0]
+            fmt = {
+                "audio_format": audio_format,
+                "channels": channels,
+                "sample_rate": sample_rate,
+                "block_align": block_align,
+                "bits": bits,
+            }
+            if size % 2:
+                fh.read(1)
+        elif cid == b"data":
+            if fmt is None:
+                raise ValueError("data chunk before fmt chunk")
+            offset = fh.tell()
+            fh.seek(0, 2)
+            file_end = fh.tell()
+            # Streaming writers may leave 0 / 0xFFFFFFFF placeholders: clamp to the real file.
+            if size == 0 or size == 0xFFFFFFFF or offset + size > file_end:
+                size = max(0, file_end - offset)
+            fmt["data_offset"] = offset
+            fmt["data_size"] = size
+            return fmt
+        else:
+            fh.seek(size + (size % 2), 1)
+    raise ValueError("wav has no data chunk")
+
+
+def _decode_float_samples(raw: bytes, sample_width: int) -> Iterable[float]:
+    code = "f" if sample_width == 4 else "d"
+    arr = array.array(code)
+    arr.frombytes(raw[: len(raw) - (len(raw) % sample_width)])
+    if sys.byteorder == "big":
+        arr.byteswap()
+    for v in arr:
+        yield v if v == v else 0.0  # NaN-safe
+
+
+def _chunk_stats(raw: bytes, sample_width: int, is_float: bool, max_int: float) -> Tuple[float, float, int, int, int]:
+    """Return (peak, sum_sq, n, clipped, silent) for one chunk, normalized to full scale 1.0."""
+    try:
+        import numpy as np  # fast path; numpy ships with Sonora
+
+        if is_float:
+            dt = np.dtype("<f4" if sample_width == 4 else "<f8")
+            usable = len(raw) - (len(raw) % sample_width)
+            x = np.frombuffer(raw[:usable], dtype=dt).astype(np.float64)
+        elif sample_width == 1:
+            x = (np.frombuffer(raw, dtype=np.uint8).astype(np.float64) - 128.0) / max_int
+        elif sample_width == 2:
+            usable = len(raw) - (len(raw) % 2)
+            x = np.frombuffer(raw[:usable], dtype="<i2").astype(np.float64) / max_int
+        elif sample_width == 3:
+            usable = len(raw) - (len(raw) % 3)
+            b = np.frombuffer(raw[:usable], dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+            v = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
+            v = np.where(v & 0x800000, v - 0x1000000, v)
+            x = v.astype(np.float64) / max_int
+        elif sample_width == 4:
+            usable = len(raw) - (len(raw) % 4)
+            x = np.frombuffer(raw[:usable], dtype="<i4").astype(np.float64) / max_int
+        else:
+            raise ValueError(f"unsupported sample width: {sample_width}")
+        if x.size == 0:
+            return 0.0, 0.0, 0, 0, 0
+        x = np.nan_to_num(x, nan=0.0, posinf=1.0, neginf=-1.0)
+        a = np.abs(x)
+        return float(a.max()), float(np.dot(x, x)), int(x.size), int((a >= 0.995).sum()), int((a < 0.002).sum())
+    except ImportError:
+        pass
+    peak = 0.0
+    sum_sq = 0.0
+    n = clipped = silent = 0
+    samples: Iterable[float]
+    if is_float:
+        samples = _decode_float_samples(raw, sample_width)
+    else:
+        samples = (s / max_int for s in _decode_pcm_samples(raw, sample_width))
+    for v in samples:
+        a = abs(v)
+        if a > peak:
+            peak = a
+        # Treat >= 99.5% full scale as clipping.
+        if a >= 0.995:
+            clipped += 1
+        if a < 0.002:
+            silent += 1
+        sum_sq += v * v
+        n += 1
+    return peak, sum_sq, n, clipped, silent
+
+
 def inspect_wav_file(path: str | Path) -> Dict[str, Any]:
-    """Return objective audio metrics for a PCM WAV file."""
+    """Return objective audio metrics for a PCM or IEEE-float WAV file."""
     p = Path(path)
     result: Dict[str, Any] = {
         "ok": False,
@@ -73,6 +198,7 @@ def inspect_wav_file(path: str | Path) -> Dict[str, Any]:
         "sample_rate": 0,
         "channels": 0,
         "sample_width": 0,
+        "sample_format": "",
         "peak": 0.0,
         "peak_dbfs": None,
         "rms_dbfs": None,
@@ -89,64 +215,69 @@ def inspect_wav_file(path: str | Path) -> Dict[str, Any]:
         if result["size_bytes"] == 0:
             result["error"] = "audio file is empty"
             return result
-        with wave.open(str(p), "rb") as wf:
-            channels = wf.getnchannels()
-            sample_width = wf.getsampwidth()
-            sample_rate = wf.getframerate()
-            nframes = wf.getnframes()
+        with p.open("rb") as fh:
+            hdr = _parse_wav_header(fh)
+            audio_format = int(hdr["audio_format"])
+            channels = int(hdr["channels"])
+            sample_rate = int(hdr["sample_rate"])
+            bits = int(hdr["bits"])
+            if audio_format not in (WAVE_FORMAT_PCM, WAVE_FORMAT_IEEE_FLOAT):
+                result["error"] = f"unsupported wav format tag: {audio_format}"
+                return result
+            is_float = audio_format == WAVE_FORMAT_IEEE_FLOAT
+            sample_width = max(1, (bits + 7) // 8)
+            if is_float and sample_width not in (4, 8):
+                result["error"] = f"unsupported float sample width: {sample_width}"
+                return result
+            if not is_float and sample_width not in (1, 2, 3, 4):
+                result["error"] = f"unsupported sample width: {sample_width}"
+                return result
+            block = int(hdr.get("block_align") or 0) or channels * sample_width
+            if block != channels * sample_width:
+                block = channels * sample_width
+            nframes = int(hdr["data_size"]) // max(1, block)
             if channels <= 0 or sample_rate <= 0 or nframes <= 0:
                 result["error"] = "invalid wav header"
                 return result
             max_int = float(1 << (sample_width * 8 - 1))
             duration = nframes / float(sample_rate)
-            chunk_frames = max(1, sample_rate)  # ~1 second windows for tail/silence tracking
+            win_frames = max(1, int(round(sample_rate * _TAIL_WINDOW_SEC)))
             total_samples = 0
-            peak_abs = 0
+            peak = 0.0
             clipped = 0
             sum_sq = 0.0
             silent_samples = 0
-            window_energy: List[Tuple[float, float]] = []
+            window_energy: List[Tuple[float, int]] = []  # (rms, frames)
+            fh.seek(int(hdr["data_offset"]))
             read_frames = 0
             while read_frames < nframes:
-                want = min(chunk_frames, nframes - read_frames)
-                raw = wf.readframes(want)
-                if not raw:
-                    break
-                frames_read = len(raw) // max(1, channels * sample_width)
-                read_frames += frames_read
+                want = min(win_frames, nframes - read_frames)
+                raw = fh.read(want * block)
+                frames_read = len(raw) // block
                 if frames_read <= 0:
                     break
-                chunk_peak = 0
-                chunk_sq = 0.0
-                chunk_n = 0
-                for sample in _decode_pcm_samples(raw, sample_width):
-                    a = abs(sample)
-                    if a > chunk_peak:
-                        chunk_peak = a
-                    if a > peak_abs:
-                        peak_abs = a
-                    # Treat >= 99.5% full scale as clipping.
-                    if a >= max_int * 0.995:
-                        clipped += 1
-                    chunk_sq += sample * sample
-                    chunk_n += 1
-                    if a < max_int * 0.002:
-                        silent_samples += 1
-                    total_samples += 1
-                if chunk_n:
-                    sum_sq += chunk_sq
-                    window_energy.append((chunk_peak / max_int, math.sqrt(chunk_sq / chunk_n) / max_int))
+                raw = raw[: frames_read * block]
+                read_frames += frames_read
+                c_peak, c_sq, c_n, c_clip, c_silent = _chunk_stats(raw, sample_width, is_float, max_int)
+                if c_n <= 0:
+                    continue
+                peak = max(peak, c_peak)
+                sum_sq += c_sq
+                clipped += c_clip
+                silent_samples += c_silent
+                total_samples += c_n
+                window_energy.append((math.sqrt(c_sq / c_n), frames_read))
             if total_samples <= 0:
                 result["error"] = "wav has no decodable samples"
                 return result
-            peak = peak_abs / max_int
-            rms = math.sqrt(sum_sq / total_samples) / max_int
-            tail_sec = 0.0
-            for idx in range(len(window_energy) - 1, -1, -1):
-                # Last chunk may be partial; conservative threshold covers both.
-                if window_energy[idx][1] >= 0.002:
+            duration = read_frames / float(sample_rate)
+            rms = math.sqrt(sum_sq / total_samples)
+            tail_frames = 0
+            for rms_w, frames_w in reversed(window_energy):
+                if rms_w >= _SILENT_RMS:
                     break
-                tail_sec += 1.0
+                tail_frames += frames_w
+            tail_sec = tail_frames / float(sample_rate)
             result.update(
                 {
                     "ok": True,
@@ -154,16 +285,17 @@ def inspect_wav_file(path: str | Path) -> Dict[str, Any]:
                     "sample_rate": sample_rate,
                     "channels": channels,
                     "sample_width": sample_width,
+                    "sample_format": "float" if is_float else "pcm",
                     "peak": round(peak, 5),
                     "peak_dbfs": round(20 * math.log10(max(peak, 1e-9)), 2),
                     "rms_dbfs": round(20 * math.log10(max(rms, 1e-9)), 2),
                     "clipping_ratio": round(clipped / total_samples, 6),
                     "silence_ratio": round(silent_samples / total_samples, 4),
-                    "tail_silence_sec": round(min(duration, tail_sec), 2),
+                    "tail_silence_sec": round(min(duration, tail_sec), 3),
                 }
             )
             return result
-    except (OSError, EOFError, wave.Error, ValueError) as exc:
+    except (OSError, EOFError, ValueError, struct.error) as exc:
         result["error"] = str(exc)
         return result
 
@@ -436,8 +568,8 @@ def compare_takes(take_a: Dict[str, Any], take_b: Dict[str, Any]) -> Dict[str, A
             if lower_is_better is None:
                 winner = "A" if va > vb else "B"
             else:
-                winner = ("A" if va > vb else "B") if lower_is_better else ("A" if va < vb else "B")
-        rows.append({"metric": label, "a": va, "b": vb, "unit": unit, "winner": winner})
+                winner = ("A" if va < vb else "B") if lower_is_better else ("A" if va > vb else "B")
+        rows.append({"metric": label, "a": va, "b": vb, "unit": unit, "winner": winner, "polar": lower_is_better is True})
 
     add_row("验收分", ("score",))
     add_row("时长(s)", ("duration",), "s")
@@ -458,6 +590,17 @@ def compare_takes(take_a: Dict[str, Any], take_b: Dict[str, Any]) -> Dict[str, A
         sa, sb = a.get("score"), b.get("score")
         if isinstance(sa, (int, float)) and isinstance(sb, (int, float)) and sa != sb:
             winner = "A" if sa > sb else "B"
+    if winner == "tie":
+        # No verdict/score difference: tally the hard metrics with an explicit polarity
+        # (clipping, tail silence, warnings, failures) so A/B still has a defensible pick.
+        tally = {"A": 0, "B": 0}
+        for row in rows:
+            if row.get("polar") and row.get("winner") in tally:
+                tally[row["winner"]] += 1
+        if tally["A"] != tally["B"]:
+            winner = "A" if tally["A"] > tally["B"] else "B"
+    for row in rows:
+        row.pop("polar", None)
     return {
         "winner": winner,
         "rows": rows,

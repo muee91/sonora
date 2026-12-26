@@ -403,14 +403,22 @@ class SonoraAgentBackend:
     def compose(self, *, llm_config: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
         srv = self.srv
         SongAiComposeReq = getattr(srv, "SongAiComposeReq")
+        explicit_language = bool(kwargs.get("language_explicit"))
+        current = kwargs.get("current") if isinstance(kwargs.get("current"), dict) else None
+        if "allow_language_infer" in kwargs and kwargs.get("allow_language_infer") is not None:
+            allow_infer = bool(kwargs.get("allow_language_infer"))
+        else:
+            # Never let a Chinese refinement instruction flip an existing / explicit draft
+            # language back to "zh" (Rule 13): infer only for brand-new, non-explicit drafts.
+            allow_infer = current is None and not explicit_language
         req_fields = {
             "idea": str(kwargs.get("idea") or kwargs.get("instruction") or "")[:4000],
             "language": str(kwargs.get("language") or "zh")[:32],
-            "allow_language_infer": True,
+            "allow_language_infer": allow_infer,
             "instrumental": bool(kwargs.get("instrumental")),
             "model_id": str(kwargs.get("model_id") or "ace_step")[:32],
             "instruction": str(kwargs.get("instruction") or "")[:2000],
-            "current": kwargs.get("current") if isinstance(kwargs.get("current"), dict) else None,
+            "current": current,
             "history": [str(h)[:500] for h in (kwargs.get("history") or [])][:8] if isinstance(kwargs.get("history"), list) else [],
             "inspiration": kwargs.get("inspiration") if isinstance(kwargs.get("inspiration"), dict) else None,
             "section_target": kwargs.get("section_target") or None,
@@ -616,7 +624,10 @@ class SonoraAgentBackend:
                 source_end_sec=None,
             )
         )
-        return result if isinstance(result, dict) else {}
+        out = dict(result) if isinstance(result, dict) else {}
+        # Preserve the effective cover mode (svc vs lyric_cover) so history never hardcodes svc.
+        out.setdefault("mode", eff_mode)
+        return out
 
     # ------------------------------------------------------------------ audio
     def resolve_audio_path(self, *, audio_url: str, llm_config: Optional[Dict[str, Any]] = None) -> Optional[str]:
@@ -831,17 +842,23 @@ class SonoraAgentBackend:
 
     def delete_voice(self, *, payload: Dict[str, Any], llm_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         srv = self.srv
-        voice_id = str((payload or {}).get("voice_id") or "").strip()
+        payload = payload or {}
+        voice_id = str(payload.get("voice_id") or "").strip()
         if not voice_id:
             raise ValueError("删除音色缺少 voice_id")
-        if voice_id.startswith("voice_"):
+        if "local" in payload and payload.get("local") is not None:
+            local = bool(payload.get("local"))
+        else:
+            # voice_saved_* are locally saved takes; only other voice_* ids are Gemini Cloud.
+            local = voice_id.startswith("voice_saved_") or not voice_id.startswith("voice_")
+        if not local:
             result = srv.api_voice_delete(voice_id)
-            return result if isinstance(result, dict) else {"ok": True, "deleted_id": voice_id}
-        try:
-            srv.api_voice_library_delete(voice_id)
-        except Exception:
-            pass
-        return {"ok": True, "deleted_id": voice_id, "local": True}
+            return result if isinstance(result, dict) else {"ok": True, "deleted_id": voice_id, "local": False}
+        # Fail loudly (Rule 5): a failed library write must surface instead of claiming success.
+        result = srv.api_voice_library_delete(voice_id)
+        out = dict(result) if isinstance(result, dict) else {"ok": True, "deleted_id": voice_id}
+        out["local"] = True
+        return out
 
     def tts_dialogue(self, *, payload: Dict[str, Any], llm_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         srv = self.srv

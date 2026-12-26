@@ -15,15 +15,6 @@ if lsof -tiTCP:${PORT} -sTCP:LISTEN >/dev/null 2>&1; then
 fi
 
 echo "Starting Sonora (Full-Stack Server): http://127.0.0.1:${PORT}/"
-(
-  for _ in {1..40}; do
-    if curl -fsS --noproxy '*' "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
-      open "http://127.0.0.1:${PORT}/"
-      exit 0
-    fi
-    sleep 0.25
-  done
-) &
 
 if [ -x ".venv/bin/python" ]; then
   PY=".venv/bin/python"
@@ -31,6 +22,36 @@ else
   PY="$(command -v python3)"
 fi
 
-echo "$$" > "$PID_FILE"
+"$PY" server.py &
+SERVER_PID=$!
+echo "$SERVER_PID" > "$PID_FILE"
+
+cleanup() {
+  if [ -n "${OPENER_PID:-}" ]; then
+    kill "$OPENER_PID" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${SERVER_PID:-}" ] && kill -0 "$SERVER_PID" >/dev/null 2>&1; then
+    kill -TERM "$SERVER_PID" >/dev/null 2>&1 || true
+    wait "$SERVER_PID" >/dev/null 2>&1 || true
+  fi
+  rm -f "$PID_FILE"
+}
+trap cleanup INT TERM
 trap 'rm -f "$PID_FILE"' EXIT
-exec "$PY" server.py
+
+(
+  # Wait up to 30s for cold startup, exiting early if the server process dies.
+  for _ in {1..120}; do
+    if ! kill -0 "$SERVER_PID" >/dev/null 2>&1; then
+      exit 0
+    fi
+    if curl -fsS --noproxy '*' "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+      open "http://127.0.0.1:${PORT}/"
+      exit 0
+    fi
+    sleep 0.25
+  done
+) &
+OPENER_PID=$!
+
+wait "$SERVER_PID"

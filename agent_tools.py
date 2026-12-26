@@ -187,23 +187,72 @@ def _find_song(ctx: ToolContext, song_id: Optional[str] = None) -> Optional[Dict
     return songs[0] if songs else None
 
 
-def _resolve_audio(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
+def _fresh_last_generation(ctx: ToolContext) -> Optional[Dict[str, Any]]:
+    """Return ``last_generation`` only when it was produced inside this run.
+
+    ``state.last_generation`` is seeded from the board context at run start; a value that
+    differs from the context snapshot is a fresh take this run created.
+    """
+    last = ctx.state.get("last_generation")
+    if not isinstance(last, dict):
+        return None
+    url = str(last.get("audio_url") or last.get("url") or "").strip()
+    if not url:
+        return None
+    seeded = ctx.context.get("last_generation") if isinstance(ctx.context, dict) else None
+    seeded_url = str((seeded or {}).get("audio_url") or (seeded or {}).get("url") or "").strip() if isinstance(seeded, dict) else ""
+    return last if url != seeded_url else None
+
+
+def _resolve_audio(ctx: ToolContext, args: Dict[str, Any], *, consumer: bool = True) -> Dict[str, Any]:
+    """Resolve the audio a song-board tool should operate on.
+
+    Priority: explicit ``audio_url`` / ``song_id`` → (evaluators) a take generated in this
+    run → (consumers) attached board media ``context.source_audio_url`` → the active song →
+    ``last_generation`` → the newest library song. Attached media must win over an
+    unrelated ``songs[0]`` so AI Cover / stems / transcription never silently run on the
+    wrong song (Rule 13).
+    """
     audio_url = str(args.get("audio_url") or "").strip()
     song_id = str(args.get("song_id") or "").strip()
-    song = _find_song(ctx, song_id) if (song_id or not audio_url) else None
-    if not audio_url and song:
-        audio_url = str(song.get("audio_url") or song.get("url") or "").strip()
+    song: Optional[Dict[str, Any]] = None
+    if song_id:
+        song = _find_song(ctx, song_id)
+        if song and not audio_url:
+            audio_url = str(song.get("audio_url") or song.get("url") or "").strip()
+    if not audio_url and not consumer:
+        fresh = _fresh_last_generation(ctx)
+        if fresh:
+            audio_url = str(fresh.get("audio_url") or fresh.get("url") or "").strip()
+    if not audio_url and consumer:
+        for ctx_key in ("source_audio_url", "vc_source_url"):
+            attached = ctx.context.get(ctx_key) if isinstance(ctx.context, dict) else None
+            if isinstance(attached, str) and attached.strip():
+                audio_url = attached.strip()
+                break
+    if not audio_url and not song_id:
+        song = _find_song(ctx, None)
+        if song:
+            audio_url = str(song.get("audio_url") or song.get("url") or "").strip()
     if not audio_url:
         last = ctx.state.get("last_generation")
         if isinstance(last, dict):
             audio_url = str(last.get("audio_url") or last.get("url") or "").strip()
+    if not song_id and song and audio_url and audio_url not in {str(song.get("audio_url") or ""), str(song.get("url") or "")}:
+        song = None
+    attached_url = str(ctx.context.get("source_audio_url") or "").strip() if isinstance(ctx.context, dict) else ""
     duration = 0.0
     if song:
         try:
             duration = float(song.get("duration") or song.get("duration_sec") or 0.0)
         except (TypeError, ValueError):
             duration = 0.0
-    if duration <= 0:
+    if duration <= 0 and audio_url and audio_url == attached_url:
+        try:
+            duration = float(ctx.context.get("source_duration") or ctx.context.get("source_audio_duration") or 0.0)
+        except (TypeError, ValueError):
+            duration = 0.0
+    elif duration <= 0:
         last = ctx.state.get("last_generation")
         if isinstance(last, dict):
             try:
@@ -344,10 +393,24 @@ def tool_compose_song(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     current = args.get("current_draft") if isinstance(args.get("current_draft"), dict) else (
         ctx.state.get("draft") if isinstance(ctx.state.get("draft"), dict) else ctx.context.get("draft")
     )
+    arg_language = str(args.get("language") or "").strip()
+    draft_language = str((current or {}).get("language") or "").strip() if isinstance(current, dict) else ""
+    board_language = str(ctx.context.get("language") or "").strip()
+    # A language is "explicit" when the caller, the existing draft, or the board selector set
+    # it; only brand-new drafts without any explicit language may infer it from the idea text.
+    # The board selector defaults to "zh", so only a non-default board choice counts as explicit.
+    explicit_language = bool(
+        arg_language
+        or draft_language
+        or ctx.context.get("language_explicit")
+        or (board_language and board_language.lower() not in {"zh", "auto"})
+    )
     payload: Dict[str, Any] = {
         "idea": idea or instruction,
         "instruction": instruction,
-        "language": str(args.get("language") or (current or {}).get("language") or ctx.context.get("language") or "zh"),
+        "language": arg_language or draft_language or board_language or "zh",
+        "language_explicit": explicit_language,
+        "allow_language_infer": (not isinstance(current, dict)) and not explicit_language,
         "instrumental": bool(args.get("instrumental", (current or {}).get("instrumental", False))),
         "current": current if isinstance(current, dict) else None,
         "inspiration": args.get("inspiration") if isinstance(args.get("inspiration"), dict) else ctx.context.get("inspiration"),
@@ -444,7 +507,7 @@ def tool_generate_song(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]
 
 
 def tool_evaluate_song(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
-    resolved = _resolve_audio(ctx, args)
+    resolved = _resolve_audio(ctx, args, consumer=False)
     audio_url = resolved["audio_url"]
     if not audio_url:
         return _fail("没有可验收的音频，请先生成或指定 song_id/audio_url", code="missing_audio")
@@ -692,25 +755,50 @@ def tool_ai_cover(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         return _fail("翻唱需要源歌曲 audio_url 或 song_id", code="missing_audio")
     if not _has_backend(ctx, "ai_cover"):
         return _fail("后端未配置翻唱能力（ai_cover）", code="backend_unavailable")
+    board = ctx.context if isinstance(ctx.context, dict) else {}
+
+    def _arg_or_ctx(*keys: str) -> str:
+        # LLM tool calls often omit optional args; inherit the Cover board's selection.
+        for key in keys:
+            val = args.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        for key in keys:
+            val = board.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return ""
+
+    voice_id = _arg_or_ctx("voice_id", "target_voice_id", "selected_voice_id")
+    voice_audio_url = _arg_or_ctx("voice_audio_url", "target_voice_audio_url")
+    if not voice_audio_url and voice_id:
+        rec = _voice_record(ctx, voice_id)
+        voice_audio_url = str(rec.get("refAudio") or rec.get("ref_audio") or "").strip()
+    mode = _arg_or_ctx("mode", "cover_mode")
+    lyrics = _arg_or_ctx("lyrics", "cover_lyrics")
+    if not voice_id and not voice_audio_url:
+        return _fail("AI 翻唱需要 voice_id 或 voice_audio_url（或先在翻唱台选择目标音色）", code="missing_voice")
     result = _call_backend(
         ctx,
         "ai_cover",
         audio_url=resolved["audio_url"],
-        voice_id=str(args.get("voice_id") or ""),
-        voice_audio_url=str(args.get("voice_audio_url") or args.get("target_voice_audio_url") or ""),
-        mode=str(args.get("mode") or ""),
-        lyrics=str(args.get("lyrics") or ""),
+        voice_id=voice_id,
+        voice_audio_url=voice_audio_url,
+        mode=mode,
+        lyrics=lyrics,
         reference_text=str(args.get("reference_text") or ""),
         lyric_alignment=str(args.get("lyric_alignment") or "sentence_level"),
     )
     url = (result or {}).get("audio_url") or (result or {}).get("url") or ""
+    eff_mode = str((result or {}).get("mode") or mode or "").strip()
     take = {
         "audio_url": url,
         "duration": (result or {}).get("duration") or resolved["duration"],
         "route": "ai_cover",
-        "voice_id": str(args.get("voice_id") or ""),
+        "mode": eff_mode,
+        "voice_id": voice_id,
         "source_audio_url": resolved["audio_url"],
-        "lyrics": str(args.get("lyrics") or ""),
+        "lyrics": lyrics,
     }
     return _ok(
         "翻唱生成完成" if url else "翻唱工具已返回结果",
@@ -1120,6 +1208,60 @@ def _take_from_args(ctx: ToolContext, args: Dict[str, Any], key: str) -> Optiona
     return None
 
 
+def _local_take_path(ctx: ToolContext, audio_url: str) -> Optional[str]:
+    """Resolve a take URL to a readable local file (backend resolver first, then file paths)."""
+    path = _resolve_wav_path(ctx, {}, audio_url)
+    if path:
+        return str(path)
+    raw = str(audio_url or "").strip()
+    if raw.startswith("file://"):
+        raw = raw[len("file://"):]
+    if raw and raw.startswith("/"):
+        try:
+            from pathlib import Path as _Path
+
+            if _Path(raw).is_file():
+                return raw
+        except OSError:
+            return None
+    return None
+
+
+def _ensure_take_metrics(ctx: ToolContext, take: Dict[str, Any]) -> Dict[str, Any]:
+    """Objectively evaluate a take that has no ``metrics.wav`` yet so A/B rows are populated."""
+    metrics = take.get("metrics") if isinstance(take.get("metrics"), dict) else {}
+    if isinstance(metrics.get("wav"), dict) and take.get("score") is not None:
+        return take
+    audio_url = str(take.get("audio_url") or take.get("url") or "").strip()
+    if not audio_url:
+        return take
+    path = _local_take_path(ctx, audio_url)
+    if not path:
+        return take
+    route = str(take.get("route") or "").lower()
+    kind = str(take.get("kind") or "").lower()
+    result = {"audio_url": audio_url, "duration": take.get("duration") or take.get("duration_sec") or 0}
+    try:
+        if route == "sfx" or kind == "sfx" or route.startswith("sfx"):
+            verdict = verify_sfx(result, audio_path=path)
+        elif kind == "voice" or route in {"tts", "vc", "dialogue", "voice_convert", "batch_render", "adr_patch"}:
+            verdict = verify_voice(result, audio_path=path)
+        else:
+            # Songs: alignment needs ASR, so compare hard file metrics only.
+            verdict = verify_generation(result, audio_path=path, instrumental=True)
+    except Exception as exc:  # evaluation is best-effort decision support
+        ctx.emit("verification.compare_unavailable", {"audio_url": audio_url, "error": str(exc)})
+        return take
+    merged = dict(take)
+    for key in ("passed", "score", "warnings", "failures", "issues"):
+        if key in verdict:
+            merged[key] = verdict[key]
+    merged["metrics"] = {**metrics, **(verdict.get("metrics") or {})}
+    if float(verdict.get("duration") or 0) > 0:
+        merged["duration"] = verdict["duration"]
+    return merged
+
+
 def tool_compare_takes(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     a = _take_from_args(ctx, args, "take_a")
     b = _take_from_args(ctx, args, "take_b")
@@ -1129,9 +1271,15 @@ def tool_compare_takes(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]
             a, b = takes[-2], takes[-1]
     if not a or not b:
         return _fail("compare_takes 需要两份 take（take_a / take_b 或 take_a_index/take_b_index）", code="invalid_arguments")
+    a = _ensure_take_metrics(ctx, a)
+    b = _ensure_take_metrics(ctx, b)
     comparison = _compare_takes_impl(a, b)
     winner = {"A": "前一首", "B": "后一首", "tie": "持平"}.get(comparison["winner"], comparison["winner"])
-    return _ok(f"自动对比结果：{winner}更优（仍需人工试听决定）", data={"comparison": comparison}, state_patch={"last_comparison": comparison})
+    if comparison["winner"] == "tie":
+        summary = "自动对比结果：两版硬指标持平（仍需人工试听决定）"
+    else:
+        summary = f"自动对比结果：{winner}更优（仍需人工试听决定）"
+    return _ok(summary, data={"comparison": comparison}, state_patch={"last_comparison": comparison})
 
 
 # --------------------------------------------------------------------------- board tools (voice / sfx)
@@ -1363,6 +1511,15 @@ def tool_synthesize_voice(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, A
 
 
 def tool_voice_convert(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
+    # A take freshly generated inside this run wins; otherwise attached VC source audio
+    # (`vc_source_url`) beats any seeded context `last_generation` or stale history item.
+    attached_vc = str(ctx.context.get("vc_source_url") or "").strip() if isinstance(ctx.context, dict) else ""
+    if (
+        attached_vc
+        and not _fresh_last_generation(ctx)
+        and not str(args.get("audio_url") or args.get("source_audio_url") or "").strip()
+    ):
+        args = {**args, "audio_url": attached_vc}
     resolved = _resolve_board_audio(
         ctx,
         args,
@@ -1859,6 +2016,8 @@ def tool_clone_voice(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         "preview_url": preview,
         "sample_text": str(args.get("sample_text") or ""),
         "created_at": time.time(),
+        # The preview is the reference/audition of a library voice, not a delivered take.
+        "requires_verification": False,
     }
     takes = _append_voice_take(ctx, take)
     return _ok(
@@ -1916,6 +2075,7 @@ def tool_save_voice(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         "model_id": str(ctx.context.get("voice_model") or ""),
         "created_at": time.time(),
         "voice": voice,
+        "requires_verification": False,
     }
     takes = _append_voice_take(ctx, take)
     return _ok(
@@ -2213,6 +2373,7 @@ def tool_pick_cast_winner(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, A
         "ref_text": str(winner.get("ref_text") or ""),
         "persona": str(winner.get("persona") or ""),
         "created_at": time.time(),
+        "requires_verification": False,
     }
     if local_voice:
         take["voice"] = local_voice
@@ -2225,25 +2386,42 @@ def tool_pick_cast_winner(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, A
     )
 
 
+def _is_cloud_voice(voice: Optional[Dict[str, Any]], voice_id: str) -> bool:
+    """Classify a voice as Gemini Cloud vs local (Breeze/CosyVoice/saved take).
+
+    The board's voice record is authoritative (``source == "cloud"``). Only when no record
+    is available do we fall back to the id shape — and ``voice_saved_*`` (locally saved
+    takes) is never treated as a cloud voice even though it starts with ``voice_``.
+    """
+    vid = str(voice_id or "")
+    if vid.startswith("voice_saved_"):
+        return False
+    source = str((voice or {}).get("source") or (voice or {}).get("type_source") or "").strip().lower()
+    if source:
+        return source == "cloud"
+    return vid.startswith("voice_")
+
+
 def tool_delete_voice(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     voice_id = str(args.get("voice_id") or ctx.context.get("selected_voice_id") or "").strip()
     if not voice_id:
         return _fail("delete_voice 需要 voice_id（或先选中一个音色）", code="missing_voice")
     voice = _voice_record(ctx, voice_id)
-    local = not voice_id.startswith("voice_")
+    local = not _is_cloud_voice(voice, voice_id)
     if local and not voice:
         return _fail(f"找不到本地音色「{voice_id}」", code="voice_not_found")
     name = str((voice or {}).get("name") or (voice or {}).get("display_name") or voice_id)
-    if local:
-        res: Dict[str, Any] = {"ok": True, "deleted_id": voice_id, "local": True, "display_name": name}
-    else:
-        if not _has_backend(ctx, "delete_voice"):
-            return _fail("后端未配置删除云端音色能力（delete_voice）", code="backend_unavailable")
-        try:
-            res = _call_backend(ctx, "delete_voice", payload={"voice_id": voice_id}) or {}
-        except Exception as exc:
-            msg = getattr(exc, "detail", None) or str(exc)
-            return _fail(f"删除云端音色失败：{msg}", code="backend_error")
+    if not _has_backend(ctx, "delete_voice"):
+        return _fail("后端未配置删除音色能力（delete_voice）", code="backend_unavailable")
+    try:
+        # Always go through the backend so local voices are removed from VOICE_LIBRARY_FILE
+        # on disk (not only from the browser cache) and cloud voices hit the Gemini API.
+        res = _call_backend(ctx, "delete_voice", payload={"voice_id": voice_id, "local": local}) or {}
+    except Exception as exc:
+        msg = getattr(exc, "detail", None) or str(exc)
+        return _fail(f"删除{'本地' if local else '云端'}音色失败：{msg}", code="backend_error")
+    if isinstance(res, dict):
+        res = {**res, "display_name": res.get("display_name") or name}
     take = {
         "audio_url": "",
         "duration": 0.0,
@@ -2254,6 +2432,7 @@ def tool_delete_voice(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         "local": local,
         "model_id": str(ctx.context.get("voice_model") or ""),
         "created_at": time.time(),
+        "requires_verification": False,
     }
     return _ok(
         f"已删除{'本地' if local else '云端'}声优「{name}」",

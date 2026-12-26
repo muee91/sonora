@@ -588,7 +588,7 @@ class RulePlanner:
             res = done_or_fail("delete_voice", "已删除指定声优并清理失效绑定。")
             if res:
                 return res
-            m_vid = re.search(r"((?:voice|breeze)_[A-Za-z0-9_\-]+)", command)
+            m_vid = re.search(r"((?:voice|breeze|cosy_clone|cosy)_[A-Za-z0-9_\-]+)", command)
             args = {"voice_id": m_vid.group(1)} if m_vid else {}
             return pick("delete_voice", args, "删除指定声优")
 
@@ -860,7 +860,13 @@ class AgentRuntime:
             "observations": [],
             "artifacts": [],
             "takes": safe_context.get("takes") if isinstance(safe_context.get("takes"), list) else [],
-            "last_generation": safe_context.get("last_generation") if isinstance(safe_context.get("last_generation"), dict) else None,
+            # A take carried over from the board/previous run was already delivered; only takes
+            # rendered inside this run must pass the verification postcondition.
+            "last_generation": (
+                {k: v for k, v in safe_context["last_generation"].items() if k != "requires_verification"}
+                if isinstance(safe_context.get("last_generation"), dict)
+                else None
+            ),
             "last_verification": None,
             "step_count": 0,
             "max_steps": max(1, min(int(max_steps or self.max_steps), 20)),
@@ -966,8 +972,13 @@ class AgentRuntime:
     def recover_stale_runs(self, reason: str = "interrupted_by_restart") -> int:
         """Fail runs left in running/queued by a previous server process so the UI never waits forever."""
         recovered = 0
-        for run in self.store.list_runs(limit=200):
-            if run.get("status") not in {"running", "queued"}:
+        # list_active_runs returns the full checkpointed state (list_runs omits state_json
+        # and is LIMIT-ed), so interrupted runs keep command/profile/draft/observations/takes
+        # and can be resumed via /resume instead of restarting from an empty state.
+        for run in self.store.list_active_runs(["running", "queued"]):
+            with self._active_lock:
+                thread = self._threads.get(run["id"])
+            if thread is not None and thread.is_alive():
                 continue
             state = dict(run.get("state") or {})
             state.pop("_approved_pending", None)
@@ -1101,7 +1112,13 @@ class AgentRuntime:
                 if step < max_steps and self._needs_verification(state):
                     verify_name = verification_tool(state.get("profile"))
                     self._emit(run_id, "plan.postcondition", {"reason": "fresh_generation_requires_verification", "tool": verify_name, "profile": normalize_profile(state.get("profile"))})
-                    decision = {"thought": "生成后必须先做客观验收", "tool": verify_name, "arguments": {}}
+                    gen = state.get("last_generation") if isinstance(state.get("last_generation"), dict) else {}
+                    gen_url = str(gen.get("audio_url") or gen.get("url") or "")
+                    verify_spec = self.registry.get(verify_name)
+                    verify_props = ((verify_spec.parameters or {}).get("properties") or {}) if verify_spec else {}
+                    # Pin the verifier to the fresh take so it never evaluates an unrelated board song.
+                    verify_args = {"audio_url": gen_url} if gen_url and "audio_url" in verify_props else {}
+                    decision = {"thought": "生成后必须先做客观验收", "tool": verify_name, "arguments": verify_args}
                     final = None
                 else:
                     self._finish_completed(run_id, state, final)
@@ -1153,6 +1170,15 @@ class AgentRuntime:
                 patch = result.get("state_patch") if isinstance(result.get("state_patch"), dict) else {}
                 for k, v in patch.items():
                     state[k] = v
+                gen = patch.get("last_generation")
+                if isinstance(gen, dict):
+                    # Fresh synthesis/render takes need objective verification; library
+                    # operations (save/pick/clone/delete) opt out with requires_verification=False.
+                    marked = dict(gen)
+                    marked["requires_verification"] = bool(
+                        gen.get("requires_verification", True) and (gen.get("audio_url") or gen.get("url"))
+                    )
+                    state["last_generation"] = marked
             artifacts = result.get("artifacts") if isinstance(result.get("artifacts"), list) else []
             if artifacts:
                 existing = list(state.get("artifacts") or [])
@@ -1195,6 +1221,8 @@ class AgentRuntime:
         gen = state.get("last_generation")
         if not isinstance(gen, dict) or not (gen.get("audio_url") or gen.get("url")):
             return False
+        if gen.get("requires_verification") is not True:
+            return False
         ver = state.get("last_verification")
         if not isinstance(ver, dict):
             return True
@@ -1226,26 +1254,205 @@ class AgentRuntime:
                     return decision
                 self._emit(run_id, "planner.fallback", {"reason": "llm_empty_decision"})
             except Exception as exc:
-                logging.getLogger(__name__).warning("LLM planner failed for run %s: %s", run_id, exc)
                 detail = getattr(exc, "detail", None)
-                reason_msg = (
-                    _clip(detail, 240)
+                err_text = (
+                    detail.strip()
                     if isinstance(detail, str) and detail.strip()
-                    else "llm_error"
+                    else f"{type(exc).__name__}: {str(exc).strip()}"
+                    if str(exc).strip()
+                    else type(exc).__name__
+                )
+                reason_msg = _clip(err_text, 240)
+                logging.getLogger(__name__).warning(
+                    "LLM planner failed for run %s (falling back to RulePlanner): %s",
+                    run_id,
+                    reason_msg,
                 )
                 self._emit(run_id, "planner.fallback", {"reason": reason_msg})
         return self.rule_planner.decide(state, registry)
+
+    @staticmethod
+    def _compact_tool_line(spec: Dict[str, Any]) -> str:
+        """Format one tool schema concisely so 20+ tools fit comfortably inside an 8K context."""
+        params = spec.get("parameters") if isinstance(spec.get("parameters"), dict) else {}
+        props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+        req = set(params.get("required") or []) if isinstance(params.get("required"), list) else set()
+        short_type = {
+            "string": "str",
+            "integer": "int",
+            "number": "num",
+            "boolean": "bool",
+            "array": "list",
+            "object": "obj",
+        }
+        parts: List[str] = []
+        for pname, pspec in props.items():
+            star = "*" if pname in req else ""
+            if isinstance(pspec, dict):
+                enum_vals = pspec.get("enum")
+                if isinstance(enum_vals, list) and enum_vals:
+                    t = "|".join(str(x) for x in enum_vals[:6])
+                else:
+                    raw_t = pspec.get("type")
+                    if isinstance(raw_t, list):
+                        t = "/".join(short_type.get(str(x), str(x)) for x in raw_t)
+                    elif raw_t:
+                        t = short_type.get(str(raw_t), str(raw_t))
+                    else:
+                        t = "any"
+            else:
+                t = "any"
+            parts.append(f"{pname}{star}:{t}")
+        flags = spec["side_effect"] + (",approval" if spec.get("requires_approval") else "")
+        desc = _clip(spec.get("description") or "", 90)
+        arg_str = ", ".join(parts) if parts else "none"
+        return f"- {spec['name']} [{flags}]: {desc} ({arg_str})"
+
+    @staticmethod
+    def _budget_planner_payload(payload: Dict[str, Any], max_chars: int) -> str:
+        """Shrink structured dict fields BEFORE json.dumps so output is always valid JSON <= max_chars."""
+        def _dump(obj: Dict[str, Any]) -> str:
+            return json.dumps(obj, ensure_ascii=False, default=str)
+
+        data = dict(payload)
+        raw = _dump(data)
+        if len(raw) <= max_chars:
+            return raw
+
+        # Stage 1: trim bulky board_context arrays & summarize voices.
+        bctx = data.get("board_context")
+        if isinstance(bctx, dict):
+            trimmed_bctx = {
+                k: v
+                for k, v in bctx.items()
+                if k not in {"quick_history", "vc_history", "sfx_history", "active_project", "voice_state"}
+            }
+            if isinstance(trimmed_bctx.get("voices"), list):
+                trimmed_bctx["voices"] = [
+                    {
+                        "id": v.get("id") or v.get("voice_id") or "",
+                        "name": _clip(v.get("name") or v.get("display_name") or "", 40),
+                        "source": v.get("source") or "",
+                        "lang": v.get("lang") or v.get("language") or "",
+                    }
+                    for v in trimmed_bctx["voices"][:12]
+                    if isinstance(v, dict)
+                ]
+            data["board_context"] = trimmed_bctx
+        raw = _dump(data)
+        if len(raw) <= max_chars:
+            return raw
+
+        # Stage 2: tighten secondary lists & text previews.
+        if isinstance(data.get("songs"), list) and len(data["songs"]) > 8:
+            data["songs"] = data["songs"][:8]
+        if isinstance(data.get("artifacts"), list) and len(data["artifacts"]) > 6:
+            data["artifacts"] = data["artifacts"][-6:]
+        if isinstance(data.get("observations"), list) and len(data["observations"]) > 5:
+            data["observations"] = data["observations"][-5:]
+        if isinstance(data.get("memory"), str) and len(data["memory"]) > 800:
+            data["memory"] = _clip(data["memory"], 800)
+        if isinstance(data.get("draft_lyrics"), str) and len(data["draft_lyrics"]) > 800:
+            data["draft_lyrics"] = _clip(data["draft_lyrics"], 800)
+        if isinstance(data.get("active_song"), dict):
+            act = dict(data["active_song"])
+            if isinstance(act.get("lyrics"), str) and len(act["lyrics"]) > 1200:
+                act["lyrics"] = _clip(act["lyrics"], 1200)
+            data["active_song"] = act
+        raw = _dump(data)
+        if len(raw) <= max_chars:
+            return raw
+
+        # Stage 3: keep only essential scalar board_context pointers and compact engines.
+        bctx = data.get("board_context")
+        if isinstance(bctx, dict):
+            keep_keys = (
+                "source_audio_url",
+                "vc_source_url",
+                "active_voice_url",
+                "active_audio_url",
+                "voice_id",
+                "selected_voice_id",
+                "target_voice_id",
+                "voice_audio_url",
+                "cover_mode",
+                "voice_model",
+                "model_id",
+                "language",
+                "script_text",
+                "voice_attachment",
+            )
+            slim: Dict[str, Any] = {}
+            for k in keep_keys:
+                if k in bctx and bctx[k] not in (None, "", []):
+                    val = bctx[k]
+                    slim[k] = _clip(val, 240) if isinstance(val, str) else _clip_payload(val)
+            data["board_context"] = slim
+        if isinstance(data.get("engines"), dict) and data["engines"].get("summary"):
+            data["engines"] = {"summary": _clip(data["engines"]["summary"], 240)}
+        data["last_verification"] = (
+            {
+                "passed": data["last_verification"].get("passed"),
+                "score": data["last_verification"].get("score"),
+                "issues": (data["last_verification"].get("issues") or [])[:3],
+            }
+            if isinstance(data.get("last_verification"), dict)
+            else None
+        )
+        raw = _dump(data)
+        if len(raw) <= max_chars:
+            return raw
+
+        # Stage 4: aggressive compaction preserving command + recent observations + active target.
+        data["songs"] = (data.get("songs") or [])[:4] if isinstance(data.get("songs"), list) else []
+        data["artifacts"] = []
+        data["memory"] = _clip(data.get("memory") or "", 300)
+        data["draft_lyrics"] = _clip(data.get("draft_lyrics") or "", 400)
+        if isinstance(data.get("active_song"), dict):
+            act = dict(data["active_song"])
+            act["lyrics"] = _clip(act.get("lyrics") or "", 500)
+            data["active_song"] = act
+        if isinstance(data.get("observations"), list):
+            data["observations"] = [
+                {
+                    "step": o.get("step"),
+                    "tool": o.get("tool"),
+                    "ok": o.get("ok"),
+                    "summary": _clip(o.get("summary") or "", 160),
+                }
+                for o in data["observations"][-3:]
+                if isinstance(o, dict)
+            ]
+        raw = _dump(data)
+        if len(raw) <= max_chars:
+            return raw
+
+        # Stage 5: drop remaining optional sections so JSON always stays valid within budget.
+        for drop_key in ("songs", "engines", "memory", "draft_lyrics", "last_verification"):
+            data.pop(drop_key, None)
+            raw = _dump(data)
+            if len(raw) <= max_chars:
+                return raw
+        if isinstance(data.get("board_context"), dict):
+            data["board_context"] = {}
+            raw = _dump(data)
+            if len(raw) <= max_chars:
+                return raw
+        if isinstance(data.get("active_song"), dict):
+            data["active_song"] = {"id": data["active_song"].get("id"), "title": _clip(data["active_song"].get("title") or "", 80)}
+            raw = _dump(data)
+            if len(raw) <= max_chars:
+                return raw
+        if isinstance(data.get("command"), str) and len(data["command"]) > 1000:
+            data["command"] = _clip(data["command"], max(200, max_chars - 600))
+        return _dump(data)
 
     def _llm_decide(self, state: Dict[str, Any], registry: ToolRegistry, llm_config: Dict[str, Any], *, backend: Any = None) -> Dict[str, Any]:
         profile_id = normalize_profile(state.get("profile"))
         profile_cfg = get_profile(profile_id)
         verify_name = verification_tool(profile_id)
         tools = registry.public_specs(allowed=allowed_tools(profile_id))
-        tool_lines = []
-        for spec in tools:
-            tool_lines.append(
-                f"- {spec['name']} [{spec['side_effect']}{', approval' if spec['requires_approval'] else ''}]: {spec['description']} 参数={json.dumps(spec['parameters'], ensure_ascii=False)}"
-            )
+        tool_lines = [self._compact_tool_line(spec) for spec in tools]
         memories = self.store.list_memory(limit=12)
         mem_text = "\n".join(
             f"- ({m['kind']}) {m['key']}: {_clip(json.dumps(m['value'], ensure_ascii=False), 240)}"
@@ -1297,40 +1504,29 @@ class AgentRuntime:
         obs_brief = observations[-8:]
         draft = state.get("draft") if isinstance(state.get("draft"), dict) else {}
         board_ctx = _clip_payload({k: v for k, v in context.items() if k not in {"draft", "songs", "engines"}})
-        board_ctx_json = json.dumps(board_ctx, ensure_ascii=False, default=str)
-        if len(board_ctx_json) > 8000:
-            # Summarize oversized board context so command, observations, and memory are never truncated.
-            board_ctx = {
-                k: v
-                for k, v in (board_ctx.items() if isinstance(board_ctx, dict) else [])
-                if k not in {"quick_history", "vc_history", "sfx_history", "active_project", "voice_state"}
-            }
-            if isinstance(board_ctx.get("voices"), list) and len(board_ctx["voices"]) > 16:
-                board_ctx["voices"] = board_ctx["voices"][:16]
-        user_prompt = json.dumps(
-            {
-                "profile": profile_id,
-                "command": state.get("command") or "",
-                "step": state.get("step_count", 0),
-                "max_steps": state.get("max_steps", self.max_steps),
-                "active_song_id": active_song_id,
-                "active_song": active_song,
-                "draft": _draft_summary(draft),
-                "draft_lyrics": _clip(_draft_lyrics(draft), 1500),
-                "last_generation": state.get("last_generation"),
-                "last_verification": _clip_payload(state.get("last_verification")),
-                "observations": obs_brief,
-                "memory": mem_text,
-                "artifacts": state.get("artifacts") or [],
-                "songs": song_brief,
-                "engines": _clip_payload(context.get("engines")),
-                "board_context": board_ctx,
-            },
-            ensure_ascii=False,
-            default=str,
-        )
-        if len(user_prompt) > 24000:
-            user_prompt = user_prompt[:24000] + "…"
+        provider = str((llm_config or {}).get("provider") or "").strip().lower()
+        # Local llama-server runs with -c 8192 (with 768 output tokens reserved for planner);
+        # budget structured dict fields before json.dumps and NEVER slice raw JSON text.
+        user_budget = 6500 if provider in {"local_llm", ""} else 16000
+        user_payload = {
+            "profile": profile_id,
+            "command": state.get("command") or "",
+            "step": state.get("step_count", 0),
+            "max_steps": state.get("max_steps", self.max_steps),
+            "active_song_id": active_song_id,
+            "active_song": active_song,
+            "draft": _draft_summary(draft),
+            "draft_lyrics": _clip(_draft_lyrics(draft), 1500),
+            "last_generation": state.get("last_generation"),
+            "last_verification": _clip_payload(state.get("last_verification")),
+            "observations": obs_brief,
+            "memory": mem_text,
+            "artifacts": state.get("artifacts") or [],
+            "songs": song_brief,
+            "engines": _clip_payload(context.get("engines")),
+            "board_context": board_ctx,
+        }
+        user_prompt = self._budget_planner_payload(user_payload, user_budget)
         schema = {
             "type": "object",
             "properties": {
@@ -1341,7 +1537,18 @@ class AgentRuntime:
             },
             "required": ["thought", "tool", "arguments", "final"],
         }
-        raw = self.llm_call(user_prompt, system_prompt, llm_config=llm_config, json_schema=schema)
+        call_kwargs: Dict[str, Any] = {"llm_config": llm_config, "json_schema": schema}
+        try:
+            import inspect as _inspect
+
+            sig = _inspect.signature(self.llm_call)
+            if "max_tokens" in sig.parameters or any(
+                p.kind == _inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                call_kwargs["max_tokens"] = 768
+        except (TypeError, ValueError):
+            pass
+        raw = self.llm_call(user_prompt, system_prompt, **call_kwargs)
         if not isinstance(raw, dict):
             raise ValueError("LLM planner did not return a JSON object")
         decision = {

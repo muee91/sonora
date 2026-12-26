@@ -627,7 +627,9 @@ class BoardRuntimeTests(unittest.TestCase):
         self.assertTrue(deleted_local["ok"], deleted_local)
         self.assertEqual(deleted_local["state_patch"]["last_generation"]["route"], "voice_deleted")
         self.assertTrue(deleted_local["state_patch"]["last_generation"]["local"])
-        self.assertEqual(len(self.backend.delete_calls), 0)
+        # Local deletions must reach the backend so VOICE_LIBRARY_FILE is updated on disk.
+        self.assertEqual(len(self.backend.delete_calls), 1)
+        self.assertEqual(self.backend.delete_calls[-1], {"voice_id": "breeze_preset_06", "local": True})
 
         cloud_ctx = ToolContext(
             store=self.store,

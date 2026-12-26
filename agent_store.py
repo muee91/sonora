@@ -64,24 +64,79 @@ class AgentStore:
             self.db_path = self.root / "agent" / "agent.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        # One WAL connection per thread: SSE polls (150ms) and cancel checks (20ms) must not
+        # pay connect + 3 PRAGMAs on every call. sqlite3 connections are thread-affine, so
+        # each worker thread lazily opens its own and reuses it for the store's lifetime.
+        self._local = threading.local()
+        self._all_conns: Dict[int, tuple[threading.Thread, sqlite3.Connection]] = {}
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        # check_same_thread=False only so a dead thread's pooled connection can be closed
+        # from another thread; live connections are still used by their owner thread only.
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=30000")
         return conn
 
+    def _thread_conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._connect()
+            self._local.conn = conn
+            self._local.depth = 0
+            me = threading.current_thread()
+            with self._lock:
+                # Agent runs use short-lived worker threads: reap connections whose owner
+                # thread has exited so long sessions never leak file descriptors.
+                for tid, (owner, old) in list(self._all_conns.items()):
+                    if not owner.is_alive():
+                        self._all_conns.pop(tid, None)
+                        try:
+                            old.close()
+                        except Exception:
+                            pass
+                self._all_conns[id(me)] = (me, conn)
+        return conn
+
     @contextmanager
-    def _conn(self):
-        conn = self._connect()
+    def _conn(self, *, immediate: bool = False):
+        """Yield the thread-local connection inside one transaction.
+
+        Nested ``_conn`` blocks on the same thread join the outermost transaction, so a
+        read-modify-write helper can call ``get_run``/``get_session`` without committing
+        half-way. ``immediate=True`` takes the SQLite write lock up-front (BEGIN IMMEDIATE)
+        so another process cannot interleave an UPDATE between our SELECT and UPDATE.
+        """
+        conn = self._thread_conn()
+        depth = int(getattr(self._local, "depth", 0) or 0)
+        if depth == 0 and immediate and not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        self._local.depth = depth + 1
         try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
+            yield conn
+        except BaseException:
+            self._local.depth = depth
+            if depth == 0 and conn.in_transaction:
+                conn.rollback()
+            raise
+        else:
+            self._local.depth = depth
+            if depth == 0 and conn.in_transaction:
+                conn.commit()
+
+    def close(self) -> None:
+        """Close every pooled connection (tests / shutdown). Safe to call repeatedly."""
+        with self._lock:
+            conns, self._all_conns = [c for _, c in self._all_conns.values()], {}
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self._local = threading.local()
 
     def _init_schema(self) -> None:
         with self._lock, self._conn() as conn:
@@ -208,18 +263,18 @@ class AgentStore:
         context: Optional[Dict[str, Any]] = None,
         merge_context: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        current = self.get_session(session_id)
-        if current is None:
-            return None
-        next_context = current["context"] if merge_context else {}
-        if isinstance(context, dict):
-            if merge_context:
-                next_context = {**next_context, **context}
-            else:
-                next_context = dict(context)
-        next_title = current["title"] if title is None else str(title)[:200]
-        now = _now()
-        with self._lock, self._conn() as conn:
+        with self._lock, self._conn(immediate=True) as conn:
+            current = self.get_session(session_id)
+            if current is None:
+                return None
+            next_context = current["context"] if merge_context else {}
+            if isinstance(context, dict):
+                if merge_context:
+                    next_context = {**next_context, **context}
+                else:
+                    next_context = dict(context)
+            next_title = current["title"] if title is None else str(title)[:200]
+            now = _now()
             conn.execute(
                 "UPDATE sessions SET title=?, context_json=?, updated_at=? WHERE id=?",
                 (next_title, _safe_json(next_context), now, session_id),
@@ -283,6 +338,24 @@ class AgentStore:
                 ).fetchall()
         return [dict(row) for row in rows]
 
+    def list_active_runs(self, statuses: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """Return every run in the given statuses with its full checkpointed ``state``.
+
+        Unlike ``list_runs`` (a lightweight, LIMIT-ed listing without ``state_json``), this
+        is used by startup recovery, which must preserve the checkpoint for ``/resume``.
+        """
+        wanted = [str(s) for s in (statuses or ["running", "queued"]) if str(s)]
+        if not wanted:
+            return []
+        marks = ",".join("?" for _ in wanted)
+        with self._lock, self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT id FROM runs WHERE status IN ({marks}) ORDER BY created_at ASC",
+                wanted,
+            ).fetchall()
+            ids = [row["id"] for row in rows]
+            return [run for run in (self.get_run(rid) for rid in ids) if run is not None]
+
     def update_run(self, run_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
         allowed = {"status", "state", "result", "error", "auto_approve", "cancel_requested", "finished_at"}
         updates: List[str] = []
@@ -312,20 +385,22 @@ class AgentStore:
         return self.get_run(run_id)
 
     def patch_run_state(self, run_id: str, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        run = self.get_run(run_id)
-        if run is None:
-            return None
-        state = dict(run.get("state") or {})
-        state.update(patch or {})
-        return self.update_run(run_id, state=state)
+        with self._lock, self._conn(immediate=True):
+            run = self.get_run(run_id)
+            if run is None:
+                return None
+            state = dict(run.get("state") or {})
+            state.update(patch or {})
+            return self.update_run(run_id, state=state)
 
     def request_cancel(self, run_id: str) -> Optional[Dict[str, Any]]:
-        run = self.get_run(run_id)
-        if run is None:
-            return None
-        if run["status"] in TERMINAL_RUN_STATUSES:
-            return run
-        return self.update_run(run_id, cancel_requested=True)
+        with self._lock, self._conn(immediate=True):
+            run = self.get_run(run_id)
+            if run is None:
+                return None
+            if run["status"] in TERMINAL_RUN_STATUSES:
+                return run
+            return self.update_run(run_id, cancel_requested=True)
 
     def is_cancel_requested(self, run_id: str) -> bool:
         with self._lock, self._conn() as conn:
