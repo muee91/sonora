@@ -33,6 +33,9 @@ class ToolError(Exception):
 DEFAULT_SPEECH_MODEL_IDS = frozenset({
     "breeze-tts-2",
     "cosyvoice3-tts",
+    "fish-s2-pro",
+    "indextts-2.5",
+    "voxcpm2",
     "gemini-3.8-flash-tts",
     "gemini-3.8-flash-lite-tts",
 })
@@ -590,6 +593,25 @@ def tool_transcribe_score(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, A
     resolved = _resolve_audio(ctx, args)
     if not resolved["audio_url"]:
         return _fail("扒谱需要 audio_url 或 song_id", code="missing_audio")
+    fmt = str(args.get("format") or "abc").strip().lower()
+    if fmt == "midi":
+        if not _has_backend(ctx, "transcribe_midi"):
+            return _fail("后端未配置复调 MIDI 扒谱能力（transcribe_midi）", code="backend_unavailable")
+        result = _call_backend(
+            ctx,
+            "transcribe_midi",
+            audio_url=resolved["audio_url"],
+            instruments=str(args.get("instruments") or ""),
+            model_id=str(args.get("model_id") or "muscriptor_large"),
+        )
+        midi_url = (result or {}).get("midi_url") or ""
+        artifacts = [{"type": "score", "format": "midi", "url": midi_url}] if midi_url else []
+        return _ok(
+            f"已完成 MuScriptor 复调 MIDI 扒谱：{midi_url}" if midi_url else "MIDI 扒谱完成但未返回文件地址",
+            data=result,
+            artifacts=artifacts,
+            state_patch={"last_score": {"midi_url": midi_url, "audio_url": resolved["audio_url"], "source": result if isinstance(result, dict) else {}}},
+        )
     if not _has_backend(ctx, "transcribe"):
         return _fail("后端未配置扒谱能力（transcribe）", code="backend_unavailable")
     result = _call_backend(ctx, "transcribe", audio_url=resolved["audio_url"])
@@ -775,20 +797,32 @@ def tool_ai_cover(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         rec = _voice_record(ctx, voice_id)
         voice_audio_url = str(rec.get("refAudio") or rec.get("ref_audio") or "").strip()
     mode = _arg_or_ctx("mode", "cover_mode")
+    engine = _arg_or_ctx("engine", "cover_engine")
+    style_ref_url = _arg_or_ctx("style_ref_url")
+    vevo2_route = _arg_or_ctx("vevo2_route")
     lyrics = _arg_or_ctx("lyrics", "cover_lyrics")
     if not voice_id and not voice_audio_url:
         return _fail("AI 翻唱需要 voice_id 或 voice_audio_url（或先在翻唱台选择目标音色）", code="missing_voice")
-    result = _call_backend(
-        ctx,
-        "ai_cover",
-        audio_url=resolved["audio_url"],
-        voice_id=voice_id,
-        voice_audio_url=voice_audio_url,
-        mode=mode,
-        lyrics=lyrics,
-        reference_text=str(args.get("reference_text") or ""),
-        lyric_alignment=str(args.get("lyric_alignment") or "sentence_level"),
-    )
+    cover_kwargs: Dict[str, Any] = {
+        "audio_url": resolved["audio_url"],
+        "voice_id": voice_id,
+        "voice_audio_url": voice_audio_url,
+        "mode": mode,
+        "lyrics": lyrics,
+        "reference_text": str(args.get("reference_text") or ""),
+        "lyric_alignment": str(args.get("lyric_alignment") or "sentence_level"),
+    }
+    if engine:
+        cover_kwargs["engine"] = engine
+    if style_ref_url:
+        cover_kwargs["style_ref_url"] = style_ref_url
+    if vevo2_route:
+        cover_kwargs["vevo2_route"] = vevo2_route
+    if args.get("use_prosody_code") is not None:
+        cover_kwargs["use_prosody_code"] = bool(args["use_prosody_code"])
+    if args.get("source_shift_steps") is not None:
+        cover_kwargs["source_shift_steps"] = int(args["source_shift_steps"])
+    result = _call_backend(ctx, "ai_cover", **cover_kwargs)
     url = (result or {}).get("audio_url") or (result or {}).get("url") or ""
     eff_mode = str((result or {}).get("mode") or mode or "").strip()
     take = {
@@ -1464,6 +1498,27 @@ def tool_synthesize_voice(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, A
                 payload[key] = args[key]
         if args.get("tight_rhythm") is not None:
             payload["tight_rhythm"] = bool(args.get("tight_rhythm"))
+    elif eff_model == "fish-s2-pro":
+        if args.get("seed") is not None:
+            payload["seed"] = int(args["seed"])
+        if args.get("prefer_bf16") is not None:
+            payload["prefer_bf16"] = bool(args["prefer_bf16"])
+        if args.get("speed") is not None:
+            payload["speed"] = max(0.5, min(2.0, float(args["speed"])))
+    elif eff_model == "indextts-2.5":
+        for key in ("emotion_text", "emotion_audio_url", "emotion_vector", "emotion_alpha", "duration_scale", "seed"):
+            if args.get(key) is not None:
+                payload[key] = args[key]
+        if args.get("speed") is not None:
+            payload["speed"] = max(0.5, min(2.0, float(args["speed"])))
+    elif eff_model == "voxcpm2":
+        for key in ("guidance_scale", "seed"):
+            if args.get(key) is not None:
+                payload[key] = args[key]
+        if args.get("ultimate_clone") is not None:
+            payload["ultimate_clone"] = bool(args["ultimate_clone"])
+        if args.get("speed") is not None:
+            payload["speed"] = max(0.5, min(2.0, float(args["speed"])))
     try:
         result = _call_backend(ctx, "synthesize_voice", payload=payload) or {}
     except Exception as exc:
@@ -1838,11 +1893,18 @@ def tool_patch_adr_segment(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, 
         speed_val = args.get("speed") if args.get("speed") is not None else ctx.context.get("cosy_speed")
         if speed_val is not None:
             payload["speed"] = max(0.5, min(2.0, float(speed_val)))
+    elif not is_gemini and args.get("speed") is not None:
+        payload["speed"] = max(0.5, min(2.0, float(args["speed"])))
     if not is_gemini:
         if args.get("seed") is not None:
             payload["seed"] = int(args["seed"])
+        if args.get("guidance_scale") is not None:
+            payload["guidance_scale"] = float(args["guidance_scale"])
         if isinstance(args.get("polyphone_fixes"), dict):
             payload["polyphone_fixes"] = {str(k): str(v) for k, v in args["polyphone_fixes"].items()}
+        for extra_k in ("emotion_text", "emotion_audio_url", "emotion_vector", "emotion_alpha", "duration_scale", "ultimate_clone", "prefer_bf16"):
+            if args.get(extra_k) is not None:
+                payload[extra_k] = args[extra_k]
     try:
         res = _call_backend(ctx, "patch_adr_segment", payload=payload) or {}
     except Exception as exc:
@@ -1890,8 +1952,8 @@ def tool_design_voice(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     if not persona:
         return _fail("design_voice 需要人设描述 persona", code="invalid_arguments")
     model = _resolve_voice_model(ctx, args.get("model"))
-    if model == "cosyvoice3-tts":
-        return _fail("CosyVoice3 不支持文字造音，请切换 Breeze-TTS-2 或 Gemini TTS", code="invalid_model")
+    if model in ("cosyvoice3-tts", "indextts-2.5", "fish-s2-pro"):
+        return _fail(f"{model} 不支持文字造音，请切换 Breeze-TTS-2、VoxCPM2 或 Gemini TTS", code="invalid_model")
     language_code = str(args.get("language_code") or ctx.context.get("language") or "zh-CN")
     gender = str(args.get("gender") or "male")
     display_name = str(args.get("display_name") or ("文字造音" if language_code.startswith("zh") else "Designed Voice"))
@@ -1907,6 +1969,10 @@ def tool_design_voice(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         "model": model,
         "auto_translate_persona": bool(args.get("auto_translate_persona", True)),
     }
+    if args.get("guidance_scale") is not None:
+        payload["guidance_scale"] = float(args["guidance_scale"])
+    if args.get("seed") is not None:
+        payload["seed"] = int(args["seed"])
     try:
         res = _call_backend(ctx, "design_voice", payload=payload) or {}
     except Exception as exc:
@@ -2470,16 +2536,24 @@ def tool_synthesize_dialogue(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str
             "ref_text": str(t.get("ref_text") or voice.get("refText") or voice.get("ref_text") or ""),
             "language": str(t.get("language") or voice.get("lang") or ctx.context.get("language") or "zh-CN"),
         }
-        if model == "cosyvoice3-tts":
+        if model in ("cosyvoice3-tts", "indextts-2.5"):
             if not turn["ref_audio"]:
-                return _fail(f"第 {idx + 1} 轮缺少参考音频，CosyVoice3 不支持无参考音色的对话合成", code="missing_ref_audio")
+                return _fail(f"第 {idx + 1} 轮缺少参考音频，{model} 不支持无参考音色的对话合成", code="missing_ref_audio")
             if t.get("speed") is not None:
                 turn["speed"] = max(0.5, min(2.0, float(t["speed"])))
-        elif model == "breeze-tts-2":
+            if model == "indextts-2.5":
+                for ek in ("emotion_text", "emotion_audio_url", "emotion_vector", "emotion_alpha", "duration_scale", "seed"):
+                    if t.get(ek) is not None:
+                        turn[ek] = t[ek]
+        elif model in ("breeze-tts-2", "fish-s2-pro", "voxcpm2"):
             if t.get("guidance_scale") is not None:
                 turn["guidance_scale"] = t["guidance_scale"]
             if t.get("seed") is not None:
                 turn["seed"] = t["seed"]
+            if t.get("ultimate_clone") is not None:
+                turn["ultimate_clone"] = bool(t["ultimate_clone"])
+            if t.get("prefer_bf16") is not None:
+                turn["prefer_bf16"] = bool(t["prefer_bf16"])
             turn["tight_rhythm"] = bool(t.get("tight_rhythm"))
         turns.append(turn)
     if not turns:
@@ -2542,8 +2616,21 @@ def tool_generate_sfx(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         "cfg_scale": float(args.get("cfg_scale") or sfx_ctx.get("cfgScale") or sfx_ctx.get("cfg_scale") or 2.5),
         "normalize": bool(args.get("normalize") if args.get("normalize") is not None else sfx_ctx.get("normalize", True)),
         "loop_crossfade": bool(args.get("loop_crossfade") if args.get("loop_crossfade") is not None else sfx_ctx.get("loopCrossfade", False)),
-        "auto_translate": bool(args.get("auto_translate") if args.get("auto_translate") is not None else sfx_ctx.get("autoTranslate", False)),
     }
+    if args.get("auto_translate") is not None:
+        payload["auto_translate"] = bool(args["auto_translate"])
+    elif "autoTranslate" in sfx_ctx and sfx_ctx.get("autoTranslate") is not None:
+        payload["auto_translate"] = bool(sfx_ctx["autoTranslate"])
+    if args.get("source_audio_url"):
+        payload["source_audio_url"] = str(args["source_audio_url"]).strip()
+    if args.get("audio_input_kind"):
+        payload["audio_input_kind"] = str(args["audio_input_kind"]).strip()
+    if args.get("init_noise_level") is not None:
+        payload["init_noise_level"] = float(args["init_noise_level"])
+    if args.get("inpaint_mask_start_sec") is not None:
+        payload["inpaint_mask_start_sec"] = str(args["inpaint_mask_start_sec"])
+    if args.get("inpaint_mask_end_sec") is not None:
+        payload["inpaint_mask_end_sec"] = str(args["inpaint_mask_end_sec"])
     neg = args.get("negative_prompt") if args.get("negative_prompt") is not None else sfx_ctx.get("negativePrompt")
     if neg:
         payload["negative_prompt"] = str(neg)[:600]
@@ -2836,8 +2923,14 @@ class ToolRegistry:
             tool_separate_stems, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "transcribe_score", "调用 SheetSage2 把音频扒谱为 ABC 乐谱。",
-            _schema({"audio_url": {"type": "string"}, "song_id": {"type": "string"}}),
+            "transcribe_score", "调用 SheetSage2（ABC）或 MuScriptor（多乐器复调 MIDI）把音频扒谱。",
+            _schema({
+                "audio_url": {"type": "string"},
+                "song_id": {"type": "string"},
+                "format": {"type": "string", "enum": ["abc", "midi"]},
+                "instruments": {"type": "string"},
+                "model_id": {"type": "string", "enum": ["muscriptor_large", "muscriptor_medium"]},
+            }),
             tool_transcribe_score, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
@@ -2891,13 +2984,18 @@ class ToolRegistry:
             tool_extend_song, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "ai_cover", "用指定音色对现有歌曲做 AI 翻唱。",
+            "ai_cover", "用指定音色对现有歌曲做 AI 翻唱（支持 SoulX-Singer SVC、YingMusic-Singer+、Vevo2、SeedVC）。",
             _schema({
                 "audio_url": {"type": "string"},
                 "song_id": {"type": "string"},
                 "voice_id": {"type": "string"},
                 "voice_audio_url": {"type": "string"},
                 "mode": {"type": "string"},
+                "engine": {"type": "string", "enum": ["soulx_singer_svc", "yingmusic_singer_plus", "vevo2", "seed_vc"]},
+                "style_ref_url": {"type": "string"},
+                "vevo2_route": {"type": "string"},
+                "use_prosody_code": {"type": "boolean"},
+                "source_shift_steps": {"type": "integer"},
                 "lyrics": {"type": "string"},
             }),
             tool_ai_cover, side_effect="expensive", requires_approval=True,
@@ -2953,7 +3051,7 @@ class ToolRegistry:
             tool_list_voices, side_effect="read",
         ))
         self.register(ToolSpec(
-            "synthesize_voice", "调用配音引擎把文本合成为语音；默认复用当前选中音色、模型与参考音频。",
+            "synthesize_voice", "调用配音引擎（Breeze/Fish S2 Pro/IndexTTS-2.5/VoxCPM2/CosyVoice3/Gemini）把文本合成为语音；默认复用当前选中音色、模型与参考音频。",
             _schema({
                 "text": {"type": "string", "description": "要朗读/配音的文本"},
                 "voice_id": {"type": "string"},
@@ -2967,6 +3065,13 @@ class ToolRegistry:
                 "guidance_scale": {"type": "number"},
                 "seed": {"type": "integer"},
                 "tight_rhythm": {"type": "boolean"},
+                "emotion_text": {"type": "string"},
+                "emotion_audio_url": {"type": "string"},
+                "emotion_vector": {"type": "string"},
+                "emotion_alpha": {"type": "number"},
+                "duration_scale": {"type": "number"},
+                "ultimate_clone": {"type": "boolean"},
+                "prefer_bf16": {"type": "boolean"},
                 "requested_duration": {"type": "number"},
             }, ["text"]),
             tool_synthesize_voice, side_effect="expensive", requires_approval=True,
@@ -3013,22 +3118,30 @@ class ToolRegistry:
             tool_batch_render_longform, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "patch_adr_segment", "对当前 ADR 会话的指定句执行无缝局部补录（支持 Breeze/CosyVoice3/Gemini）。",
+            "patch_adr_segment", "对当前 ADR 会话的指定句执行无缝局部补录（支持 Breeze/Fish S2 Pro/IndexTTS-2.5/VoxCPM2/CosyVoice3/Gemini）。",
             _schema({
                 "target_index": {"type": "integer", "description": "句子索引（从 0 开始）"},
                 "new_text": {"type": "string", "description": "替换后的台词文本"},
                 "style": {"type": "string"},
                 "model": {"type": "string"},
                 "voice_id": {"type": "string", "description": "Gemini 引擎补录时使用的云端音色 ID"},
+                "guidance_scale": {"type": "number"},
                 "speed": {"type": "number"},
                 "tight_rhythm": {"type": "boolean"},
                 "seed": {"type": "integer"},
                 "polyphone_fixes": {"type": "object"},
+                "emotion_text": {"type": "string"},
+                "emotion_audio_url": {"type": "string"},
+                "emotion_vector": {"type": "string"},
+                "emotion_alpha": {"type": "number"},
+                "duration_scale": {"type": "number"},
+                "ultimate_clone": {"type": "boolean"},
+                "prefer_bf16": {"type": "boolean"},
             }, ["target_index", "new_text"]),
             tool_patch_adr_segment, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "design_voice", "通过文字人设造音并试听（支持 Breeze-TTS-2 与 Gemini TTS；CosyVoice3 不支持造音）。",
+            "design_voice", "通过文字人设造音并试听（支持 Breeze-TTS-2、VoxCPM2 48kHz 与 Gemini TTS）。",
             _schema({
                 "persona": {"type": "string", "description": "音色人设描述"},
                 "display_name": {"type": "string"},
@@ -3036,6 +3149,8 @@ class ToolRegistry:
                 "gender": {"type": "string", "enum": ["male", "female", "neutral"]},
                 "sample_text": {"type": "string"},
                 "model": {"type": "string"},
+                "guidance_scale": {"type": "number"},
+                "seed": {"type": "integer"},
                 "auto_translate_persona": {"type": "boolean"},
             }, ["persona"]),
             tool_design_voice, side_effect="expensive", requires_approval=True,
@@ -3155,7 +3270,7 @@ class ToolRegistry:
         ))
         # ---- sfx (音效与配乐) profile tools
         self.register(ToolSpec(
-            "generate_sfx", "根据提示词生成音效、配乐或纯器乐（stable-audio 本地引擎）。",
+            "generate_sfx", "根据提示词或源音频生成音效、配乐或纯器乐（Stable Audio 3 支持文本生成、init_audio 改造与 inpaint_audio 重绘/续写）。",
             _schema({
                 "prompt": {"type": "string", "description": "声音描述/提示词"},
                 "negative_prompt": {"type": "string"},
@@ -3167,6 +3282,11 @@ class ToolRegistry:
                 "normalize": {"type": "boolean"},
                 "loop_crossfade": {"type": "boolean"},
                 "auto_translate": {"type": "boolean"},
+                "source_audio_url": {"type": "string"},
+                "audio_input_kind": {"type": "string", "enum": ["", "init_audio", "inpaint_audio"]},
+                "init_noise_level": {"type": "number"},
+                "inpaint_mask_start_sec": {"type": "string"},
+                "inpaint_mask_end_sec": {"type": "string"},
             }, ["prompt"]),
             tool_generate_sfx, side_effect="expensive", requires_approval=True,
         ))

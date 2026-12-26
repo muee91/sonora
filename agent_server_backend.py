@@ -305,11 +305,27 @@ class SonoraAgentBackend:
             "qwen3_asr",
             "qwen3_asr_1_7b",
             "voice_isolator",
+            "mossformer2_se_48k",
+            "mossformer2_sr_48k",
+            "mel_band_roformer",
             "cosyvoice3_vc",
+            "fish_s2_pro",
+            "fish_s2_pro_bf16",
+            "indextts25",
+            "voxcpm2",
             "bs_roformer_6stem",
+            "bs_roformer_6stem_f32",
             "sheetsage2",
+            "muscriptor_large",
+            "muscriptor_medium",
             "soulx_singer_svc",
+            "soulx_singer_svc_f16",
+            "soulx_singer_svs",
+            "rosvot",
             "yingmusic_singer_plus",
+            "yingmusic_singer_plus_f32",
+            "vevo2",
+            "seed_vc",
             "magenta_rt2",
             "magenta_rt3",
             "ace_step",
@@ -318,6 +334,7 @@ class SonoraAgentBackend:
             "ace_step_xl_turbo_q8dit",
             "ace_step_xl_sft_q8dit",
             "ace_music",
+            "ace_music_f16",
             "ace_music_q4",
             "yue2",
             "mulacover",
@@ -338,16 +355,37 @@ class SonoraAgentBackend:
             except Exception:
                 breeze_ready = False
         cosy_ready = False
+        fish_ready = False
+        indextts_ready = False
+        voxcpm2_ready = False
         if addon_manager is not None:
+            for attr_aid, name in (
+                ("cosyvoice3_vc", "cosy"),
+                ("indextts25", "indextts"),
+                ("voxcpm2", "voxcpm2"),
+            ):
+                try:
+                    val = bool(addon_manager.is_installed(attr_aid))
+                except Exception:
+                    val = False
+                if name == "cosy":
+                    cosy_ready = val
+                elif name == "indextts":
+                    indextts_ready = val
+                elif name == "voxcpm2":
+                    voxcpm2_ready = val
             try:
-                cosy_ready = bool(addon_manager.is_installed("cosyvoice3_vc"))
+                fish_ready = bool(addon_manager.is_installed("fish_s2_pro")) or bool(addon_manager.is_installed("fish_s2_pro_bf16"))
             except Exception:
-                cosy_ready = False
+                fish_ready = False
         has_gemini_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
         default_tts_model = str(getattr(srv, "DEFAULT_GEMINI_TTS_MODEL", "gemini-3.8-flash-tts"))
         voice_engines = [
-            {"id": "breeze-tts-2", "runtime": "local", "ready": breeze_ready},
-            {"id": "cosyvoice3-tts", "runtime": "local", "ready": cosy_ready},
+            {"id": "breeze-tts-2", "runtime": "local", "ready": breeze_ready, "streaming": True, "sample_rate": 24000},
+            {"id": "cosyvoice3-tts", "runtime": "local", "ready": cosy_ready, "streaming": False},
+            {"id": "fish-s2-pro", "runtime": "local", "ready": fish_ready, "streaming": True, "sample_rate": 44100},
+            {"id": "indextts-2.5", "runtime": "local", "ready": indextts_ready, "streaming": False, "sample_rate": 22050},
+            {"id": "voxcpm2", "runtime": "local", "ready": voxcpm2_ready, "streaming": True, "sample_rate": 48000},
             {"id": default_tts_model, "id_alias": "gemini-tts", "runtime": "cloud", "ready": has_gemini_key},
         ]
 
@@ -372,7 +410,7 @@ class SonoraAgentBackend:
             except Exception:
                 pass
         sfx_engines = [
-            {"id": "stable-audio", "runtime": "local", "ready": sfx_ready, "models": sfx_models},
+            {"id": "stable-audio", "runtime": "local", "ready": sfx_ready, "models": sfx_models, "audio_conditioned": True},
             {"id": "magenta_rt2", "runtime": "local", "ready": rt2_ready},
             {"id": "magenta_rt3", "runtime": "local", "ready": rt3_ready},
         ]
@@ -385,6 +423,17 @@ class SonoraAgentBackend:
             except Exception:
                 local_llm_ready = False
 
+        beat_tracker_ready = False
+        bt_getter = getattr(srv, "_get_beat_tracker_manager", None)
+        if callable(bt_getter):
+            try:
+                bt_mgr = bt_getter()
+                if bt_mgr is not None and hasattr(bt_mgr, "get_status"):
+                    bt_st = bt_mgr.get_status() or {}
+                    beat_tracker_ready = bool(bt_st.get("ready") or bt_st.get("installed"))
+            except Exception:
+                beat_tracker_ready = False
+
         song_ok = sum(1 for e in engines if e["ready"])
         voice_ok = sum(1 for e in voice_engines if e["ready"])
         sfx_ok = sum(1 for e in sfx_engines if e["ready"])
@@ -394,6 +443,7 @@ class SonoraAgentBackend:
             "voice_engines": voice_engines,
             "sfx_engines": sfx_engines,
             "local_llm_ready": local_llm_ready,
+            "beat_tracker_ready": beat_tracker_ready,
             "has_gemini_key": has_gemini_key,
             "default_tts_model": default_tts_model,
             "summary": f"写歌 {song_ok}/{len(engines)} · 配音 {voice_ok}/{len(voice_engines)} · 音效 {sfx_ok}/{len(sfx_engines)} · 本地LLM {'就绪' if local_llm_ready else '未装'}",
@@ -499,6 +549,36 @@ class SonoraAgentBackend:
         result = self._run(srv.api_music_score_transcribe(Req(audio_url=audio_url)))
         return result if isinstance(result, dict) else {}
 
+    def transcribe_midi(
+        self,
+        *,
+        audio_url: str,
+        instruments: str = "",
+        model_id: str = "muscriptor_large",
+        llm_config: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        srv = self.srv
+        Req = getattr(srv, "ScoreTranscribeMidiReq")
+        result = self._run(
+            srv.api_music_score_transcribe_midi(
+                Req(audio_url=audio_url, instruments=instruments or "", model_id=model_id or "muscriptor_large")
+            )
+        )
+        return result if isinstance(result, dict) else {}
+
+    def analyze_beats(self, *, audio_url: str, llm_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        srv = self.srv
+        Req = getattr(srv, "MusicAnalyzeBeatsReq")
+        result = self._run(srv.api_music_analyze_beats(Req(audio_url=audio_url)))
+        return result if isinstance(result, dict) else {}
+
+    def singing_svs(self, *, payload: Dict[str, Any], llm_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        srv = self.srv
+        Req = getattr(srv, "MusicSingingSvsReq")
+        data = {k: v for k, v in (payload or {}).items() if v is not None and k in Req.model_fields}
+        result = self._run(srv.api_music_singing_svs(Req(**data)))
+        return result if isinstance(result, dict) else {}
+
     # --------------------------------------------------------------- fix lyrics
     def fix_lyrics(self, *, payload: Dict[str, Any], llm_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         srv = self.srv
@@ -575,6 +655,11 @@ class SonoraAgentBackend:
         voice_id: str = "",
         voice_audio_url: str = "",
         mode: str = "",
+        engine: str = "",
+        style_ref_url: str = "",
+        vevo2_route: str = "singing_style_conversion",
+        use_prosody_code: bool = True,
+        source_shift_steps: int = 0,
         lyrics: str = "",
         reference_text: str = "",
         lyric_alignment: str = "sentence_level",
@@ -609,6 +694,12 @@ class SonoraAgentBackend:
                 target_voice_audio_url=voice_audio_url,
                 target_voice_id=voice_id,
                 mode=eff_mode,
+                engine=engine or "",
+                style_ref_url=style_ref_url or "",
+                style_ref_audio=None,
+                vevo2_route=vevo2_route or "singing_style_conversion",
+                use_prosody_code="true" if use_prosody_code else "false",
+                source_shift_steps=int(source_shift_steps or 0),
                 lyrics=lyrics or "",
                 reference_text=reference_text or "",
                 lyric_alignment=lyric_alignment or "sentence_level",
@@ -645,11 +736,25 @@ class SonoraAgentBackend:
         if callable(validator) and data.get("model"):
             data["model"] = validator(str(data["model"]), context="agent.synthesize_voice")
         eff_model = str(data.get("model") or "")
+        local_models = getattr(srv, "LOCAL_SPEECH_MODELS", frozenset({"breeze-tts-2", "cosyvoice3-tts", "fish-s2-pro", "indextts-2.5", "voxcpm2"}))
         if eff_model == "cosyvoice3-tts":
             for breeze_only in ("guidance_scale", "polyphone_fixes", "tight_rhythm"):
                 data.pop(breeze_only, None)
-        elif eff_model and eff_model != "breeze-tts-2":
-            for local_only in ("guidance_scale", "polyphone_fixes", "tight_rhythm", "speed", "seed"):
+        elif eff_model and eff_model not in local_models:
+            for local_only in (
+                "guidance_scale",
+                "polyphone_fixes",
+                "tight_rhythm",
+                "speed",
+                "seed",
+                "emotion_text",
+                "emotion_audio_url",
+                "emotion_vector",
+                "emotion_alpha",
+                "duration_scale",
+                "ultimate_clone",
+                "prefer_bf16",
+            ):
                 data.pop(local_only, None)
         req = Req(**data)
         result = srv.api_synthesize(req)
