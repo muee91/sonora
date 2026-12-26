@@ -1,4 +1,5 @@
 import { canApplyRender } from '../lib/batchRender'
+import { speechRequestSeed, speechTightRhythm } from '../lib/speechCapabilities'
 import { type TextareaHTMLAttributes, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -527,9 +528,9 @@ export function LongformView({
         ref_text: role?.refText ?? voiceChoice?.refText ?? '',
         language: role?.lang || project.lang || 'zh-CN',
         guidance_scale: isPureBreeze ? state.breeze.guidanceScale : null,
-        seed: isPureBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
+        seed: speechRequestSeed(state.model, parsedSeed),
         speed: isCosyVoice3 ? cosySpeed : null,
-        tight_rhythm: isPureBreeze ? Boolean(state.breeze.tightRhythm) : false,
+        tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
         polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
       })
 
@@ -540,7 +541,7 @@ export function LongformView({
         {
           dur: res.duration || 3,
           audio: res.audio_url,
-          seed: isBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
+          seed: speechRequestSeed(state.model, parsedSeed),
           synthText: seg.text.trim(),
           synthStyle: seg.style.trim(),
           synthRoleId: seg.roleId,
@@ -1057,7 +1058,7 @@ export function LongformView({
                         value={seg.style}
                         onChange={(e) => updateSegment(seg.id, { style: e.target.value })}
                         placeholder={isZh ? '本句语气' : 'Delivery cue'}
-                        className="w-32 sm:w-40 h-7 px-2.5 rounded-full bg-white/[0.03] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-recessed)] border border-transparent focus:border-amber-400/40 text-[12px] text-ink-secondary focus:text-amber-200 focus:outline-none transition-colors"
+                        className="w-32 sm:w-40 h-7 px-2.5 rounded-full bg-white/[0.03] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-recessed)] border border-transparent focus:border-amber-400/40 text-[12px] text-ink-secondary focus:text-[var(--status-amber-ink)] focus:outline-none transition-colors"
                       />
 
                       {isDirty && (

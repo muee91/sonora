@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { buildAgentCoverItem } from '../lib/agentCover'
 import { formatDesktopError } from '@/lib/errors'
 import { modelGate, ModelAction, ModelNotice, addonInstall } from '../components/beui/ModelGate'
 import { submitKey, overlayOpen } from '@/lib/shortcuts'
@@ -112,6 +113,7 @@ export function SongStudioView(props: SongStudioViewProps) {
     agentPlanning, lyricsExpanded, styleExpanded, effectiveRoute, setRepaintMode,
     setRepaintStrength, repaintStart, repaintEnd, sourceSongDuration, setRepaintStart,
     setRepaintEnd, nativeStep, setExtendDraftPending, setExtendTuneOpen, setRoute, canEdit,
+    canAdaptTrack, handleOpenAdaptTrack,
     stylePrompt, setAiDraftTitle, tagPickerOpen, setTagPickerOpen, toggleStyleTag,
     setDraggingSource, handleUploadSourceSong, draggingSource, sourceFileInputRef,
     uploadingSource, sourceSongUrl, sourceSongName, setSourceSongId, setSourceSongUrl,
@@ -405,6 +407,8 @@ export function SongStudioView(props: SongStudioViewProps) {
   const buildAgentContext = () => ({
     active_song_id: attachedSongId || attachedSong?.id || '',
     active_song_title: attachedSongTitle || '',
+    language,
+    language_explicit: language !== 'auto',
     songs: state.songHistory.slice(0, 30).map((s) => ({
       id: s.id,
       title: (s.title || '').trim() || deriveSongTitle(s.lyrics, s.stylePrompt, isZh),
@@ -461,22 +465,12 @@ export function SongStudioView(props: SongStudioViewProps) {
         return {
           ...prev,
           coverHistory: [
-            {
-              id: `agent-cov-${res.run_id || Date.now().toString(36)}`,
-              sourceName: String(lg.title || (isZh ? 'Agent 翻唱' : 'Agent Cover')),
-              sourceAudioUrl: String(lg.source_audio_url || ''),
-              targetVoiceId: String(lg.voice_id || ''),
-              targetVoiceName: String(lg.voice_id || (isZh ? '目标音色' : 'Target Voice')),
-              mode: 'svc' as const,
-              lyrics: String(lg.lyrics || ''),
-              audioUrl: normUrl,
-              duration: Number(lg.duration || 0),
-              separated: false,
-              autoPitchShift: true,
-              pitchShift: 0,
-              vocalGainDb: 2.5,
-              createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            },
+            buildAgentCoverItem(lg, {
+              runId: res.run_id,
+              isZh,
+              localVoices: prev.localBreezeVoices,
+              songHistory: prev.songHistory,
+            }),
             ...prev.coverHistory,
           ].slice(0, HISTORY_LIMITS.cover),
         }
@@ -557,6 +551,7 @@ export function SongStudioView(props: SongStudioViewProps) {
       note: isZh ? '来自制作人 Agent' : 'From Producer Agent',
     }
     setProducerPlan(nextPlan)
+    setLanguage(lang)
     setRightTab('draft')
     setPromptLibOpen(false)
     setTuneOpen(false)
@@ -1150,13 +1145,11 @@ export function SongStudioView(props: SongStudioViewProps) {
                     <Dices className="w-3.5 h-3.5" />
                     <span>{isZh ? '随机' : 'Dice'}</span>
                   </button>
-                  {(stepFamily || isAceMusic) && !showSourceAdaptation && (
+                  {canAdaptTrack && !showSourceAdaptation && (
                     <button
                       type="button"
-                      onClick={() => {
-                        playUiSound('switch', soundEnabled)
-                        setRoute('cover')
-                      }}
+                      disabled={switchingEngine || generating}
+                      onClick={() => void handleOpenAdaptTrack()}
                       className="shrink-0 inline-flex items-center gap-1 h-8 px-2 rounded-[7px] text-[12px] font-medium bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <Paperclip className="w-3.5 h-3.5 opacity-80" />

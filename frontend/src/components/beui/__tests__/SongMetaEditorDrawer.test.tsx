@@ -25,10 +25,28 @@ vi.mock('framer-motion', () => ({
     ),
     button: ({
       children,
+      whileTap: _whileTap,
+      whileHover: _whileHover,
+      whileFocus: _whileFocus,
+      initial: _initial,
+      animate: _animate,
+      exit: _exit,
+      transition: _transition,
+      layout: _layout,
+      layoutId: _layoutId,
       ...rest
-    }: React.ButtonHTMLAttributes<HTMLButtonElement> & { children?: ReactNode }) => (
-      <button {...rest}>{children}</button>
-    ),
+    }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+      children?: ReactNode
+      whileTap?: unknown
+      whileHover?: unknown
+      whileFocus?: unknown
+      initial?: unknown
+      animate?: unknown
+      exit?: unknown
+      transition?: unknown
+      layout?: unknown
+      layoutId?: unknown
+    }) => <button {...rest}>{children}</button>,
   },
 }))
 

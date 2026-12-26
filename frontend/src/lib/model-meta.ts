@@ -17,9 +17,14 @@ export const KNOWN_GEMINI_TTS_MODELS = [
   'gemini-3.8-flash-lite-tts',
 ] as const
 
+/**
+ * True for any Gemini cloud TTS model id. Mirrors server.py / remote_control.py, which route every
+ * `gemini-*` model to the cloud engine (including env-provided GEMINI_TTS_MODEL overrides that are
+ * not in KNOWN_GEMINI_TTS_MODELS).
+ */
 export function isGeminiTtsModel(model?: string | null): boolean {
-  if (!model) return false
-  return (KNOWN_GEMINI_TTS_MODELS as readonly string[]).includes(model)
+  if (typeof model !== 'string') return false
+  return model.trim().toLowerCase().startsWith('gemini-')
 }
 
 export function resolveDefaultCloudTtsModel(backend?: Pick<BackendHealth, 'default_tts_model'> | null): string {

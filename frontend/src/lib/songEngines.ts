@@ -43,6 +43,21 @@ export function preferredStepEditor(ready: readonly SongEngineId[], nativeEditin
   return ACE_STEP_ENGINE_IDS.find(id => ready.includes(id)) ?? null
 }
 
+/**
+ * "原曲改编 / Adapt Track" entry resolution (Rule 8): open the cover panel in place when the
+ * active engine supports cover, otherwise hand off to an installed cover-capable ACE-Step 1.5
+ * engine, or report unavailable so the button is hidden.
+ */
+export type AdaptTrackAction =
+  | { kind: 'open' }
+  | { kind: 'switch'; target: SongEngineId }
+  | { kind: 'unavailable' }
+export function resolveAdaptTrackAction(canCover: boolean, fallback: SongEngineId | null): AdaptTrackAction {
+  if (canCover) return { kind: 'open' }
+  if (fallback && editCapabilities(fallback).cover) return { kind: 'switch', target: fallback }
+  return { kind: 'unavailable' }
+}
+
 export function studioSelection(ready: readonly SongEngineId[], preference: SongEngineId | null, legacy?: string) {
   const native = ready.filter(id => capabilities(id).native)
   const preferred = ready.find(id => id === preference)

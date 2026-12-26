@@ -1,4 +1,4 @@
-import { apiDelete, apiGet, apiPost } from './api'
+import { apiDelete, apiGet, apiPost, apiUrl } from './api'
 
 export interface AgentToolSpec {
   name: string
@@ -183,6 +183,18 @@ export const AGENT_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   synthesize_voice: { zh: '配音合成', en: 'Synthesize voice' },
   voice_convert: { zh: '原声换音色', en: 'Voice convert' },
   evaluate_voice: { zh: '配音验收', en: 'Evaluate voice' },
+  direct_longform_script: { zh: '长文本导演', en: 'Direct longform script' },
+  batch_render_longform: { zh: '批量渲染长文本', en: 'Batch render longform' },
+  patch_adr_segment: { zh: '补录 ADR 片段', en: 'Patch ADR segment' },
+  design_voice: { zh: '文字造音', en: 'Design voice' },
+  clone_voice: { zh: '克隆声音', en: 'Clone voice' },
+  remix_voice: { zh: '音色微调', en: 'Remix voice' },
+  cast_arena: { zh: '选角擂台', en: 'Cast arena' },
+  pick_cast_winner: { zh: '选定声优', en: 'Pick cast winner' },
+  delete_voice: { zh: '删除音色', en: 'Delete voice' },
+  save_voice: { zh: '保存音色', en: 'Save voice' },
+  export_voice: { zh: '导出音色', en: 'Export voice' },
+  synthesize_dialogue: { zh: '多角色对白', en: 'Synthesize dialogue' },
   generate_sfx: { zh: '生成音效/配乐', en: 'Generate SFX' },
   search_sfx_library: { zh: '检索音效历史', en: 'Search SFX history' },
   mix_sfx: { zh: '混音', en: 'Mix audio' },
@@ -354,9 +366,30 @@ export function parseSseFrames(buffer: string): { frames: AgentEvent[]; rest: st
 
 const TERMINAL_EVENTS = new Set(['run.completed', 'run.failed', 'run.cancelled', 'run.done'])
 
+/** Poll retry policy: transient network / sleep-wake blips back off instead of failing the run. */
+export const AGENT_POLL_RETRY = { maxAttempts: 8, baseDelayMs: 500, maxDelayMs: 8000, intervalMs: 350 }
+
+class AgentHttpError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'AgentHttpError'
+    this.status = status
+  }
+}
+
+/** Network failures, gateway/5xx, 408 and 429 are retryable; 4xx (e.g. unknown run) are not. */
+export function isTransientAgentError(err: unknown): boolean {
+  if (err instanceof AgentHttpError) return err.status >= 500 || err.status === 408 || err.status === 429
+  if (err instanceof DOMException && err.name === 'AbortError') return false
+  return true
+}
+
 /**
  * Subscribe to a backend Agent run with fetch-based SSE parsing.
- * Falls back to JSON polling if streaming is unavailable (older WKWebView / proxy).
+ * Falls back to JSON polling if streaming is unavailable (older WKWebView / proxy) or drops
+ * mid-run (macOS sleep / App Nap). A dropped stream never reports `onError` while the poll
+ * fallback is still tracking the run; `onError` fires only once polling gives up.
  */
 export function subscribeAgentRun(
   runId: string,
@@ -365,12 +398,14 @@ export function subscribeAgentRun(
     onError?: (err: unknown) => void
     onDone?: () => void
   },
-  opts?: { after?: number },
+  opts?: { after?: number; retry?: Partial<typeof AGENT_POLL_RETRY> },
 ): () => void {
   const controller = new AbortController()
+  const retry = { ...AGENT_POLL_RETRY, ...(opts?.retry || {}) }
   let closed = false
   let cursor = opts?.after ?? 0
   let sawTerminal = false
+  const runPath = `/api/agent/runs/${encodeURIComponent(runId)}`
 
   const emit = (ev: AgentEvent) => {
     if (closed) return
@@ -387,15 +422,37 @@ export function subscribeAgentRun(
     handlers.onDone?.()
   }
 
+  const fail = (err: unknown) => {
+    if (closed) return
+    closed = true
+    handlers.onError?.(err)
+  }
+
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (closed) return resolve()
+      const timer = setTimeout(() => {
+        controller.signal.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      const onAbort = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+    })
+
   const poll = async () => {
+    let failures = 0
     while (!closed && !sawTerminal) {
       try {
-        const res = await fetch(`/api/agent/runs/${encodeURIComponent(runId)}/events?after=${cursor}`, {
+        const res = await fetch(apiUrl(`${runPath}/events?after=${cursor}`), {
           headers: { Accept: 'application/json' },
           signal: controller.signal,
         })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        if (!res.ok) throw new AgentHttpError(res.status, `HTTP ${res.status}`)
         const data = (await res.json()) as { events?: AgentEvent[]; status?: string }
+        failures = 0
         for (const ev of data.events || []) emit(ev)
         if (sawTerminal) break
         if (data.status === 'completed' || data.status === 'failed' || data.status === 'cancelled') {
@@ -403,18 +460,24 @@ export function subscribeAgentRun(
           break
         }
       } catch (err) {
-        if (closed) return
-        handlers.onError?.(err)
-        return
+        if (closed || controller.signal.aborted) return
+        failures += 1
+        if (!isTransientAgentError(err) || failures >= retry.maxAttempts) {
+          fail(err)
+          return
+        }
+        // Keep the run marked as running: back off and retry (wake-up / network blip).
+        await sleep(Math.min(retry.maxDelayMs, retry.baseDelayMs * 2 ** (failures - 1)))
+        continue
       }
-      await new Promise((r) => setTimeout(r, 350))
+      await sleep(retry.intervalMs)
     }
     finish()
   }
 
   const stream = async () => {
     try {
-      const res = await fetch(`/api/agent/runs/${encodeURIComponent(runId)}/stream?after=${cursor}`, {
+      const res = await fetch(apiUrl(`${runPath}/stream?after=${cursor}`), {
         headers: { Accept: 'text/event-stream' },
         signal: controller.signal,
       })
@@ -430,17 +493,17 @@ export function subscribeAgentRun(
         buffer = rest
         for (const ev of frames) emit(ev)
       }
-      if (!sawTerminal && !closed) {
-        // Stream closed without a terminal event: poll once to confirm final state.
-        await poll()
-      } else {
-        finish()
-      }
-    } catch (err) {
+    } catch {
       if (closed || controller.signal.aborted) return
-      handlers.onError?.(err)
-      await poll()
+      // Stream dropped (sleep/wake, proxy, WKWebView): fall through to polling silently.
     }
+    if (closed) return
+    if (sawTerminal) {
+      finish()
+      return
+    }
+    // Stream closed or failed without a terminal event: poll to track / confirm final state.
+    await poll()
   }
 
   void stream()

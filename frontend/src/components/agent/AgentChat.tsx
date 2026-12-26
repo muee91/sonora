@@ -120,6 +120,8 @@ export function AgentChat({
   onClose,
   onResult,
   onPlayTrack,
+  asrEngine,
+  onNotify,
 }: {
   profile: AgentProfileId
   isZh: boolean
@@ -138,6 +140,10 @@ export function AgentChat({
   onResult?: (result: AgentRunResult) => void
   /** Optional unified player hook so agent outputs play through the main dock instead of bare <audio>. */
   onPlayTrack?: (track: AudioTrack) => void
+  /** Active ASR engine preference for voice reference clip transcription. */
+  asrEngine?: string
+  /** Optional toast callback to surface non-blocking warnings (e.g. ASR fallback). */
+  onNotify?: (message: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
 }) {
   const copy = PROFILE_COPY[profile]
   const audioSource = profileAudioSource(profile)
@@ -157,6 +163,7 @@ export function AgentChat({
   } | null>(null)
   const [attachmentUploading, setAttachmentUploading] = useState(false)
   const [attachmentError, setAttachmentError] = useState('')
+  const [attachmentWarning, setAttachmentWarning] = useState('')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [autoApprove, setAutoApprove] = useState<boolean>(() => readAgentAutoApprove())
   const updateAutoApprove = (next: boolean) => {
@@ -245,12 +252,17 @@ export function AgentChat({
   const handlePickAttachment = async (file: File) => {
     if (!file || profile !== 'voice') return
     setAttachmentError('')
+    setAttachmentWarning('')
     setAttachmentUploading(true)
     try {
+      const effectiveAsrEngine =
+        asrEngine
+        || (typeof context.asr_engine === 'string' && context.asr_engine.trim() ? context.asr_engine.trim() : '')
+        || 'auto'
       const fd = new FormData()
       fd.append('source_audio', file, file.name)
       fd.append('language_code', isZh ? 'zh-CN' : 'en-US')
-      fd.append('asr_engine', 'auto')
+      fd.append('asr_engine', effectiveAsrEngine)
       const res = await apiPostForm<{
         ok: boolean
         ref_audio: string
@@ -260,6 +272,10 @@ export function AgentChat({
       }>('/api/local/breeze/upload-ref', fd)
       if (!res?.ref_audio) {
         throw new Error(isZh ? '上传成功但未返回参考音频' : 'Upload did not return reference audio')
+      }
+      if (res.asr_warning) {
+        setAttachmentWarning(res.asr_warning)
+        onNotify?.(res.asr_warning, 'warning')
       }
       setVoiceAttachment({
         filename: file.name,
@@ -287,9 +303,11 @@ export function AgentChat({
         result: session.result,
       })
     }
+    const userPrefix = isZh ? '用户' : 'User'
+    const assistantPrefix = isZh ? '助手' : 'Assistant'
     const recent = recentEntries.slice(-6).flatMap((entry) => {
-      const rows = [`用户: ${entry.command}`]
-      if (entry.result?.message) rows.push(`助手: ${entry.result.message}`)
+      const rows = [`${userPrefix}: ${entry.command}`]
+      if (entry.result?.message) rows.push(`${assistantPrefix}: ${entry.result.message}`)
       return rows
     })
     let mergedContext = recent.length > 0
@@ -302,6 +320,7 @@ export function AgentChat({
     setInput('')
     setVoiceAttachment(null)
     setAttachmentError('')
+    setAttachmentWarning('')
     await session.startRun(command, mergedContext, { autoApprove })
   }
 
@@ -312,6 +331,7 @@ export function AgentChat({
     setInput('')
     setVoiceAttachment(null)
     setAttachmentError('')
+    setAttachmentWarning('')
   }
 
   const handleSaveMemory = async () => {
@@ -537,7 +557,7 @@ export function AgentChat({
             placeholder={isZh ? copy.zhPlaceholder : copy.enPlaceholder}
             className="w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-[13px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none disabled:opacity-60"
           />
-          {profile === 'voice' && (voiceAttachment || attachmentUploading || attachmentError) && (
+          {profile === 'voice' && (voiceAttachment || attachmentUploading || attachmentError || attachmentWarning) && (
             <div className="px-2.5 pb-1.5 space-y-1">
               {attachmentUploading && (
                 <div className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
@@ -562,6 +582,9 @@ export function AgentChat({
                     <X className="w-3 h-3" />
                   </button>
                 </div>
+              )}
+              {attachmentWarning && (
+                <div className="text-[11px] text-[var(--status-amber-ink)] break-words">{attachmentWarning}</div>
               )}
               {attachmentError && (
                 <div className="text-[11px] text-[var(--status-rose-ink)] break-words">{attachmentError}</div>

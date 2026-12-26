@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { speechTightRhythm } from '../lib/speechCapabilities'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
@@ -373,7 +374,7 @@ export function VoicesView({
         voice_persona: voice.refAudio ? '' : voice.persona || '',
         language: voice.lang,
         guidance_scale: isPureBreeze ? state.breeze.guidanceScale : null,
-        tight_rhythm: isPureBreeze ? Boolean(state.breeze.tightRhythm) : false,
+        tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
         polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
         speed: effModel === 'cosyvoice3-tts' ? cosySpeed : null,
       },
@@ -444,7 +445,7 @@ export function VoicesView({
                 isPureBreeze && Number.isFinite(parsedSeed) && parsedSeed >= 0
                   ? parsedSeed
                   : null,
-              tight_rhythm: isPureBreeze ? Boolean(state.breeze.tightRhythm) : false,
+              tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
               polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
               speed: effModel === 'cosyvoice3-tts' ? cosySpeed : null,
             },
@@ -821,7 +822,7 @@ export function VoicesView({
         const savedUrl = normalizeAudioUrl(res.ref_audio || res.preview_url || res.audio || '')
         const newLocal: LocalVoice = {
           id: res.voice_id || `breeze_remix_${Date.now().toString(36)}`,
-          name: res.display_name || remixName.trim() || `${remixSource.name} · 微调`,
+          name: res.display_name || remixName.trim() || `${remixSource.name} · ${isZh ? '微调' : 'Remix'}`,
           lang: remixSource.lang || 'zh-CN',
           gender: (remixSource.gender as 'male' | 'female' | 'neutral') || 'neutral',
           refAudio: savedUrl,
@@ -836,7 +837,7 @@ export function VoicesView({
         setState((prev) => ({
           ...prev,
           voicesTab: 'mine',
-          localBreezeVoices: [newLocal, ...prev.localBreezeVoices],
+          localBreezeVoices: [newLocal, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
         }))
       } else {
         setState((prev) => ({ ...prev, voicesTab: 'mine' }))

@@ -1,4 +1,5 @@
 import { modelGate, ModelAction, ModelNotice, addonInstall } from '../components/beui/ModelGate'
+import { speechTightRhythm } from '../lib/speechCapabilities'
 import { submitKey, overlayOpen } from '@/lib/shortcuts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -733,7 +734,7 @@ export function QuickStudioView({
     }
     setState((prev) => ({
       ...prev,
-      localBreezeVoices: [created, ...prev.localBreezeVoices],
+      localBreezeVoices: [created, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
     }))
     setSelectedVoiceId(created.id)
     setCloneSaveName('')
@@ -903,7 +904,7 @@ export function QuickStudioView({
           }
           setState((prev) => ({
             ...prev,
-            localBreezeVoices: [savedLocal, ...prev.localBreezeVoices],
+            localBreezeVoices: [savedLocal, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
             quickHistory: [newTake, ...prev.quickHistory].slice(0, HISTORY_LIMITS.quick),
           }))
         } else {
@@ -962,7 +963,7 @@ export function QuickStudioView({
             : activeVoice?.lang || (state.lang === 'en' ? 'en-US' : 'zh-CN'),
           guidance_scale: effectiveIsPureBreeze ? state.breeze.guidanceScale : null,
           seed: effectiveIsPureBreeze && Number.isFinite(parsedSeed) ? parsedSeed : null,
-          tight_rhythm: effectiveIsPureBreeze ? Boolean(state.breeze.tightRhythm) : false,
+          tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
           polyphone_fixes: effectiveIsPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
           speed: effectiveIsCosy ? cosySpeed : null,
         },
@@ -1027,6 +1028,24 @@ export function QuickStudioView({
       setIsSynthesizing(false)
     }
   }
+
+  const handleGenerateRef = useRef<() => void>(() => {})
+  handleGenerateRef.current = () => { void handleGenerate() }
+
+  // Active-view window ⌘↵ shortcut (works in persona/style/clone inputs & after chip clicks, guarded against modals & AgentChat)
+  useEffect(() => {
+    if (!isActiveView) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !submitKey(e)) return
+      if (overlayOpen()) return
+      const target = e.target as HTMLElement | null
+      if (target?.closest?.('[data-agent-chat]')) return
+      e.preventDefault()
+      handleGenerateRef.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isActiveView])
 
   // 4-Way Cast Arena -> POST /api/voices/cast-arena
   const handleRunCastArena = async () => {
@@ -1109,7 +1128,7 @@ export function QuickStudioView({
         }
         setState((prev) => ({
           ...prev,
-          localBreezeVoices: [saved, ...prev.localBreezeVoices],
+          localBreezeVoices: [saved, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
         }))
         setSelectedVoiceId(saved.id)
       } else {
@@ -1198,7 +1217,7 @@ export function QuickStudioView({
     }
     setState((prev) => ({
       ...prev,
-      localBreezeVoices: [created, ...prev.localBreezeVoices],
+      localBreezeVoices: [created, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
       quickHistory: prev.quickHistory.map((t) => (t.id === take.id ? { ...t, isSaved: true } : t)),
     }))
     playUiSound('success', soundEnabled)
@@ -1929,32 +1948,31 @@ export function QuickStudioView({
               </h2>
 
               <div className="flex items-center gap-2 flex-wrap">
-                {state.model === 'breeze-tts-2' && (
-                  <button
-                    type="button"
-                    aria-pressed={Boolean(state.breeze.tightRhythm)}
-                    title={
-                      isZh
-                        ? '开启后收紧句内长标点停顿（>260ms 压至 ~170ms），口播更紧凑流畅'
-                        : 'Compress long internal punctuation pauses (>260ms → ~170ms) for tighter speech pacing'
-                    }
-                    onClick={() => {
-                      playUiSound('switch', soundEnabled)
-                      setState((prev) => ({
-                        ...prev,
-                        breeze: { ...prev.breeze, tightRhythm: !prev.breeze.tightRhythm },
-                      }))
-                    }}
-                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
-                      state.breeze.tightRhythm
-                        ? 'bg-[var(--status-emerald-bg)] text-[var(--status-emerald-ink)] border-[var(--status-emerald-border)]'
-                        : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
-                    }`}
-                  >
-                    <Zap className="w-3 h-3 shrink-0" />
-                    <span>{isZh ? '紧凑节奏' : 'Tight Pacing'}</span>
-                  </button>
-                )}
+                {/* Tight pacing is a backend WAV post-process for every speech engine (Rule 8) */}
+                <button
+                  type="button"
+                  aria-pressed={Boolean(state.breeze.tightRhythm)}
+                  title={
+                    isZh
+                      ? '开启后收紧句内长标点停顿（>260ms 压至 ~170ms），口播更紧凑流畅'
+                      : 'Compress long internal punctuation pauses (>260ms → ~170ms) for tighter speech pacing'
+                  }
+                  onClick={() => {
+                    playUiSound('switch', soundEnabled)
+                    setState((prev) => ({
+                      ...prev,
+                      breeze: { ...prev.breeze, tightRhythm: !prev.breeze.tightRhythm },
+                    }))
+                  }}
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
+                    state.breeze.tightRhythm
+                      ? 'bg-[var(--status-emerald-bg)] text-[var(--status-emerald-ink)] border-[var(--status-emerald-border)]'
+                      : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <Zap className="w-3 h-3 shrink-0" />
+                  <span>{isZh ? '紧凑节奏' : 'Tight Pacing'}</span>
+                </button>
                 {state.model === 'breeze-tts-2' && (
                   <BreezeTunePopover
                     tuning={tuning}
@@ -2009,12 +2027,6 @@ export function QuickStudioView({
                 aria-label={isZh ? '配音台词内容' : 'Voiceover script text'}
                 value={scriptText}
                 onChange={(e) => setScriptText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (submitKey(e.nativeEvent)) {
-                    e.preventDefault()
-                    handleGenerate()
-                  }
-                }}
                 placeholder={
                   isZh
                     ? `输入要合成的台词… 支持 ${modEnterShortcutLabel()} 立即生成`
@@ -2253,6 +2265,8 @@ export function QuickStudioView({
                     profile="voice"
                     variant="panel"
                     isZh={isZh}
+                    asrEngine={state.asrEngine}
+                    onNotify={onNotify}
                     context={voiceAgentContext || {}}
                     llm={agentLlm}
                     active={isActiveView && effectiveRightPanel === 'agent'}

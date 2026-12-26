@@ -924,6 +924,11 @@ html[data-theme='light'] [class*='text-[#4e5668]'] {
   color: #6e6860 !important;
 }
 
+/* Sidebar section headers (text-[#8a93a6] scored 2.62:1 on #efece5) -> deeper stone ink (5.79:1 on #efece5) */
+html[data-theme='light'] [class~='text-[#8a93a6]'] {
+  color: #5f5a53 !important;
+}
+
 /* Plain text-white (ONLY on neutral light surfaces — preserve white ink inside solid colored buttons/avatars
    AND inside dark cover/photo overlays such as bg-black/45, from-black/75 so cover captions stay legible) */
 html[data-theme='light'] [class~='text-white']:not([class*='bg-emerald-500']):not([class*='bg-amber-500']):not([class*='bg-rose-500']):not([class*='bg-sky-500']):not([class*='bg-purple-500']):not([class*='bg-indigo-500']):not([class*='bg-[var(--signal-accent)]']):not([class*='bg-destructive']):not([class*='from-amber-']):not([class*='from-emerald-']):not([class*='bg-black/']):not([class*='from-black']):not([class*='via-black']) {
@@ -965,6 +970,17 @@ html[data-theme='light'] [class*='text-amber-300/'] {
 html[data-theme='light'] [class~='text-amber-400'],
 html[data-theme='light'] [class*='text-amber-400/'] {
   color: #b45309 !important;
+}
+/* Interactive pale-amber variants (hover/focus/group-hover:text-amber-200/300/400) would flash
+   #fde68a/#fcd34d (~1.3:1) on light cards -> same honey ink as resting amber text (6.0:1 on #efece5) */
+html[data-theme='light'] [class~='hover:text-amber-200']:hover,
+html[data-theme='light'] [class~='hover:text-amber-300']:hover,
+html[data-theme='light'] [class~='hover:text-amber-400']:hover,
+html[data-theme='light'] [class~='focus:text-amber-200']:focus,
+html[data-theme='light'] [class~='focus:text-amber-300']:focus,
+html[data-theme='light'] .group:hover [class~='group-hover:text-amber-300'],
+html[data-theme='light'] .group:hover [class~='group-hover:text-amber-400'] {
+  color: #92400e !important;
 }
 html[data-theme='light'] [class^='border-amber-400/'],
 html[data-theme='light'] [class*=' border-amber-400/'],

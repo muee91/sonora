@@ -605,12 +605,13 @@ export function SongHistoryCard({ item, actions }: {
                   title: displayTitle,
                   audioUrl: item.audioUrl,
                   initialAbc: item.abcScore || '',
-                  onFlashScore: flash.available?.installed && !generating && !flash.planning && !switchingEngine
+                  onFlashScore: Boolean(flash.available?.installed || flash.available?.yuePlan?.ready) && !generating && !flash.planning && !switchingEngine
                     ? (score) => {
+                        const useYue = yue || (!flash.available?.installed && Boolean(flash.available?.yuePlan?.ready))
                         userPickedModeRef.current = true
-                        if (yue && flash.yueMode === 'off') flash.setYueMode('melody')
-                        selectSongEngine(yue ? 'yue2_native' : 'flash_native')
-                        if (yue) flash.setYueScore(score)
+                        if (useYue && flash.yueMode === 'off') flash.setYueMode('melody')
+                        selectSongEngine(useYue ? 'yue2_native' : 'flash_native')
+                        if (useYue) flash.setYueScore(score)
                         else flash.setOptions(prev => ({ ...prev, score, abc: true, plan_caption: '' }))
                         setComposerMode('custom')
                         setRoute('text2music')
@@ -621,7 +622,7 @@ export function SongHistoryCard({ item, actions }: {
                         setStylePrompt(item.stylePrompt || '')
                         const lang = item.language
                         setLanguage(lang === 'zh' || lang === 'yue' || lang === 'en' || lang === 'ja' || lang === 'ko' ? lang : 'auto')
-                        setDurationSec(item.duration > 0 ? Math.min(yue ? 360 : 600, Math.round(item.duration)) : -1)
+                        setDurationSec(item.duration > 0 ? Math.min(useYue ? 360 : 600, Math.round(item.duration)) : -1)
                         setBpm('')
                         setKeyscale('')
                         setTimesignature('')

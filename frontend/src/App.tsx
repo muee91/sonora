@@ -1,4 +1,6 @@
 import { useNotifications } from './lib/useNotifications'
+import { buildAgentCoverItem } from './lib/agentCover'
+import { speechTightRhythm } from './lib/speechCapabilities'
 import { AgentChat } from './components/agent/AgentChat'
 import type { AgentRunResult } from './lib/sonoraAgent'
 import { removeProject, restoreProject } from './lib/projectRemoval'
@@ -147,6 +149,7 @@ import type {
   SettingsTab,
   SfxTrackType,
   SongHistoryItem,
+  SongScoreAction,
   SongSubMode,
   StarterRecipe,
   StudioSubMode,
@@ -155,6 +158,7 @@ import type {
   WorkspaceTab,
 } from './types'
 import { SheetMusicDrawer } from './components/music/SheetMusicDrawer'
+import { useFlashStatus } from './components/music/useFlash'
 // Route-level code splitting: each workspace view is loaded on first activation so the cold-start
 // bundle no longer ships all 10 views (abcjs, editors, settings, etc.) up front.
 const QuickStudioView = lazy(() => import('./views/QuickStudioView').then((m) => ({ default: m.QuickStudioView })))
@@ -212,12 +216,7 @@ export function App() {
     duration?: number
   } | null>(null)
   const [incomingSongFix, setIncomingSongFix] = useState<IncomingSongFixPayload | null>(null)
-  const [incomingScore, setIncomingScore] = useState<{
-    abc: string
-    title: string
-    instrumental?: boolean
-    nonce: number
-  } | null>(null)
+  const [songScoreAction, setSongScoreAction] = useState<SongScoreAction | null>(null)
   const [scoreDrawerTarget, setScoreDrawerTarget] = useState<{
     songId?: string
     title: string
@@ -663,6 +662,7 @@ export function App() {
   })
   playerPlayingRef.current = player.isPlaying
   const [playerViewOpen, setPlayerViewOpen] = useState(false)
+  const flashStatus = useFlashStatus(false, playerViewOpen || Boolean(scoreDrawerTarget))
   const openLibrary = useCallback((tab: LibraryTab) => {
     setPlayerViewOpen(false)
     if (tab === 'tasks') setTaskScope('all')
@@ -2301,6 +2301,7 @@ export function App() {
     voice_style: stylePrompt,
     default_model: state.model,
     voice_model: state.model,
+    asr_engine: state.asrEngine,
     recording_url: state.quickHistory[0]?.audioUrl || '',
     // Do not inject a stale vc_history source here: the tool now resolves explicit args,
     // run-local last_generation, then the newest quick/vc history by timestamp.
@@ -2366,6 +2367,7 @@ export function App() {
     selectedVoiceId,
     stylePrompt,
     state.model,
+    state.asrEngine,
     state.localBreezeVoices,
     cloudVoices,
     state.quickHistory,
@@ -2463,7 +2465,14 @@ export function App() {
           ? { ...embedded, id: vid, refAudio: embedded.refAudio || refAudio }
           : {
               id: vid,
-              name: String(lastGen.voice_name || (route === 'voice_clone' ? '克隆声优' : route === 'voice_design' ? '文字造音' : '保存声优')),
+              name: String(
+                lastGen.voice_name
+                  || (route === 'voice_clone'
+                    ? (isZh ? '克隆声优' : 'Cloned Voice')
+                    : route === 'voice_design'
+                      ? (isZh ? '文字造音' : 'Designed Voice')
+                      : (isZh ? '保存声优' : 'Saved Voice')),
+              ),
               lang: String(lastGen.language || 'zh-CN'),
               gender: (lastGen.gender === 'male' || lastGen.gender === 'female' || lastGen.gender === 'neutral') ? lastGen.gender : 'neutral',
               refAudio,
@@ -2776,22 +2785,13 @@ export function App() {
         return {
           ...prev,
           coverHistory: [
-            {
-              id: `agent-cov-${res.run_id || Date.now().toString(36)}`,
-              sourceName: String(lg.title || (isZh ? 'Agent 翻唱' : 'Agent Cover')),
-              sourceAudioUrl: String(lg.source_audio_url || ''),
-              targetVoiceId: String(lg.voice_id || ''),
-              targetVoiceName: String(lg.voice_id || (isZh ? '目标音色' : 'Target Voice')),
-              mode: 'svc' as const,
-              lyrics: String(lg.lyrics || ''),
-              audioUrl: normUrl,
-              duration: Number(lg.duration || 0),
-              separated: false,
-              autoPitchShift: true,
-              pitchShift: 0,
-              vocalGainDb: 2.5,
-              createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            },
+            buildAgentCoverItem(lg, {
+              runId: res.run_id,
+              isZh,
+              localVoices: prev.localBreezeVoices,
+              cloudVoices,
+              songHistory: prev.songHistory,
+            }),
             ...prev.coverHistory,
           ].slice(0, HISTORY_LIMITS.cover),
         }
@@ -2823,7 +2823,7 @@ export function App() {
       }
     })
     onNotify(isZh ? '新歌曲已加入最近作品' : 'Track added to recent works', 'success')
-  }, [backend.song_model, isZh, onNotify])
+  }, [backend.song_model, isZh, onNotify, cloudVoices])
 
   const handleMoveQuickScriptToLongform = useCallback((rawText: string, voiceId: string, style: string) => {
     const cleaned = rawText.trim()
@@ -2997,7 +2997,7 @@ export function App() {
             language: role?.lang || snapshot.lang || 'zh-CN',
             guidance_scale: isBreezeSnap ? state.breeze.guidanceScale : null,
             seed: isBreezeSnap && Number.isFinite(parsedSeed) ? parsedSeed : null,
-            tight_rhythm: isBreezeSnap ? Boolean(state.breeze.tightRhythm) : false,
+            tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
             polyphone_fixes: isBreezeSnap ? getEffectivePolyphoneMap(state.breeze) : null,
             speed: isCosySnap ? cosySpeed : null,
           },
@@ -3342,20 +3342,6 @@ export function App() {
     [setState],
   )
 
-  const handleClearIncomingScore = useCallback(() => {
-    setIncomingScore(null)
-  }, [])
-
-  const handleSendScoreToYue2 = useCallback(
-    (abc: string, title: string, instrumental = false) => {
-      setScoreDrawerTarget(null)
-      setPlayerViewOpen(false)
-      setIncomingScore({ abc, title, instrumental, nonce: Date.now() })
-      setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
-    },
-    [setState],
-  )
-
   const sharedProps = {
     onTaskResult: recordTask,
     locale: state.lang,
@@ -3384,9 +3370,6 @@ export function App() {
     incomingSongFix,
     onClearIncomingSongFix: handleClearIncomingSongFix,
     onSendSongToLyricFix: handleSendSongToLyricFix,
-    incomingScore,
-    onClearIncomingScore: handleClearIncomingScore,
-    onSendScoreToYue2: handleSendScoreToYue2,
     onSaveSongAbc: handleSaveSongAbc,
     generatingCoverKeys,
     onGenerateCover: handleGenerateCover,
@@ -3625,7 +3608,7 @@ export function App() {
 
         <nav className="flex-1 px-2.5 py-2 space-y-1 overflow-y-auto flex flex-col">
           {!effectiveCompact && (
-            <div className="px-3 pt-1 pb-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#8a93a6]">
+            <div className="px-3 pt-1 pb-1.5 text-[12px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
               {txt(COPY.nav.create, isZh)}
             </div>
           )}
@@ -3974,7 +3957,7 @@ export function App() {
             return (
               <div className="pt-2 pb-1">
                 {!effectiveCompact && (
-                  <div className="px-3 pb-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#8a93a6]">
+                  <div className="px-3 pb-1.5 text-[12px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                     {isZh ? '最近使用' : 'Recent'}
                   </div>
                 )}
@@ -4620,6 +4603,7 @@ export function App() {
               <SongStudioView
                 {...sharedProps}
                 attachment={attachment} consumeAttachment={setAttachment}
+                scoreAction={songScoreAction} consumeScoreAction={setSongScoreAction}
                 isActiveView={songIsActiveView}
                 playbackMuted={isMuted}
                 onGeneratingChange={setSongGenerating}
@@ -4842,6 +4826,8 @@ export function App() {
                 profile="voice"
                 variant="panel"
                 isZh={isZh}
+                asrEngine={state.asrEngine}
+                onNotify={onNotify}
                 context={voiceAgentContext}
                 llm={agentLlm}
                 active={
@@ -4919,11 +4905,57 @@ export function App() {
                         s.id === t.id ||
                         normalizeAudioUrl(s.audioUrl) === normalizeAudioUrl(t.url),
                     )
+                    const canUseScore = Boolean(
+                      flashStatus?.installed || flashStatus?.yuePlan?.ready,
+                    )
+                    const canRetakeBar = Boolean(
+                      flashStatus?.installed
+                        && matched?.modelId === 'flash_native'
+                        && /^flash-[a-f0-9]{32}$/.test(matched.id),
+                    )
                     setScoreDrawerTarget({
                       songId: matched?.id || t.id,
                       title: t.title,
                       audioUrl: t.url,
                       initialAbc: matched?.abcScore || t.abcScore || '',
+                      onFlashScore: canUseScore
+                        ? (score) => {
+                            setScoreDrawerTarget(null)
+                            setPlayerViewOpen(false)
+                            setSongScoreAction({
+                              kind: 'use_score',
+                              score,
+                              songId: matched?.id,
+                              title: matched?.title || t.title,
+                              lyrics: matched?.lyrics || t.lyrics || '',
+                              stylePrompt: matched?.stylePrompt || '',
+                              instrumental: matched?.instrumental,
+                              language: matched?.language,
+                              duration: matched?.duration || t.duration,
+                              nonce: Date.now(),
+                            })
+                            setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
+                          }
+                        : undefined,
+                      onFlashBar: canRetakeBar && matched
+                        ? (abcPrefix, bar) => {
+                            setScoreDrawerTarget(null)
+                            setPlayerViewOpen(false)
+                            setSongScoreAction({
+                              kind: 'retake_bar',
+                              songId: matched.id,
+                              title: matched.title || t.title,
+                              abcPrefix,
+                              bar,
+                              lyrics: matched.lyrics,
+                              stylePrompt: matched.stylePrompt,
+                              instrumental: matched.instrumental,
+                              language: matched.language,
+                              nonce: Date.now(),
+                            })
+                            setState((prev) => ({ ...prev, activeTab: 'song', songSubMode: 'song' }))
+                          }
+                        : undefined,
                     })
                   }}
                   onPrevSong={() => handleStepSong(-1)}
@@ -4993,7 +5025,11 @@ export function App() {
                 handleSaveSongAbc(scoreDrawerTarget.songId, abc)
               }
             }}
-            onOpenSettings={() => handleOpenSettings(false)}
+            onOpenSettings={() => {
+              setScoreDrawerTarget(null)
+              setPlayerViewOpen(false)
+              handleOpenSettings('sheetsage2')
+            }}
             onNotify={onNotify}
           />
         </main>

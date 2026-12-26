@@ -33,11 +33,26 @@ export async function parseErrorDetail(res: Response): Promise<string> {
   return `HTTP ${res.status} ${res.statusText || 'Request failed'}`.trim()
 }
 
+/**
+ * Resolve a backend API path. Same-origin relative paths stay relative (Vite dev proxy,
+ * Tauri webview, LAN companion); a desktop shell may inject `window.__SONORA_API_BASE__`
+ * to point the UI at a different backend origin. Absolute URLs pass through untouched.
+ */
+export function apiUrl(path: string): string {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return path
+  const base =
+    typeof window !== 'undefined'
+      ? String((window as unknown as { __SONORA_API_BASE__?: string }).__SONORA_API_BASE__ || '')
+      : ''
+  if (!base) return path
+  return `${base.replace(/\/+$/, '')}${path.startsWith('/') ? path : `/${path}`}`
+}
+
 export async function apiGet<T = unknown>(
   url: string,
   opts?: { signal?: AbortSignal },
 ): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     method: 'GET',
     headers: { Accept: 'application/json' },
     signal: opts?.signal,
@@ -53,7 +68,7 @@ export async function apiPost<T = unknown>(
   body?: unknown,
   opts?: { signal?: AbortSignal },
 ): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -73,7 +88,7 @@ export async function apiPut<T = unknown>(
   body?: unknown,
   opts?: { signal?: AbortSignal },
 ): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -93,7 +108,7 @@ export async function apiPostForm<T = unknown>(
   formData: FormData,
   opts?: { signal?: AbortSignal },
 ): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     method: 'POST',
     headers: { Accept: 'application/json' },
     body: formData,
@@ -109,7 +124,7 @@ export async function apiDelete<T = unknown>(
   url: string,
   opts?: { signal?: AbortSignal },
 ): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     method: 'DELETE',
     headers: { Accept: 'application/json' },
     signal: opts?.signal,
@@ -125,7 +140,7 @@ export async function apiPostBlob(
   body: unknown,
   opts?: { signal?: AbortSignal },
 ): Promise<{ blob: Blob; filename: string | null }> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

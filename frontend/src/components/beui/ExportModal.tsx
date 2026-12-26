@@ -324,10 +324,18 @@ export function ExportModal({
                   {srtPreview}
                 </pre>
               ) : (
-                <p className="text-[11.5px] text-[#6d7588]">
-                  {isZh
-                    ? '点击「生成预览」使用本地 Qwen3-ASR 或云端 Gemini 识别自动对齐生成 SRT 字幕。'
-                    : 'Click Preview SRT — uses local Qwen3-ASR or cloud Gemini for time-aligned subtitles.'}
+                <p className="text-[11.5px] text-[var(--ink-muted)]">
+                  {asrEngine === 'openai_transcribe'
+                    ? isZh
+                      ? '点击「生成预览」使用 OpenAI 语音识别自动对齐生成 SRT 字幕。'
+                      : 'Click Preview SRT — uses OpenAI speech transcription for time-aligned subtitles.'
+                    : asrEngine === 'gemini_transcribe'
+                      ? isZh
+                        ? '点击「生成预览」使用云端 Gemini 识别自动对齐生成 SRT 字幕。'
+                        : 'Click Preview SRT — uses cloud Gemini transcription for time-aligned subtitles.'
+                      : isZh
+                        ? '点击「生成预览」使用本地 Qwen3-ASR 识别自动对齐生成 SRT 字幕。'
+                        : 'Click Preview SRT — uses local Qwen3-ASR for time-aligned subtitles.'}
                 </p>
               )}
             </div>

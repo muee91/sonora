@@ -44,7 +44,7 @@ import {
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
 import { useFocusTrap } from '../lib/hooks/use-focus-trap'
-import { submitKey } from '@/lib/shortcuts'
+import { overlayOpen, submitKey } from '@/lib/shortcuts'
 import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { useAgentSession } from '@/hooks/useAgentSession'
@@ -1343,6 +1343,33 @@ export function SfxView({
     agentSession.clearRun()
     handleGenerate()
   }
+
+  // Primary CTA action mirrored for the window-level ⌘↵ / Ctrl+↵ shortcut when SFX view is active.
+  const triggerPrimaryActionRef = useRef<() => void>(() => {})
+  triggerPrimaryActionRef.current = () => {
+    if (isGenerating) return
+    if (accompanying) {
+      if (!rtReady || uploading) return
+      handleGenerate()
+      return
+    }
+    if (backend.checked && !activeModelReady) return
+    submitSfxComposer()
+  }
+
+  useEffect(() => {
+    if (!isActiveView) return
+    const onKey = (e: KeyboardEvent) => {
+      if (submitKey(e)) {
+        if (overlayOpen()) return
+        if ((e.target as HTMLElement | null)?.closest?.('[data-agent-chat]')) return
+        e.preventDefault()
+        triggerPrimaryActionRef.current()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isActiveView])
 
   return (
     <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">

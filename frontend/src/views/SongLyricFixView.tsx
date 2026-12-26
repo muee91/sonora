@@ -107,6 +107,7 @@ export function SongLyricFixView({
     [state.songHistory],
   )
 
+  const [sourceSongId, setSourceSongId] = useState('')
   const [sourceAudioUrl, setSourceAudioUrl] = useState('')
   const [sourceTitle, setSourceTitle] = useState('')
   const [sourceDuration, setSourceDuration] = useState(0)
@@ -329,13 +330,14 @@ export function SongLyricFixView({
         }
       }
     },
-    [onNotify],
+    [onNotify, isZh],
   )
 
   const loadSongPayload = useCallback(
     (payload: IncomingSongFixPayload) => {
       const url = normalizeAudioUrl(payload.audioUrl)
       const dur = payload.duration || 0
+      setSourceSongId(payload.id || '')
       setSourceAudioUrl(url)
       setSourceTitle(payload.title)
       setSourceDuration(dur)
@@ -379,6 +381,25 @@ export function SongLyricFixView({
     }
   }, [incomingSongFix, loadSongPayload, onClearIncomingSongFix])
 
+  // Keep-alive hygiene: if the currently loaded history song is deleted in Song Studio,
+  // drop the stale sourceAudioUrl so the view switches to the next song or empty state.
+  useEffect(() => {
+    if (!sourceSongId) return
+    const stillExists = state.songHistory.some((s) => s.id === sourceSongId)
+    if (stillExists) return
+    setSourceSongId('')
+    setSourceAudioUrl('')
+    setSourceTitle('')
+    setSourceDuration(0)
+    setOrigLines([])
+    setEditedLines([])
+    setRawTagsLayout([])
+    setTimings([])
+    setPastedLyrics('')
+    setResult(null)
+    setSavedToHistory(false)
+  }, [sourceSongId, state.songHistory])
+
   useEffect(() => {
     if (!sourceAudioUrl && !incomingSongFix && vocalSongs.length > 0) {
       const first = vocalSongs[0]
@@ -397,7 +418,7 @@ export function SongLyricFixView({
         lyricTimingMode: first.lyricTimingMode,
       })
     }
-  }, [sourceAudioUrl, incomingSongFix, vocalSongs, loadSongPayload])
+  }, [sourceAudioUrl, incomingSongFix, vocalSongs, loadSongPayload, isZh])
 
   const handleSelectLine = (idx: number) => {
     playUiSound('tick', soundEnabled)

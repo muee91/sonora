@@ -11,6 +11,7 @@ import {
   type RemoteGenerateTtsInput,
   type RemotePresetsDto,
   type RemoteSfxTrackType,
+  type RemoteVoicePresetDto,
 } from './remote-client'
 
 export type RemoteCreateMode = 'tts' | 'sfx' | 'song'
@@ -46,6 +47,54 @@ export const INITIAL_REMOTE_CREATE_DRAFT: RemoteCreateDraft = {
   songInstrumental: false,
   songDuration: 60,
   songLang: 'zh',
+}
+
+/** RemoteGenerateSongReq.duration_sec contract (remote_control.py: ge=15, le=240). */
+export const REMOTE_SONG_DURATION_MIN = 15
+export const REMOTE_SONG_DURATION_MAX = 240
+export const REMOTE_SONG_DURATION_OPTIONS: readonly number[] = [15, 30, 60, 90, 120, 150, 180, 240]
+
+export function clampRemoteSongDuration(sec: number): number {
+  if (!Number.isFinite(sec)) return 60
+  return Math.max(REMOTE_SONG_DURATION_MIN, Math.min(REMOTE_SONG_DURATION_MAX, Math.round(sec)))
+}
+
+const HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
+const LATIN_RE = /[A-Za-z]/
+
+/**
+ * TTS `language` follows what is actually being spoken, not the phone UI locale:
+ * Han script -> zh-CN, Latin script -> en-US, otherwise the selected voice's language,
+ * and only as a last resort the UI locale.
+ */
+export function deriveRemoteTtsLanguage(text: string, voiceLang: string | null | undefined, isZh: boolean): string {
+  if (HAN_RE.test(text)) return 'zh-CN'
+  if (LATIN_RE.test(text)) return 'en-US'
+  const lang = String(voiceLang || '').trim().toLowerCase()
+  if (lang.startsWith('zh')) return 'zh-CN'
+  if (lang.startsWith('en')) return 'en-US'
+  return isZh ? 'zh-CN' : 'en-US'
+}
+
+/**
+ * Voices selectable on the phone for the installed TTS engines (mirrors remote_generate_tts):
+ * cloud voices need a Gemini engine; local voices need Breeze or CosyVoice3. Text-only `design`
+ * voices (persona prompt, no reference audio) only synthesize on Breeze, so they are hidden when
+ * CosyVoice3 is the only local engine.
+ */
+export function filterRemoteVoicesForEngines(
+  voices: readonly RemoteVoicePresetDto[],
+  engines: readonly string[],
+): RemoteVoicePresetDto[] {
+  const hasBreeze = engines.includes('breeze-tts-2')
+  const hasCosy = engines.includes('cosyvoice3-tts')
+  const hasCloud = engines.some((eng) => eng.startsWith('gemini-'))
+  return voices.filter((v) => {
+    if (v.source === 'cloud') return hasCloud
+    if (!hasBreeze && !hasCosy) return false
+    if (v.source === 'design' && !hasBreeze) return false
+    return true
+  })
 }
 
 interface RemoteCreateTabProps {
@@ -109,17 +158,11 @@ export function RemoteCreateTab({
   const sfxReady = Boolean(caps?.sfx)
   const songReady = Boolean(caps?.song)
 
-  // Filter voices to those compatible with active TTS engines
-  const availableVoices = useMemo(() => {
-    const all = presets?.voices ?? []
-    const engines = caps?.tts_engines ?? []
-    const hasLocal = engines.includes('breeze-tts-2') || engines.includes('cosyvoice3-tts')
-    const hasCloud = engines.some((eng) => eng.startsWith('gemini-'))
-    return all.filter((v) => {
-      if (v.source === 'cloud') return hasCloud
-      return hasLocal
-    })
-  }, [presets?.voices, caps?.tts_engines])
+  // Filter voices to those compatible with active TTS engines (mirrors remote_generate_tts model fallback)
+  const availableVoices = useMemo(
+    () => filterRemoteVoicesForEngines(presets?.voices ?? [], caps?.tts_engines ?? []),
+    [presets?.voices, caps?.tts_engines],
+  )
 
   useEffect(() => {
     if (availableVoices.length > 0 && !availableVoices.some((v) => v.id === ttsVoiceId)) {
@@ -136,14 +179,20 @@ export function RemoteCreateTab({
     }
   }, [onDraftChange, presets?.sfx_defaults, sfxDuration])
 
-  // Align default song duration with backend song_defaults (safe fallback 60s when missing)
+  // Align default song duration with backend song_defaults (RemoteGenerateSongReq allows 15..240s)
   useEffect(() => {
     const backendDefault = presets?.song_defaults?.duration_sec
     if (typeof backendDefault !== 'number' || !Number.isFinite(backendDefault) || backendDefault <= 0) return
-    const safeDefault = Math.round(backendDefault)
-    if (![30, 60, 90, 120].includes(safeDefault)) return
+    const safeDefault = clampRemoteSongDuration(backendDefault)
     onDraftChange((prev) => (prev.songDuration === safeDefault ? prev : { ...prev, songDuration: safeDefault }))
   }, [onDraftChange, presets?.song_defaults?.duration_sec])
+
+  const songDurationOptions = useMemo(() => {
+    const current = clampRemoteSongDuration(songDuration)
+    return REMOTE_SONG_DURATION_OPTIONS.includes(current)
+      ? [...REMOTE_SONG_DURATION_OPTIONS]
+      : [...REMOTE_SONG_DURATION_OPTIONS, current].sort((a, b) => a - b)
+  }, [songDuration])
 
   const sfxMaxDur = Math.max(4, Math.min(60, Math.round(presets?.sfx_defaults?.max_duration || 30)))
 
@@ -157,7 +206,11 @@ export function RemoteCreateTab({
         text,
         voice_id: ttsVoiceId,
         style: ttsStyle.trim(),
-        language: isZh ? 'zh-CN' : 'en-US',
+        language: deriveRemoteTtsLanguage(
+          text,
+          availableVoices.find((v) => v.id === ttsVoiceId)?.lang,
+          isZh,
+        ),
       })
       if (submitted) {
         onDraftChange((prev) => ({ ...prev, ttsText: '', ttsStyle: '' }))
@@ -667,10 +720,11 @@ export function RemoteCreateTab({
                       onChange={(e) => onDraftChange((prev) => ({ ...prev, songDuration: Number(e.target.value) }))}
                       className="w-full min-h-[44px] rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-strong)] px-3 text-base text-[var(--ink-primary)] disabled:opacity-50"
                     >
-                      <option value={30}>30s</option>
-                      <option value={60}>60s</option>
-                      <option value={90}>90s</option>
-                      <option value={120}>120s</option>
+                      {songDurationOptions.map((sec) => (
+                        <option key={sec} value={sec}>
+                          {sec}s
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div className="space-y-1.5">

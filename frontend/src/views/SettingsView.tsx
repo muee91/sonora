@@ -4717,9 +4717,16 @@ export function SettingsView({
                             return (
                               <div
                                 key={addon.id}
-                                data-settings-target={addon.id === 'cosyvoice3_vc' ? 'cosyvoice3' : addon.id.startsWith('magenta_rt') ? addon.id : undefined}
+                                data-settings-target={
+                                  addon.id === 'cosyvoice3_vc'
+                                    ? 'cosyvoice3'
+                                    : addon.id === 'sheetsage2' || addon.id.startsWith('magenta_rt')
+                                      ? addon.id
+                                      : undefined
+                                }
                                 className={`px-5 py-4 transition-colors ${
-                                  (addon.id === 'cosyvoice3_vc' && highlightedTarget === 'cosyvoice3') || (addon.id.startsWith('magenta_rt') && highlightedTarget === addon.id)
+                                  (addon.id === 'cosyvoice3_vc' && highlightedTarget === 'cosyvoice3')
+                                  || ((addon.id === 'sheetsage2' || addon.id.startsWith('magenta_rt')) && highlightedTarget === addon.id)
                                     ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
                                     : ''
                                 }`}

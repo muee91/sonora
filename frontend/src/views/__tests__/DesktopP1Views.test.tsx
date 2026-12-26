@@ -229,6 +229,7 @@ describe('Desktop blind review P1 view behaviors', () => {
       root.unmount()
     })
     container.remove()
+    vi.unstubAllGlobals()
     globalThis.fetch = originalFetch
     vi.restoreAllMocks()
   })
@@ -276,6 +277,7 @@ describe('Desktop blind review P1 view behaviors', () => {
   })
 
   it('keeps accompaniment setup independent of Stable Audio readiness and controls', async () => {
+    vi.stubGlobal('fetch', installDefaultFetchMock())
     const state = getDefaultState()
     state.sfx.trackType = 'music'
     const onOpenSettings = vi.fn()

@@ -15,6 +15,7 @@ export type SettingsFocusTarget =
   | 'models'
   | 'breeze'
   | 'cosyvoice3'
+  | 'sheetsage2'
   | 'magenta_rt2'
   | 'magenta_rt3'
   | 'sfx'
@@ -891,6 +892,32 @@ export interface CoverGenRequest {
   customPrompt?: string
 }
 
+export type SongScoreAction =
+  | {
+      kind: 'use_score'
+      score: string
+      songId?: string
+      title?: string
+      lyrics?: string
+      stylePrompt?: string
+      instrumental?: boolean
+      language?: string
+      duration?: number
+      nonce: number
+    }
+  | {
+      kind: 'retake_bar'
+      songId: string
+      title: string
+      abcPrefix: string
+      bar: number
+      lyrics?: string
+      stylePrompt?: string
+      instrumental?: boolean
+      language?: string
+      nonce: number
+    }
+
 export interface SharedViewProps {
   onTaskResult?: (result: import('./lib/mediaLibrary').TaskResult) => void
   locale: Locale
@@ -923,9 +950,6 @@ export interface SharedViewProps {
   incomingSongFix?: IncomingSongFixPayload | null
   onClearIncomingSongFix?: () => void
   onSendSongToLyricFix?: (payload: IncomingSongFixPayload) => void
-  incomingScore?: { abc: string; title: string; instrumental?: boolean; nonce: number } | null
-  onClearIncomingScore?: () => void
-  onSendScoreToYue2?: (abc: string, title: string, instrumental?: boolean) => void
   onSaveSongAbc?: (songId: string, abc: string) => void
   generatingCoverKeys?: Record<string, boolean>
   onGenerateCover?: (req: CoverGenRequest) => Promise<string | null>
