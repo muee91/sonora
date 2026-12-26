@@ -79,12 +79,14 @@ HIDDEN_IMPORTS: Tuple[str, ...] = (
     "agent_tools",
     "agent_verifier",
     "breeze_engine",
+    "beat_tracker",
     "download_mirrors",
     "local_llm_engine",
     "paths_config",
     "remote_control",
     "sfx_engine",
     "sfx_worker",
+    "speech_addons",
     "email.mime.multipart",
     "email.mime.text",
 )
@@ -642,7 +644,7 @@ def build_sidecar(
                 cmd += ["--add-data", f"{src_abs}{sep}{dst_rel}"]
         for mod in HIDDEN_IMPORTS:
             cmd += ["--hidden-import", mod]
-        for pkg in ("uvicorn",):
+        for pkg in ("uvicorn", "espeakng_loader"):
             cmd += ["--collect-all", pkg]
 
         cmd.append(str(PROJECT_DIR / "server.py"))

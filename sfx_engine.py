@@ -28,6 +28,8 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 
 IS_WINDOWS = sys.platform == "win32"
 DEFAULT_SFX_MODEL_KEY = "medium"
+AUDIO_CONDITIONING_BACKEND = "audiocpp_server"
+AUDIO_CONDITIONED_MODES = frozenset({"init_audio", "inpaint_audio"})
 SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "medium",
@@ -38,6 +40,14 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
         "gguf_sha256": "d239eba564bd049b6fc0b103ee51cf179dc1a836ac7904c0d50088c6d45018a3",
         "gguf_size_bytes": 3582601408,
         "gguf_size_gb": 3.58,
+        "gguf_f16_addon_id": "stable_audio_medium_f16",
+        "gguf_f16_filename": "stable-audio-3-medium-f16.gguf",
+        "gguf_f16_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-f16.gguf",
+        "gguf_f16_sha256": "539df1f5794242c01152894f00e3454182f8974e07952f72417786c08ff33dcc",
+        "gguf_f16_size_bytes": 5834365856,
+        "gguf_f16_size_gb": 5.83,
+        "supports_audio_conditioning": True,
+        "audio_conditioning_backend": AUDIO_CONDITIONING_BACKEND,
         "size_gb": 5.83,
         "max_duration": 380,
         "recommended": True,
@@ -60,6 +70,14 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
         "gguf_sha256": "bfe435d2c5841868a7025433929ee250e51e491be369a279f341221539c71841",
         "gguf_size_bytes": 1683576512,
         "gguf_size_gb": 1.68,
+        "gguf_f16_addon_id": "stable_audio_small_sfx_f16",
+        "gguf_f16_filename": "stable-audio-3-small-sfx-f16.gguf",
+        "gguf_f16_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-f16.gguf",
+        "gguf_f16_sha256": "0ecda5dbf3b4107eb63678535b387e6e53289b622db2164f17ff13f9d0eb19a9",
+        "gguf_f16_size_bytes": 2358472992,
+        "gguf_f16_size_gb": 2.36,
+        "supports_audio_conditioning": True,
+        "audio_conditioning_backend": AUDIO_CONDITIONING_BACKEND,
         "size_gb": 3.49,
         "max_duration": 120,
         "recommended": False,
@@ -82,6 +100,14 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
         "gguf_sha256": "a6d9176e11b857409b28cf5a69f4fefd8f3e61907b3b10d867f1f4c0a7eb9418",
         "gguf_size_bytes": 1683576608,
         "gguf_size_gb": 1.68,
+        "gguf_f16_addon_id": "stable_audio_small_music_f16",
+        "gguf_f16_filename": "stable-audio-3-small-music-f16.gguf",
+        "gguf_f16_url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-f16.gguf",
+        "gguf_f16_sha256": "560ea1505deadf6c37689b672bda13be6cfbc6e996eaf574cac7f546347e3754",
+        "gguf_f16_size_bytes": 2358473088,
+        "gguf_f16_size_gb": 2.36,
+        "supports_audio_conditioning": True,
+        "audio_conditioning_backend": AUDIO_CONDITIONING_BACKEND,
         "size_gb": 3.49,
         "max_duration": 120,
         "recommended": False,
@@ -151,6 +177,18 @@ def active_sfx_model_id(model_key: Optional[str] = None) -> str:
     if is_apple_silicon():
         return str(spec["repo_id"])
     return f"audio-cpp/audio.cpp-gguf/{spec['gguf_filename']}"
+
+
+def audio_conditioning_routes_via_audiocpp(audio_input_kind: Optional[str] = None) -> bool:
+    """Confirm audio-conditioned Stable Audio 3 jobs route via audiocpp_server on BOTH macOS and Windows.
+
+    ``mlx-audio`` drops the SAME encoder weights (``_UNUSED_KEYS``) and hardcodes zero local
+    conditioning, so ``init_audio``, ``inpaint_audio``, and continuation always route through
+    ``audiocpp_server`` on Apple Silicon Metal as well as Windows Vulkan/CUDA/CPU.
+    """
+    if audio_input_kind is None:
+        return True
+    return str(audio_input_kind).strip().lower() in AUDIO_CONDITIONED_MODES
 
 
 def detect_apple_chip_name() -> str:
@@ -474,9 +512,52 @@ class SfxEngineManager:
         """Register a callback invoked before activating MLX SFX worker (for single-slot memory eviction)."""
         self._before_start_hook = hook
 
-    def gguf_model_path(self, model_key: str) -> Path:
+    def gguf_model_path(self, model_key: str, *, precision: str = "q8_0") -> Path:
         spec = SFX_MODEL_MAP.get(model_key) or SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]
+        if (precision or "q8_0").strip().lower() == "f16":
+            addon_id = str(spec.get("gguf_f16_addon_id") or "")
+            if self.addon_manager is not None and addon_id:
+                try:
+                    addon_paths = self.addon_manager.addon_file_paths(addon_id)
+                    if addon_paths and addon_paths[0].is_file() and addon_paths[0].stat().st_size > 0:
+                        return addon_paths[0]
+                except Exception:
+                    pass
+            return self.models_root / "sfx" / "gguf" / str(spec["gguf_f16_filename"])
         return self.models_root / "sfx" / "gguf" / str(spec["gguf_filename"])
+
+    def resolve_audio_conditioning_gguf(
+        self,
+        model_key: Optional[str] = None,
+        *,
+        prefer_f16: bool = True,
+    ) -> Optional[Path]:
+        """Locate an installed Stable Audio 3 GGUF (F16 preferred, Q8_0 fallback) for audiocpp_server."""
+        primary = (model_key or self.get_active_model_id()).strip()
+        ordered_keys: List[str] = []
+        for cand in (primary, "medium", "small-music", "small-sfx"):
+            if cand in SFX_MODEL_MAP and cand not in ordered_keys:
+                ordered_keys.append(cand)
+        precisions = ("f16", "q8_0") if prefer_f16 else ("q8_0", "f16")
+        for key in ordered_keys:
+            for prec in precisions:
+                p = self.gguf_model_path(key, precision=prec)
+                if p.is_file() and p.stat().st_size > 0:
+                    return p
+        return None
+
+    def audio_conditioning_capabilities(self, model_key: Optional[str] = None) -> Dict[str, Any]:
+        """Return cross-platform capability metadata for init_audio / inpaint_audio / continuation."""
+        gguf = self.resolve_audio_conditioning_gguf(model_key, prefer_f16=True)
+        return {
+            "supported": True,
+            "routes_via_audiocpp": audio_conditioning_routes_via_audiocpp(),
+            "backend": AUDIO_CONDITIONING_BACKEND,
+            "modes": ["init_audio", "inpaint_audio", "continuation"],
+            "mlx_same_encoder_available": False,
+            "gguf_ready": gguf is not None,
+            "gguf_path": str(gguf) if gguf is not None else "",
+        }
 
     def _scan_gguf_model(self, model_key: str) -> Tuple[Optional[Path], float, float]:
         p = self.gguf_model_path(model_key)
@@ -779,6 +860,8 @@ class SfxEngineManager:
             if mid == active_mid:
                 active_snap = snap
                 active_size_gb = sz_gb
+            f16_path = self.gguf_model_path(mid, precision="f16")
+            f16_installed = bool(f16_path.is_file() and f16_path.stat().st_size > 0)
             models_status.append({
                 "id": mid,
                 "repo_id": repo,
@@ -787,6 +870,11 @@ class SfxEngineManager:
                 "desc_zh": spec["desc_zh"],
                 "desc_en": spec["desc_en"],
                 "size_gb": display_size_gb,
+                "gguf_f16_addon_id": spec["gguf_f16_addon_id"],
+                "gguf_f16_size_gb": spec["gguf_f16_size_gb"],
+                "gguf_f16_installed": f16_installed,
+                "supports_audio_conditioning": True,
+                "audio_conditioning_backend": AUDIO_CONDITIONING_BACKEND,
                 "max_duration": model_max_dur,
                 "installed": is_inst,
                 "size_mb": sz_mb,
@@ -841,6 +929,9 @@ class SfxEngineManager:
             "memory_mb": round(mem_mb, 1),
             "port": self._port,
             "backend": backend_name,
+            "supports_audio_conditioning": True,
+            "audio_conditioning_backend": AUDIO_CONDITIONING_BACKEND,
+            "audio_conditioning": self.audio_conditioning_capabilities(active_mid),
             "device_name": detect_apple_chip_name(),
             "install": inst_copy,
             "license_tier": "community_commercial",
@@ -964,30 +1055,60 @@ class SfxEngineManager:
         seed: Optional[int] = None,
         track_type: str = "sfx",
         normalize: bool = True,
+        audio_path: Optional[Path] = None,
+        audio_input_kind: Optional[str] = None,
+        init_noise_level: float = 0.5,
+        inpaint_mask_start_sec: Optional[Any] = None,
+        inpaint_mask_end_sec: Optional[Any] = None,
+        prefer_f16: bool = True,
     ) -> dict:
-        if not is_apple_silicon():
+        audio_conditioned = audio_path is not None or bool((audio_input_kind or "").strip())
+        if audio_conditioned or not is_apple_silicon():
             if self.addon_manager is None:
                 raise RuntimeError("Stable Audio 3 GGUF 引擎尚未连接 audio.cpp 管理器。")
             active_mid = self.get_active_model_id()
             spec = SFX_MODEL_MAP.get(active_mid) or SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]
-            gguf_path = self.gguf_model_path(active_mid)
-            if not gguf_path.is_file() or gguf_path.stat().st_size <= 0:
-                raise RuntimeError(f"当前选中的 {spec['label_zh']} GGUF 权重尚未下载，请前往「引擎与设置」一键下载。")
+            if audio_conditioned:
+                gguf_path = self.resolve_audio_conditioning_gguf(active_mid, prefer_f16=prefer_f16)
+                if gguf_path is None:
+                    raise RuntimeError(
+                        "音频引导 / 局部重绘 / 续写需要已安装的 Stable Audio 3 GGUF（如 Medium F16 / Q8_0），"
+                        "请前往「引擎与设置」下载安装（macOS mlx-audio 不含 SAME 编码器，均由 audio.cpp 统一执行）。"
+                    )
+            else:
+                gguf_path = self.gguf_model_path(active_mid)
+                if not gguf_path.is_file() or gguf_path.stat().st_size <= 0:
+                    f16_cand = self.gguf_model_path(active_mid, precision="f16")
+                    if f16_cand.is_file() and f16_cand.stat().st_size > 0:
+                        gguf_path = f16_cand
+                    else:
+                        raise RuntimeError(
+                            f"当前选中的 {spec['label_zh']} GGUF 权重尚未下载，请前往「引擎与设置」一键下载。"
+                        )
             t0 = time.perf_counter()
             from sfx_worker import format_track_prompt
             eff_prompt = format_track_prompt(prompt, track_type)
             max_dur = float(spec.get("max_duration", 120))
             dur = max(0.5, min(float(duration), max_dur))
-            wav_bytes, sr = self.addon_manager.generate_stable_audio_gguf(
-                gguf_path=gguf_path,
-                prompt=eff_prompt,
-                duration_sec=dur,
-                negative_prompt=(negative_prompt or "").strip(),
-                steps=int(steps),
-                cfg_scale=float(cfg_scale),
-                seed=seed,
-                timeout=480 if dur > 60.0 else 240,
-            )
+            gguf_kwargs: Dict[str, Any] = {
+                "gguf_path": gguf_path,
+                "prompt": eff_prompt,
+                "duration_sec": dur,
+                "negative_prompt": (negative_prompt or "").strip(),
+                "steps": int(steps),
+                "cfg_scale": float(cfg_scale),
+                "seed": seed,
+                "timeout": 480 if dur > 60.0 else 240,
+            }
+            if audio_conditioned:
+                gguf_kwargs.update({
+                    "audio_path": audio_path,
+                    "audio_input_kind": audio_input_kind,
+                    "init_noise_level": float(init_noise_level),
+                    "inpaint_mask_start_sec": inpaint_mask_start_sec,
+                    "inpaint_mask_end_sec": inpaint_mask_end_sec,
+                })
+            wav_bytes, sr = self.addon_manager.generate_stable_audio_gguf(**gguf_kwargs)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(wav_bytes)
             peak_db = self._measure_wav_peak_db(wav_bytes)
@@ -1005,6 +1126,8 @@ class SfxEngineManager:
                 "track_type": (track_type or "sfx").strip().lower(),
                 "normalized": False,
                 "peak_db": peak_db,
+                "backend": AUDIO_CONDITIONING_BACKEND,
+                "audio_input_kind": (audio_input_kind or "").strip().lower() if audio_conditioned else "",
             }
 
         with self._infer_lock:
