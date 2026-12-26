@@ -142,10 +142,12 @@ def parallel(url, offset, size, cancel, write):
     pending = deque()
     width = min(2, WIDTH)
     with ExitStack() as stack:
-        stack.callback(connections.close)
         pool = stack.enter_context(
             ThreadPoolExecutor(max_workers=WIDTH, thread_name_prefix="model-range")
         )
+        # Registered after the pool so LIFO unwind closes sockets first, unblocking workers
+        # immediately on Pause/Cancel instead of waiting 30s in pool.shutdown(wait=True).
+        stack.callback(connections.close)
         try:
             while end < size or pending:
                 while end < size and len(pending) < width:
@@ -186,7 +188,14 @@ def transfer(url, part, size, cancel, multi, progress, restart=False):
             span = f"bytes={offset}-" if offset and not restart else None
             with request(url, span) as res:
                 if res.status == 200:
-                    if res.headers.get("Content-Length") not in (None, str(size)):
+                    cl = res.headers.get("Content-Length")
+                    # Require an exact Content-Length match whenever size is known so a
+                    # chunked captive-portal/proxy error page (Content-Length: None) never
+                    # truncates a multi-GB .part resume file to 0 bytes.
+                    if size > 0:
+                        if cl != str(size):
+                            raise OSError("文件大小与清单不符")
+                    elif cl not in (None, str(size)):
                         raise OSError("文件大小与清单不符")
                     if offset:
                         out.seek(0)
@@ -248,42 +257,54 @@ def download(url, target, part, size, expected, cancel, progress=lambda n: None)
     if part.is_symlink() or target.is_symlink():
         raise ValueError("模型路径不能是符号链接")
     urls = resolve_download_urls(url) or [url]
-    source_index = 0
-    multi = True
-    restart = False
-    for attempt in range(4):
-        check(cancel)
-        try:
-            transfer(
-                urls[source_index % len(urls)], part, size, cancel, multi, progress, restart
-            )
-            if not verify(part, size, expected, cancel):
-                part.unlink()
-                raise OSError("文件校验失败")
-            check(cancel)
-            os.replace(part, target)
-            return size
-        except (BadRange, OSError, http.client.HTTPException) as exc:
-            invalid_range = isinstance(exc, BadRange) or (
-                isinstance(exc, urllib.error.HTTPError) and exc.code == 416
-            )
-            if isinstance(exc, urllib.error.HTTPError):
-                exc.close()
-            # Try a single open-ended range first. Keep the prefix until a
-            # full response with matching length is available.
-            # A server ignoring Range may still serve a valid full file.
-            # Retry that origin before moving to a slower mirror.
-            if not invalid_range or restart:
-                source_index += 1
-            if invalid_range and not multi:
-                restart = True
-            multi = False
-            if attempt == 3:
-                if isinstance(exc, OSError):
-                    raise RuntimeError(_friendly_os_error(exc, f"{target.name} 下载失败")) from exc
-                raise RuntimeError(f"{target.name} 下载失败，请重试") from exc
-            if not invalid_range:
-                cancel.wait(2**attempt)
+    # Walk every mirror candidate in order (so official huggingface.co at urls[2] is always
+    # reachable after ModelScope + HF-Mirror), and retry a single-url list up to 4 rounds.
+    passes = max(1, (4 + len(urls) - 1) // len(urls))
+    last_exc: Exception | None = None
+    attempt = 0
+    for round_idx in range(passes):
+        for url_idx, candidate in enumerate(urls):
+            is_last_mirror = round_idx == passes - 1 and url_idx == len(urls) - 1
+            # Reset range/resume posture on every mirror switch so a prior mirror's
+            # BadRange fallback never forces the next mirror to omit Range and wipe .part.
+            multi = True
+            restart = False
+            while True:
+                check(cancel)
+                try:
+                    transfer(candidate, part, size, cancel, multi, progress, restart)
+                    if not verify(part, size, expected, cancel):
+                        part.unlink()
+                        raise OSError("文件校验失败")
+                    check(cancel)
+                    os.replace(part, target)
+                    return size
+                except (BadRange, OSError, http.client.HTTPException) as exc:
+                    last_exc = exc
+                    invalid_range = isinstance(exc, BadRange) or (
+                        isinstance(exc, urllib.error.HTTPError) and exc.code == 416
+                    )
+                    if isinstance(exc, urllib.error.HTTPError):
+                        exc.close()
+                    # Try a single open-ended range first, keeping the prefix; if this origin
+                    # ignores Range completely, retry it once without Range before switching
+                    # mirrors (transfer() refuses to truncate .part unless Content-Length == size).
+                    if invalid_range and not restart:
+                        if not multi:
+                            restart = True
+                        multi = False
+                        continue
+                    attempt += 1
+                    if is_last_mirror:
+                        if isinstance(exc, OSError):
+                            raise RuntimeError(
+                                _friendly_os_error(exc, f"{target.name} 下载失败")
+                            ) from exc
+                        raise RuntimeError(f"{target.name} 下载失败，请重试") from exc
+                    cancel.wait(2 ** min(attempt - 1, 3))
+                    break
+    assert last_exc is not None
+    raise RuntimeError(f"{target.name} 下载失败，请重试") from last_exc
 
 
 def metered(part, size, report):

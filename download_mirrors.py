@@ -61,9 +61,11 @@ def resolve_download_urls(url: str, source: Optional[str] = None) -> List[str]:
         if hf_ep and "huggingface.co" not in hf_ep:
             candidates.append(f"{hf_ep}/{repo_key}/resolve/{rev}/{subpath}")
 
+        # ModelScope mirrors track the default branch only; rewriting a commit-SHA-pinned
+        # URL to /resolve/master/ serves floating upstream weights that fail SHA-256 checks.
         ms_url = (
             f"https://modelscope.cn/models/{repo_key}/resolve/master/{subpath}"
-            if repo_key in MODELSCOPE_SUPPORTED_HF_REPOS
+            if repo_key in MODELSCOPE_SUPPORTED_HF_REPOS and rev in ("main", "master")
             else None
         )
         hfm_url = f"https://hf-mirror.com/{repo_key}/resolve/{rev}/{subpath}"

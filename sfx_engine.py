@@ -6,10 +6,13 @@ import atexit
 from collections import deque
 import fnmatch
 import http.client
+import io
 import json
+import math
 import os
 import platform
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -18,6 +21,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import wave
 import model_download
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -440,6 +444,7 @@ class SfxEngineManager:
         self._infer_lock = threading.Lock()
         self._infer_owner_tid: Optional[int] = None
         self._proc: Optional[subprocess.Popen] = None
+        self._worker_token: str = ""
         self._port: int = self._resolve_port()
         self._before_start_hook: Optional[Any] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
@@ -501,6 +506,52 @@ class SfxEngineManager:
 
     def _pid_file(self) -> Path:
         return self.work_dir / "sfx_worker.pid"
+
+    def _token_file(self) -> Path:
+        return self.work_dir / "sfx_worker.token"
+
+    def _read_worker_token(self) -> str:
+        if self._worker_token:
+            return self._worker_token
+        try:
+            tf = self._token_file()
+            if tf.is_file():
+                tok = tf.read_text(encoding="utf-8").strip()
+                if tok:
+                    self._worker_token = tok
+                    return tok
+        except OSError:
+            pass
+        return ""
+
+    @staticmethod
+    def _measure_wav_peak_db(wav_bytes: bytes) -> float:
+        """Compute sample peak in dBFS directly from PCM16/24/32 WAV bytes."""
+        try:
+            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                sw = wf.getsampwidth()
+                nframes = wf.getnframes()
+                if nframes <= 0 or sw not in (2, 3, 4):
+                    return -120.0
+                raw = wf.readframes(nframes)
+            import numpy as np
+
+            if sw == 2:
+                arr = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+            elif sw == 3:
+                u8 = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+                val = u8[:, 0] | (u8[:, 1] << 8) | (u8[:, 2] << 16)
+                arr = ((val ^ 0x800000) - 0x800000).astype(np.float32) / 8388608.0
+            else:
+                arr = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+            if arr.size == 0:
+                return -120.0
+            peak = float(np.max(np.abs(arr)))
+            if peak <= 1e-9:
+                return -120.0
+            return round(20.0 * math.log10(peak), 2)
+        except Exception:
+            return 0.0
 
     def _log_file(self) -> Path:
         return self.work_dir / "sfx_worker.log"
@@ -578,7 +629,10 @@ class SfxEngineManager:
     ) -> Tuple[int, dict]:
         url = f"{self._base_url()}{path}"
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        headers = {"Content-Type": "application/json"} if payload is not None else {}
+        headers: Dict[str, str] = {"Content-Type": "application/json"} if payload is not None else {}
+        token = self._read_worker_token()
+        if token:
+            headers["X-Sonora-Worker-Token"] = token
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with _LOOPBACK_OPENER.open(req, timeout=timeout) as resp:
@@ -826,8 +880,18 @@ class SfxEngineManager:
 
                 log_file = self._log_file()
                 self._truncate_log_if_large(log_file)
+                token = secrets.token_urlsafe(32)
+                self._worker_token = token
+                try:
+                    tf = self._token_file()
+                    tf.write_text(token, encoding="utf-8")
+                    if os.name == "posix":
+                        os.chmod(tf, 0o600)
+                except OSError:
+                    pass
                 env = os.environ.copy()
                 env["PYTHONUNBUFFERED"] = "1"
+                env["SONORA_SFX_WORKER_TOKEN"] = token
                 sfx_out_dir = self.sfx_out_dir
                 sfx_out_dir.mkdir(parents=True, exist_ok=True)
                 log_fh = open(log_file, "a", encoding="utf-8")
@@ -926,6 +990,7 @@ class SfxEngineManager:
             )
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(wav_bytes)
+            peak_db = self._measure_wav_peak_db(wav_bytes)
             self.invalidate_status_cache()
             return {
                 "ok": True,
@@ -939,6 +1004,7 @@ class SfxEngineManager:
                 "effective_prompt": eff_prompt,
                 "track_type": (track_type or "sfx").strip().lower(),
                 "normalized": False,
+                "peak_db": peak_db,
             }
 
         with self._infer_lock:
@@ -973,7 +1039,7 @@ class SfxEngineManager:
                 self._infer_owner_tid = None
 
     def is_busy(self) -> bool:
-        return self._infer_lock.locked()
+        return self._infer_lock.locked() or self._start_lock.locked()
 
     def unload(self, fast: bool = False, force: bool = False) -> dict:
         """Unload weights and stop the worker process completely so macOS/Win/Linux reclaims memory."""
@@ -1026,11 +1092,13 @@ class SfxEngineManager:
                         except Exception:
                             pass
                 self._proc = None
+                self._worker_token = ""
         finally:
             if acquired:
                 self._infer_lock.release()
             try:
                 self._pid_file().unlink(missing_ok=True)
+                self._token_file().unlink(missing_ok=True)
             except Exception:
                 pass
             self.invalidate_status_cache()

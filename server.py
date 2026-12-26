@@ -387,12 +387,16 @@ sfx_manager.set_addon_manager(addon_manager)
 breeze_manager.set_pre_upgrade_hook(addon_manager.shutdown)
 
 _SLOT_EVICT_LOCK = threading.Lock()
+_HEAVY_ACTIVITY_SLOTS = Literal["breeze", "addons", "sfx", "flash", "local_llm"]
 _LAST_HEAVY_ACTIVITY: Dict[str, float] = {
     "flash": time.monotonic(),
     "breeze": time.monotonic(),
     "addons": time.monotonic(),
     "sfx": time.monotonic(),
+    "local_llm": time.monotonic(),
 }
+# Post-completion grace window (seconds) so engines aren't evicted immediately after a job finishes.
+_IDLE_POST_FINISH_GRACE_SEC = 120.0
 _IDLE_REAPER_STARTED = False
 _IDLE_UNLOAD_ALLOWED = (0, 5, 10, 30)
 
@@ -411,7 +415,7 @@ def _idle_unload_minutes() -> int:
     return val if val in _IDLE_UNLOAD_ALLOWED else 10
 
 
-def _touch_heavy_activity(slot: Literal["breeze", "addons", "sfx", "flash"]) -> None:
+def _touch_heavy_activity(slot: _HEAVY_ACTIVITY_SLOTS) -> None:
     _LAST_HEAVY_ACTIVITY[slot] = time.monotonic()
 
 
@@ -423,15 +427,25 @@ def _release_inactive_engines(*, keep=None, stale_before=None) -> List[str]:
         "breeze": breeze_manager,
         "addons": addon_manager,
         "sfx": sfx_manager,
+        "local_llm": local_llm_manager,
     }
     if not _SLOT_EVICT_LOCK.acquire(timeout=1.0 if keep is None else 2.0):
         return []
     try:
+        now = time.monotonic()
         for slot, manager in managers.items():
             if slot == keep:
                 continue
-            if stale_before is not None and _LAST_HEAVY_ACTIVITY.get(slot, float("inf")) > stale_before:
+            # Local LLM is small and runs alongside audio engines during interactive work;
+            # only the idle reaper (stale_before is not None) auto-unloads it.
+            if slot == "local_llm" and stale_before is None:
                 continue
+            last_act = _LAST_HEAVY_ACTIVITY.get(slot, float("inf"))
+            if stale_before is not None:
+                if last_act > stale_before:
+                    continue
+                if slot != "flash" and (now - last_act) < _IDLE_POST_FINISH_GRACE_SEC:
+                    continue
             try:
                 if slot == "flash":
                     if not manager.running():
@@ -439,7 +453,15 @@ def _release_inactive_engines(*, keep=None, stale_before=None) -> List[str]:
                     # Do not race a Native launch/session submission. release()
                     # also checks queued, paused and disconnected sessions.
                     with song_dispatch.eviction():
-                        manager.release(idle_grace_sec=120.0 if stale_before is not None else 0.0)
+                        manager.release(idle_grace_sec=_IDLE_POST_FINISH_GRACE_SEC if stale_before is not None else 0.0)
+                elif slot == "local_llm":
+                    if not manager.is_running():
+                        continue
+                    if manager.is_busy():
+                        if stale_before is not None:
+                            _touch_heavy_activity("local_llm")
+                        continue
+                    manager.unload()
                 else:
                     loaded = manager.is_heavy_model_loaded() if slot == "addons" else manager.is_running()
                     if not loaded:
@@ -497,6 +519,16 @@ def _activate_heavy_audio_slot(target_slot: Literal["breeze", "addons", "sfx", "
     _touch_heavy_activity(target_slot)
     if _auto_evict_enabled():
         _release_inactive_engines(keep=target_slot)
+
+
+def _addon_cancel_scoped(fn, *task_types: str):
+    """Run fn inside an audio.cpp request cancel scope (keeps cancels fired during pre-lock prep)."""
+
+    def _run():
+        with addon_manager.task_cancel_scope(*task_types):
+            return fn()
+
+    return _run
 
 
 breeze_manager.set_before_start_hook(lambda: _activate_heavy_audio_slot("breeze"))
@@ -1157,41 +1189,48 @@ def normalize_sfx_wav(
     target_lufs: float = SPEECH_TARGET_LUFS,
     max_gain_db: float = 30.0,
 ) -> Optional[float]:
-    """Peak-aware + loudness-aware normalization for Stable Audio SFX clips.
+    """Peak-aware + loudness-aware normalization for Stable Audio / Magenta SFX clips.
 
-    Lifts overly quiet ambient/foley outputs to clear studio loudness while capping
-    gain relative to peak headroom so sharp transients stay punchy without clipping.
+    Measures 4x-oversampled True Peak (`ebur128=peak=true`) plus sample peak and runs
+    4x-oversampled `alimiter` (`level=false`) so inter-sample peaks never exceed -1.0 dBTP.
     """
     if not wav_path.is_file():
         return None
     ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
-    try:
-        vol_probe = subprocess.run(
-            [ffmpeg_bin, "-hide_banner", "-i", str(wav_path), "-af", "volumedetect", "-f", "null", "-"],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            **_subprocess_kwargs(text=True),
-        )
-    except FileNotFoundError:
-        logger.warning("ffmpeg not found during normalize_sfx_wav")
-        return None
-    except subprocess.TimeoutExpired:
-        logger.warning("SFX volumedetect timed out for %s", wav_path.name)
-        return None
-    if vol_probe.returncode != 0:
-        logger.warning("SFX volumedetect failed for %s: %s", wav_path.name, (vol_probe.stderr or "")[-200:])
-        return None
-    max_m = re.search(r"max_volume:\s*([-\d.]+)\s*dB", vol_probe.stderr or "")
-    if not max_m:
-        return None
-    max_vol = float(max_m.group(1))
-    if not math.isfinite(max_vol) or max_vol < -65.0:
+    metrics = _measure_wav_loudness_metrics(wav_path, target_lufs=target_lufs)
+    inp_i: Optional[float] = metrics[0] if metrics is not None else None
+    true_peak_db: Optional[float] = metrics[1] if metrics is not None else None
+    max_vol: Optional[float] = None
+    if true_peak_db is None:
+        try:
+            vol_probe = subprocess.run(
+                [ffmpeg_bin, "-hide_banner", "-i", str(wav_path), "-af", "volumedetect", "-f", "null", "-"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                **_subprocess_kwargs(text=True),
+            )
+        except FileNotFoundError:
+            logger.warning("ffmpeg not found during normalize_sfx_wav")
+            return None
+        except subprocess.TimeoutExpired:
+            logger.warning("SFX volumedetect timed out for %s", wav_path.name)
+            return None
+        if vol_probe.returncode != 0:
+            logger.warning("SFX volumedetect failed for %s: %s", wav_path.name, (vol_probe.stderr or "")[-200:])
+            return None
+        max_m = re.search(r"max_volume:\s*([-\d.]+)\s*dB", vol_probe.stderr or "")
+        if not max_m:
+            return None
+        max_vol = float(max_m.group(1))
+    ref_peak = true_peak_db if true_peak_db is not None else max_vol
+    if ref_peak is None or not math.isfinite(ref_peak) or ref_peak < -65.0:
         return None
 
     limit_db = -1.2
-    needs_limit = max_vol > limit_db
-    peak_headroom = target_peak_db - max_vol
+    # Never early-return when True Peak exceeds -1.0 dBTP (inter-sample clipping).
+    needs_limit = (true_peak_db is not None and true_peak_db > -1.0) or ref_peak > limit_db
+    peak_headroom = target_peak_db - ref_peak
     if peak_headroom <= 0.5 and not needs_limit:
         return 0.0
 
@@ -1199,9 +1238,7 @@ def normalize_sfx_wav(
     if peak_headroom <= 0.5:
         gain = 0.0
     else:
-        # Also measure integrated LUFS to gently lift quiet sustained textures (rain, wind, room tone)
         gain = peak_headroom
-        inp_i = measure_wav_lufs(wav_path, target_lufs=target_lufs)
         if inp_i is not None:
             lufs_gain = target_lufs - inp_i
             # Allow up to +6 dB soft-limited push beyond peak headroom for sparse/quiet clips
@@ -1209,11 +1246,32 @@ def normalize_sfx_wav(
         gain = min(max_gain_db, max(0.0, gain))
         if gain < 0.8 and not needs_limit:
             return 0.0
+
+    sampwidth = 2
+    orig_sr = 44100
+    try:
+        with wave.open(str(wav_path), "rb") as w:
+            sampwidth = w.getsampwidth()
+            orig_sr = int(w.getframerate() or 44100)
+    except (wave.Error, OSError, EOFError):
+        sampwidth = 2
+        orig_sr = 44100
+    codec = "pcm_s24le" if sampwidth == 3 else ("pcm_s32le" if sampwidth == 4 else "pcm_s16le")
+    os_sr = orig_sr * 4 if 0 < orig_sr <= 48000 else orig_sr
+    if os_sr != orig_sr:
+        af = (
+            f"volume={gain:.2f}dB,"
+            f"aresample={os_sr},"
+            f"alimiter=limit={limit_db:.1f}dB:attack=3:release=40:level=false,"
+            f"aresample={orig_sr},"
+            f"alimiter=limit={limit_db:.1f}dB:attack=1:release=30:level=false"
+        )
+    else:
+        af = f"volume={gain:.2f}dB,alimiter=limit={limit_db:.1f}dB:attack=3:release=40:level=false"
     tmp = wav_path.with_name(f".{wav_path.stem}.{uuid.uuid4().hex[:6]}.sfxnorm.wav")
-    af = f"volume={gain:.2f}dB,alimiter=limit={limit_db:.1f}dB:attack=3:release=40:level=false"
     try:
         res = subprocess.run(
-            [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(tmp)],
+            [ffmpeg_bin, "-hide_banner", "-y", "-i", str(wav_path), "-af", af, "-c:a", codec, str(tmp)],
             capture_output=True,
             text=True,
             timeout=300,
@@ -1223,6 +1281,9 @@ def normalize_sfx_wav(
             logger.warning("normalize_sfx_wav failed for %s: %s", wav_path.name, (res.stderr or "")[-200:])
             return None
         tmp.replace(wav_path)
+    except FileNotFoundError:
+        logger.warning("ffmpeg not found during normalize_sfx_wav")
+        return None
     except subprocess.TimeoutExpired:
         logger.warning("normalize_sfx_wav timed out for %s", wav_path.name)
         return None
@@ -1640,19 +1701,65 @@ def _validate_openai_compat_url(raw_url: str) -> str:
     return raw.rstrip("/")
 
 
+def _strip_think_tags(text: str) -> str:
+    """Strip closed <think>...</think> blocks AND any truncated unclosed trailing <think>... block."""
+    cleaned = re.sub(r"<think>.*?</think>", "", (text or ""), flags=re.S | re.I)
+    cleaned = re.sub(r"<think>[\s\S]*$", "", cleaned, flags=re.I)
+    return cleaned.strip()
+
+
+def _extract_balanced_json_object(text: str) -> Optional[dict]:
+    """Scan text for the first balanced JSON object {...} honoring string literals and escapes."""
+    n = len(text)
+    i = 0
+    while i < n:
+        start = text.find("{", i)
+        if start < 0:
+            return None
+        depth = 0
+        in_str = False
+        esc = False
+        for j in range(start, n):
+            ch = text[j]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        candidate = text[start : j + 1]
+                        try:
+                            parsed = json.loads(candidate)
+                            if isinstance(parsed, dict):
+                                return parsed
+                        except json.JSONDecodeError:
+                            break
+        i = start + 1
+    return None
+
+
 def _parse_json_response(raw_text: str) -> dict:
-    cleaned = re.sub(r"<think>.*?</think>", "", (raw_text or "").strip(), flags=re.S | re.I).strip()
+    cleaned = _strip_think_tags(raw_text or "")
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.S | re.I).strip()
     try:
-        return json.loads(cleaned)
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
     except json.JSONDecodeError:
-        m = re.search(r"\{.*\}", cleaned, flags=re.S)
-        if m:
-            try:
-                return json.loads(m.group(0))
-            except json.JSONDecodeError:
-                pass
-        raise HTTPException(status_code=502, detail="LLM returned invalid JSON.")
+        pass
+    balanced = _extract_balanced_json_object(cleaned)
+    if balanced is not None:
+        return balanced
+    raise HTTPException(status_code=502, detail="LLM returned invalid JSON.")
 
 
 PERSONA_SCHEMA: dict = {
@@ -1807,6 +1914,7 @@ def call_llm_json(
                 status_code=400,
                 detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载（2.6 GB，免 Key 离线可用）。",
             )
+        _touch_heavy_activity("local_llm")
         try:
             return local_llm_manager.chat_json(
                 prompt,
@@ -1818,6 +1926,8 @@ def call_llm_json(
             raise HTTPException(status_code=504, detail=f"内置 Qwen3.5-4B 推理超时：{exc}") from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        finally:
+            _touch_heavy_activity("local_llm")
 
     if provider == "openai":
         api_key = _resolve_openai_official_key(cfg.get("api_key"))
@@ -1869,18 +1979,38 @@ def call_llm_json(
                 f"{system_prompt}\nReturn ONLY valid JSON matching this JSON schema:\n"
                 f"{json.dumps(json_schema, ensure_ascii=False)}"
             )
-        res = http_json(
-            f"{base_url}/chat/completions",
-            payload={
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": sys_msg},
-                    {"role": "user", "content": prompt},
-                ],
-            },
-            headers=headers,
-            timeout=90,
-        )
+        compat_payload: Dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        # Respect explicit response_format or use json_object when a schema is requested,
+        # falling back cleanly without response_format if the third-party server rejects it (400/422).
+        req_resp_fmt = cfg.get("response_format")
+        if isinstance(req_resp_fmt, dict) and req_resp_fmt:
+            compat_payload["response_format"] = req_resp_fmt
+        elif json_schema and cfg.get("use_response_format", True):
+            compat_payload["response_format"] = {"type": "json_object"}
+        try:
+            res = http_json(
+                f"{base_url}/chat/completions",
+                payload=compat_payload,
+                headers=headers,
+                timeout=90,
+            )
+        except HTTPException as exc:
+            if "response_format" in compat_payload and exc.status_code in (400, 422):
+                compat_payload.pop("response_format", None)
+                res = http_json(
+                    f"{base_url}/chat/completions",
+                    payload=compat_payload,
+                    headers=headers,
+                    timeout=90,
+                )
+            else:
+                raise
         choices = res.get("choices")
         if not isinstance(choices, list) or not choices:
             raise HTTPException(status_code=502, detail="OpenAI-compatible LLM returned no choices.")
@@ -1935,12 +2065,15 @@ def call_llm_text(
                 status_code=400,
                 detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载（2.6 GB，免 Key 离线可用）。",
             )
+        _touch_heavy_activity("local_llm")
         try:
             return local_llm_manager.chat_text(prompt, system_prompt=system_prompt, timeout=120.0)
         except TimeoutError as exc:
             raise HTTPException(status_code=504, detail=f"内置 Qwen3.5-4B 推理超时：{exc}") from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        finally:
+            _touch_heavy_activity("local_llm")
 
     if provider == "openai":
         api_key = _resolve_openai_official_key(cfg.get("api_key"))
@@ -1968,7 +2101,7 @@ def call_llm_text(
             raise HTTPException(status_code=502, detail="OpenAI LLM returned no choices.")
         msg = choices[0].get("message") if isinstance(choices[0], dict) else None
         raw_text = msg.get("content") if isinstance(msg, dict) else None
-        cleaned = re.sub(r"<think>.*?</think>", "", str(raw_text or ""), flags=re.S | re.I).strip()
+        cleaned = _strip_think_tags(str(raw_text or ""))
         if not cleaned:
             raise HTTPException(status_code=502, detail="OpenAI LLM returned empty message content.")
         return cleaned
@@ -1995,7 +2128,7 @@ def call_llm_text(
             raise HTTPException(status_code=502, detail="OpenAI-compatible LLM returned no choices.")
         msg = choices[0].get("message") if isinstance(choices[0], dict) else None
         raw_text = msg.get("content") if isinstance(msg, dict) else None
-        cleaned = re.sub(r"<think>.*?</think>", "", str(raw_text or ""), flags=re.S | re.I).strip()
+        cleaned = _strip_think_tags(str(raw_text or ""))
         if not cleaned:
             raise HTTPException(status_code=502, detail="OpenAI-compatible LLM returned empty message content.")
         return cleaned
@@ -2399,6 +2532,14 @@ def _flash_cover_transcribe(audio_path: Path) -> dict:
     uid = uuid.uuid4().hex[:8]
     tmp_wav = SONGS_DIR / f".flash_cover_score_{uid}.wav"
     try:
+        with addon_manager.task_cancel_scope("score"):
+            return _flash_cover_transcribe_scoped(audio_path, tmp_wav)
+    finally:
+        tmp_wav.unlink(missing_ok=True)
+
+
+def _flash_cover_transcribe_scoped(audio_path: Path, tmp_wav: Path) -> dict:
+    try:
         run_ffmpeg(
             ["ffmpeg", "-y", "-i", str(audio_path), "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(tmp_wav)],
             err_prefix="Failed to prepare audio for Flash cover transcription",
@@ -2413,8 +2554,6 @@ def _flash_cover_transcribe(audio_path: Path) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"SheetSage2 扒谱失败：{exc}") from exc
-    finally:
-        tmp_wav.unlink(missing_ok=True)
 
 
 def _persist_autosaved_native_song(song: dict) -> None:
@@ -2458,7 +2597,7 @@ app.include_router(
         resolve_local_audio,
         MODELS_DIR,
         _flash_cover_transcribe,
-        normalize=lambda p: normalize_wav_loudness(p, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True),
+        normalize=lambda p: normalize_wav_loudness(p, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True) is not None,
         on_saved=_persist_autosaved_native_song,
     )
 )
@@ -2662,6 +2801,7 @@ def breeze_tts_call(
     max_retries = 2 if min_expected_sec >= 1.8 else 0
     best_wav: Optional[bytes] = None
     best_dur = -1.0
+    _touch_heavy_activity("breeze")
     try:
         for attempt in range(max_retries + 1):
             if attempt == 0:
@@ -2699,6 +2839,8 @@ def breeze_tts_call(
         if "TASK_CANCELLED" in str(exc):
             raise HTTPException(status_code=499, detail="任务已取消") from exc
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        _touch_heavy_activity("breeze")
 
 
 class SynthesizeReq(BaseModel):
@@ -2969,6 +3111,16 @@ def _find_uv_binary() -> Optional[str]:
     found = shutil.which("uv")
     if found:
         return found
+    if sys.platform == "win32":
+        cands = (
+            Path.home() / ".local" / "bin" / "uv.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "uv" / "uv.exe",
+            Path.home() / ".cargo" / "bin" / "uv.exe",
+        )
+        for cand in cands:
+            if cand.is_file():
+                return str(cand)
+        return None
     for cand in (
         Path.home() / ".local" / "bin" / "uv",
         Path("/opt/homebrew/bin/uv"),
@@ -3064,7 +3216,16 @@ def _fetch_latest_github_version(repo: str, current_version: str) -> dict:
     except Exception:
         pass
 
-    # Fallback 2: read raw main/VERSION directly
+    # Fallback 2: read raw main/VERSION directly (source checkouts only — frozen desktop
+    # packages must never advertise unreleased main commits before a tagged Release exists).
+    if IS_FROZEN:
+        return {
+            "latest_version": "",
+            "release_url": f"https://github.com/{repo}/releases",
+            "release_notes": "",
+            "published_at": "",
+            "source": "github_release_unavailable",
+        }
     raw_url = f"https://raw.githubusercontent.com/{repo}/main/VERSION"
     raw_req = urllib.request.Request(raw_url, headers={"User-Agent": f"Sonora/{current_version}"}, method="GET")
     with urllib.request.urlopen(raw_req, timeout=5) as resp:
@@ -3190,6 +3351,30 @@ def _collect_busy_engines() -> List[str]:
             flash_native.worker.require_idle()
         except HTTPException:
             busy_engines.append("ACE 原生引擎")
+    # Also guard active Agent runs and queued/running Remote Control tasks before self-update.
+    rt = globals().get("agent_runtime")
+    if rt is not None:
+        try:
+            with rt._active_lock:
+                if any(t.is_alive() for t in getattr(rt, "_threads", {}).values()):
+                    busy_engines.append("AI 制作人 Agent")
+        except Exception:
+            pass
+    rm = globals().get("remote_manager")
+    if rm is not None:
+        try:
+            tasks_queue = getattr(rm, "tasks", None)
+            if tasks_queue is not None:
+                has_active_remote = tasks_queue.get_active_record() is not None
+                if not has_active_remote:
+                    has_active_remote = any(
+                        getattr(rec, "status", "") in ("queued", "running")
+                        for rec in tasks_queue.list_records()
+                    )
+                if has_active_remote:
+                    busy_engines.append("远程控制任务")
+        except Exception:
+            pass
     return busy_engines
 
 
@@ -3282,18 +3467,31 @@ def api_app_update():
                 deps_updated = True
 
             frontend_dir = BASE_DIR / "frontend"
-            if (
-                old_head != new_head
-                and (frontend_dir / "package.json").is_file()
-                and shutil.which("npm") is not None
-            ):
+            if old_head != new_head and (frontend_dir / "package.json").is_file():
+                changed_frontend = False
+                try:
+                    diff_out = _run_update_cmd(
+                        ["git", "diff", "--name-only", old_head, new_head, "--", "frontend/"],
+                        "检查前端改动",
+                        timeout=15,
+                    )
+                    changed_frontend = bool(diff_out.strip())
+                except HTTPException:
+                    changed_frontend = True
                 npm_bin = shutil.which("npm")
-                lock_path = frontend_dir / "package-lock.json"
-                if not (frontend_dir / "node_modules").is_dir() or new_hashes[lock_path] != old_hashes[lock_path]:
-                    npm_install_cmd = [npm_bin, "ci"] if lock_path.is_file() else [npm_bin, "install"]
-                    _run_update_cmd(npm_install_cmd, "安装前端依赖", timeout=180, cwd=frontend_dir)
-                _stage_frontend_update(frontend_dir, npm_bin)
-                frontend_rebuilt = True
+                if npm_bin is None:
+                    if changed_frontend:
+                        raise HTTPException(
+                            status_code=500,
+                            detail="本次更新包含前端代码变更，但系统未找到 npm，无法重新构建前端界面。请安装 Node.js/npm 后重试更新。",
+                        )
+                elif changed_frontend or not (frontend_dir / "dist" / "index.html").is_file():
+                    lock_path = frontend_dir / "package-lock.json"
+                    if not (frontend_dir / "node_modules").is_dir() or new_hashes[lock_path] != old_hashes[lock_path]:
+                        npm_install_cmd = [npm_bin, "ci"] if lock_path.is_file() else [npm_bin, "install"]
+                        _run_update_cmd(npm_install_cmd, "安装前端依赖", timeout=180, cwd=frontend_dir)
+                    _stage_frontend_update(frontend_dir, npm_bin)
+                    frontend_rebuilt = True
         except Exception as exc:
             # Roll back so a failed dependency/build step never leaves new backend code with an old frontend/env.
             if old_head and re.fullmatch(r"[0-9a-fA-F]{7,40}", old_head) and old_head != new_head:
@@ -3767,19 +3965,25 @@ def cosyvoice3_tts_call(
             detail="CosyVoice3 需要参考音频（Zero-Shot 克隆）来生成音色，请先选择带参考音频的音色或上传 3-15 秒参考音频。",
         )
     ref_path = resolve_local_audio(ref_url)
+    _touch_heavy_activity("addons")
     try:
-        return addon_manager.synthesize_tts_cosyvoice3(
-            text=text,
-            ref_audio_path=ref_path,
-            ref_text=ref_text,
-            instruct=style,
-            speed=speed,
-            seed=seed,
-        )
+        with addon_manager.task_cancel_scope("tts"):
+            return addon_manager.synthesize_tts_cosyvoice3(
+                text=text,
+                ref_audio_path=ref_path,
+                ref_text=ref_text,
+                instruct=style,
+                speed=speed,
+                seed=seed,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
+        if "TASK_CANCELLED" in str(exc):
+            raise HTTPException(status_code=499, detail="任务已取消") from exc
         raise HTTPException(status_code=500, detail=f"CosyVoice3 语音合成失败：{exc}") from exc
+    finally:
+        _touch_heavy_activity("addons")
 
 
 @app.post("/api/tts/synthesize")
@@ -5650,22 +5854,40 @@ def api_adr_trim_silences(req: AdrTrimSilencesReq):
     thresh = max(-60.0, min(-15.0, float(req.threshold_db or -38.0)))
     out_name = f"adr_trim_{uuid.uuid4().hex[:8]}.wav"
     out_path = ADR_DIR / out_name
+    # Preserve source channel layout (stereo ADR sessions must not be downmixed to mono).
+    src_channels = 2
+    try:
+        with wave.open(str(src_path), "rb") as wf:
+            ch = wf.getnchannels()
+            if ch in (1, 2):
+                src_channels = ch
+    except Exception:
+        src_channels = 2
     # silenceremove: keep up to keep_gap of silence when silence exceeds max_gap
     af = (
         f"silenceremove=stop_periods=-1:stop_duration={keep_gap:.2f}"
         f":stop_threshold={thresh:.1f}dB:detection=peak"
     )
     run_ffmpeg(
-        ["ffmpeg", "-y", "-i", str(src_path), "-af", af, "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(out_path)],
+        ["ffmpeg", "-y", "-i", str(src_path), "-af", af, "-ar", "48000", "-ac", str(src_channels), "-c:a", "pcm_s16le", str(out_path)],
         err_prefix="ADR trim silences failed",
     )
     orig_dur = probe_duration(src_path)
     new_dur = probe_duration(out_path)
+    trimmed_sec = round(max(0.0, orig_dur - new_dur), 2)
     return {
         "ok": True,
         "audio_url": f"/workspace_audio/adr/{out_name}",
         "duration": new_dur,
-        "trimmed_sec": round(max(0.0, orig_dur - new_dur), 2),
+        "trimmed_sec": trimmed_sec,
+        "channels": src_channels,
+        "timestamps_invalidated": trimmed_sec > 0.0,
+        "segments": [] if trimmed_sec > 0.0 else None,
+        "warning": (
+            "已裁切中间气口/静音，原有台词时间轴已失效；如需继续按句修音或导出字幕，请重新识别时间轴。"
+            if trimmed_sec > 0.0
+            else ""
+        ),
     }
 
 
@@ -5860,7 +6082,11 @@ def api_addons_task_cancel(expected: Optional[str] = None):
         allowed = {x.strip() for x in expected.split(",") if x.strip()}
         task = addon_manager.get_task_status()
         if not task.get("active") or task.get("task_type") not in allowed:
-            return {"ok": True, "cancelled": False, "was_busy": False}
+            # The request may still be in pre-lock prep (FFmpeg, waiting for the engine):
+            # cancel its scope so it aborts on entry instead of rendering anyway.
+            pending = addon_manager.cancel_pending_scopes(allowed)
+            return {"ok": True, "cancelled": bool(pending), "was_busy": False}
+        return addon_manager.cancel_active_task(allowed)
     return addon_manager.cancel_active_task()
 
 
@@ -5966,12 +6192,15 @@ def api_local_llm_warmup():
             status_code=400,
             detail="尚未安装内置离线 Qwen3.5-4B 模型，请先点击「一键下载」。",
         )
+    _touch_heavy_activity("local_llm")
     try:
         st = local_llm_manager.warmup()
     except RuntimeError as exc:
         if "TASK_CANCELLED" in str(exc):
             raise HTTPException(status_code=499, detail="任务已取消") from exc
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        _touch_heavy_activity("local_llm")
     return {"ok": True, **st}
 
 
@@ -6289,10 +6518,13 @@ def api_llm_test(req: LlmTestReq):
                 status_code=400,
                 detail="尚未安装内置离线 Qwen3.5-4B 模型，请前往「引擎与设置 → 引擎与模型」一键下载。",
             )
+        _touch_heavy_activity("local_llm")
         try:
             reply = local_llm_manager.chat_text("Reply with OK only.", system_prompt="Reply briefly.", timeout=90.0)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"内置 Qwen3.5-4B 测试失败：{exc}") from exc
+        finally:
+            _touch_heavy_activity("local_llm")
         latency_ms = int((time.perf_counter() - t0) * 1000)
         return {
             "ok": True,
@@ -9920,7 +10152,9 @@ async def api_music_song(req: MusicSongReq):
                 tmp_src.unlink(missing_ok=True)
 
     try:
-        return await asyncio.to_thread(song_dispatch.run_audio_cpp, flash_native.worker, _run_song_sync)
+        return await asyncio.to_thread(
+            song_dispatch.run_audio_cpp, flash_native.worker, _addon_cancel_scoped(_run_song_sync, "song")
+        )
     except HTTPException:
         raise
     except ValueError as exc:
@@ -10346,17 +10580,22 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     try:
-        return await asyncio.to_thread(_run_fix_sync)
+        # Heavy GGUF/SVC work shares song admission so it never co-loads beside a Native render.
+        return await asyncio.to_thread(
+            song_dispatch.run_audio_cpp,
+            flash_native.worker,
+            _addon_cancel_scoped(_run_fix_sync, "song", "separate", "cover"),
+        )
     except HTTPException:
         raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
-        if addon_manager.is_task_cancelled():
+        if "TASK_CANCELLED" in str(exc) or addon_manager.is_task_cancelled():
             raise HTTPException(status_code=499, detail="任务已取消") from exc
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
-        if addon_manager.is_task_cancelled():
+        if "TASK_CANCELLED" in str(exc) or addon_manager.is_task_cancelled():
             raise HTTPException(status_code=499, detail="任务已取消") from exc
         raise HTTPException(status_code=500, detail=f"Song lyric fix error: {exc}") from exc
 
@@ -10564,7 +10803,11 @@ async def api_music_cover(
                 raw_tmp.unlink(missing_ok=True)
 
     try:
-        return await asyncio.to_thread(_run_cover_sync)
+        return await asyncio.to_thread(
+            song_dispatch.run_audio_cpp,
+            flash_native.worker,
+            _addon_cancel_scoped(_run_cover_sync, "cover", "separate"),
+        )
     except HTTPException:
         raise
     except ValueError as exc:
@@ -10832,14 +11075,17 @@ def api_vc_convert(
             err_prefix="Failed to prepare VC target voice reference",
         )
         try:
-            wav_bytes = addon_manager.run_voice_conversion(
-                vc_input,
-                ref_24k,
-                speed=float(speed),
-                num_inference_steps=int(num_inference_steps),
-                seed=parsed_seed,
-            )
+            with addon_manager.task_cancel_scope("vc"):
+                wav_bytes = addon_manager.run_voice_conversion(
+                    vc_input,
+                    ref_24k,
+                    speed=float(speed),
+                    num_inference_steps=int(num_inference_steps),
+                    seed=parsed_seed,
+                )
         except RuntimeError as exc:
+            if "TASK_CANCELLED" in str(exc):
+                raise HTTPException(status_code=499, detail="任务已取消") from exc
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         out_wav.write_bytes(wav_bytes)
         # Single-pass loudness normalization; following _match_wav_rms performs the final gain trim.
@@ -11221,8 +11467,10 @@ def api_sfx_roll(req: RollReq):
     if not duration:
         path.unlink(missing_ok=True)
         raise HTTPException(502, "RT2 未返回有效音频")
+    # Peak-safe 4x-oversampled true-peak normalization (Rule 12: <= -1.0 dBTP).
+    roll_gain = normalize_sfx_wav(path)
     return {"id": uid, "audio_url": f"/workspace_audio/sfx/{path.name}", "duration": duration,
-            "seed": req.seed, "sample_rate": 48000}
+            "seed": req.seed, "sample_rate": 48000, "normalized": roll_gain is not None}
 
 
 @app.post("/api/sfx/accompany/{job}/cancel")
@@ -11288,11 +11536,13 @@ def api_sfx_accompany(req: AccompanimentReq):
     if not actual:
         path.unlink(missing_ok=True)
         raise HTTPException(502, "Magenta RT3 未返回有效音频")
+    # Peak-safe 4x-oversampled true-peak normalization (Rule 12: <= -1.0 dBTP).
+    acc_gain = normalize_sfx_wav(path)
     return {
         "ok": True, "id": uid, "audio_url": f"/workspace_audio/sfx/{path.name}",
         "duration": actual, "sample_rate": 48000, "seed": seed, "model_id": "magenta_rt3",
         "prompt": req.style.strip() or req.role, "track_type": "music",
-        "normalized": False, "loop_crossfade": False, "elapsed_sec": time.monotonic() - started,
+        "normalized": acc_gain is not None, "loop_crossfade": False, "elapsed_sec": time.monotonic() - started,
     }
 
 
@@ -11511,14 +11761,23 @@ def api_sfx_generate(req: SfxGenerateReq):
 @app.middleware("http")
 async def _track_heavy_activity_middleware(request: Request, call_next):
     path = request.url.path
-    slot: Optional[Literal["breeze", "addons", "sfx", "flash"]] = None
+    slot: Optional[_HEAVY_ACTIVITY_SLOTS] = None
     if request.method == "POST":
-        if path.startswith("/api/tts") or path.startswith("/api/voices/design") or path.startswith("/api/adr/patch"):
-            slot = "breeze"
-        elif path.startswith("/api/vc/") or path.startswith("/api/music/"):
-            slot = "addons"
+        if path.startswith("/api/music/flash"):
+            slot = "flash"
+        elif path.startswith("/api/local/llm/"):
+            slot = "local_llm"
         elif path.startswith("/api/sfx/"):
             slot = "sfx"
+        elif path.startswith("/api/vc/") or path.startswith("/api/music/") or path.startswith("/api/audio/"):
+            slot = "addons"
+        elif (
+            path.startswith("/api/tts")
+            or path.startswith("/api/voices/")
+            or path.startswith("/api/adr/patch")
+            or path.startswith("/api/local/breeze/")
+        ):
+            slot = "breeze"
     if slot:
         _touch_heavy_activity(slot)
     try:
@@ -11597,8 +11856,11 @@ async def _local_request_guard_middleware(request, call_next):
                 limit = 1024 * 1024 * 1024
             elif path in ("/api/adr/import", "/api/vc/convert"):
                 limit = 520 * 1024 * 1024
-            elif path in ("/api/music/song/upload-source", "/api/music/song/upload"):
+            elif path in ("/api/music/song/upload-source", "/api/music/song/upload", "/api/music/cover"):
                 limit = 310 * 1024 * 1024
+            elif path == "/api/music/projects/import":
+                # 2 × 256 MiB embedded WAVs (song_projects.MAX_AUDIO) + JSON + ZIP overhead.
+                limit = 530 * 1024 * 1024
             elif path == "/api/voices/replicate":
                 limit = 105 * 1024 * 1024
             else:
@@ -12331,7 +12593,13 @@ def api_storage_reveal_file(req: RevealFileReq):
     resolved = resolve_storage_paths(config_dir=DATA_DIR, is_frozen=IS_FROZEN)
     allowed_roots = [
         p.resolve()
-        for p in (resolved["export_dir"], resolved["workspace_dir"], USER_EXPORT_DIR, RUNTIME_DIR)
+        for p in (
+            resolved["export_dir"],
+            resolved["workspace_dir"],
+            WORK_DIR,
+            USER_EXPORT_DIR,
+            RUNTIME_DIR,
+        )
     ]
     if not any(target == root or target.is_relative_to(root) for root in allowed_roots):
         raise HTTPException(status_code=403, detail="出于安全限制，仅允许定位导出目录或作品目录内的文件。")

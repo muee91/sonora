@@ -240,6 +240,13 @@ def copy_directory_verified(
     return src_count, src_bytes
 
 
+_WINDOWS_RESERVED_STEMS: Set[str] = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def unique_export_path(export_dir: Path, filename: str) -> Path:
     """Create `export_dir` on demand and atomically reserve a collision-free filename.
 
@@ -248,11 +255,14 @@ def unique_export_path(export_dir: Path, filename: str) -> Path:
     empty placeholder with the real payload.
     """
     export_dir.mkdir(parents=True, exist_ok=True)
-    raw = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", (filename or "sonora_export").strip()).strip(" .")
+    # Also strip commas because Windows `explorer /select,<path>` splits arguments on `,`.
+    raw = re.sub(r'[\\/:*?"<>|,\x00-\x1f]+', "_", (filename or "sonora_export").strip()).strip(" .")
     if not raw:
         raw = "sonora_export"
     base = Path(raw)
-    stem, suffix = base.stem or "sonora_export", base.suffix
+    stem, suffix = (base.stem or "sonora_export").strip(" .") or "sonora_export", base.suffix
+    if stem.upper() in _WINDOWS_RESERVED_STEMS:
+        stem = f"_{stem}"
     idx = 1
     while True:
         name = f"{stem}{suffix}" if idx == 1 else f"{stem} ({idx}){suffix}"
@@ -289,7 +299,8 @@ def reveal_file_in_os(path: Path) -> None:
             subprocess.Popen(["open", "-R", str(resolved)])
             return
         if sys.platform == "win32":
-            subprocess.Popen(["explorer", f"/select,{resolved}"])
+            # Quote the target path so commas/spaces inside filenames don't break explorer /select.
+            subprocess.Popen(["explorer", f'/select,"{resolved}"'])
             return
         subprocess.Popen(["xdg-open", str(resolved.parent)])
         return

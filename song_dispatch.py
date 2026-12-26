@@ -29,15 +29,27 @@ class SongDispatch:
         finally:
             self._lock.release()
 
-    def run_audio_cpp(self, native, render):
-        # Keep the lease inside the render thread even if the HTTP caller disconnects.
+    @contextmanager
+    def lease(self):
+        """Hold admission for a whole request on this thread.
+
+        Heavy work started inside the lease (audio.cpp before-start hooks, SheetSage2
+        transcription) may evict the idle Native worker from the same thread without
+        re-entering the non-reentrant admission lock.
+        """
         with self.admission():
-            native.require_idle()
+            prev = getattr(self._render, "active", False)
             self._render.active = True
             try:
-                return render()
+                yield
             finally:
-                self._render.active = False
+                self._render.active = prev
+
+    def run_audio_cpp(self, native, render):
+        # Keep the lease inside the render thread even if the HTTP caller disconnects.
+        with self.lease():
+            native.require_idle()
+            return render()
 
 
 songs = SongDispatch()

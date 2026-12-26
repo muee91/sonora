@@ -3,9 +3,10 @@
 Zero external DSP dependencies beyond NumPy + Python stdlib `wave`.
 Implements:
 - 4x oversampled Hann-windowed sinc exponential-knee soft-clip mastering
-  (threshold -0.01 dBFS, knee -2.0 dBFS, chunked with filter context overlap).
-- Song tail energy detection (final 0.5 s RMS > -26 dBFS) with smooth
-  half-cosine 0.8 s fade-out guard.
+  (threshold -1.0 dBFS, knee -3.0 dBFS, chunked with filter context overlap).
+- Song tail energy detection (final 50 ms RMS > -32 dBFS / 0.025, aligned with
+  native_audio.soften_abrupt_tail & audit_health.py) with smooth half-cosine
+  fade-out guard.
 - Unicode bidi/control character stripping & model marker (`<think>`, `<|...|>`) guard.
 """
 
@@ -222,13 +223,15 @@ def master_wav_soft_clip(
 def detect_and_guard_song_tail(
     wav_path: Path,
     *,
-    rms_threshold_db: float = -26.0,
-    window_sec: float = 0.5,
-    fade_sec: float = 0.8,
+    rms_threshold_db: float = -32.0,
+    window_sec: float = 0.05,
+    fade_sec: float = 1.0,
     min_dur_sec: float = 3.0,
 ) -> Tuple[bool, Optional[float]]:
     """Detect abrupt high-energy song endings and apply a smooth half-cosine fade-out.
 
+    Default threshold (-32.0 dBFS ≈ 0.0251 RMS over final 50 ms) matches
+    native_audio.soften_abrupt_tail (0.025 over 50 ms) and scripts/audit_health.py.
     Returns (tail_truncated, tail_rms_db).
     """
     loaded = _read_wav_float32(wav_path)

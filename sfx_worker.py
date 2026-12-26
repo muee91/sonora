@@ -16,6 +16,7 @@ import os
 import platform
 import random
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -27,7 +28,7 @@ try:
 except ImportError:  # pragma: no cover - installed inside isolated SFX venv
     sf = None
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 DEFAULT_MODEL_ID = "mlx-community/stable-audio-3-medium"
@@ -45,9 +46,46 @@ _BACKEND = ""
 _TORCH_DEVICE = "cpu"
 _MODEL_ID = DEFAULT_MODEL_ID
 _ALLOWED_OUT_DIR: Optional[Path] = None
+_WORKER_TOKEN: str = os.environ.get("SONORA_SFX_WORKER_TOKEN", "").strip()
 _SAMPLE_RATE = 44100
 _MAX_DURATION = 380
 _LAST_PEAK_MEM_GB = 0.0
+
+
+def _host_header_is_local(host_header: str, client_host: str = "") -> bool:
+    raw = (host_header or "").strip().lower()
+    if not raw:
+        return False
+    if raw.startswith("["):
+        end = raw.find("]")
+        hostpart = raw[1:end] if end > 0 else ""
+    else:
+        parts = raw.split(":")
+        hostpart = parts[0] if len(parts) == 2 else raw
+    if hostpart in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    return hostpart == "testserver" and (client_host or "").strip().lower() == "testclient"
+
+
+@app.middleware("http")
+async def _local_worker_guard(request: Request, call_next):
+    """Reject DNS-rebinding Host headers and unauthorized browser/local requests."""
+    client_host = getattr(getattr(request, "client", None), "host", "") or ""
+    if not _host_header_is_local(request.headers.get("host", ""), client_host):
+        return Response(
+            content='{"detail":"Forbidden: non-local Host header."}',
+            status_code=403,
+            media_type="application/json",
+        )
+    if _WORKER_TOKEN:
+        supplied = (request.headers.get("x-sonora-worker-token") or "").strip()
+        if not supplied or not secrets.compare_digest(supplied, _WORKER_TOKEN):
+            return Response(
+                content='{"detail":"Forbidden: missing or invalid worker token."}',
+                status_code=403,
+                media_type="application/json",
+            )
+    return await call_next(request)
 
 
 def _detect_backend() -> str:

@@ -1,6 +1,7 @@
 """Portable Sonora song snapshots. Never extract paths supplied by archives."""
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -15,9 +16,12 @@ from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
+logger = logging.getLogger("sonora.song_projects")
+
 lock = threading.Lock()
 MAX_JSON = 3_000_000
 MAX_AUDIO = 256 * 1024**2
+_STREAM_CHUNK = 256 * 1024
 ROLES = ("source", "attached")
 FIELDS = set(
     "composerMode simpleIdea instrumental stylePrompt lyrics language durationSec bpm keyscale timesignature negativePrompt seed sourceSongId sourceOrigLyrics coverStrength editFade repaintStart repaintEnd repaintMode repaintStrength extendGoal extendManualOffset extendDraftPending route".split()
@@ -124,7 +128,7 @@ def validate(version):
         raise ValueError
     flags = {"instrumental", "extendDraftPending"}
     ranges = {
-        "durationSec": (-1, 600),
+        "durationSec": (-1, 900),
         "repaintStart": (0, 86400),
         "repaintEnd": (0, 86400),
         "repaintStrength": (0, 1),
@@ -218,6 +222,43 @@ def assets(version, songs):
         yield role, path
 
 
+def _read_zip_limited(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, max_bytes: int) -> bytes:
+    """Read a ZIP member enforcing an actual streaming decompressed-byte cap (anti-zip-bomb)."""
+    if entry.file_size > max_bytes:
+        raise ValueError("ZIP entry exceeds declared size cap")
+    chunks: list[bytes] = []
+    total = 0
+    with archive.open(entry) as source:
+        while True:
+            step = min(_STREAM_CHUNK, max_bytes - total + 1)
+            chunk = source.read(step)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError("ZIP entry exceeds decompressed size cap")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _copy_zip_limited(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, dest: Path, max_bytes: int) -> int:
+    """Stream a ZIP member to disk enforcing an actual decompressed-byte cap (anti-zip-bomb)."""
+    if entry.file_size > max_bytes:
+        raise ValueError("ZIP entry exceeds declared size cap")
+    total = 0
+    with archive.open(entry) as source, dest.open("xb") as out:
+        while True:
+            step = min(_STREAM_CHUNK, max_bytes - total + 1)
+            chunk = source.read(step)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError("ZIP entry exceeds decompressed size cap")
+            out.write(chunk)
+    return total
+
+
 def unpack(stream, songs):
     created = []
     try:
@@ -226,10 +267,10 @@ def unpack(stream, songs):
             if (
                 len(items) > 3
                 or len(set(archive.namelist())) != len(items)
-                or archive.getinfo("song.json").file_size > MAX_JSON
             ):
                 raise ValueError
-            version = json.loads(archive.read("song.json"))
+            json_entry = archive.getinfo("song.json")
+            version = json.loads(_read_zip_limited(archive, json_entry, MAX_JSON))
             validate(version)
             media = version["data"].get("media", {})
             if set(archive.namelist()) != {
@@ -240,12 +281,9 @@ def unpack(stream, songs):
             songs.mkdir(parents=True, exist_ok=True)
             for role, asset in media.items():
                 entry = archive.getinfo(role + ".wav")
-                if entry.file_size > MAX_AUDIO:
-                    raise ValueError
                 path = songs / ("project_" + uuid.uuid4().hex + ".wav")
-                with archive.open(entry) as source, path.open("xb") as out:
-                    created.append(path)
-                    shutil.copyfileobj(source, out)
+                created.append(path)
+                _copy_zip_limited(archive, entry, path, MAX_AUDIO)
                 with wave.open(str(path)) as wav:
                     count = wav.getnframes()
                     if (
@@ -314,8 +352,10 @@ def router(root, songs):
                     v = json.loads(path.read_bytes())
                     validate(v)
                     result.append(v)
-                except (ValueError, OSError):
-                    raise HTTPException(422, "工程索引读取失败，原文件已保留")
+                except (ValueError, TypeError, OSError) as exc:
+                    # Skip one corrupt snapshot cleanly instead of breaking all other projects.
+                    logger.warning("Skipping corrupt song project snapshot %s: %s", path.name, exc)
+                    continue
         return {"projects": result}
 
     @routes.post("")
@@ -413,21 +453,29 @@ def media_references(root):
     """Call with lock held so snapshots and draft backups cannot change mid-check."""
     files, ids = set(), set()
     folder = root / "song-projects"
-    try:
-        for path in folder.iterdir() if folder.exists() else ():
-            if path.suffix != ".json" or not (path.stem.isdigit() or path.name == "drafts.json"):
-                continue
-            if path.is_symlink():
-                raise ValueError
+    for path in folder.iterdir() if folder.exists() else ():
+        if path.suffix != ".json" or not (path.stem.isdigit() or path.name == "drafts.json"):
+            continue
+        if path.is_symlink():
+            if path.name == "drafts.json":
+                raise HTTPException(409, "工程或草稿无法读取，已暂停清理")
+            logger.warning("Skipping symlinked song project file %s during media reference scan", path.name)
+            continue
+        try:
             content = json.loads(path.read_bytes())
             versions = content if path.name == "drafts.json" else [content]
             if not isinstance(versions, list):
-                raise ValueError
+                raise ValueError("drafts payload must be a list")
             for version in versions:
                 validate(version)
                 data = version["data"]
                 ids.update((data["sourceSongId"], data.get("project", {}).get("attachedId")))
                 files.update(item["file"] for item in data.get("media", {}).values())
-    except (OSError, TypeError, KeyError, ValueError, OverflowError) as exc:
-        raise HTTPException(409, "工程或草稿无法读取，已暂停清理") from exc
+        except (OSError, TypeError, KeyError, ValueError, OverflowError) as exc:
+            # Fail-closed on corrupt drafts.json (protecting in-flight unsaved work from cleanup),
+            # while skipping individual corrupt <stamp>.json snapshots so one bad file can't brick all cleanup.
+            if path.name == "drafts.json":
+                raise HTTPException(409, "工程或草稿无法读取，已暂停清理") from exc
+            logger.warning("Skipping corrupt song project file %s during media reference scan: %s", path.name, exc)
+            continue
     return files, ids - {None, ""}

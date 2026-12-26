@@ -75,7 +75,10 @@ class NativeDownloadTests(unittest.TestCase):
         start, end = int(first), int(last) if last else len(self.data) - 1
         data = io.BytesIO(self.data[start : end + 1])
         data.status = 206 if span else 200
-        data.headers = {"Content-Range": f"bytes {start}-{end}/{len(self.data)}"}
+        data.headers = {
+            "Content-Range": f"bytes {start}-{end}/{len(self.data)}",
+            "Content-Length": str(end - start + 1),
+        }
         return data
 
     def run_download(self, responder, progress=lambda n: None):
@@ -149,7 +152,7 @@ class NativeDownloadTests(unittest.TestCase):
 
         def malformed(url, span=None):
             response = self.respond(url, span)
-            response.headers = {}
+            response.headers = {"Content-Length": str(len(self.data))} if span is None else {}
             return response
 
         self.run_download(malformed)

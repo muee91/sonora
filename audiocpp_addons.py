@@ -10,6 +10,7 @@ import array
 import atexit
 import base64
 import binascii
+import contextlib
 from collections import deque
 import hashlib
 import http.client
@@ -48,10 +49,21 @@ from breeze_engine import (
 
 logger = logging.getLogger("sonora.audiocpp")
 
+
+class _CancelScope:
+    """Per-request cancel flag registered by AudioCppAddonManager.task_cancel_scope()."""
+
+    __slots__ = ("task_types", "cancelled")
+
+    def __init__(self, task_types: frozenset) -> None:
+        self.task_types = task_types
+        self.cancelled = False
+
 DEFAULT_ADDON_PORT = 17871
 MAX_CONCURRENT_DOWNLOADS = 3
 ASR_MODEL_IDS = ("qwen3_asr", "qwen3_asr_1_7b")
 DEFAULT_ASR_MODEL = "qwen3_asr"
+BS_ROFORMER_6_STEM_IDS = frozenset({"vocals", "drums", "bass", "guitar", "piano", "other"})
 QWEN3_FORCED_ALIGNER_SUPPORTED_LANGS = frozenset({
     "zh", "en", "yue", "fr", "de", "it", "ja", "ko", "pt", "ru", "es",
 })
@@ -882,6 +894,10 @@ class AudioCppAddonManager:
         self._install_states: Dict[str, Dict[str, Any]] = {}
         self._cancel_events: Dict[str, threading.Event] = {}
         self._task_cancel_event = threading.Event()
+        # Request-scoped cancel flags so a cancel fired during pre-lock prep survives the
+        # reset_task_cancel() performed when the task finally enters _infer_lock.
+        self._pending_scopes: set = set()
+        self._cancel_scope = threading.local()
         self._worker_threads: Dict[str, threading.Thread] = {}
         self._last_install_state: Dict[str, Any] = {
             "state": "idle",
@@ -952,8 +968,66 @@ class AudioCppAddonManager:
             st.pop("started_at", None)
             return st
 
+    @contextlib.contextmanager
+    def task_cancel_scope(self, *task_types: str):
+        """Register the current request thread as a pending cancellable task.
+
+        Open it at route/render entry, before any pre-lock prep (FFmpeg reference extraction,
+        stem separation between steps, waiting for ``_infer_lock``). A cancel fired while the
+        scope is open marks it cancelled, so ``reset_task_cancel()`` inside ``_infer_lock``
+        re-arms the cancel instead of wiping it and the request aborts with TASK_CANCELLED.
+        """
+        outer = getattr(self._cancel_scope, "scope", None)
+        if outer is not None:
+            yield outer
+            return
+        scope = _CancelScope(frozenset(t for t in task_types if t))
+        with self._task_lock:
+            self._pending_scopes.add(scope)
+        self._cancel_scope.scope = scope
+        try:
+            yield scope
+        finally:
+            self._cancel_scope.scope = None
+            with self._task_lock:
+                self._pending_scopes.discard(scope)
+
+    def _scope_cancelled(self) -> bool:
+        scope = getattr(self._cancel_scope, "scope", None)
+        return bool(scope is not None and scope.cancelled)
+
     def reset_task_cancel(self) -> None:
-        self._task_cancel_event.clear()
+        with self._task_lock:
+            if self._scope_cancelled():
+                # This request was cancelled during pre-lock prep: keep (re-arm) it.
+                self._task_cancel_event.set()
+                return
+            self._task_cancel_event.clear()
+
+    def _finish_task_cancel(self) -> None:
+        """Clear a consumed cancel at task exit so it cannot leak into the next request.
+
+        Request-scoped callers keep their cancel through their scope flag.
+        """
+        with self._task_lock:
+            self._task_cancel_event.clear()
+
+    def _raise_if_cancelled(self, exc: Optional[BaseException] = None) -> None:
+        if self.is_task_cancelled():
+            if exc is not None:
+                raise RuntimeError("TASK_CANCELLED") from exc
+            raise RuntimeError("TASK_CANCELLED")
+
+    def _run_task_cancellable(self, payload: dict, *, timeout: float) -> dict:
+        """POST /v1/tasks/run, surfacing cancel-induced shutdown errors as TASK_CANCELLED."""
+        self._raise_if_cancelled()
+        try:
+            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+        except Exception as exc:
+            self._raise_if_cancelled(exc)
+            raise
+        self._raise_if_cancelled()
+        return res
 
     def reset_task_cancel_if_idle(self) -> bool:
         """Clear cancel flag only when no inference lock holder is active."""
@@ -961,18 +1035,41 @@ class AudioCppAddonManager:
         if not acquired:
             return False
         try:
-            self._task_cancel_event.clear()
+            self.reset_task_cancel()
             return True
         finally:
             self._infer_lock.release()
 
     def is_task_cancelled(self) -> bool:
-        return self._task_cancel_event.is_set()
+        return self._task_cancel_event.is_set() or self._scope_cancelled()
 
-    def cancel_active_task(self) -> dict:
+    def pending_task_types(self) -> set:
+        with self._task_lock:
+            out: set = set()
+            for scope in self._pending_scopes:
+                out |= scope.task_types
+            return out
+
+    def _mark_scopes_cancelled(self, task_types: Optional[set]) -> int:
+        """Mark pending request scopes cancelled (all when task_types is None). Caller holds _task_lock."""
+        hits = 0
+        for scope in self._pending_scopes:
+            if task_types is None or not scope.task_types or scope.task_types & task_types:
+                scope.cancelled = True
+                hits += 1
+        return hits
+
+    def cancel_pending_scopes(self, task_types: Optional[set] = None) -> int:
+        """Cancel requests still in pre-lock prep without touching an unrelated active task."""
+        with self._task_lock:
+            return self._mark_scopes_cancelled(set(task_types) if task_types is not None else None)
+
+    def cancel_active_task(self, task_types: Optional[set] = None) -> dict:
         """Signal cooperative cancellation and fast-shutdown the active audio.cpp inference process."""
         was_busy = self.is_busy() or bool(self._task_state.get("active"))
-        self._task_cancel_event.set()
+        with self._task_lock:
+            self._mark_scopes_cancelled(set(task_types) if task_types is not None else None)
+            self._task_cancel_event.set()
         self._clear_task_state()
         if was_busy or self.is_running():
             self.shutdown(fast=True)
@@ -1509,6 +1606,29 @@ class AudioCppAddonManager:
         timeout: float = 900,
         on_audio_chunk: Optional[Callable[[bytes, float], None]] = None,
     ) -> Tuple[int, dict]:
+        """Streaming /v1/tasks/stream with the same cancel contract as /v1/tasks/run.
+
+        Cancel fast-shuts the server, which surfaces here as a truncated stream or a
+        connection error; report that as TASK_CANCELLED (HTTP 499) rather than a failure.
+        """
+        self._raise_if_cancelled()
+        try:
+            result = self._loopback_task_stream_raw(payload, timeout=timeout, on_audio_chunk=on_audio_chunk)
+        except Exception as exc:
+            if "TASK_CANCELLED" in str(exc):
+                raise
+            self._raise_if_cancelled(exc)
+            raise
+        self._raise_if_cancelled()
+        return result
+
+    def _loopback_task_stream_raw(
+        self,
+        payload: dict,
+        *,
+        timeout: float = 900,
+        on_audio_chunk: Optional[Callable[[bytes, float], None]] = None,
+    ) -> Tuple[int, dict]:
         """POST /v1/tasks/stream with SSE; relay PCM chunks and return the final result."""
         path = "/v1/tasks/stream"
         url = f"{self._base_url()}{path}"
@@ -1544,6 +1664,8 @@ class AudioCppAddonManager:
                 ctype = str(resp.headers.get("Content-Type") or "").lower()
                 if "text/event-stream" in ctype:
                     for raw_line in resp:
+                        if self.is_task_cancelled():
+                            raise RuntimeError("TASK_CANCELLED")
                         line = raw_line.decode("utf-8", errors="replace").strip()
                         if not line or line.startswith(":") or not line.startswith("data:"):
                             continue
@@ -3011,6 +3133,7 @@ class AudioCppAddonManager:
         eff_infinite = bool(infinite_mode or dur_val > 240.0)
         eff_temp = max(0.5, min(1.5, float(temperature)))
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="song",
@@ -3045,7 +3168,7 @@ class AudioCppAddonManager:
                 )
                 # Note (#258): HeartMuLa rejects requests carrying an `artifacts` key
                 payload = {"model": model_id, "request": {"options": options}}
-                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                res = self._run_task_cancellable(payload, timeout=timeout)
                 self._set_task_state(
                     active=True,
                     task_type="song",
@@ -3059,6 +3182,7 @@ class AudioCppAddonManager:
                 return wav_bytes, int(res.get("sample_rate") or 48000)
             finally:
                 self._clear_task_state()
+                self._finish_task_cancel()
 
     def generate_song_ace_music(
         self,
@@ -3222,6 +3346,7 @@ class AudioCppAddonManager:
                 return wav_bytes, int(res.get("sample_rate") or 48000)
             finally:
                 self._clear_task_state()
+                self._finish_task_cancel()
 
     def transcribe_score_sheetsage2(
         self,
@@ -3964,47 +4089,75 @@ class AudioCppAddonManager:
         """Run Stable Audio 3 GGUF on Windows/Linux via audio.cpp v0.9.8 (380s Medium / 120s Small)."""
         resolved = str(Path(gguf_path).resolve())
         with self._infer_lock:
-            model_id = "addon-stable-audio"
-            load_payload = {
-                "id": model_id,
-                "family": "stable_audio",
-                "path": resolved,
-                "task": "gen",
-                "mode": "offline",
-                "session_options": {
-                    "stable_audio.mem_saver": should_use_mem_saver(
-                        "stable_audio", self._resolved_backend_name()
-                    ),
-                },
-            }
-            self._ensure_server_running_for_model(load_payload, heavy=True, timeout=180)
-            self._loaded_stable_audio_path = resolved
+            self.reset_task_cancel()
+            try:
+                return self._generate_stable_audio_gguf_locked(
+                    resolved=resolved,
+                    prompt=prompt,
+                    duration_sec=duration_sec,
+                    negative_prompt=negative_prompt,
+                    steps=steps,
+                    cfg_scale=cfg_scale,
+                    seed=seed,
+                    timeout=timeout,
+                )
+            finally:
+                self._finish_task_cancel()
 
-            neg = (negative_prompt or "").strip()
-            cfg = float(cfg_scale)
-            if neg and cfg <= 1.0:
-                cfg = 3.0
-            options: Dict[str, Any] = {
-                "duration_sec": max(0.5, min(380.0, float(duration_sec))),
-                "num_inference_steps": max(1, min(64, int(steps))),
-                "guidance_scale": cfg,
-                "truncate_output_to_duration": True,
-                "chunked_decode": True,
-            }
-            if neg:
-                options["negative_prompt"] = neg
-            if seed is not None:
-                options["seed"] = int(seed)
-            payload = {
-                "model": model_id,
-                "request": {
-                    "text": (prompt or "").strip(),
-                    "options": options,
-                },
-            }
-            _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
-            wav_bytes = self._extract_wav_bytes(res, "Stable Audio 3 GGUF")
-            return wav_bytes, int(res.get("sample_rate") or 44100)
+    def _generate_stable_audio_gguf_locked(
+        self,
+        *,
+        resolved: str,
+        prompt: str,
+        duration_sec: float,
+        negative_prompt: str,
+        steps: int,
+        cfg_scale: float,
+        seed: Optional[int],
+        timeout: int,
+    ) -> Tuple[bytes, int]:
+        model_id = "addon-stable-audio"
+        load_payload = {
+            "id": model_id,
+            "family": "stable_audio",
+            "path": resolved,
+            "task": "gen",
+            "mode": "offline",
+            "session_options": {
+                "stable_audio.mem_saver": should_use_mem_saver(
+                    "stable_audio", self._resolved_backend_name()
+                ),
+            },
+        }
+        self._raise_if_cancelled()
+        self._ensure_server_running_for_model(load_payload, heavy=True, timeout=180)
+        self._loaded_stable_audio_path = resolved
+
+        neg = (negative_prompt or "").strip()
+        cfg = float(cfg_scale)
+        if neg and cfg <= 1.0:
+            cfg = 3.0
+        options: Dict[str, Any] = {
+            "duration_sec": max(0.5, min(380.0, float(duration_sec))),
+            "num_inference_steps": max(1, min(64, int(steps))),
+            "guidance_scale": cfg,
+            "truncate_output_to_duration": True,
+            "chunked_decode": True,
+        }
+        if neg:
+            options["negative_prompt"] = neg
+        if seed is not None:
+            options["seed"] = int(seed)
+        payload = {
+            "model": model_id,
+            "request": {
+                "text": (prompt or "").strip(),
+                "options": options,
+            },
+        }
+        res = self._run_task_cancellable(payload, timeout=timeout)
+        wav_bytes = self._extract_wav_bytes(res, "Stable Audio 3 GGUF")
+        return wav_bytes, int(res.get("sample_rate") or 44100)
 
     def run_voice_conversion(
         self,
@@ -4016,6 +4169,7 @@ class AudioCppAddonManager:
         timeout: int = 240,
     ) -> bytes:
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="vc",
@@ -4051,7 +4205,7 @@ class AudioCppAddonManager:
                         "options": opts,
                     },
                 }
-                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                res = self._run_task_cancellable(payload, timeout=timeout)
                 self._set_task_state(
                     active=True,
                     task_type="vc",
@@ -4064,6 +4218,7 @@ class AudioCppAddonManager:
                 return self._extract_wav_bytes(res, "CosyVoice3 VC")
             finally:
                 self._clear_task_state()
+                self._finish_task_cancel()
 
     def run_voice_isolation(self, source_wav: Path, timeout: int = 180) -> bytes:
         with self._infer_lock:
@@ -4141,14 +4296,24 @@ class AudioCppAddonManager:
                     raise RuntimeError("TASK_CANCELLED")
                 named = res.get("named_audio_outputs") or []
                 stems: Dict[str, Path] = {}
-                for idx, item in enumerate(named):
+                for item in named:
                     if not isinstance(item, dict):
                         continue
-                    stem_id = str(item.get("id") or f"stem_{idx}").strip().lower()
+                    stem_id = str(item.get("id") or "").strip().lower()
+                    # Never derive a filesystem path from an unvalidated server-supplied id.
+                    if stem_id not in BS_ROFORMER_6_STEM_IDS:
+                        logger.warning("BS-RoFormer 6-Stem ignored unexpected stem id %r", stem_id[:40])
+                        continue
                     b64 = item.get("audio")
                     if not b64:
                         continue
-                    wav_bytes = base64.b64decode(b64)
+                    try:
+                        wav_bytes = base64.b64decode(b64)
+                    except (binascii.Error, ValueError):
+                        continue
+                    if len(wav_bytes) < 44 or not wav_bytes.startswith(b"RIFF") or wav_bytes[8:12] != b"WAVE":
+                        logger.warning("BS-RoFormer 6-Stem returned malformed WAV for %s", stem_id)
+                        continue
                     stem_path = out_dir / f"{stem_id}.wav"
                     stem_path.write_bytes(wav_bytes)
                     stems[stem_id] = stem_path
@@ -4176,6 +4341,7 @@ class AudioCppAddonManager:
         if not clean_text:
             raise ValueError("合成文本不能为空。")
         with self._infer_lock:
+            self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="tts",
@@ -4224,10 +4390,11 @@ class AudioCppAddonManager:
                         "options": opts,
                     },
                 }
-                _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
+                res = self._run_task_cancellable(payload, timeout=timeout)
                 return self._extract_wav_bytes(res, "CosyVoice3 TTS")
             finally:
                 self._clear_task_state()
+                self._finish_task_cancel()
 
     def run_qwen3_asr(
         self,

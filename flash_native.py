@@ -411,6 +411,8 @@ class Flash:
         self.storage_job = None
         self.last_finished_at = 0.0
         self._saved_cache: dict[tuple[str, str], tuple[int, int, tuple[int, int] | None, dict]] = {}
+        self._save_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._save_locks_guard = threading.Lock()
         self._autosave_jobs: dict[str, tuple[Path, object, object, object, object]] = {}
         self._autosave_stop = threading.Event()
         self._autosave_thread: threading.Thread | None = None
@@ -421,6 +423,18 @@ class Flash:
             stale = [key for key in self._saved_cache if key[0] == sid]
             for key in stale:
                 self._saved_cache.pop(key, None)
+
+    def _get_save_lock(self, key: tuple[str, str]) -> threading.Lock:
+        with self._save_locks_guard:
+            lock = self._save_locks.get(key)
+            if lock is None:
+                if len(self._save_locks) > 128:
+                    for k, candidate in list(self._save_locks.items()):
+                        if not candidate.locked():
+                            self._save_locks.pop(k, None)
+                lock = threading.Lock()
+                self._save_locks[key] = lock
+            return lock
 
     def watch_sessions(self, sids, folder, probe, normalize, touch, on_saved=None):
         with self.lock:
@@ -942,61 +956,71 @@ class Flash:
     def save(self, session, folder, probe, normalize=None):
         if not re.fullmatch("[a-f0-9]{32}", session):
             raise HTTPException(400, "无效的歌曲编号")
-        with self.lock:
-            folder_key = str(folder.resolve())
-            dest = folder / f"flash_{session}.wav"
-            session_meta = self.root / "outputs/versions" / session / "session.json"
-            meta_sig: tuple[int, int] | None = None
+        folder_key = str(folder.resolve())
+        key = (session, folder_key)
+        dest = folder / f"flash_{session}.wav"
+        session_dir = self.root / "outputs/versions" / session
+        session_meta = session_dir / "session.json"
+
+        def _read_meta_sig() -> tuple[int, int] | None:
             try:
                 if session_meta.is_file() and not session_meta.is_symlink():
                     mst = session_meta.stat()
-                    meta_sig = (mst.st_size, mst.st_mtime_ns)
+                    return (mst.st_size, mst.st_mtime_ns)
             except OSError:
-                meta_sig = None
-            cached = self._saved_cache.get((session, folder_key))
-            if cached is not None:
-                if dest.is_file() and not dest.is_symlink() and cached[2] == meta_sig:
-                    try:
-                        st = dest.stat()
-                        if (st.st_size, st.st_mtime_ns) == (cached[0], cached[1]):
-                            return dict(cached[3])
-                    except OSError:
-                        pass
-                self._saved_cache.pop((session, folder_key), None)
-            route = "sessions/" + session
-            online = True
-            try:
-                self.check()
-                data = self.request(route)
-            except HTTPException as exc:
-                if exc.status_code != 409 or "Flash 未启动" not in str(exc.detail):
-                    raise
-                online = False
-                data = self._load_terminal_session_from_disk(session)
+                pass
+            return None
+
+        # Serialize duplicate saves for the same (session, folder) without holding self.lock across
+        # 5-20s of PCM export, tail fade, two-pass FFmpeg mastering, and SHA-256 digesting — keeping
+        # /events, /status, /pause, and /stop responsive while batch takes stream in parallel.
+        with self._get_save_lock(key):
+            meta_sig = _read_meta_sig()
+            with self.lock:
+                cached = self._saved_cache.get(key)
+                if cached is not None:
+                    if dest.is_file() and not dest.is_symlink() and cached[2] == meta_sig:
+                        try:
+                            st = dest.stat()
+                            if (st.st_size, st.st_mtime_ns) == (cached[0], cached[1]):
+                                return dict(cached[3])
+                        except OSError:
+                            pass
+                    self._saved_cache.pop(key, None)
+                route = "sessions/" + session
+                online = True
+                try:
+                    self.check()
+                    data = self.request(route)
+                except HTTPException as exc:
+                    if exc.status_code != 409 or "Flash 未启动" not in str(exc.detail):
+                        raise
+                    online = False
+                    data = self._load_terminal_session_from_disk(session)
             if data["status"] not in ("complete", "stopped"):
                 raise HTTPException(409, "请选择已完成或已停止的歌曲")
             opts = data["options"]
             score = opts.get("score") or ""
-            session_dir = self.root / "outputs/versions" / session
             if (
                 opts.get("model") == "yue2"
                 and not score
                 and opts.get("yue2_cot") != "off"
             ):
                 score = yue_score(session_dir)
-            if opts.get("abc") and data["status"] == "complete":
-                if online:
+            if opts.get("abc"):
+                if online and data["status"] == "complete":
                     try:
                         score = (
                             self.request(route + "/score", post=True).get("abc") or score
                         )
-                    except HTTPException:
+                    except Exception:
                         pass  # A missing score must not discard playable audio.
-                elif not score:
+                if not score:
+                    # Stopped sessions and failed/offline /score calls still have emitted ABC tokens in events.jsonl.
                     score = self._read_disk_abc(session_dir)
             folder.mkdir(parents=True, exist_ok=True)
-            dest = folder / f"flash_{session}.wav"
             tmp = folder / f".{uuid.uuid4().hex}.wav"
+            norm_ok = True
             try:
                 raw_f32 = session_dir / "audio.f32"
                 with tmp.open("xb") as out:
@@ -1018,20 +1042,28 @@ class Flash:
                     except Exception:
                         logging.warning("Skipped abrupt-tail fade for %s", session)
                 if edit_kind != "repaint" and normalize is not None:
+                    norm_ok = False
                     try:
-                        normalize(tmp)
+                        norm_res = normalize(tmp)
+                        # normalize_wav_loudness returns float gain on success and False on FFmpeg failure;
+                        # test hooks returning None (side-effect callbacks) remain treated as success.
+                        norm_ok = norm_res is not False
+                        if not norm_ok:
+                            logging.warning("Loudness normalization failed for %s; skipping _saved_cache", session)
                     except Exception:
                         logging.warning("Skipped loudness normalization for %s", session)
                 duration = probe(tmp)
                 if not duration or duration <= 0:
                     raise HTTPException(422, "没有可保存的音频")
                 cache = (
-                    opts.get("model") == "ace-step-1.5" and data["status"] == "complete"
+                    norm_ok
+                    and opts.get("model") == "ace-step-1.5"
+                    and data["status"] == "complete"
                 )
                 digest = wav_digest(tmp) if cache else None
                 tmp.replace(dest)
                 if digest:
-                    marker = self.root / "outputs/versions" / session / "sonora.sha256"
+                    marker = session_dir / "sonora.sha256"
                     try:
                         if marker.resolve() == marker:
                             marker.write_text(digest)
@@ -1069,21 +1101,23 @@ class Flash:
                 ),
                 abcScore=score,
             )
-            try:
-                st = dest.stat()
-                self._saved_cache[(session, folder_key)] = (
-                    st.st_size,
-                    st.st_mtime_ns,
-                    meta_sig,
-                    dict(result),
-                )
-                if len(self._saved_cache) > 64:
-                    oldest_key = next(iter(self._saved_cache))
-                    self._saved_cache.pop(oldest_key, None)
-            except OSError:
-                pass
+            # Never pin an unnormalized WAV in _saved_cache: a retry once FFmpeg recovers must re-master.
+            if norm_ok:
+                try:
+                    st = dest.stat()
+                    with self.lock:
+                        self._saved_cache[key] = (
+                            st.st_size,
+                            st.st_mtime_ns,
+                            meta_sig,
+                            dict(result),
+                        )
+                        if len(self._saved_cache) > 64:
+                            oldest_key = next(iter(self._saved_cache))
+                            self._saved_cache.pop(oldest_key, None)
+                except OSError:
+                    pass
             return result
-
 
 worker = Flash()
 
@@ -1444,11 +1478,20 @@ def router(folder, probe, activate, touch, resolve_audio=None, models_dir=None, 
         if song.yue2 and song.step or song.yue2_cot and not song.yue2:
             raise HTTPException(422, "原生模型参数冲突")
         yue = yue_payload(song) if song.yue2 else None
-        source = None
         if song.edit and not song.source_song_url:
             raise HTTPException(422, "请先选择原曲")
         if song.edit and not song.step:
             raise HTTPException(422, "局部编辑需要 ACE-Step")
+        touch("flash")
+        # Admit before any heavy prep (SheetSage2 transcription for Flash cover) so a busy
+        # render rejects 409 immediately instead of co-loading 2.7 GB of weights. The lease
+        # lets SheetSage2's before-start hook evict the idle Flash worker from this thread;
+        # worker.lock is only taken for the final session submission.
+        with songs.lease():
+            return _create_admitted(song, yue)
+
+    def _create_admitted(song: Composition, yue):
+        source = None
         if song.source_song_url:
             if song.yue2 or not resolve_audio:
                 raise HTTPException(422, "原曲改编需要 ACE-Step 或 ACE Music Flash")
@@ -1466,6 +1509,8 @@ def router(folder, probe, activate, touch, resolve_audio=None, models_dir=None, 
                 # Loading SheetSage2 can evict the idle Flash worker; restore it afterward if needed.
                 if transcribe_score is None:
                     raise HTTPException(409, "尚未接入 SheetSage2 扒谱服务，无法将音频转为 Flash 翻唱乐谱")
+                # Never co-load SheetSage2 next to active Native sessions: reject busy now.
+                worker.require_idle()
                 prior_opts = worker.options if worker.running() else None
                 try:
                     result = transcribe_score(source)
@@ -1526,7 +1571,7 @@ def router(folder, probe, activate, touch, resolve_audio=None, models_dir=None, 
                     }
                 )
         touch("flash")
-        with songs.admission(), worker.lock:
+        with worker.lock:
             worker.check()
             if song.yue2 != bool(
                 worker.options and worker.options.yue2
