@@ -31,7 +31,7 @@ import urllib.request
 import uuid
 import wave
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import model_download
 from breeze_engine import (
@@ -76,14 +76,187 @@ ACE_STEP_DIT_MODEL_PATHS = {k: SONG_REGISTRY[k]["dit"] for k in STUDIO_ADDONS if
 ACE_STEP_TURBO_IDS = tuple(k for k in ACE_STEP_DIT_MODEL_PATHS if SONG_REGISTRY[k]["turbo"])
 ACE_STEP_NON_TURBO_IDS = tuple(k for k in ACE_STEP_DIT_MODEL_PATHS if not SONG_REGISTRY[k]["turbo"])
 ACE_STEP_ADDON_IDS = ACE_STEP_TURBO_IDS + ACE_STEP_NON_TURBO_IDS
-FLASH_ADDON_IDS = tuple(k for k in STUDIO_ADDONS if SONG_REGISTRY[k]["family"] == "ace_music")
+FLASH_ADDON_IDS = tuple(k for k in STUDIO_ADDONS if SONG_REGISTRY[k]["family"] == "ace_music") + (
+    ("ace_music_f16",) if "ace_music_f16" not in STUDIO_ADDONS else ()
+)
 # Keep API-only engines out of the studio picker.
 SONG_MODEL_IDS = STUDIO_ADDONS + ("yue2", "mulacover", "heartmula")
 DEFAULT_SONG_MODEL = "ace_step"
 COVER_MODEL_IDS = ("soulx_singer_svc", "yingmusic_singer_plus")
 DEFAULT_COVER_MODEL = "soulx_singer_svc"
+MEL_BAND_2_STEM_IDS = frozenset({"vocals", "instrumental"})
+MUSCRIPTOR_MODEL_IDS = ("muscriptor_large", "muscriptor_medium")
+VEVO2_SVC_ROUTES = frozenset({
+    "style_preserved_svc",
+    "style_converted_svc",
+    "singing_style_conversion",
+    "humming_to_singing",
+    "instrument_to_singing",
+})
+VEVO2_S2S_ROUTES = frozenset({"editing"})
+VEVO2_TTS_ROUTES = frozenset({"text_to_singing", "svs"})
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _HOST_MEMORY_CACHE: Dict[str, Optional[float]] = {}
+
+
+def _is_valid_espeak_data_dir(path: Path) -> bool:
+    """Verify the strict audio.cpp invariant: leaf dir MUST be literally 'espeak-ng-data' containing 'phontab'."""
+    try:
+        return path.is_dir() and path.name == "espeak-ng-data" and (path / "phontab").is_file()
+    except OSError:
+        return False
+
+
+def _resolve_espeak_ng_paths() -> Tuple[Optional[str], Optional[str]]:
+    """Locate (libespeak-ng shared library, espeak-ng-data dir) for YingMusic-Singer+ English phonemization.
+
+    Prefers the bundled ``espeakng-loader`` wheel (``espeakng_loader.get_library_path()`` &
+    ``espeakng_loader.get_data_path()``), falling back to env overrides and Homebrew/system paths.
+    Always verifies that the data directory leaf name is literally ``espeak-ng-data`` containing
+    ``phontab`` (required by ``espeak_phonemizer.cpp:109,165``).
+    """
+    # 1. Preferred: espeakng-loader Python wheel (cross-platform macOS/Windows/Linux)
+    try:
+        import espeakng_loader  # type: ignore[import-not-found]
+
+        lib_raw = espeakng_loader.get_library_path()
+        data_raw = espeakng_loader.get_data_path()
+        if lib_raw and data_raw:
+            lib_p = Path(str(lib_raw))
+            data_p = Path(str(data_raw))
+            if lib_p.is_file() and _is_valid_espeak_data_dir(data_p):
+                return str(lib_p.resolve()), str(data_p.resolve())
+    except Exception:
+        pass
+
+    # 2. Fallback: explicit environment overrides or Homebrew / system paths
+    env_lib = os.environ.get("ESPEAK_NG_LIBRARY_PATH", "").strip()
+    env_data = os.environ.get("ESPEAK_NG_DATA_PATH", "").strip()
+
+    lib_candidates: List[Path] = []
+    if env_lib:
+        lib_candidates.append(Path(env_lib))
+    if IS_WINDOWS:
+        lib_candidates.extend([
+            Path(r"C:\Program Files\eSpeak NG\libespeak-ng.dll"),
+            Path(r"C:\Program Files (x86)\eSpeak NG\libespeak-ng.dll"),
+        ])
+    else:
+        lib_candidates.extend([
+            Path("/opt/homebrew/lib/libespeak-ng.dylib"),
+            Path("/usr/local/lib/libespeak-ng.dylib"),
+            Path("/opt/homebrew/opt/espeak-ng/lib/libespeak-ng.dylib"),
+            Path("/usr/local/opt/espeak-ng/lib/libespeak-ng.dylib"),
+            Path("/usr/lib/x86_64-linux-gnu/libespeak-ng.so.1"),
+            Path("/usr/lib/aarch64-linux-gnu/libespeak-ng.so.1"),
+            Path("/usr/lib64/libespeak-ng.so.1"),
+            Path("/usr/lib/libespeak-ng.so.1"),
+            Path("/usr/lib/libespeak-ng.so"),
+        ])
+
+    data_candidates: List[Path] = []
+    if env_data:
+        data_candidates.append(Path(env_data))
+    if IS_WINDOWS:
+        data_candidates.extend([
+            Path(r"C:\Program Files\eSpeak NG\espeak-ng-data"),
+            Path(r"C:\Program Files (x86)\eSpeak NG\espeak-ng-data"),
+        ])
+    else:
+        data_candidates.extend([
+            Path("/opt/homebrew/share/espeak-ng-data"),
+            Path("/usr/local/share/espeak-ng-data"),
+            Path("/opt/homebrew/opt/espeak-ng/share/espeak-ng-data"),
+            Path("/usr/local/opt/espeak-ng/share/espeak-ng-data"),
+            Path("/usr/share/espeak-ng-data"),
+            Path("/usr/lib/x86_64-linux-gnu/espeak-ng-data"),
+            Path("/usr/lib/aarch64-linux-gnu/espeak-ng-data"),
+        ])
+
+    found_lib: Optional[Path] = next((p for p in lib_candidates if p.is_file()), None)
+    found_data: Optional[Path] = next((p for p in data_candidates if _is_valid_espeak_data_dir(p)), None)
+    if found_lib is not None and found_data is not None:
+        return str(found_lib.resolve()), str(found_data.resolve())
+    return None, None
+
+
+def _parse_float_series(raw: Any, field_name: str) -> List[float]:
+    """Parse a comma-separated string, single number, or sequence of numbers into finite floats."""
+    if raw is None:
+        return []
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        val = float(raw)
+        if not math.isfinite(val):
+            raise ValueError(f"{field_name} must be finite.")
+        return [val]
+    if isinstance(raw, str):
+        parts = [tok.strip() for tok in raw.split(",") if tok.strip()]
+        if not parts:
+            return []
+        vals: List[float] = []
+        for tok in parts:
+            try:
+                v = float(tok)
+            except ValueError as exc:
+                raise ValueError(f"{field_name} contains invalid float: {tok!r}") from exc
+            if not math.isfinite(v):
+                raise ValueError(f"{field_name} must be finite.")
+            vals.append(v)
+        return vals
+    if isinstance(raw, Sequence):
+        vals = []
+        for item in raw:
+            try:
+                v = float(item)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{field_name} contains invalid float: {item!r}") from exc
+            if not math.isfinite(v):
+                raise ValueError(f"{field_name} must be finite.")
+            vals.append(v)
+        return vals
+    raise ValueError(f"Unsupported type for {field_name}: {type(raw).__name__}")
+
+
+def _format_inpaint_masks(start_sec: Any, end_sec: Any) -> Tuple[str, str]:
+    """Validate and format Stable Audio 3 inpaint mask spans as exact comma-separated float strings."""
+    starts = _parse_float_series(start_sec, "inpaint_mask_start_sec")
+    ends = _parse_float_series(end_sec, "inpaint_mask_end_sec")
+    if not starts or not ends:
+        raise ValueError("inpaint_audio requires both inpaint_mask_start_sec and inpaint_mask_end_sec.")
+    if len(starts) != len(ends):
+        raise ValueError(
+            f"inpaint_mask_start_sec ({len(starts)}) and inpaint_mask_end_sec ({len(ends)}) must have equal length."
+        )
+    for idx, (s, e) in enumerate(zip(starts, ends)):
+        if s < 0.0 or e <= s:
+            raise ValueError(
+                f"Invalid inpaint mask span #{idx}: expected 0 <= start < end, got ({s}, {e})."
+            )
+    return ",".join(str(float(v)) for v in starts), ",".join(str(float(v)) for v in ends)
+
+
+def _format_emotion_vector_8d(raw: Any) -> str:
+    """Validate an 8-element IndexTTS-2.5 emotion vector and return comma-separated float string."""
+    vals = _parse_float_series(raw, "emotion_vector")
+    if len(vals) != 8:
+        raise ValueError(f"IndexTTS-2.5 emotion_vector requires exactly 8 floats, got {len(vals)}.")
+    return ",".join(f"{v:g}" for v in vals)
+
+
+def _format_voxcpm2_text(text: str, style: str, *, ultimate_clone: bool) -> str:
+    """Apply VoxCPM2 text_prefix contract: prepend '(style)' unless ultimate_clone or already prefixed."""
+    clean_text = (text or "").strip()
+    if not clean_text:
+        raise ValueError("合成文本不能为空。")
+    if ultimate_clone:
+        return clean_text
+    clean_style = (style or "").strip()
+    if not clean_style:
+        return clean_text
+    if clean_text.startswith("(") and ")" in clean_text:
+        return clean_text
+    clean_style = clean_style.strip("()（）").strip()
+    return f"({clean_style}){clean_text}" if clean_style else clean_text
 
 
 def _detect_host_memory_gb(backend: str) -> Optional[float]:
@@ -134,10 +307,10 @@ def should_use_mem_saver(addon_id: str, backend: str = "metal", *, long_song: bo
     if mem_gb is None:
         return True
     is_metal = (backend or "").strip().lower() == "metal"
-    if addon_id in ("yue2", "ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit"):
+    if addon_id in ("yue2", "ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit", "ace_music_f16", "fish_s2_pro_bf16"):
         return mem_gb < (
             32.0
-            if is_metal and addon_id in ("ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit")
+            if is_metal and addon_id in ("ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit", "ace_music_f16", "fish_s2_pro_bf16")
             else (48.0 if is_metal else 24.0)
         )
     return mem_gb < (24.0 if is_metal else 16.0)
@@ -192,10 +365,10 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         "family": "voice_isolator",
         "task": "s2s",
         "server_model_id": "addon-voice-isolator",
-        "label_zh": "Voice Isolator · 48kHz 棚录降噪",
-        "label_en": "Voice Isolator · 48kHz Studio Denoise",
-        "desc_zh": "48 kHz 神经前景人声提取，强力去除环境底噪、混响与背景干扰（仅 244 MB）",
-        "desc_en": "48 kHz neural foreground speech isolation removing room noise & reverb (244 MB)",
+        "label_zh": "Voice Isolator · 48kHz 前景人声隔离",
+        "label_en": "Voice Isolator · 48kHz Voice & Noise Isolation",
+        "desc_zh": "48 kHz 神经前景人声隔离，精准去除环境底噪与背景音乐（保留自然空间声学，非去混响；仅 244 MB）",
+        "desc_en": "48 kHz neural foreground voice & noise/BGM isolation preserving natural room acoustics (not dereverb; 244 MB)",
         "size_gb": 0.24,
         "files": [
             {
@@ -602,6 +775,400 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
             }
         ],
     },
+    {
+        "id": "ace_music_f16",
+        "family": "ace_music",
+        "task": "gen",
+        "server_model_id": "addon-ace-music-f16",
+        "label_zh": "ACE Music V1 Flash · F16 旗舰画质",
+        "label_en": "ACE Music V1 Flash · F16 Max Quality",
+        "desc_zh": "ACE Music V1 Flash F16 半精度满血版（10.30 GB，支持 640ms 低延迟流式预览、ABC 乐谱与 600s 写歌）",
+        "desc_en": "ACE Music V1 Flash F16 max quality (10.30 GB, 640ms streaming preview, ABC planning, up to 600s)",
+        "size_gb": 10.30,
+        "files": [
+            {
+                "filename": "ace-music-v1-flash-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/resolve/61ee69f3f79198fad2618a53cb94059f6c5697f7/ace-music-v1-flash-f16.gguf",
+                "size_bytes": 10301631456,
+                "sha256": "b6cc18103fd0ab6292abfed3390697f4767b4ee9f6d897f8ad54a9d85cccfb92",
+            }
+        ],
+    },
+    {
+        "id": "yingmusic_singer_plus_f32",
+        "family": "yingmusic_singer_plus",
+        "task": "gen",
+        "server_model_id": "addon-yingmusic-singer-f32",
+        "label_zh": "YingMusic-Singer+ · F32 旗舰改词翻唱",
+        "label_en": "YingMusic-Singer+ · F32 Max Quality Lyric Cover",
+        "desc_zh": "FP32 全精度改词翻唱（2.52 GB），支持中英文歌词（内置 eSpeak-ng 音素化）与共享 BS-RoFormer",
+        "desc_en": "FP32 full-precision lyric rewrite cover (2.52 GB) with zh/en eSpeak-ng phonemization & shared BS-RoFormer",
+        "size_gb": 2.52,
+        "files": [
+            {
+                "filename": "yingmusic-singer-plus-f32.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/YingMusic-Singer-Plus-GGUF/yingmusic-singer-plus-f32.gguf",
+                "size_bytes": 2515155296,
+                "sha256": "7ca1dc215128bbbd1b0fcb30d701a303c4a71cacd7da8f4c1377bc980ca27b82",
+            },
+            {
+                "filename": "bs-roformer-ep368-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/BS-RoFormer-ep368-GGUF/bs-roformer-ep368-q8_0.gguf",
+                "size_bytes": 172533760,
+                "sha256": "c3d3fc0ebf20a21f6dec38df66f919c892efed680dd006de367ec462611200bc",
+                "shared_addon_dir": "soulx_singer_svc",
+            },
+        ],
+    },
+    {
+        "id": "stable_audio_medium_f16",
+        "family": "stable_audio",
+        "task": "gen",
+        "server_model_id": "addon-stable-audio-medium-f16",
+        "label_zh": "Stable Audio 3 Medium · F16 全能音效/重绘",
+        "label_en": "Stable Audio 3 Medium · F16 Max Quality & Inpaint",
+        "desc_zh": "F16 最高精度 GGUF（5.83 GB，支持 380s、音频引导 init_audio、局部重绘 inpaint_audio 与向后续写）",
+        "desc_en": "F16 max-quality GGUF (5.83 GB, up to 380s, native SAME encoder for init_audio / inpaint_audio / continuation)",
+        "size_gb": 5.83,
+        "files": [
+            {
+                "filename": "stable-audio-3-medium-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-f16.gguf",
+                "size_bytes": 5834365856,
+                "sha256": "539df1f5794242c01152894f00e3454182f8974e07952f72417786c08ff33dcc",
+            }
+        ],
+    },
+    {
+        "id": "stable_audio_small_music_f16",
+        "family": "stable_audio",
+        "task": "gen",
+        "server_model_id": "addon-stable-audio-small-music-f16",
+        "label_zh": "Stable Audio 3 Small-Music · F16 配乐/重绘",
+        "label_en": "Stable Audio 3 Small-Music · F16 BGM & Inpaint",
+        "desc_zh": "F16 轻量配乐与乐器循环 GGUF（2.36 GB，最长 120s，支持音频引导与局部重绘/续写）",
+        "desc_en": "F16 fast BGM & instrument loop GGUF (2.36 GB, up to 120s, native audio-to-audio & inpainting)",
+        "size_gb": 2.36,
+        "files": [
+            {
+                "filename": "stable-audio-3-small-music-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-f16.gguf",
+                "size_bytes": 2358473088,
+                "sha256": "560ea1505deadf6c37689b672bda13be6cfbc6e996eaf574cac7f546347e3754",
+            }
+        ],
+    },
+    {
+        "id": "stable_audio_small_sfx_f16",
+        "family": "stable_audio",
+        "task": "gen",
+        "server_model_id": "addon-stable-audio-small-sfx-f16",
+        "label_zh": "Stable Audio 3 Small-SFX · F16 拟音/重绘",
+        "label_en": "Stable Audio 3 Small-SFX · F16 Foley & Inpaint",
+        "desc_zh": "F16 轻量拟音与音效 GGUF（2.36 GB，最长 120s，支持音频引导与局部重绘/续写）",
+        "desc_en": "F16 fast foley & SFX GGUF (2.36 GB, up to 120s, native audio-to-audio & inpainting)",
+        "size_gb": 2.36,
+        "files": [
+            {
+                "filename": "stable-audio-3-small-sfx-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-f16.gguf",
+                "size_bytes": 2358472992,
+                "sha256": "0ecda5dbf3b4107eb63678535b387e6e53289b622db2164f17ff13f9d0eb19a9",
+            }
+        ],
+    },
+    {
+        "id": "mel_band_roformer",
+        "family": "mel_band_roformer",
+        "task": "sep",
+        "server_model_id": "addon-mel-band-roformer",
+        "label_zh": "Mel-Band RoFormer · 60 频段人声/伴奏 F16",
+        "label_en": "Mel-Band RoFormer · 2-Stem Vocal Split F16",
+        "desc_zh": "60 频段 Kim 旗舰人声/伴奏 2 轨分离（F16 456 MB，4x 重叠平滑，翻唱与歌词对齐更纯净）",
+        "desc_en": "60-band Kim flagship 2-stem vocal/instrumental split (F16 456 MB, 4x overlap, cleaner cover & alignment)",
+        "size_gb": 0.46,
+        "files": [
+            {
+                "filename": "mel-band-roformer-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Mel-Band-RoFormer-GGUF/mel-band-roformer-f16.gguf",
+                "size_bytes": 456514816,
+                "sha256": "cbdf174dc716615dcd304678f67fc1d2ac6286fbc647e72837b5a6d447a07add",
+            }
+        ],
+    },
+    {
+        "id": "bs_roformer_6stem_f32",
+        "family": "bs_roformer",
+        "task": "sep",
+        "server_model_id": "addon-bs-roformer-6stem-f32",
+        "label_zh": "BS-RoFormer SW · 6 轨分轨 F32 旗舰版",
+        "label_en": "BS-RoFormer SW · 6-Stem Split F32 Max Quality",
+        "desc_zh": "FP32 无损精度 6 轨分离（人声 / 鼓 / 贝斯 / 吉他 / 钢琴 / 其他，699 MB）",
+        "desc_en": "FP32 full-precision 6-stem separation: vocals, drums, bass, guitar, piano, other (699 MB)",
+        "size_gb": 0.70,
+        "files": [
+            {
+                "filename": "bs-roformer-sw-f32.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/BS-RoFormer-SW-GGUF/bs-roformer-sw-f32.gguf",
+                "size_bytes": 698919136,
+                "sha256": "de0f33a28874ebda0f7abfb6dd4fcbc812b58c93be4833c8e084f44b5a0eaae0",
+            }
+        ],
+    },
+    {
+        "id": "mossformer2_se_48k",
+        "family": "mossformer2",
+        "task": "s2s",
+        "server_model_id": "addon-mossformer2-se-48k",
+        "label_zh": "MossFormer2 SE 48K · 棚录降噪与去混响 (F32)",
+        "label_en": "MossFormer2 SE 48K · 48kHz Speech Enhancement (F32)",
+        "desc_zh": "48 kHz FP32 神经语音增强，同时强效去除房间混响与环境噪声，输出 48 kHz 单声道棚录干声（221 MB）",
+        "desc_en": "48 kHz FP32 neural speech enhancement removing room reverb & noise to clean 48 kHz mono studio voice (221 MB)",
+        "size_gb": 0.22,
+        "files": [
+            {
+                "filename": "mossformer2-se-48k-f32.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/MossFormer2-GGUF/mossformer2-se-48k-f32.gguf",
+                "size_bytes": 221204900,
+                "sha256": "5bf9c8bfc1b08a0c7a655a3cbd408967f0c807ad8cab3a3365cad5b8f743246c",
+            }
+        ],
+    },
+    {
+        "id": "mossformer2_sr_48k",
+        "family": "mossformer2",
+        "task": "s2s",
+        "server_model_id": "addon-mossformer2-sr-48k",
+        "label_zh": "MossFormer2 SR 48K · 语音高频超分修复 (F16)",
+        "label_en": "MossFormer2 SR 48K · 48kHz Speech Super-Resolution (F16)",
+        "desc_zh": "48 kHz F16 神经带宽扩展与高频细节修复，拯救电话音与低采样率旧录音（220 MB）",
+        "desc_en": "48 kHz F16 neural speech super-resolution restoring crisp highs for low-bandwidth recordings (220 MB)",
+        "size_gb": 0.22,
+        "files": [
+            {
+                "filename": "mossformer2-sr-48k-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/MossFormer2-GGUF/mossformer2-sr-48k-f16.gguf",
+                "size_bytes": 219883232,
+                "sha256": "03cc96163a039b64ee048c9852731395661fd647d88ff752dc4035ff3b7ff680",
+            }
+        ],
+    },
+    {
+        "id": "fish_s2_pro",
+        "family": "fish_audio",
+        "task": "tts",
+        "server_model_id": "addon-fish-s2-pro",
+        "label_zh": "Fish Audio S2 Pro · Q8 情绪演技配音",
+        "label_en": "Fish Audio S2 Pro · Q8 Expressive TTS",
+        "desc_zh": "44.1 kHz 流式情绪演技语音模型（6.32 GB），支持内联 [whisper]/[sigh] 表演标签、零样本克隆与多角色对话",
+        "desc_en": "44.1 kHz streaming expressive TTS (6.32 GB) with inline acting tags, zero-shot clone & multi-speaker dialogue",
+        "size_gb": 6.32,
+        "files": [
+            {
+                "filename": "fish-audio-s2-pro-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-q8_0.gguf",
+                "size_bytes": 6317915552,
+                "sha256": "4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a",
+            }
+        ],
+    },
+    {
+        "id": "fish_s2_pro_bf16",
+        "family": "fish_audio",
+        "task": "tts",
+        "server_model_id": "addon-fish-s2-pro-bf16",
+        "label_zh": "Fish Audio S2 Pro · BF16 旗舰演技配音",
+        "label_en": "Fish Audio S2 Pro · BF16 Max Quality TTS",
+        "desc_zh": "44.1 kHz BF16 满血版情绪演技配音（10.23 GB，推荐 24GB+ 内存，支持低延迟流式输出与内联表演标签）",
+        "desc_en": "44.1 kHz BF16 max-quality expressive streaming TTS (10.23 GB, 24GB+ RAM recommended)",
+        "size_gb": 10.23,
+        "files": [
+            {
+                "filename": "fish-audio-s2-pro-bf16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-bf16.gguf",
+                "size_bytes": 10229282400,
+                "sha256": "b938ecf9968fc0a432c04d2b05cc6f729663017d1b1c0a079c90e3c504750447",
+            }
+        ],
+    },
+    {
+        "id": "indextts25",
+        "family": "index_tts2",
+        "task": "tts",
+        "server_model_id": "addon-indextts25",
+        "label_zh": "IndexTTS-2.5 · F16 音色情绪解耦与控时",
+        "label_en": "IndexTTS-2.5 · F16 Disentangled Emotion & ADR Duration",
+        "desc_zh": "22.05 kHz F16（4.55 GB），音色/情绪独立控制（情绪参考音/文本/8D向量）、精确 ADR 时长缩放与 <字|拼音> 读音纠偏",
+        "desc_en": "22.05 kHz F16 (4.55 GB) with 3 disentangled emotion modes, ADR duration scaling & inline <text|phoneme> overrides",
+        "size_gb": 4.55,
+        "files": [
+            {
+                "filename": "index-tts2_5-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/IndexTTS2.5-GGUF/index-tts2_5-f16.gguf",
+                "size_bytes": 4547359840,
+                "sha256": "505f896d83aa5d309a3180e5e72f95a9b192c95930d6d9d534b93c0ca8b42e73",
+            }
+        ],
+    },
+    {
+        "id": "voxcpm2",
+        "family": "voxcpm2",
+        "task": "tts",
+        "server_model_id": "addon-voxcpm2",
+        "label_zh": "VoxCPM2 · BF16 48kHz 商用语音设计/克隆",
+        "label_en": "VoxCPM2 · BF16 48kHz Voice Design & Clone",
+        "desc_zh": "48 kHz Apache-2.0 商用旗舰（4.77 GB BF16），支持无参考音色捏声、风格可控克隆、终极克隆与 48kHz 流式输出",
+        "desc_en": "48 kHz Apache-2.0 BF16 flagship (4.77 GB) for voice design, controllable/ultimate clone & 48kHz streaming",
+        "size_gb": 4.77,
+        "files": [
+            {
+                "filename": "voxcpm2-bf16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/VoxCPM2-GGUF/voxcpm2-bf16.gguf",
+                "size_bytes": 4772295296,
+                "sha256": "dc48028ebf08b9fd2456cbf5fa1ab52568d16660e34d0fa418c35e251ca1ecab",
+            }
+        ],
+    },
+    {
+        "id": "soulx_singer_svs",
+        "family": "soulx_singer",
+        "task": "gen",
+        "server_model_id": "addon-soulx-svs",
+        "label_zh": "SoulX-Singer SVS · F16 乐谱直出演唱",
+        "label_en": "SoulX-Singer SVS · F16 Score-to-Singing",
+        "desc_zh": "24 kHz F16 零样本乐谱/音符直出演唱合成（1.54 GB，配合 ROSVOT 音符元数据按指定音高时值歌唱）",
+        "desc_en": "24 kHz F16 zero-shot score-to-singing synthesis (1.54 GB, driven by score/ROSVOT note metadata)",
+        "size_gb": 1.54,
+        "files": [
+            {
+                "filename": "soulx-singer-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/SoulX-Singer-GGUF/resolve/ded36295f789661e590e4bf6ad49a25470cf830d/SoulX-Singer-GGUF/soulx-singer-f16.gguf",
+                "size_bytes": 1536394464,
+                "sha256": "1b346c8b61b0bc2655dfb48ef8b52f58f4692d247c81230808f8addf057edc3b",
+            }
+        ],
+    },
+    {
+        "id": "soulx_singer_svc_f16",
+        "family": "soulx_singer",
+        "task": "svc",
+        "server_model_id": "addon-soulx-svc-f16",
+        "label_zh": "SoulX-Singer SVC · F16 旗舰翻唱",
+        "label_en": "SoulX-Singer SVC · F16 Max Quality Vocal Cover",
+        "desc_zh": "F16 无损精度歌声转换（1.96 GB，共享 BS-RoFormer 伴奏分离，音色还原度优于 Q8 版）",
+        "desc_en": "F16 high-precision singing voice conversion (1.96 GB, shared BS-RoFormer vocal separation)",
+        "size_gb": 1.96,
+        "files": [
+            {
+                "filename": "soulx-singer-svc-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/SoulX-Singer-GGUF/resolve/ded36295f789661e590e4bf6ad49a25470cf830d/SoulX-Singer-SVC-GGUF/soulx-singer-svc-f16.gguf",
+                "size_bytes": 1956616608,
+                "sha256": "8cc3a1ad94426d2d5e6907079dc45d37734c3c03475bf53b08dc3d3e6f59d11e",
+            },
+            {
+                "filename": "bs-roformer-ep368-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/BS-RoFormer-ep368-GGUF/bs-roformer-ep368-q8_0.gguf",
+                "size_bytes": 172533760,
+                "sha256": "c3d3fc0ebf20a21f6dec38df66f919c892efed680dd006de367ec462611200bc",
+                "shared_addon_dir": "soulx_singer_svc",
+            },
+        ],
+    },
+    {
+        "id": "rosvot",
+        "family": "rosvot",
+        "task": "midi",
+        "server_model_id": "addon-rosvot",
+        "label_zh": "ROSVOT · 演唱音符与词边界提取 (F32)",
+        "label_en": "ROSVOT · Singing Note & Word Boundary Extractor (F32)",
+        "desc_zh": "FP32 歌声转 MIDI 音符与词边界提取器（456 MB，为 SoulX-Singer SVS 与人声扒谱提供精准音高时值）",
+        "desc_en": "FP32 singing-to-MIDI note & word-boundary extractor (456 MB, companion for SoulX-Singer SVS)",
+        "size_gb": 0.46,
+        "files": [
+            {
+                "filename": "rosvot-f32.gguf",
+                "url": "https://huggingface.co/audio-cpp/SoulX-Singer-GGUF/resolve/ded36295f789661e590e4bf6ad49a25470cf830d/ROSVOT-GGUF/rosvot-f32.gguf",
+                "size_bytes": 456486848,
+                "sha256": "2b034b15126b21bd3f8ba7008f35aca51500f0443e5c36bdc85eba957c02ee38",
+            }
+        ],
+    },
+    {
+        "id": "vevo2",
+        "family": "vevo2",
+        "task": "svc",
+        "server_model_id": "addon-vevo2",
+        "label_zh": "Vevo2 · F16 唱腔风格转换与哼唱变唱",
+        "label_en": "Vevo2 · F16 Singing Style Conversion & Humming-to-Singing",
+        "desc_zh": "24 kHz F16 自包含唱腔迁移模型（5.02 GB），支持音色/唱腔风格分离转换、哼唱转演唱与器乐旋律转演唱",
+        "desc_en": "24 kHz F16 singing style/timbre conversion, humming-to-singing & instrument-to-singing (5.02 GB)",
+        "size_gb": 5.02,
+        "files": [
+            {
+                "filename": "vevo2-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Vevo2-GGUF/vevo2-f16.gguf",
+                "size_bytes": 5021117120,
+                "sha256": "6cb7111e4ad1ae04b4272c458b6413a6938706b21bbad4804e1caf4cfb56bd87",
+            }
+        ],
+    },
+    {
+        "id": "seed_vc",
+        "family": "seed_vc",
+        "task": "svc",
+        "server_model_id": "addon-seed-vc",
+        "label_zh": "SeedVC · F16 44.1kHz 高保真翻唱",
+        "label_en": "SeedVC · F16 44.1kHz BigVGAN SVC",
+        "desc_zh": "44.1 kHz F16 BigVGAN 歌声转换（3.63 GB，v1_svc 路由支持 F0 音高条件与自动/手动移调）",
+        "desc_en": "44.1 kHz F16 BigVGAN singing voice conversion (3.63 GB, v1_svc route with F0 conditioning & pitch shift)",
+        "size_gb": 3.63,
+        "files": [
+            {
+                "filename": "seed-vc-mlx-f16.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/SeedVC-MLX-GGUF/seed-vc-mlx-f16.gguf",
+                "size_bytes": 3629186752,
+                "sha256": "39b79042fd5560a1c642ac96cef451dbc81c08880f85e9c4b92b685add60f500",
+            }
+        ],
+    },
+    {
+        "id": "muscriptor_large",
+        "family": "muscriptor",
+        "task": "midi",
+        "server_model_id": "addon-muscriptor-large",
+        "label_zh": "MuScriptor Large · F32 多乐器复调转 MIDI",
+        "label_en": "MuScriptor Large · F32 Polyphonic Audio-to-MIDI",
+        "desc_zh": "1.37B FP32 旗舰多乐器/钢琴复调转 MIDI（5.47 GB），直接输出标准 .mid 文件与音符事件 JSON",
+        "desc_en": "1.37B FP32 flagship polyphonic multi-instrument & piano audio-to-MIDI transcription (5.47 GB)",
+        "size_gb": 5.47,
+        "files": [
+            {
+                "filename": "muscriptor-large-f32.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/MuScriptor-Small-GGUF/muscriptor-large-f32.gguf",
+                "size_bytes": 5465656576,
+                "sha256": "570e1048c5d9c01c6a8f698d5c0bfd9d4d5927a20bfbf2bb0c2b99f17bb9c971",
+            }
+        ],
+    },
+    {
+        "id": "muscriptor_medium",
+        "family": "muscriptor",
+        "task": "midi",
+        "server_model_id": "addon-muscriptor-medium",
+        "label_zh": "MuScriptor Medium · F32 轻量多乐器转 MIDI",
+        "label_en": "MuScriptor Medium · F32 Compact Audio-to-MIDI",
+        "desc_zh": "307M FP32 轻量多乐器/钢琴复调转 MIDI（1.23 GB），内存占用小、推理更快",
+        "desc_en": "307M FP32 compact polyphonic multi-instrument & piano audio-to-MIDI transcription (1.23 GB)",
+        "size_gb": 1.23,
+        "files": [
+            {
+                "filename": "muscriptor-medium-f32.gguf",
+                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/MuScriptor-Small-GGUF/muscriptor-medium-f32.gguf",
+                "size_bytes": 1228154944,
+                "sha256": "24302a7d9c6a78c1db2ca0d29c6e48c9fddbf35ff937f56358b0b125d2250ce9",
+            }
+        ],
+    },
 ]
 ADDON_MAP: Dict[str, Dict[str, Any]] = {spec["id"]: spec for spec in ADDON_CATALOG}
 
@@ -726,13 +1293,141 @@ _ADDON_LICENSE_MAP: Dict[str, Dict[str, str]] = {
         "license_label_en": "CC BY-NC 4.0",
         "license_note": "MuLaCover by MuLa Labs: CC BY-NC 4.0 (Non-commercial weights & generated audio; attribution required)",
     },
+    "ace_music_f16": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区商用 (<$500K · 需署名)",
+        "license_label_en": "Community (<$500K)",
+        "license_note": "ACE Music v1 Flash Community License Agreement (<$500K/yr, acemusic.ai attribution required)",
+    },
+    "yingmusic_singer_plus_f32": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区限额商用",
+        "license_label_en": "Community (<$1M)",
+        "license_note": "YingMusic-Singer+: CC BY 4.0 · VAE under Stability AI Community License (<$1M/yr) · BS-RoFormer: MIT",
+    },
+    "stable_audio_medium_f16": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区限额商用",
+        "license_label_en": "Community (<$1M)",
+        "license_note": "Stable Audio 3 Medium: Stability AI Community License (free commercial use under $1M/yr)",
+    },
+    "stable_audio_small_music_f16": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区限额商用",
+        "license_label_en": "Community (<$1M)",
+        "license_note": "Stable Audio 3 Small-Music: Stability AI Community License (free commercial use under $1M/yr)",
+    },
+    "stable_audio_small_sfx_f16": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "社区限额商用",
+        "license_label_en": "Community (<$1M)",
+        "license_note": "Stable Audio 3 Small-SFX: Stability AI Community License (free commercial use under $1M/yr)",
+    },
+    "mel_band_roformer": {
+        "license_tier": "commercial",
+        "license_label_zh": "MIT 可商用",
+        "license_label_en": "MIT",
+        "license_note": "Mel-Band RoFormer Vocal (Kim): MIT License",
+    },
+    "bs_roformer_6stem_f32": {
+        "license_tier": "commercial",
+        "license_label_zh": "MIT 可商用",
+        "license_label_en": "MIT",
+        "license_note": "BS-RoFormer-SW F32: MIT License",
+    },
+    "mossformer2_se_48k": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "MossFormer2 SE 48K (ClearerVoice-Studio): Apache-2.0 License",
+    },
+    "mossformer2_sr_48k": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "MossFormer2 SR 48K (ClearerVoice-Studio): Apache-2.0 License",
+    },
+    "fish_s2_pro": {
+        "license_tier": "non_commercial",
+        "license_label_zh": "研究非商用",
+        "license_label_en": "Research (NC)",
+        "license_note": "Fish Audio S2 Pro: Fish Audio Research License (Non-Commercial)",
+    },
+    "fish_s2_pro_bf16": {
+        "license_tier": "non_commercial",
+        "license_label_zh": "研究非商用",
+        "license_label_en": "Research (NC)",
+        "license_note": "Fish Audio S2 Pro BF16: Fish Audio Research License (Non-Commercial)",
+    },
+    "indextts25": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "bilibili 模型协议",
+        "license_label_en": "bilibili Model License",
+        "license_note": "IndexTTS-2.5: bilibili IndexTTS Model License",
+    },
+    "voxcpm2": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "VoxCPM2: Apache-2.0 License",
+    },
+    "soulx_singer_svs": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "SoulX-Singer SVS: Apache-2.0 License",
+    },
+    "soulx_singer_svc_f16": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "SoulX-Singer SVC F16: Apache-2.0 · BS-RoFormer: MIT",
+    },
+    "rosvot": {
+        "license_tier": "commercial",
+        "license_label_zh": "Apache-2.0 可商用",
+        "license_label_en": "Apache-2.0",
+        "license_note": "ROSVOT Singing-Note Extractor: Apache-2.0 License",
+    },
+    "vevo2": {
+        "license_tier": "non_commercial",
+        "license_label_zh": "CC BY-NC-ND 4.0 非商",
+        "license_label_en": "CC BY-NC-ND 4.0",
+        "license_note": "Amphion Vevo2: CC BY-NC-ND 4.0 License (Non-Commercial)",
+    },
+    "seed_vc": {
+        "license_tier": "community_commercial",
+        "license_label_zh": "GPL-3.0 协议",
+        "license_label_en": "GPL-3.0",
+        "license_note": "Seed-VC: GNU GPL-3.0 License",
+    },
+    "muscriptor_large": {
+        "license_tier": "commercial",
+        "license_label_zh": "上游协议",
+        "license_label_en": "Upstream Card",
+        "license_note": "MuScriptor Large F32 via audio-cpp/audio.cpp-gguf (check upstream MuScriptor model card)",
+    },
+    "muscriptor_medium": {
+        "license_tier": "commercial",
+        "license_label_zh": "上游协议",
+        "license_label_en": "Upstream Card",
+        "license_note": "MuScriptor Medium F32 via audio-cpp/audio.cpp-gguf (check upstream MuScriptor model card)",
+    },
 }
 # Lightweight helper models exempt from single-slot heavy eviction so Breeze cloning & ADR stay warm
-LIGHTWEIGHT_ADDON_IDS = frozenset({"qwen3_asr", "qwen3_asr_1_7b", "voice_isolator"})
+LIGHTWEIGHT_ADDON_IDS = frozenset({
+    "qwen3_asr",
+    "qwen3_asr_1_7b",
+    "voice_isolator",
+    "mossformer2_se_48k",
+    "mossformer2_sr_48k",
+})
 LIGHTWEIGHT_SERVER_MODEL_IDS = frozenset({
     "addon-qwen3-asr",
     "addon-qwen3-asr-1-7b",
     "addon-voice-isolator",
+    "addon-mossformer2-se-48k",
+    "addon-mossformer2-sr-48k",
 })
 
 
@@ -1984,14 +2679,26 @@ class AudioCppAddonManager:
         asr_model = self.get_asr_model()
         song_model = self.get_song_model()
         cover_model = self.get_cover_model()
-        song_ready = bool(any(self.is_installed(aid) for aid in SONG_MODEL_IDS))
-        stems_6_ready = bool(self.is_installed("bs_roformer_6stem"))
+        song_ready = bool(any(self.is_installed(aid) for aid in (*SONG_MODEL_IDS, "ace_music_f16")))
+        stems_6_ready = bool(self.is_installed("bs_roformer_6stem") or self.is_installed("bs_roformer_6stem_f32"))
+        mel_band_roformer_ready = bool(self.is_installed("mel_band_roformer"))
+        mossformer2_se_ready = bool(self.is_installed("mossformer2_se_48k"))
+        mossformer2_sr_ready = bool(self.is_installed("mossformer2_sr_48k"))
         sheetsage2_ready = bool(self.is_installed("sheetsage2"))
         yue2_ready = bool(self.is_installed("yue2"))
         mulacover_ready = bool(self.is_installed("mulacover"))
-        soulx_ready = bool(self.is_installed("soulx_singer_svc"))
-        yingmusic_ready = bool(self.is_installed("yingmusic_singer_plus"))
-        cover_ready = bool(soulx_ready or yingmusic_ready)
+        soulx_ready = bool(self.is_installed("soulx_singer_svc") or self.is_installed("soulx_singer_svc_f16"))
+        yingmusic_ready = bool(self.is_installed("yingmusic_singer_plus") or self.is_installed("yingmusic_singer_plus_f32"))
+        vevo2_ready = bool(self.is_installed("vevo2"))
+        seed_vc_ready = bool(self.is_installed("seed_vc"))
+        soulx_svs_ready = bool(self.is_installed("soulx_singer_svs"))
+        rosvot_ready = bool(self.is_installed("rosvot"))
+        fish_s2_ready = bool(self.is_installed("fish_s2_pro") or self.is_installed("fish_s2_pro_bf16"))
+        indextts25_ready = bool(self.is_installed("indextts25"))
+        voxcpm2_ready = bool(self.is_installed("voxcpm2"))
+        muscriptor_ready = bool(self.is_installed("muscriptor_large") or self.is_installed("muscriptor_medium"))
+        cover_ready = bool(soulx_ready or yingmusic_ready or vevo2_ready or seed_vc_ready)
+        espeak_lib, espeak_data = _resolve_espeak_ng_paths()
         res = {
             "binary_ready": bool(binary),
             "binary_version": bin_ver,
@@ -2006,11 +2713,23 @@ class AudioCppAddonManager:
             "cover_model": cover_model,
             "song_ready": song_ready,
             "stems_6_ready": stems_6_ready,
+            "mel_band_roformer_ready": mel_band_roformer_ready,
+            "mossformer2_se_ready": mossformer2_se_ready,
+            "mossformer2_sr_ready": mossformer2_sr_ready,
             "sheetsage2_ready": sheetsage2_ready,
             "yue2_ready": yue2_ready,
             "mulacover_ready": mulacover_ready,
             "soulx_ready": soulx_ready,
             "yingmusic_ready": yingmusic_ready,
+            "vevo2_ready": vevo2_ready,
+            "seed_vc_ready": seed_vc_ready,
+            "soulx_svs_ready": soulx_svs_ready,
+            "rosvot_ready": rosvot_ready,
+            "fish_s2_ready": fish_s2_ready,
+            "indextts25_ready": indextts25_ready,
+            "voxcpm2_ready": voxcpm2_ready,
+            "muscriptor_ready": muscriptor_ready,
+            "espeak_ng_ready": bool(espeak_lib and espeak_data),
             "cover_ready": cover_ready,
             "installed_addons": installed_ids,
             "addons": addons_list,
@@ -2749,6 +3468,8 @@ class AudioCppAddonManager:
         flash_lora_info: Optional[Dict[str, Any]] = None,
         long_song: bool = False,
         mode: str = "offline",
+        task_override: Optional[str] = None,
+        session_options_override: Optional[Dict[str, Any]] = None,
     ) -> str:
         spec = ADDON_MAP[addon_id]
         if not self.is_installed(addon_id):
@@ -2756,12 +3477,18 @@ class AudioCppAddonManager:
         model_id = spec["server_model_id"]
 
         files = self.addon_file_paths(addon_id)
+        if addon_id in ("fish_s2_pro", "fish_s2_pro_bf16"):
+            eff_mode = "streaming"
+        elif addon_id in FLASH_ADDON_IDS or addon_id == "voxcpm2":
+            eff_mode = mode if mode in ("offline", "streaming") else "offline"
+        else:
+            eff_mode = "offline"
         load_payload: Dict[str, Any] = {
             "id": model_id,
             "path": str(files[0].resolve()),
             "family": spec["family"],
-            "task": spec["task"],
-            "mode": mode if addon_id in FLASH_ADDON_IDS else "offline",
+            "task": (task_override or spec["task"]),
+            "mode": eff_mode,
         }
         if addon_id in ASR_MODEL_IDS and len(files) >= 2:
             load_payload["session_options"] = {
@@ -2771,6 +3498,47 @@ class AudioCppAddonManager:
             backend_name = self._resolved_backend_name()
             load_payload["session_options"] = {
                 "cosyvoice3.mem_saver": should_use_mem_saver(addon_id, backend_name),
+            }
+        elif addon_id in ("yingmusic_singer_plus", "yingmusic_singer_plus_f32"):
+            espeak_lib, espeak_data = _resolve_espeak_ng_paths()
+            if espeak_lib and espeak_data:
+                load_payload["session_options"] = {
+                    "yingmusic_singer_plus.espeak_library_path": espeak_lib,
+                    "yingmusic_singer_plus.espeak_data_path": espeak_data,
+                }
+        elif addon_id in ("stable_audio_medium_f16", "stable_audio_small_music_f16", "stable_audio_small_sfx_f16"):
+            backend_name = self._resolved_backend_name()
+            load_payload["session_options"] = {
+                "stable_audio.weight_type": "native",
+                "stable_audio.mem_saver": should_use_mem_saver(addon_id, backend_name),
+            }
+        elif addon_id == "mel_band_roformer":
+            load_payload["session_options"] = {
+                "mel_band_roformer.weight_type": "native",
+                "mel_band_roformer.num_overlap": 4,
+            }
+        elif addon_id in ("fish_s2_pro", "fish_s2_pro_bf16"):
+            load_payload["session_options"] = {
+                "fish_audio.mem_saver": True,
+                "fish_audio.codec_window_frames": 32,
+            }
+        elif addon_id == "voxcpm2":
+            load_payload["session_options"] = {
+                "voxcpm2.mem_saver": True,
+            }
+        elif addon_id == "soulx_singer_svs":
+            load_payload["session_options"] = {
+                "soulx_singer.weight_type": "native",
+                "soulx_singer.attention": "auto",
+            }
+        elif addon_id == "seed_vc":
+            load_payload["session_options"] = {
+                "seed_vc.weight_type": "native",
+            }
+        elif addon_id in MUSCRIPTOR_MODEL_IDS:
+            load_payload["session_options"] = {
+                "muscriptor.perf_mode": "flash_attention",
+                "muscriptor.weight_type": "native",
             }
         elif addon_id in ACE_STEP_ADDON_IDS:
             backend_name = self._resolved_backend_name()
@@ -2839,6 +3607,11 @@ class AudioCppAddonManager:
                 "yue2.vae_gguf": "yue2-vae-f16.gguf",
                 "yue2.mem_saver": should_use_mem_saver(addon_id, backend_name),
             }
+
+        if session_options_override:
+            merged_sess = dict(load_payload.get("session_options") or {})
+            merged_sess.update(session_options_override)
+            load_payload["session_options"] = merged_sess
 
         return self._ensure_server_running_for_model(
             load_payload,
@@ -3297,7 +4070,7 @@ class AudioCppAddonManager:
                 request_timeout = max(float(timeout or 900), min(7200.0, est_seconds * 8.0))
                 if streaming:
                     options["stream_frames_per_event"] = 256
-                    options["stream_chunk_policy"] = "fixed"
+                    options["stream_chunk_policy"] = "grow"
                     payload = {
                         "model": model_id,
                         "stream_format": "sse",
@@ -3749,16 +4522,21 @@ class AudioCppAddonManager:
         seed: Optional[int] = None,
         vocal_gain_db: float = 2.5,
         vocal_polish: bool = True,
+        addon_id: str = "auto",
         ffmpeg_fn: Optional[Any] = None,
         timeout: int = 900,
     ) -> Dict[str, Any]:
         """Full AI singing cover pipeline: optional BS-RoFormer split -> vocal check -> SoulX-Singer SVC -> FFmpeg mix."""
+        if addon_id in ("soulx_singer_svc", "soulx_singer_svc_f16"):
+            eff_addon = addon_id
+        else:
+            eff_addon = "soulx_singer_svc_f16" if self.is_installed("soulx_singer_svc_f16") else "soulx_singer_svc"
         with self._infer_lock:
             self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="cover",
-                model_id="soulx_singer_svc",
+                model_id=eff_addon,
                 step=1,
                 total_steps=4,
                 percent=16,
@@ -3787,7 +4565,7 @@ class AudioCppAddonManager:
                     self._set_task_state(
                         active=True,
                         task_type="cover",
-                        model_id="soulx_singer_svc",
+                        model_id=eff_addon,
                         step=2,
                         total_steps=4,
                         percent=34,
@@ -3804,7 +4582,7 @@ class AudioCppAddonManager:
 
                     if self.is_task_cancelled():
                         raise RuntimeError("TASK_CANCELLED")
-                    model_id = self._ensure_addon_loaded("soulx_singer_svc")
+                    model_id = self._ensure_addon_loaded(eff_addon)
                     requested_shift = max(-24, min(24, int(pitch_shift)))
                     if preserve_accompaniment:
                         # Prevent out-of-key vocal/accompaniment clashes:
@@ -3923,8 +4701,10 @@ class AudioCppAddonManager:
         vocal_gain_db: float = 2.5,
         num_inference_steps: int = 36,
         guidance_scale: float = 1.8,
+        audio_chunk_duration_sec: Optional[float] = None,
         seed: Optional[int] = None,
         vocal_polish: bool = True,
+        addon_id: str = "auto",
         ffmpeg_fn: Optional[Any] = None,
         timeout: int = 900,
     ) -> Dict[str, Any]:
@@ -3939,13 +4719,17 @@ class AudioCppAddonManager:
         align_val = (lyric_alignment or "sentence_level").strip().lower()
         if align_val not in ("sentence_level", "put_to_front"):
             raise ValueError(f"Unsupported lyric_alignment: {align_val} (expected 'sentence_level' or 'put_to_front')")
+        if addon_id in ("yingmusic_singer_plus", "yingmusic_singer_plus_f32"):
+            eff_addon = addon_id
+        else:
+            eff_addon = "yingmusic_singer_plus_f32" if self.is_installed("yingmusic_singer_plus_f32") else "yingmusic_singer_plus"
 
         with self._infer_lock:
             self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="cover",
-                model_id="yingmusic_singer_plus",
+                model_id=eff_addon,
                 step=1,
                 total_steps=4,
                 percent=16,
@@ -3974,7 +4758,7 @@ class AudioCppAddonManager:
                     self._set_task_state(
                         active=True,
                         task_type="cover",
-                        model_id="yingmusic_singer_plus",
+                        model_id=eff_addon,
                         step=2,
                         total_steps=4,
                         percent=34,
@@ -3991,20 +4775,22 @@ class AudioCppAddonManager:
 
                     if self.is_task_cancelled():
                         raise RuntimeError("TASK_CANCELLED")
-                    model_id = self._ensure_addon_loaded("yingmusic_singer_plus")
+                    model_id = self._ensure_addon_loaded(eff_addon)
                     options: Dict[str, Any] = {
                         "reference_text": ref_txt,
                         "lyric_alignment": align_val,
                         "num_inference_steps": max(1, min(60, int(num_inference_steps))),
                         "guidance_scale": max(0.0, min(8.0, float(guidance_scale))),
                     }
+                    if audio_chunk_duration_sec is not None and float(audio_chunk_duration_sec) > 0:
+                        options["audio_chunk_duration_sec"] = round(float(audio_chunk_duration_sec), 2)
                     if seed is not None:
                         options["seed"] = int(seed)
 
                     self._set_task_state(
                         active=True,
                         task_type="cover",
-                        model_id="yingmusic_singer_plus",
+                        model_id=eff_addon,
                         step=3,
                         total_steps=4,
                         percent=66,
@@ -4028,7 +4814,7 @@ class AudioCppAddonManager:
                             raise RuntimeError("TASK_CANCELLED") from exc
                         if "espeak" in str(exc).lower():
                             raise RuntimeError(
-                                "英文填词翻唱需要系统安装 espeak-ng；纯中文歌词可直接使用。"
+                                "英文填词翻唱需要 espeak-ng（请安装 espeakng-loader 或系统 espeak-ng）；纯中文歌词可直接使用。"
                             ) from exc
                         raise
                     if self.is_task_cancelled():
@@ -4038,7 +4824,7 @@ class AudioCppAddonManager:
                     self._set_task_state(
                         active=True,
                         task_type="cover",
-                        model_id="yingmusic_singer_plus",
+                        model_id=eff_addon,
                         step=4,
                         total_steps=4,
                         percent=92,
@@ -4084,10 +4870,37 @@ class AudioCppAddonManager:
         steps: int = 8,
         cfg_scale: float = 1.0,
         seed: Optional[int] = None,
+        audio_path: Optional[Path] = None,
+        audio_input_kind: Optional[str] = None,
+        init_noise_level: float = 0.5,
+        inpaint_mask_start_sec: Optional[Any] = None,
+        inpaint_mask_end_sec: Optional[Any] = None,
         timeout: int = 480,
     ) -> Tuple[bytes, int]:
-        """Run Stable Audio 3 GGUF on Windows/Linux via audio.cpp v0.9.8 (380s Medium / 120s Small)."""
+        """Run Stable Audio 3 GGUF via audio.cpp (text-to-audio, init_audio, inpaint_audio & continuation)."""
         resolved = str(Path(gguf_path).resolve())
+        kind = (audio_input_kind or "").strip().lower()
+        if audio_path is not None and not kind:
+            raise ValueError("audio_input_kind must be 'init_audio' or 'inpaint_audio' when audio_path is provided.")
+        if kind and kind not in ("init_audio", "inpaint_audio"):
+            raise ValueError(f"Unsupported Stable Audio 3 audio_input_kind: {kind!r} (expected 'init_audio' or 'inpaint_audio').")
+        resolved_audio: Optional[str] = None
+        mask_start_csv: Optional[str] = None
+        mask_end_csv: Optional[str] = None
+        if kind:
+            if audio_path is None:
+                raise ValueError(f"Stable Audio 3 {kind} requires audio_path.")
+            ap = Path(audio_path)
+            if not ap.is_file():
+                raise ValueError(f"Stable Audio 3 input audio file does not exist: {ap}")
+            resolved_audio = str(ap.resolve())
+            if kind == "inpaint_audio":
+                mask_start_csv, mask_end_csv = _format_inpaint_masks(inpaint_mask_start_sec, inpaint_mask_end_sec)
+            elif kind == "init_audio":
+                lvl = float(init_noise_level)
+                if not math.isfinite(lvl) or lvl < 0.0 or lvl > 1.0:
+                    raise ValueError(f"init_noise_level must be within [0.0, 1.0], got {init_noise_level!r}.")
+
         with self._infer_lock:
             self.reset_task_cancel()
             try:
@@ -4099,6 +4912,11 @@ class AudioCppAddonManager:
                     steps=steps,
                     cfg_scale=cfg_scale,
                     seed=seed,
+                    resolved_audio=resolved_audio,
+                    audio_input_kind=kind,
+                    init_noise_level=float(init_noise_level),
+                    mask_start_csv=mask_start_csv,
+                    mask_end_csv=mask_end_csv,
                     timeout=timeout,
                 )
             finally:
@@ -4114,7 +4932,12 @@ class AudioCppAddonManager:
         steps: int,
         cfg_scale: float,
         seed: Optional[int],
-        timeout: int,
+        resolved_audio: Optional[str] = None,
+        audio_input_kind: str = "",
+        init_noise_level: float = 0.5,
+        mask_start_csv: Optional[str] = None,
+        mask_end_csv: Optional[str] = None,
+        timeout: int = 480,
     ) -> Tuple[bytes, int]:
         model_id = "addon-stable-audio"
         load_payload = {
@@ -4124,6 +4947,7 @@ class AudioCppAddonManager:
             "task": "gen",
             "mode": "offline",
             "session_options": {
+                "stable_audio.weight_type": "native",
                 "stable_audio.mem_saver": should_use_mem_saver(
                     "stable_audio", self._resolved_backend_name()
                 ),
@@ -4148,12 +4972,22 @@ class AudioCppAddonManager:
             options["negative_prompt"] = neg
         if seed is not None:
             options["seed"] = int(seed)
+        req_obj: Dict[str, Any] = {
+            "text": (prompt or "").strip(),
+            "options": options,
+        }
+        if audio_input_kind and resolved_audio:
+            req_obj["audio"] = resolved_audio
+            options["audio_input_kind"] = audio_input_kind
+            if audio_input_kind == "init_audio":
+                options["init_noise_level"] = round(max(0.0, min(1.0, float(init_noise_level))), 4)
+            elif audio_input_kind == "inpaint_audio" and mask_start_csv and mask_end_csv:
+                options["inpaint_mask_start_sec"] = mask_start_csv
+                options["inpaint_mask_end_sec"] = mask_end_csv
+
         payload = {
             "model": model_id,
-            "request": {
-                "text": (prompt or "").strip(),
-                "options": options,
-            },
+            "request": req_obj,
         }
         res = self._run_task_cancellable(payload, timeout=timeout)
         wav_bytes = self._extract_wav_bytes(res, "Stable Audio 3 GGUF")
@@ -4232,22 +5066,170 @@ class AudioCppAddonManager:
             _, res = self._loopback_request("/v1/tasks/run", payload=payload, method="POST", timeout=timeout)
             return self._extract_wav_bytes(res, "Voice Isolator")
 
+    def run_mossformer2_enhance(
+        self,
+        source_wav: Path,
+        super_res: bool = False,
+        timeout: int = 180,
+        *,
+        normalize_output: bool = False,
+    ) -> bytes:
+        """Run 48 kHz MossFormer2 Speech Enhancement (dereverb+denoise, FP32) or Super-Resolution (F16).
+
+        Returns 48000 Hz mono WAV bytes.
+        """
+        addon_id = "mossformer2_sr_48k" if super_res else "mossformer2_se_48k"
+        label = "MossFormer2 SR 48K" if super_res else "MossFormer2 SE 48K"
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="enhance",
+                model_id=addon_id,
+                step=1,
+                total_steps=2,
+                percent=25,
+                stage=f"1/2 · 加载 {label} 模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded(addon_id)
+                self._set_task_state(
+                    active=True,
+                    task_type="enhance",
+                    model_id=addon_id,
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage=f"2/2 · 正在执行 48kHz {'高频超分修复' if super_res else '棚录降噪与去混响'}…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "audio": str(Path(source_wav).resolve()),
+                        "options": {
+                            "normalize_output": bool(normalize_output),
+                        },
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, label)
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def separate_stems_2_mel_band_roformer(
+        self,
+        audio_path: Path,
+        out_dir: Path,
+        ffmpeg_fn: Optional[Any] = None,
+        num_overlap: int = 4,
+        timeout: int = 300,
+    ) -> Dict[str, Path]:
+        """Split an audio file into vocals + instrumental via Mel-Band RoFormer F16 (STRICT 44.1kHz input)."""
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        wav_44k = out_dir / "mel_band_mix_44k.wav"
+        eff_overlap = max(1, min(8, int(num_overlap or 4)))
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="stems",
+                model_id="mel_band_roformer",
+                step=1,
+                total_steps=2,
+                percent=22,
+                stage="1/2 · 重采样至 44.1kHz 并加载 Mel-Band RoFormer F16…",
+            )
+            try:
+                self._raise_if_cancelled()
+                # CRITICAL (roformer/session.cpp:181): input MUST be 44100 Hz or C++ throws InvalidRequestError.
+                self._run_ffmpeg_helper(
+                    [
+                        "ffmpeg", "-y", "-i", str(audio_path),
+                        "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                        str(wav_44k),
+                    ],
+                    ffmpeg_fn,
+                    "Mel-Band RoFormer 44.1kHz preparation failed",
+                )
+                self._raise_if_cancelled()
+                model_id = self._ensure_addon_loaded(
+                    "mel_band_roformer",
+                    session_options_override={
+                        "mel_band_roformer.weight_type": "native",
+                        "mel_band_roformer.num_overlap": eff_overlap,
+                    },
+                )
+                self._set_task_state(
+                    active=True,
+                    task_type="stems",
+                    model_id="mel_band_roformer",
+                    step=2,
+                    total_steps=2,
+                    percent=62,
+                    stage="2/2 · Mel-Band RoFormer 正在分离纯净人声与伴奏…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "audio": str(wav_44k.resolve()),
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                named = res.get("named_audio_outputs") or []
+                stems: Dict[str, Path] = {}
+                for item in named:
+                    if not isinstance(item, dict):
+                        continue
+                    stem_id = str(item.get("id") or "").strip().lower()
+                    if stem_id not in MEL_BAND_2_STEM_IDS:
+                        logger.warning("Mel-Band RoFormer ignored unexpected stem id %r", stem_id[:40])
+                        continue
+                    b64 = item.get("audio")
+                    if not b64:
+                        continue
+                    try:
+                        wav_bytes = base64.b64decode(b64)
+                    except (binascii.Error, ValueError):
+                        continue
+                    if len(wav_bytes) < 44 or not wav_bytes.startswith(b"RIFF") or wav_bytes[8:12] != b"WAVE":
+                        logger.warning("Mel-Band RoFormer returned malformed WAV for %s", stem_id)
+                        continue
+                    stem_path = out_dir / f"{stem_id}.wav"
+                    stem_path.write_bytes(wav_bytes)
+                    stems[stem_id] = stem_path
+                if "vocals" not in stems or "instrumental" not in stems:
+                    raise RuntimeError(
+                        f"Mel-Band RoFormer missing vocals/instrumental stems (got {sorted(stems.keys())})."
+                    )
+                return stems
+            finally:
+                wav_44k.unlink(missing_ok=True)
+                self._clear_task_state()
+                self._finish_task_cancel()
+
     def separate_stems_6_bs_roformer(
         self,
         audio_path: Path,
         out_dir: Path,
         ffmpeg_fn: Optional[Any] = None,
         timeout: int = 300,
+        addon_id: str = "auto",
     ) -> Dict[str, Path]:
         """Split an audio file into 6 stems (vocals, drums, bass, guitar, piano, other) using BS-RoFormer SW."""
         out_dir.mkdir(parents=True, exist_ok=True)
         wav_44k = out_dir / "mix_44k.wav"
+        if addon_id in ("bs_roformer_6stem", "bs_roformer_6stem_f32"):
+            eff_addon = addon_id
+        else:
+            eff_addon = "bs_roformer_6stem_f32" if self.is_installed("bs_roformer_6stem_f32") else "bs_roformer_6stem"
         with self._infer_lock:
             self.reset_task_cancel()
             self._set_task_state(
                 active=True,
                 task_type="stems",
-                model_id="bs_roformer_6stem",
+                model_id=eff_addon,
                 step=1,
                 total_steps=2,
                 percent=22,
@@ -4268,13 +5250,13 @@ class AudioCppAddonManager:
                 )
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
-                model_id = self._ensure_addon_loaded("bs_roformer_6stem")
+                model_id = self._ensure_addon_loaded(eff_addon)
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
                 self._set_task_state(
                     active=True,
                     task_type="stems",
-                    model_id="bs_roformer_6stem",
+                    model_id=eff_addon,
                     step=2,
                     total_steps=2,
                     percent=62,
@@ -4396,6 +5378,866 @@ class AudioCppAddonManager:
                 self._clear_task_state()
                 self._finish_task_cancel()
 
+    def _stream_speech_pcm_sse(
+        self,
+        payload: dict,
+        *,
+        timeout: float = 240,
+    ) -> Iterator[bytes]:
+        """Stream raw pcm_s16le byte chunks from POST /v1/audio/speech (SSE or raw binary)."""
+        self._raise_if_cancelled()
+        url = f"{self._base_url()}/v1/audio/speech"
+        data = json.dumps(payload).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        try:
+            with _LOOPBACK_OPENER.open(req, timeout=timeout) as resp:
+                ctype = str(resp.headers.get("Content-Type") or "").lower()
+                if "text/event-stream" in ctype:
+                    for raw_line in resp:
+                        self._raise_if_cancelled()
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line or line.startswith(":") or not line.startswith("data:"):
+                            continue
+                        body = line[5:].strip()
+                        if body == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(body)
+                        except ValueError as exc:
+                            raise RuntimeError("audio.cpp 语音流式响应 JSON 无效") from exc
+                        if not isinstance(obj, dict):
+                            continue
+                        kind = obj.get("type")
+                        if kind == "speech.audio.delta":
+                            b64 = obj.get("audio") or ""
+                            if b64:
+                                try:
+                                    chunk = base64.b64decode(b64, validate=False)
+                                except (binascii.Error, ValueError) as exc:
+                                    raise RuntimeError(f"audio.cpp 语音流式块 base64 无效：{exc}") from exc
+                                if chunk:
+                                    yield chunk
+                        elif kind == "speech.audio.done":
+                            break
+                        elif kind == "error":
+                            err = obj.get("error")
+                            msg = err.get("message") if isinstance(err, dict) else str(err)
+                            raise RuntimeError(f"audio.cpp 语音流式合成失败：{msg}")
+                else:
+                    while True:
+                        self._raise_if_cancelled()
+                        chunk = resp.read(16384)
+                        if not chunk:
+                            break
+                        yield chunk
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="ignore")[:500]
+            try:
+                err_obj = json.loads(body)
+                err_inner = err_obj.get("error")
+                detail = err_inner.get("message") if isinstance(err_inner, dict) else (err_obj.get("detail") or body)
+            except Exception:
+                detail = body
+            raise RuntimeError(f"audio.cpp addon HTTP {e.code}: {detail}") from e
+        except (urllib.error.URLError, http.client.HTTPException, ConnectionError) as e:
+            if self.is_task_cancelled():
+                raise RuntimeError("TASK_CANCELLED") from e
+            if isinstance(getattr(e, "reason", None), TimeoutError):
+                self.shutdown(fast=True)
+                raise TimeoutError(str(e)) from e
+            raise RuntimeError(f"audio.cpp addon connection error: {e}") from e
+        except TimeoutError:
+            self.shutdown(fast=True)
+            raise
+
+    def _resolve_fish_s2_addon(self, prefer_bf16: bool = False) -> str:
+        if prefer_bf16 and self.is_installed("fish_s2_pro_bf16"):
+            return "fish_s2_pro_bf16"
+        if not prefer_bf16 and self.is_installed("fish_s2_pro"):
+            return "fish_s2_pro"
+        if self.is_installed("fish_s2_pro_bf16"):
+            return "fish_s2_pro_bf16"
+        if self.is_installed("fish_s2_pro"):
+            return "fish_s2_pro"
+        return "fish_s2_pro_bf16" if prefer_bf16 else "fish_s2_pro"
+
+    def _build_fish_s2_options(
+        self,
+        *,
+        multi_reference_cond: Optional[List[Dict[str, str]]] = None,
+        temperature: float = 0.8,
+        top_p: float = 0.8,
+        top_k: int = 30,
+        max_tokens: int = 1024,
+        text_chunk_size: int = 200,
+        seed: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        opts: Dict[str, Any] = {
+            "text_chunk_mode": "tag_aware",
+            "text_chunk_size": max(32, min(2048, int(text_chunk_size or 200))),
+            "max_tokens": max(64, min(4096, int(max_tokens or 1024))),
+            "temperature": round(max(0.05, min(1.95, float(temperature))), 3),
+            "top_p": round(max(0.05, min(1.0, float(top_p))), 3),
+            "top_k": max(1, min(200, int(top_k or 30))),
+        }
+        if seed is not None:
+            opts["seed"] = int(seed)
+        if multi_reference_cond:
+            opts["multi_reference_cond"] = json.dumps(multi_reference_cond, ensure_ascii=False)
+        return opts
+
+    def synthesize_tts_fish_s2(
+        self,
+        text: str,
+        ref_audio_path: Optional[Path] = None,
+        ref_text: str = "",
+        *,
+        multi_reference_cond: Optional[List[Dict[str, str]]] = None,
+        temperature: float = 0.8,
+        top_p: float = 0.8,
+        top_k: int = 30,
+        max_tokens: int = 1024,
+        text_chunk_size: int = 200,
+        seed: Optional[int] = None,
+        prefer_bf16: bool = False,
+        timeout: int = 240,
+    ) -> bytes:
+        """Synthesize 44.1 kHz mono WAV speech via Fish Audio S2 Pro (inline tags, zero-shot clone)."""
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise ValueError("Fish Audio S2 Pro 合成文本不能为空。")
+        clean_ref_text = (ref_text or "").strip()
+        if ref_audio_path is not None and not clean_ref_text:
+            raise ValueError("Fish Audio S2 Pro 零样本克隆必须提供参考音频对应的逐字文本 (ref_text)。")
+        eff_addon = self._resolve_fish_s2_addon(prefer_bf16=prefer_bf16)
+        opts = self._build_fish_s2_options(
+            multi_reference_cond=multi_reference_cond,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            max_tokens=max_tokens,
+            text_chunk_size=text_chunk_size,
+            seed=seed,
+        )
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="tts",
+                model_id=eff_addon,
+                step=1,
+                total_steps=2,
+                percent=25,
+                stage="1/2 · 加载 Fish Audio S2 Pro 模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded(eff_addon, mode="streaming")
+                self._set_task_state(
+                    active=True,
+                    task_type="tts",
+                    model_id=eff_addon,
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · 正在合成 44.1kHz 情绪演技语音…",
+                )
+                req_obj: Dict[str, Any] = {
+                    "text": clean_text,
+                    "options": opts,
+                }
+                if ref_audio_path is not None:
+                    req_obj["voice_ref"] = str(Path(ref_audio_path).resolve())
+                    req_obj["reference_text"] = clean_ref_text
+                payload = {"model": model_id, "request": req_obj}
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, "Fish Audio S2 Pro")
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def synthesize_tts_fish_s2_stream(
+        self,
+        text: str,
+        ref_audio_path: Optional[Path] = None,
+        ref_text: str = "",
+        *,
+        multi_reference_cond: Optional[List[Dict[str, str]]] = None,
+        temperature: float = 0.8,
+        top_p: float = 0.8,
+        top_k: int = 30,
+        max_tokens: int = 1024,
+        text_chunk_size: int = 200,
+        seed: Optional[int] = None,
+        prefer_bf16: bool = False,
+        timeout: int = 240,
+    ) -> Iterator[bytes]:
+        """Stream raw 44.1 kHz mono pcm_s16le chunks from Fish Audio S2 Pro via POST /v1/audio/speech SSE."""
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise ValueError("Fish Audio S2 Pro 合成文本不能为空。")
+        clean_ref_text = (ref_text or "").strip()
+        if ref_audio_path is not None and not clean_ref_text:
+            raise ValueError("Fish Audio S2 Pro 零样本克隆必须提供参考音频对应的逐字文本 (ref_text)。")
+        eff_addon = self._resolve_fish_s2_addon(prefer_bf16=prefer_bf16)
+        opts = self._build_fish_s2_options(
+            multi_reference_cond=multi_reference_cond,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            max_tokens=max_tokens,
+            text_chunk_size=text_chunk_size,
+            seed=seed,
+        )
+
+        def _gen() -> Iterator[bytes]:
+            with self._infer_lock:
+                self.reset_task_cancel()
+                self._set_task_state(
+                    active=True,
+                    task_type="tts",
+                    model_id=eff_addon,
+                    step=1,
+                    total_steps=2,
+                    percent=20,
+                    stage="1/2 · 加载 Fish Audio S2 Pro 流式模型…",
+                )
+                try:
+                    model_id = self._ensure_addon_loaded(eff_addon, mode="streaming")
+                    self._set_task_state(
+                        active=True,
+                        task_type="tts",
+                        model_id=eff_addon,
+                        step=2,
+                        total_steps=2,
+                        percent=60,
+                        stage="2/2 · 正在流式输出 44.1kHz 语音…",
+                    )
+                    payload: Dict[str, Any] = {
+                        "model": model_id,
+                        "input": clean_text,
+                        "stream": True,
+                        "stream_format": "sse",
+                        "response_format": "pcm",
+                        "options": opts,
+                    }
+                    if ref_audio_path is not None:
+                        payload["voice_ref"] = str(Path(ref_audio_path).resolve())
+                        payload["reference_text"] = clean_ref_text
+                    yield from self._stream_speech_pcm_sse(payload, timeout=timeout)
+                finally:
+                    self._clear_task_state()
+                    self._finish_task_cancel()
+
+        return _gen()
+
+    def synthesize_tts_indextts25(
+        self,
+        text: str,
+        ref_audio_path: Path,
+        emotion_audio_path: Optional[Path] = None,
+        emotion_text: str = "",
+        emotion_vector: Optional[Any] = None,
+        emotion_alpha: float = 0.8,
+        duration_scale: Optional[float] = None,
+        language: str = "auto",
+        seed: Optional[int] = None,
+        timeout: int = 240,
+    ) -> bytes:
+        """Synthesize 22.05 kHz mono WAV speech via IndexTTS-2.5 (required voice_ref, 3 emotion modes, ADR duration_scale)."""
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise ValueError("IndexTTS-2.5 合成文本不能为空。")
+        if ref_audio_path is None:
+            raise ValueError("IndexTTS-2.5 需要提供说话人参考音频 (ref_audio_path)。")
+        alpha = round(max(0.0, min(1.0, float(emotion_alpha))), 3)
+
+        req_obj: Dict[str, Any] = {
+            "text": clean_text,
+            "voice_ref": str(Path(ref_audio_path).resolve()),
+        }
+        opts: Dict[str, Any] = {
+            "language": (language or "auto").strip().lower() or "auto",
+        }
+
+        # Disentangled emotion priority: emotion_vector > emotion_text > emotion_audio_path
+        clean_emo_text = (emotion_text or "").strip()
+        if emotion_vector is not None and emotion_vector != "" and emotion_vector != []:
+            opts["emotion_vector"] = _format_emotion_vector_8d(emotion_vector)
+            opts["emotion_alpha"] = alpha
+        elif clean_emo_text:
+            req_obj["emotion"] = clean_emo_text
+            opts["emotion_alpha"] = alpha
+        elif emotion_audio_path is not None:
+            req_obj["audio"] = str(Path(emotion_audio_path).resolve())
+            opts["emotion_alpha"] = alpha
+
+        if duration_scale is not None:
+            ds = float(duration_scale)
+            if not math.isfinite(ds) or ds <= 0.0:
+                raise ValueError(f"IndexTTS-2.5 duration_scale must be > 0, got {duration_scale!r}.")
+            opts["duration_scale"] = round(ds, 4)
+        if seed is not None:
+            opts["seed"] = int(seed)
+        req_obj["options"] = opts
+
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="tts",
+                model_id="indextts25",
+                step=1,
+                total_steps=2,
+                percent=25,
+                stage="1/2 · 加载 IndexTTS-2.5 F16 模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("indextts25", mode="offline")
+                self._set_task_state(
+                    active=True,
+                    task_type="tts",
+                    model_id="indextts25",
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · 正在合成 22.05kHz 情绪解耦语音…",
+                )
+                payload = {"model": model_id, "request": req_obj}
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, "IndexTTS-2.5")
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def _prepare_voxcpm2_inputs(
+        self,
+        *,
+        text: str,
+        style: str,
+        instructions: str,
+        ref_audio_path: Optional[Path],
+        ref_text: str,
+        guidance_scale: float,
+        num_inference_steps: int,
+        ultimate_clone: bool,
+        retry_badcase: bool,
+        seed: Optional[int],
+        streaming: bool,
+    ) -> Tuple[str, Optional[str], Optional[str], Dict[str, Any]]:
+        eff_style = (style or instructions or "").strip()
+        clean_ref_text = (ref_text or "").strip()
+        is_ultimate = bool(ultimate_clone)
+        if is_ultimate:
+            if ref_audio_path is None or not clean_ref_text:
+                raise ValueError("VoxCPM2 终极克隆 (ultimate_clone=True) 需要同时提供参考音频与参考文本。")
+        effective_text = _format_voxcpm2_text(text, eff_style, ultimate_clone=is_ultimate)
+        voice_ref = str(Path(ref_audio_path).resolve()) if ref_audio_path is not None else None
+        # Mode 2 (Controllable Clone) MUST omit reference_text; Mode 3 (Ultimate Clone) requires it.
+        eff_ref_text = clean_ref_text if (is_ultimate and voice_ref is not None) else None
+        opts: Dict[str, Any] = {
+            "guidance_scale": round(max(0.0, float(guidance_scale)), 3),
+            "num_inference_steps": max(1, int(num_inference_steps or 10)),
+            "ultimate_clone": is_ultimate,
+            "retry_badcase": False if streaming else bool(retry_badcase),
+        }
+        if not streaming:
+            opts["chunk_strategy"] = "continuation"
+            opts["text_chunk_mode"] = "tag_aware"
+            opts["text_chunk_size"] = 2048
+        if seed is not None:
+            opts["seed"] = int(seed)
+        return effective_text, voice_ref, eff_ref_text, opts
+
+    def synthesize_tts_voxcpm2(
+        self,
+        text: str,
+        style: str = "",
+        ref_audio_path: Optional[Path] = None,
+        ref_text: str = "",
+        *,
+        instructions: str = "",
+        guidance_scale: float = 2.0,
+        num_inference_steps: int = 10,
+        ultimate_clone: bool = False,
+        retry_badcase: bool = True,
+        seed: Optional[int] = None,
+        timeout: int = 240,
+    ) -> bytes:
+        """Synthesize 48 kHz mono WAV speech via VoxCPM2 (Voice Design, Controllable Clone, Ultimate Clone)."""
+        eff_text, voice_ref, eff_ref_text, opts = self._prepare_voxcpm2_inputs(
+            text=text,
+            style=style,
+            instructions=instructions,
+            ref_audio_path=ref_audio_path,
+            ref_text=ref_text,
+            guidance_scale=guidance_scale,
+            num_inference_steps=num_inference_steps,
+            ultimate_clone=ultimate_clone,
+            retry_badcase=retry_badcase,
+            seed=seed,
+            streaming=False,
+        )
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="tts",
+                model_id="voxcpm2",
+                step=1,
+                total_steps=2,
+                percent=25,
+                stage="1/2 · 加载 VoxCPM2 48kHz 模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("voxcpm2", mode="offline")
+                self._set_task_state(
+                    active=True,
+                    task_type="tts",
+                    model_id="voxcpm2",
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · 正在合成 48kHz 高清语音…",
+                )
+                req_obj: Dict[str, Any] = {
+                    "text": eff_text,
+                    "options": opts,
+                }
+                if voice_ref is not None:
+                    req_obj["voice_ref"] = voice_ref
+                if eff_ref_text is not None:
+                    req_obj["reference_text"] = eff_ref_text
+                payload = {"model": model_id, "request": req_obj}
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, "VoxCPM2")
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def synthesize_tts_voxcpm2_stream(
+        self,
+        text: str,
+        style: str = "",
+        ref_audio_path: Optional[Path] = None,
+        ref_text: str = "",
+        *,
+        instructions: str = "",
+        guidance_scale: float = 2.0,
+        num_inference_steps: int = 10,
+        ultimate_clone: bool = False,
+        seed: Optional[int] = None,
+        timeout: int = 240,
+    ) -> Iterator[bytes]:
+        """Stream raw 48 kHz mono pcm_s16le chunks from VoxCPM2 (forces retry_badcase=False)."""
+        eff_text, voice_ref, eff_ref_text, opts = self._prepare_voxcpm2_inputs(
+            text=text,
+            style=style,
+            instructions=instructions,
+            ref_audio_path=ref_audio_path,
+            ref_text=ref_text,
+            guidance_scale=guidance_scale,
+            num_inference_steps=num_inference_steps,
+            ultimate_clone=ultimate_clone,
+            retry_badcase=False,
+            seed=seed,
+            streaming=True,
+        )
+
+        def _gen() -> Iterator[bytes]:
+            with self._infer_lock:
+                self.reset_task_cancel()
+                self._set_task_state(
+                    active=True,
+                    task_type="tts",
+                    model_id="voxcpm2",
+                    step=1,
+                    total_steps=2,
+                    percent=20,
+                    stage="1/2 · 加载 VoxCPM2 48kHz 流式模型…",
+                )
+                try:
+                    model_id = self._ensure_addon_loaded("voxcpm2", mode="streaming")
+                    self._set_task_state(
+                        active=True,
+                        task_type="tts",
+                        model_id="voxcpm2",
+                        step=2,
+                        total_steps=2,
+                        percent=60,
+                        stage="2/2 · 正在流式输出 48kHz 语音…",
+                    )
+                    payload: Dict[str, Any] = {
+                        "model": model_id,
+                        "input": eff_text,
+                        "stream": True,
+                        "stream_format": "sse",
+                        "response_format": "pcm",
+                        "options": opts,
+                    }
+                    if voice_ref is not None:
+                        payload["voice_ref"] = voice_ref
+                    if eff_ref_text is not None:
+                        payload["reference_text"] = eff_ref_text
+                    yield from self._stream_speech_pcm_sse(payload, timeout=timeout)
+                finally:
+                    self._clear_task_state()
+                    self._finish_task_cancel()
+
+        return _gen()
+
+    def extract_notes_rosvot(
+        self,
+        audio_path: Path,
+        output_format: str = "json",
+        note_boundary_threshold: float = 0.85,
+        word_boundary_threshold: float = 0.5,
+        timeout: int = 180,
+    ) -> Dict[str, Any]:
+        """Extract singing notes & word boundaries via ROSVOT F32."""
+        fmt = (output_format or "json").strip().lower()
+        if fmt not in ("json", "midi"):
+            raise ValueError(f"ROSVOT output_format must be 'json' or 'midi', got {output_format!r}.")
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="score",
+                model_id="rosvot",
+                step=1,
+                total_steps=2,
+                percent=25,
+                stage="1/2 · 加载 ROSVOT 歌声转音符模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("rosvot")
+                self._set_task_state(
+                    active=True,
+                    task_type="score",
+                    model_id="rosvot",
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · 正在提取人声旋律音符与词边界…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "audio": str(Path(audio_path).resolve()),
+                        "options": {
+                            "output_format": fmt,
+                            "note_boundary_threshold": round(max(0.0, min(1.0, float(note_boundary_threshold))), 3),
+                            "word_boundary_threshold": round(max(0.0, min(1.0, float(word_boundary_threshold))), 3),
+                        },
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                raw_text = str(res.get("text") or "")
+                notes: List[Any] = []
+                if raw_text.strip():
+                    try:
+                        parsed = json.loads(raw_text)
+                        if isinstance(parsed, dict) and isinstance(parsed.get("notes"), list):
+                            notes = parsed["notes"]
+                        elif isinstance(parsed, list):
+                            notes = parsed
+                    except ValueError:
+                        pass
+                midi_bytes = self._extract_midi_artifact(res)
+                return {
+                    "notes": notes,
+                    "notes_json": raw_text,
+                    "midi_bytes": midi_bytes,
+                    "output_format": fmt,
+                    "model_id": "rosvot",
+                }
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def synthesize_singing_soulx_svs(
+        self,
+        voice_ref_path: Path,
+        reference_metadata_file: Path,
+        target_metadata_file: Path,
+        control: str = "score",
+        num_steps: int = 32,
+        guidance_scale: float = 3.0,
+        pitch_shift: int = 0,
+        auto_pitch_shift: bool = False,
+        seed: Optional[int] = None,
+        timeout: int = 420,
+    ) -> bytes:
+        """Synthesize 24 kHz mono singing vocals from score/melody metadata via SoulX-Singer SVS F16."""
+        ctrl = (control or "score").strip().lower()
+        if ctrl not in ("score", "melody"):
+            raise ValueError(f"SoulX-Singer SVS control must be 'score' or 'melody', got {control!r}.")
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="cover",
+                model_id="soulx_singer_svs",
+                step=1,
+                total_steps=2,
+                percent=25,
+                stage="1/2 · 加载 SoulX-Singer SVS 乐谱演唱模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("soulx_singer_svs")
+                opts: Dict[str, Any] = {
+                    "reference_metadata_file": str(Path(reference_metadata_file).resolve()),
+                    "target_metadata_file": str(Path(target_metadata_file).resolve()),
+                    "control": ctrl,
+                    "num_steps": max(1, min(60, int(num_steps or 32))),
+                    "guidance_scale": round(max(0.0, min(10.0, float(guidance_scale))), 3),
+                    "pitch_shift": max(-24, min(24, int(pitch_shift or 0))),
+                    "auto_pitch_shift": bool(auto_pitch_shift),
+                }
+                if seed is not None:
+                    opts["seed"] = int(seed)
+                self._set_task_state(
+                    active=True,
+                    task_type="cover",
+                    model_id="soulx_singer_svs",
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · 正在按乐谱与目标声优音色合成 24kHz 演唱…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "voice_ref": str(Path(voice_ref_path).resolve()),
+                        "options": opts,
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, "SoulX-Singer SVS")
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def run_vevo2_singing(
+        self,
+        source_audio_path: Path,
+        target_voice_path: Path,
+        route: str = "singing_style_conversion",
+        style_ref_path: Optional[Path] = None,
+        target_text: str = "",
+        use_prosody_code: bool = True,
+        use_pitch_shift: bool = True,
+        source_shift_steps: int = 0,
+        num_inference_steps: int = 32,
+        audio_chunk_mode: str = "auto",
+        audio_chunk_duration_sec: float = 20.0,
+        cross_fade_duration_sec: float = 1.0,
+        seed: Optional[int] = None,
+        timeout: int = 480,
+    ) -> bytes:
+        """Run Vevo2 F16 singing style/timbre conversion, humming-to-singing, or editing (24 kHz mono WAV).
+
+        Always passes explicit ``options.target_voice`` (never ``request.voice_ref``) because
+        ``source_audio`` outranks ``voice_ref`` in Vevo2's reference fallback chain.
+        """
+        eff_route = (route or "singing_style_conversion").strip().lower()
+        if eff_route in VEVO2_SVC_ROUTES:
+            eff_task = "svc"
+        elif eff_route in VEVO2_S2S_ROUTES:
+            eff_task = "s2s"
+        elif eff_route in VEVO2_TTS_ROUTES:
+            eff_task = "tts"
+        else:
+            raise ValueError(f"Unsupported Vevo2 route: {route!r}")
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="cover",
+                model_id="vevo2",
+                step=1,
+                total_steps=2,
+                percent=22,
+                stage="1/2 · 加载 Vevo2 F16 唱腔转换模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("vevo2", task_override=eff_task)
+                opts: Dict[str, Any] = {
+                    "route": eff_route,
+                    "source_audio": str(Path(source_audio_path).resolve()),
+                    "target_voice": str(Path(target_voice_path).resolve()),
+                    "use_prosody_code": bool(use_prosody_code),
+                    "use_pitch_shift": bool(use_pitch_shift),
+                    "source_shift_steps": max(-24, min(24, int(source_shift_steps or 0))),
+                    "num_inference_steps": max(1, min(64, int(num_inference_steps or 32))),
+                    "audio_chunk_mode": (audio_chunk_mode or "auto").strip() or "auto",
+                    "audio_chunk_duration_sec": round(max(5.0, min(60.0, float(audio_chunk_duration_sec or 20.0))), 2),
+                    "cross_fade_duration_sec": round(max(0.0, min(5.0, float(cross_fade_duration_sec or 1.0))), 2),
+                }
+                if style_ref_path is not None:
+                    opts["style_ref"] = str(Path(style_ref_path).resolve())
+                if (target_text or "").strip():
+                    opts["target_text"] = target_text.strip()
+                if seed is not None:
+                    opts["seed"] = int(seed)
+                self._set_task_state(
+                    active=True,
+                    task_type="cover",
+                    model_id="vevo2",
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · Vevo2 正在迁移唱腔风格与目标音色…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "options": opts,
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, "Vevo2")
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def run_seed_vc_svc(
+        self,
+        source_audio_path: Path,
+        target_voice_path: Path,
+        pitch_shift: int = 0,
+        semitone_shift: Optional[int] = None,
+        auto_f0_adjust: bool = False,
+        num_inference_steps: int = 30,
+        guidance_scale: float = 0.7,
+        seed: Optional[int] = None,
+        timeout: int = 420,
+    ) -> bytes:
+        """Run SeedVC F16 singing voice conversion via route='v1_svc' (44.1 kHz BigVGAN WAV)."""
+        eff_shift = int(semitone_shift if semitone_shift is not None else pitch_shift)
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="cover",
+                model_id="seed_vc",
+                step=1,
+                total_steps=2,
+                percent=22,
+                stage="1/2 · 加载 SeedVC F16 (44.1kHz BigVGAN)…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("seed_vc")
+                opts: Dict[str, Any] = {
+                    "route": "v1_svc",
+                    "f0_condition": True,
+                    "auto_f0_adjust": bool(auto_f0_adjust),
+                    "semitone_shift": max(-24, min(24, eff_shift)),
+                    "num_inference_steps": max(1, min(64, int(num_inference_steps or 30))),
+                    "inference_guidance_scale": round(float(guidance_scale), 3),
+                }
+                if seed is not None:
+                    opts["seed"] = max(0, int(seed))
+                self._set_task_state(
+                    active=True,
+                    task_type="cover",
+                    model_id="seed_vc",
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · SeedVC 正在执行 44.1kHz 高保真歌声转换…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "audio": str(Path(source_audio_path).resolve()),
+                        "voice_ref": str(Path(target_voice_path).resolve()),
+                        "options": opts,
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, "SeedVC")
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def transcribe_midi_muscriptor(
+        self,
+        audio_path: Path,
+        instruments: str = "",
+        max_tokens: int = 2000,
+        model_id: str = "muscriptor_large",
+        num_beams: int = 1,
+        do_sample: bool = False,
+        prelude_forcing: bool = True,
+        timeout: int = 300,
+    ) -> Dict[str, Any]:
+        """Transcribe polyphonic multi-instrument or piano audio into MIDI + note JSON via MuScriptor F32."""
+        req_mid = (model_id or "muscriptor_large").strip()
+        if req_mid == "auto":
+            eff_addon = "muscriptor_large" if self.is_installed("muscriptor_large") else (
+                "muscriptor_medium" if self.is_installed("muscriptor_medium") else "muscriptor_large"
+            )
+        elif req_mid in MUSCRIPTOR_MODEL_IDS:
+            eff_addon = req_mid
+        else:
+            raise ValueError(f"Unsupported MuScriptor model_id: {model_id!r} (expected one of {MUSCRIPTOR_MODEL_IDS})")
+
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="score",
+                model_id=eff_addon,
+                step=1,
+                total_steps=2,
+                percent=22,
+                stage=f"1/2 · 加载 {ADDON_MAP[eff_addon]['label_zh']}…",
+            )
+            try:
+                srv_model_id = self._ensure_addon_loaded(eff_addon)
+                opts: Dict[str, Any] = {
+                    "output_format": "midi",
+                    "max_tokens": max(64, min(8192, int(max_tokens or 2000))),
+                    "num_beams": max(1, min(8, int(num_beams or 1))),
+                    "do_sample": bool(do_sample),
+                    "prelude_forcing": bool(prelude_forcing),
+                }
+                clean_inst = (instruments or "").strip()
+                if clean_inst:
+                    opts["instruments"] = clean_inst
+                self._set_task_state(
+                    active=True,
+                    task_type="score",
+                    model_id=eff_addon,
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · 正在转录多乐器复调 MIDI 音符…",
+                )
+                payload = {
+                    "model": srv_model_id,
+                    "request": {
+                        "audio": str(Path(audio_path).resolve()),
+                        "options": opts,
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                midi_bytes = self._extract_midi_artifact(res)
+                if not midi_bytes:
+                    raise RuntimeError(f"MuScriptor 未返回有效的 MIDI 产物：{str(res)[:240]}")
+                return {
+                    "midi_bytes": midi_bytes,
+                    "notes_json": str(res.get("text") or ""),
+                    "model_id": eff_addon,
+                }
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
     def run_qwen3_asr(
         self,
         source_wav: Path,
@@ -4468,6 +6310,26 @@ class AudioCppAddonManager:
                     logger.warning("Qwen3-ForcedAligner clip failed (%s): %s", clip_wav.name, exc)
                     results.append(None)
         return results
+
+    @staticmethod
+    def _extract_midi_artifact(res: dict) -> bytes:
+        """Extract raw .mid bytes from an audio.cpp /v1/tasks/run artifacts list."""
+        artifacts = res.get("artifacts")
+        if not isinstance(artifacts, list):
+            return b""
+        for entry in artifacts:
+            if not isinstance(entry, dict):
+                continue
+            kind = str(entry.get("kind") or "").lower()
+            payload = entry.get("payload")
+            if "midi" in kind and isinstance(payload, str) and payload.strip():
+                try:
+                    raw = base64.b64decode(payload, validate=False)
+                except (binascii.Error, ValueError):
+                    continue
+                if raw:
+                    return raw
+        return b""
 
     @staticmethod
     def _extract_abc_artifact(res: dict) -> Tuple[str, str, Dict[str, Any]]:
