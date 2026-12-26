@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { COPY, txt } from '../../lib/copy'
+import { useFocusTrap } from '../../lib/hooks/use-focus-trap'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Check, Loader2, Mic, ShieldCheck, Square, Upload, X } from 'lucide-react'
 import {
@@ -56,6 +57,8 @@ export function ReplicateModal({
   const chunksRef = useRef<Blob[]>([])
   const srcInputRef = useRef<HTMLInputElement>(null)
   const conInputRef = useRef<HTMLInputElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
 
   const cleanupMicStream = () => {
     if (streamRef.current) {
@@ -96,17 +99,14 @@ export function ReplicateModal({
     return () => stopActiveMic(true)
   }, [open])
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) {
-        stopActiveMic(true)
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, submitting, onClose])
+  useFocusTrap(open, panelRef, {
+    onEscape: submitting
+      ? undefined
+      : () => {
+          stopActiveMic(true)
+          onClose()
+        },
+  })
 
   const toggleRecord = async (slot: 'source' | 'consent') => {
     if (recordingSlot === slot) {
@@ -240,8 +240,11 @@ export function ReplicateModal({
           className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
         >
           <motion.div
+            ref={panelRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
+            aria-labelledby={titleId}
             initial={{ opacity: 0, scale: 0.95, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -255,7 +258,7 @@ export function ReplicateModal({
                   <ShieldCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-display text-[16px] font-semibold text-[var(--ink-primary)]">
+                  <h3 id={titleId} className="font-display text-[16px] font-semibold text-[var(--ink-primary)]">
                     {isZh ? 'Gemini 云端授权声音克隆' : 'Gemini Authorized Voice Replication'}
                   </h3>
                   <p className="text-[12px] text-[var(--ink-muted)]">

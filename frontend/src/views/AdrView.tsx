@@ -1,4 +1,5 @@
 import { addonInstall, modelGate, ModelAction, ModelNotice } from '../components/beui/ModelGate'
+import { speechTightRhythm } from '../lib/speechCapabilities'
 import { COSYVOICE3_SPEED_PRESETS, isGeminiTtsModel } from '../lib/model-meta'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -737,7 +738,7 @@ export function AdrView({
         style: patchStyle.trim(), // Never inject "calm, natural" when blank
         seed: isPureBreeze ? Math.floor(1 + Math.random() * 2147483646) : null,
         speed: isCosy ? adrSpeed : null,
-        tight_rhythm: !isGemini ? adrTightRhythm : false,
+        tight_rhythm: speechTightRhythm(adrTightRhythm),
         polyphone_fixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
       })
 
@@ -1437,20 +1438,19 @@ export function AdrView({
                 </Select>
               </div>
             )}
-            {!isGemini && (
-              <button
-                type="button"
-                aria-pressed={adrTightRhythm}
-                onClick={() => setAdrTightRhythm((v) => !v)}
-                className={`h-8 px-3 rounded-full text-[12px] border transition-colors cursor-pointer shrink-0 ${
-                  adrTightRhythm
-                    ? 'bg-[var(--status-emerald-bg)] text-[var(--status-emerald-ink)] border-[var(--status-emerald-border)]'
-                    : 'bg-[var(--surface-recessed)] text-[var(--ink-muted)] border-[var(--border-subtle)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {isZh ? '紧凑节奏' : 'Tight Pacing'}
-              </button>
-            )}
+            {/* Backend ADR tightens pauses for every engine incl. Gemini (Rule 8) */}
+            <button
+              type="button"
+              aria-pressed={adrTightRhythm}
+              onClick={() => setAdrTightRhythm((v) => !v)}
+              className={`h-8 px-3 rounded-full text-[12px] border transition-colors cursor-pointer shrink-0 ${
+                adrTightRhythm
+                  ? 'bg-[var(--status-emerald-bg)] text-[var(--status-emerald-ink)] border-[var(--status-emerald-border)]'
+                  : 'bg-[var(--surface-recessed)] text-[var(--ink-muted)] border-[var(--border-subtle)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              {isZh ? '紧凑节奏' : 'Tight Pacing'}
+            </button>
             <span className="text-[12px] text-ink-muted shrink-0">
               {isZh ? '自动在停顿间隙无缝拼接 · 连点「重新补录」可换不同语气效果' : 'Auto-spliced at natural pauses · Retry for fresh takes'}
             </span>

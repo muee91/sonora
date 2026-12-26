@@ -165,7 +165,9 @@ export function VoiceConvertView({
   const [sourceBlob, setSourceBlob] = useState<Blob | null>(null)
   const [sourceName, setSourceName] = useState<string>('')
   const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string>('')
+  const [sourceRemoteUrl, setSourceRemoteUrl] = useState<string>('')
   const [sourceDuration, setSourceDuration] = useState<number>(0)
+  const sourceStageSeqRef = useRef<number>(0)
   const consumedPendingNonceRef = useRef<number>(0)
   useEffect(() => {
     if (!pendingAudio || consumedPendingNonceRef.current === pendingAudio.nonce) return
@@ -174,14 +176,17 @@ export function VoiceConvertView({
     let createdUrl = ''
     ;(async () => {
       try {
-        const res = await fetch(normalizeAudioUrl(pendingAudio.url))
+        const normPendingUrl = normalizeAudioUrl(pendingAudio.url)
+        const res = await fetch(normPendingUrl)
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const blob = await res.blob()
         if (cancelled) return
         createdUrl = URL.createObjectURL(blob)
         const baseName = (pendingAudio.title || 'audio').replace(/[\\/:*?"<>|]+/g, '_')
+        sourceStageSeqRef.current += 1
         setSourceBlob(blob)
         setSourceName(`${baseName}.wav`)
+        setSourceRemoteUrl(normPendingUrl.startsWith('/') ? normPendingUrl : '')
         setSourcePreviewUrl((prev) => {
           if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev)
           return createdUrl
@@ -391,6 +396,19 @@ export function VoiceConvertView({
     setSourceBlob(blob)
     setSourceName(name)
     setSourcePreviewUrl(objUrl)
+    setSourceRemoteUrl('')
+
+    const stageSeq = ++sourceStageSeqRef.current
+    const fd = new FormData()
+    fd.append('source_audio', blob, name || 'vc_source.wav')
+    void apiPostForm<{ ok?: boolean; audio_url?: string }>('/api/music/song/upload-source', fd)
+      .then((res) => {
+        if (sourceStageSeqRef.current !== stageSeq) return
+        if (res?.audio_url) setSourceRemoteUrl(normalizeAudioUrl(res.audio_url))
+      })
+      .catch(() => {
+        // Non-fatal: direct VC submission still uploads sourceBlob via FormData.
+      })
 
     cancelProbe.current?.()
     setSourceDuration(0)
@@ -545,6 +563,9 @@ export function VoiceConvertView({
           res.source_audio_url ||
           (res.source_audio && res.source_audio.startsWith('/') ? res.source_audio : '') ||
           usePreview
+        if (!override && resolvedSourceUrl.startsWith('/')) {
+          setSourceRemoteUrl(normalizeAudioUrl(resolvedSourceUrl))
+        }
         const newItem: VcHistoryItem = {
           id: `vc-${Date.now()}`,
           audioUrl: outUrl,
@@ -694,7 +715,7 @@ export function VoiceConvertView({
     }
     setState((prev) => ({
       ...prev,
-      localBreezeVoices: [created, ...prev.localBreezeVoices],
+      localBreezeVoices: [created, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
       vcHistory: prev.vcHistory.map((it) => (it.id === item.id ? { ...it, isSaved: true } : it)),
     }))
     playUiSound('success', soundEnabled)
@@ -1386,11 +1407,14 @@ export function VoiceConvertView({
                     profile="voice"
                     variant="panel"
                     isZh={isZh}
+                    asrEngine={state.asrEngine}
+                    onNotify={onNotify}
                     context={{
                       ...(voiceAgentContext || {}),
                       board: 'vc',
                       target_voice_id: targetVoiceId,
                       voice_id: targetVoiceId,
+                      ...(sourceRemoteUrl ? { vc_source_url: sourceRemoteUrl } : {}),
                     }}
                     llm={agentLlm}
                     active={agentOpen}

@@ -53,6 +53,7 @@ import {
   capabilities,
   editCapabilities,
   preferredStepEditor,
+  resolveAdaptTrackAction,
   readyEngines,
   studioSelection,
   type SongEngineId,
@@ -60,7 +61,7 @@ import {
 import { selectSongEngine } from '@/lib/songPreference'
 import { CASTING_POOL, HISTORY_LIMITS } from '@/lib/storage'
 import { useAddonTaskProgress } from '@/lib/useAddonTaskProgress'
-import type { SharedViewProps, SongAlignResult, SongHistoryItem, SongSelfCheckResult } from '@/types'
+import type { SharedViewProps, SongAlignResult, SongHistoryItem, SongScoreAction, SongSelfCheckResult } from '@/types'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 type MusicAgentAction =
   | 'compose_song'
@@ -127,6 +128,8 @@ type ComposerMode = 'simple' | 'custom'
 export interface SongStudioViewProps extends SharedViewProps {
   attachment?: string | null
   consumeAttachment?: (id: null) => void
+  scoreAction?: SongScoreAction | null
+  consumeScoreAction?: (action: null) => void
   onAlignSongLyrics?: (
     opts: {
       id: string
@@ -162,6 +165,7 @@ export interface SongStudioViewProps extends SharedViewProps {
 
 export function useSongStudio({
   attachment, consumeAttachment,
+  scoreAction, consumeScoreAction,
   locale,
   state,
   setState,
@@ -232,6 +236,8 @@ export function useSongStudio({
       route?: SongRoute
       instrumental?: boolean
       language?: 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto'
+      retake?: string
+      abcPrefix?: string
     }) => Promise<GeneratedSongHandle | null>) | null
   >(null)
   const { songListRef, setExpandedSongId, effectiveExpandedSongId } =
@@ -541,6 +547,44 @@ export function useSongStudio({
   )
   const effectiveRoute: SongRoute = canEdit || (canCover && route === 'cover') ? route : 'text2music'
   const songReady = readySongEngineIds.length > 0
+  const adaptTrackAction = resolveAdaptTrackAction(canCover, preferredAceStepFallback)
+  const canAdaptTrack = adaptTrackAction.kind !== 'unavailable'
+  const pendingAdaptEngineRef = useRef<SongEngineId | null>(null)
+  const handleOpenAdaptTrack = useCallback(async () => {
+    if (adaptTrackAction.kind === 'open') {
+      playUiSound('switch', soundEnabled)
+      setRoute('cover')
+      return
+    }
+    if (adaptTrackAction.kind === 'unavailable') {
+      onNotify(
+        isZh
+          ? '原曲改编需要 ACE-Step 1.5，请先在「引擎与设置」下载'
+          : 'Adapt Track requires ACE-Step 1.5 — download it in Settings first',
+        'warning',
+      )
+      return
+    }
+    pendingAdaptEngineRef.current = adaptTrackAction.target
+    const ok = await handleSwitchSongEngine(adaptTrackAction.target)
+    if (!ok) pendingAdaptEngineRef.current = null
+  }, [adaptTrackAction, soundEnabled, onNotify, isZh, handleSwitchSongEngine])
+  // Apply queued Adapt Track handoff once the cover-capable engine is active
+  useEffect(() => {
+    const target = pendingAdaptEngineRef.current
+    if (!target || effectiveSongModel !== target || !canCover) return
+    pendingAdaptEngineRef.current = null
+    userPickedModeRef.current = true
+    setComposerMode('custom')
+    setRoute('cover')
+    const label = SONG_ENGINE_FULL_LABELS[target]
+    onNotify(
+      isZh
+        ? `原曲改编由 ${label} 执行，请载入或拖入原曲`
+        : `Adapt Track runs on ${label} — load or drop a source track`,
+      'default',
+    )
+  }, [effectiveSongModel, canCover, isZh, onNotify])
   const durationOptions = (isAceStep ? ACE_DURATION_OPTIONS : ACE_MUSIC_DURATION_OPTIONS).filter(sec => sec <= maxDurationSec)
 
   // Apply queued FlowMusic-style re-voice action once target ACE-Step engine becomes active
@@ -755,6 +799,73 @@ export function useSongStudio({
     }
     consumeAttachment?.(null)
   }, [attachment, consumeAttachment, state.songHistory, composerMode, route, isZh, setRoute, setSourceSongId, setSourceSongUrl, setSourceSongName, setSourceSongDuration, setSourceOrigLyrics])
+
+  // Consume score handoff queued from global SheetMusicDrawer (e.g. ImmersiveMusicPlayer)
+  useEffect(() => {
+    if (!scoreAction || !flash.available) return
+    if (scoreAction.kind === 'use_score') {
+      const canFlash = Boolean(flash.available.installed)
+      const canYue = Boolean(flash.available.yuePlan?.ready)
+      if (!canFlash && !canYue) {
+        consumeScoreAction?.(null)
+        onNotify(
+          isZh ? '用乐谱写歌需要安装 Flash MLX 或 YuE2' : 'Generating from a score requires Flash MLX or YuE2',
+          'warning',
+        )
+        return
+      }
+      const useYue = yue || (!canFlash && canYue)
+      userPickedModeRef.current = true
+      if (useYue && flash.yueMode === 'off') flash.setYueMode('melody')
+      selectSongEngine(useYue ? 'yue2_native' : 'flash_native')
+      if (useYue) flash.setYueScore(scoreAction.score)
+      else flash.setOptions((prev) => ({ ...prev, score: scoreAction.score, abc: true, plan_caption: '' }))
+      setComposerMode('custom')
+      setRoute('text2music')
+      setSourceSongId('')
+      setSourceSongUrl('')
+      setLyrics(scoreAction.lyrics || '')
+      setInstrumental(scoreAction.instrumental ?? !scoreAction.lyrics?.trim())
+      setStylePrompt(scoreAction.stylePrompt || '')
+      const lang = scoreAction.language
+      setLanguage(lang === 'zh' || lang === 'yue' || lang === 'en' || lang === 'ja' || lang === 'ko' ? lang : 'auto')
+      const dur = scoreAction.duration ?? 0
+      setDurationSec(dur > 0 ? Math.min(useYue ? 360 : 600, Math.round(dur)) : -1)
+      setBpm('')
+      setKeyscale('')
+      setTimesignature('')
+      consumeScoreAction?.(null)
+      onNotify(
+        isZh ? '乐谱已载入编曲微调，确认后生成新歌' : 'Score loaded. Review before generating.',
+        'success',
+      )
+      return
+    }
+    if (scoreAction.kind === 'retake_bar') {
+      consumeScoreAction?.(null)
+      if (!flash.available.installed) {
+        onNotify(
+          isZh ? '按小节重写需要安装 Flash MLX' : 'Bar-level retake requires Flash MLX',
+          'warning',
+        )
+        return
+      }
+      selectSongEngine('flash_native')
+      const lang = scoreAction.language
+      void handleGenerateSongRef.current?.({
+        retake: scoreAction.songId.slice(6),
+        abcPrefix: scoreAction.abcPrefix,
+        title: scoreAction.title + (isZh ? ` · 重写第${scoreAction.bar}小节起` : ` · From bar ${scoreAction.bar}`),
+        stylePrompt: scoreAction.stylePrompt,
+        lyrics: scoreAction.lyrics,
+        instrumental: scoreAction.instrumental,
+        language:
+          lang && ['zh', 'yue', 'en', 'ja', 'ko', 'auto'].includes(lang)
+            ? (lang as 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'auto')
+            : undefined,
+      })
+    }
+  }, [scoreAction, consumeScoreAction, flash, yue, isZh, onNotify])
 
   const attachedSong = useMemo(() => {
     if (!attachedSongId) return null
@@ -2691,6 +2802,7 @@ export function useSongStudio({
     agentPlanning, lyricsExpanded, styleExpanded, effectiveRoute, setRepaintMode,
     setRepaintStrength, repaintStart, repaintEnd, sourceSongDuration, setRepaintStart,
     setRepaintEnd, nativeStep, setExtendDraftPending, setExtendTuneOpen, setRoute, canEdit,
+    canCover, canAdaptTrack, handleOpenAdaptTrack,
     stylePrompt, setAiDraftTitle, tagPickerOpen, setTagPickerOpen, toggleStyleTag,
     setDraggingSource, handleUploadSourceSong, draggingSource, sourceFileInputRef,
     uploadingSource, sourceSongUrl, sourceSongName, setSourceSongId, setSourceSongUrl,

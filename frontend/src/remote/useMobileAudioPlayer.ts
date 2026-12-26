@@ -212,6 +212,9 @@ export function useMobileAudioPlayer({
   const lastNonZeroVolumeRef = useRef(1)
   const mutedRef = useRef(isMuted)
   mutedRef.current = isMuted
+  const currentTimeRef = useRef(currentTime)
+  currentTimeRef.current = currentTime
+  const pendingResumeTimeRef = useRef<number | null>(null)
   const retriedCountRef = useRef<Map<string, number>>(new Map())
   const retryInFlightRef = useRef(false)
   const wantsPlayRef = useRef(false)
@@ -322,8 +325,9 @@ export function useMobileAudioPlayer({
 
   const playTrack = useCallback(
     async (track: MobileAudioTrack, opts?: { skipHistory?: boolean }): Promise<void> => {
-      // Explicit play always clears prior retry exhaustion for this track
+      // Explicit play always clears prior retry exhaustion and any pending handle-refresh resume position
       retriedCountRef.current.delete(track.id)
+      pendingResumeTimeRef.current = null
       const prevActive = currentTrackRef.current
       if (!opts?.skipHistory && prevActive && prevActive.id !== track.id) {
         historyRef.current.push(prevActive)
@@ -412,10 +416,17 @@ export function useMobileAudioPlayer({
       }
       const targetTrack = freshTrack ?? active
       const targetEl = audioRef.current
+      const savedTime =
+        targetEl && Number.isFinite(targetEl.currentTime) && targetEl.currentTime > 0
+          ? targetEl.currentTime
+          : Number.isFinite(currentTimeRef.current) && currentTimeRef.current > 0
+            ? currentTimeRef.current
+            : 0
       setCurrentTrack(targetTrack)
       currentTrackRef.current = targetTrack
       setIsRecoveringAudio(false)
       if (!targetEl) return
+      pendingResumeTimeRef.current = savedTime > 0 ? savedTime : null
       targetEl.src = targetTrack.mediaUrl
       targetEl.volume = clampAudioVolume(volumeRef.current)
       targetEl.muted = mutedRef.current
@@ -423,6 +434,14 @@ export function useMobileAudioPlayer({
         targetEl.load()
       } catch {
         // Ignore
+      }
+      if (savedTime > 0) {
+        setCurrentTime(savedTime)
+        try {
+          targetEl.currentTime = savedTime
+        } catch {
+          // Deferred until loadedmetadata when browser forbids pre-metadata seek
+        }
       }
       const seq = ++playSeqRef.current
       await startAudioPlay(targetEl, seq)
@@ -494,6 +513,7 @@ export function useMobileAudioPlayer({
         : currentTrackRef.current?.duration ?? 0
     const safeSec = Number.isFinite(seconds) ? Math.max(0, seconds) : 0
     const clamped = rawDur > 0 ? Math.min(safeSec, rawDur) : safeSec
+    pendingResumeTimeRef.current = null
     setCurrentTime(clamped)
     if (audio) {
       try {
@@ -607,6 +627,7 @@ export function useMobileAudioPlayer({
     playSeqRef.current += 1
     wantsPlayRef.current = false
     retryInFlightRef.current = false
+    pendingResumeTimeRef.current = null
     retriedCountRef.current.clear()
     historyRef.current = []
     const audio = audioRef.current
@@ -653,6 +674,12 @@ export function useMobileAudioPlayer({
     retriedCountRef.current.set(active.id, attempts + 1)
     retryInFlightRef.current = true
     const shouldResume = wantsPlayRef.current || isPlayingRef.current
+    const savedTime =
+      Number.isFinite(audio.currentTime) && audio.currentTime > 0
+        ? audio.currentTime
+        : Number.isFinite(currentTimeRef.current) && currentTimeRef.current > 0
+          ? currentTimeRef.current
+          : 0
     setPlaybackError(null)
     setIsRecoveringAudio(true)
 
@@ -690,6 +717,7 @@ export function useMobileAudioPlayer({
         currentTrackRef.current = freshTrack
         setIsRecoveringAudio(false)
         setPlaybackError(null)
+        pendingResumeTimeRef.current = savedTime > 0 ? savedTime : null
         targetEl.src = freshTrack.mediaUrl
         targetEl.volume = clampAudioVolume(volumeRef.current)
         targetEl.muted = mutedRef.current
@@ -697,6 +725,14 @@ export function useMobileAudioPlayer({
           targetEl.load()
         } catch {
           // Ignore
+        }
+        if (savedTime > 0) {
+          setCurrentTime(savedTime)
+          try {
+            targetEl.currentTime = savedTime
+          } catch {
+            // Deferred until loadedmetadata when browser forbids pre-metadata seek
+          }
         }
         if (shouldResume) {
           const seq = ++playSeqRef.current
@@ -859,6 +895,20 @@ export function useMobileAudioPlayer({
         if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
           setDuration(audio.duration)
         }
+        const pendingTime = pendingResumeTimeRef.current
+        if (audio && pendingTime !== null && Number.isFinite(pendingTime) && pendingTime > 0) {
+          pendingResumeTimeRef.current = null
+          const clamped =
+            Number.isFinite(audio.duration) && audio.duration > 0
+              ? Math.min(pendingTime, Math.max(0, audio.duration - 0.05))
+              : pendingTime
+          try {
+            audio.currentTime = clamped
+            setCurrentTime(clamped)
+          } catch {
+            // Ignore
+          }
+        }
       },
       onDurationChange: () => {
         const audio = audioRef.current
@@ -869,6 +919,8 @@ export function useMobileAudioPlayer({
       onTimeUpdate: () => {
         const audio = audioRef.current
         if (audio && Number.isFinite(audio.currentTime)) {
+          // Suppress initial 0.0 timeupdate while a handle-refresh seek is still pending metadata
+          if (pendingResumeTimeRef.current !== null && audio.currentTime === 0) return
           setCurrentTime(audio.currentTime)
         }
       },

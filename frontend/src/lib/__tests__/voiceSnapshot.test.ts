@@ -36,7 +36,7 @@ describe('buildVoiceSnapshotRestorePatch', () => {
   it('ignores unknown models and invalid entries without clobbering existing state', () => {
     const prev = { ...getDefaultState(), model: 'breeze-tts-2' as const }
     const patch = buildVoiceSnapshotRestorePatch(prev, {
-      model: 'gemini-foo',
+      model: 'unknown-tts-model',
       quick_history: [null, { id: 'ok' }],
       vc_history: 'bad',
       project: { id: '' },
@@ -45,5 +45,10 @@ describe('buildVoiceSnapshotRestorePatch', () => {
     expect(patch.quickHistory).toEqual([{ id: 'ok' }])
     expect(patch.vcHistory).toBeUndefined()
     expect(patch.projects).toBeUndefined()
+
+    const geminiOverride = buildVoiceSnapshotRestorePatch(prev, {
+      model: 'gemini-2.5-pro-preview-tts',
+    })
+    expect(geminiOverride.model).toBe('gemini-2.5-pro-preview-tts')
   })
 })
