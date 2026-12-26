@@ -9391,7 +9391,16 @@ def _refine_unmatched_timings_with_forced_aligner(
     duration: float,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Polish isolated interior unmatched lines using short Qwen3-ForcedAligner clips."""
-    plans = _plan_forced_align_gap_windows(lines, timings, duration)
+    probed_dur = 0.0
+    try:
+        probed_dur = float(probe_duration(wav_path) or 0.0)
+    except Exception:
+        probed_dur = 0.0
+    if probed_dur > 0.0:
+        eff_dur = min(float(duration), probed_dur) if duration > 0.0 else probed_dur
+    else:
+        eff_dur = float(duration)
+    plans = _plan_forced_align_gap_windows(lines, timings, eff_dur)
     if not plans:
         return timings, 0
 
@@ -9399,13 +9408,17 @@ def _refine_unmatched_timings_with_forced_aligner(
         clips: List[Tuple[Path, str]] = []
         valid_plans: List[Dict[str, Any]] = []
         for idx, plan in enumerate(plans):
+            c_start = max(0.0, min(eff_dur, float(plan["win_start"])))
+            c_end = max(c_start, min(eff_dur, float(plan["win_end"])))
+            span = c_end - c_start
+            if span < 0.1:
+                continue
             clip_path = Path(tmpdir) / f"gap_{idx}.wav"
-            span = max(0.5, plan["win_end"] - plan["win_start"])
             try:
                 run_ffmpeg(
                     [
                         "ffmpeg", "-y",
-                        "-ss", f"{plan['win_start']:.3f}",
+                        "-ss", f"{c_start:.3f}",
                         "-t", f"{span:.3f}",
                         "-i", str(wav_path),
                         "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
@@ -9416,6 +9429,15 @@ def _refine_unmatched_timings_with_forced_aligner(
             except Exception as exc:
                 print(f"[align-lyrics] ForcedAligner slice skipped ({idx}): {exc}")
                 continue
+            if not clip_path.is_file():
+                continue
+            if clip_path.stat().st_size >= 44:
+                try:
+                    with wave.open(str(clip_path), "rb") as wf:
+                        if (wf.getnframes() / float(wf.getframerate() or 16000)) < 0.1:
+                            continue
+                except Exception:
+                    continue
             clips.append((clip_path, "\n".join(plan["target_lines"])))
             valid_plans.append(plan)
 
@@ -9531,12 +9553,43 @@ def _align_windowed_forced_aligner(
     duration: float,
     *,
     max_window_sec: float = 24.0,
+    stats: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Run direct windowed Qwen3-ForcedAligner (<=24s chunks) across remaining unmatched lyric runs."""
+    def _record_stats(
+        planned: int = 0,
+        sliced: int = 0,
+        succeeded: int = 0,
+        failed: int = 0,
+        aligned: int = 0,
+    ) -> None:
+        if isinstance(stats, dict):
+            stats.update({
+                "planned_chunks": planned,
+                "sliced_chunks": sliced,
+                "succeeded_chunks": succeeded,
+                "failed_clips": failed,
+                "newly_aligned": aligned,
+            })
+
     if not lines or duration <= 0.5:
+        _record_stats()
         return timings, 0
+
+    # Clamp effective slice ceiling to actual probed audio duration so FFmpeg never writes
+    # incomplete/0-frame WAV files past EOF when req.duration > actual_wav_duration.
+    probed_dur = 0.0
+    try:
+        probed_dur = float(probe_duration(wav_path) or 0.0)
+    except Exception:
+        probed_dur = 0.0
+    eff_dur = min(float(duration), probed_dur) if probed_dur > 0.0 else float(duration)
+    if eff_dur <= 0.5:
+        _record_stats()
+        return timings, 0
+
     n_lines = len(lines)
-    updated = [dict(t) for t in timings] if len(timings) == n_lines else _estimate_lyric_timings(lines, duration)
+    updated = [dict(t) for t in timings] if len(timings) == n_lines else _estimate_lyric_timings(lines, eff_dur)
 
     # Collect contiguous unmatched runs bounded by matched anchor timings (or song edges).
     runs: List[Tuple[int, int, float, float]] = []
@@ -9550,12 +9603,15 @@ def _align_windowed_forced_aligner(
             idx += 1
         end_i = idx
         win_lo = float(updated[start_i - 1]["end"]) if start_i > 0 and updated[start_i - 1].get("matched") else 0.0
-        win_hi = float(updated[end_i]["start"]) if end_i < n_lines and updated[end_i].get("matched") else float(duration)
-        win_lo = max(0.0, min(float(duration), win_lo))
-        win_hi = max(win_lo + 0.5, min(float(duration), win_hi))
+        win_hi = float(updated[end_i]["start"]) if end_i < n_lines and updated[end_i].get("matched") else eff_dur
+        win_lo = max(0.0, min(eff_dur, win_lo))
+        win_hi = max(win_lo, min(eff_dur, win_hi))
+        if win_hi - win_lo < 0.1:
+            continue
         runs.append((start_i, end_i, win_lo, win_hi))
 
     if not runs:
+        _record_stats()
         return updated, 0
 
     # Partition each unmatched run into <= max_window_sec chunks proportional to character weights.
@@ -9586,35 +9642,46 @@ def _align_windowed_forced_aligner(
                 frac = sum(weights[cur_line:next_line]) / total_w
                 next_t = min(win_hi, cur_t + min(float(max_window_sec), max(1.0, span * frac)))
             if next_line > cur_line and next_t > cur_t + 0.4:
-                c_start = max(0.0, cur_t - 0.35)
-                c_end = min(float(duration), min(c_start + float(max_window_sec), next_t + 0.35))
-                if c_end > c_start + 0.4:
+                c_start = max(0.0, min(eff_dur, cur_t - 0.35))
+                c_end = min(eff_dur, min(c_start + float(max_window_sec), next_t + 0.35))
+                if c_end - c_start >= 0.4:
                     chunk_plans.append({
                         "start_idx": start_i + cur_line,
                         "end_idx": start_i + next_line,
                         "target_lines": run_lines[cur_line:next_line],
                         "win_start": c_start,
                         "win_end": c_end,
-                        "prev_end_bound": cur_t,
-                        "next_start_bound": next_t,
+                        "prev_end_bound": max(0.0, min(eff_dur, cur_t)),
+                        "next_start_bound": max(0.0, min(eff_dur, next_t)),
                     })
             cur_line = next_line
             cur_t = next_t
 
     if not chunk_plans:
+        _record_stats()
         return updated, 0
 
+    skipped_slices = 0
     with tempfile.TemporaryDirectory(prefix="sonora_falign_full_") as tmpdir:
         clips: List[Tuple[Path, str]] = []
         valid_plans: List[Dict[str, Any]] = []
         for idx_c, plan in enumerate(chunk_plans):
+            c_start = max(0.0, min(eff_dur, float(plan["win_start"])))
+            c_end = max(c_start, min(eff_dur, float(plan["win_end"])))
+            clip_span = min(float(max_window_sec), c_end - c_start)
+            if clip_span < 0.1:
+                logger.warning(
+                    "[align-lyrics] ForcedAligner chunk %d skipped: slice < 100ms (%.3fs at %.3f..%.3f, audio=%.3fs)",
+                    idx_c, clip_span, c_start, c_end, eff_dur,
+                )
+                skipped_slices += 1
+                continue
             clip_path = Path(tmpdir) / f"chunk_{idx_c}.wav"
-            clip_span = max(0.5, min(float(max_window_sec), plan["win_end"] - plan["win_start"]))
             try:
                 run_ffmpeg(
                     [
                         "ffmpeg", "-y",
-                        "-ss", f"{plan['win_start']:.3f}",
+                        "-ss", f"{c_start:.3f}",
                         "-t", f"{clip_span:.3f}",
                         "-i", str(wav_path),
                         "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
@@ -9624,11 +9691,28 @@ def _align_windowed_forced_aligner(
                 )
             except Exception as exc:
                 logger.warning("[align-lyrics] ForcedAligner chunk %d skipped: %s", idx_c, exc)
+                skipped_slices += 1
+                continue
+            clip_valid = False
+            if clip_path.is_file() and clip_path.stat().st_size > 44:
+                try:
+                    with wave.open(str(clip_path), "rb") as wf:
+                        fr = wf.getframerate() or 16000
+                        clip_valid = (wf.getnframes() / float(fr)) >= 0.1
+                except Exception:
+                    clip_valid = False
+            if not clip_valid:
+                logger.warning(
+                    "[align-lyrics] ForcedAligner chunk %d skipped: empty or <100ms WAV slice",
+                    idx_c,
+                )
+                skipped_slices += 1
                 continue
             clips.append((clip_path, "\n".join(plan["target_lines"])))
             valid_plans.append(plan)
 
         if not clips:
+            _record_stats(planned=len(chunk_plans), sliced=0, succeeded=0, failed=skipped_slices, aligned=0)
             return updated, 0
 
         align_results = addon_manager.run_qwen3_forced_align_clips(
@@ -9636,12 +9720,17 @@ def _align_windowed_forced_aligner(
         )
 
     newly_aligned = 0
-    for plan, res in zip(valid_plans, align_results):
+    succeeded_chunks = 0
+    failed_clips = skipped_slices
+    for idx_p, plan in enumerate(valid_plans):
+        res = align_results[idx_p] if idx_p < len(align_results) else None
         if not isinstance(res, dict):
+            failed_clips += 1
             continue
         words = res.get("words") if isinstance(res.get("words"), list) else []
         sr = int(res.get("sample_rate") or 16000)
         if not words:
+            failed_clips += 1
             continue
         spans = _map_forced_align_words_to_lines(
             plan["target_lines"],
@@ -9654,7 +9743,9 @@ def _align_windowed_forced_aligner(
             sample_rate=sr,
         )
         if not spans:
+            failed_clips += 1
             continue
+        succeeded_chunks += 1
         for off, (s_clean, e_clean) in enumerate(spans):
             ti = plan["start_idx"] + off
             updated[ti] = {
@@ -9665,6 +9756,13 @@ def _align_windowed_forced_aligner(
                 "refined": True,
             }
             newly_aligned += 1
+    _record_stats(
+        planned=len(chunk_plans),
+        sliced=len(valid_plans),
+        succeeded=succeeded_chunks,
+        failed=failed_clips,
+        aligned=newly_aligned,
+    )
     return updated, newly_aligned
 
 
@@ -9797,6 +9895,7 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
             # Low ASR match (< min_confident): try windowed direct ForcedAligner before falling back to estimate.
             if fa_installed and dur > 0.5:
                 try:
+                    fa_stats: Dict[str, int] = {}
                     fa_timings, fa_matched = await asyncio.to_thread(
                         _align_windowed_forced_aligner,
                         align_audio_path,
@@ -9804,9 +9903,25 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
                         timings,
                         lang,
                         dur,
+                        stats=fa_stats,
                     )
                     total_matched = matched + fa_matched
-                    if total_matched >= min_confident:
+                    planned_chunks = int(fa_stats.get("planned_chunks") or 0)
+                    succeeded_chunks = int(fa_stats.get("succeeded_chunks") or 0)
+                    failed_clips = int(fa_stats.get("failed_clips") or 0)
+                    fa_min_confident = (
+                        min(len(lines), max(min_confident, int(math.ceil(len(lines) * 0.5))))
+                        if len(lines) > 1
+                        else 1
+                    )
+                    all_chunks_ok = planned_chunks > 0 and succeeded_chunks > 0 and failed_clips == 0
+                    majority_ok = (
+                        planned_chunks > 0
+                        and succeeded_chunks > 0
+                        and failed_clips < succeeded_chunks
+                        and total_matched >= max(fa_min_confident, int(math.ceil(len(lines) * 0.65)))
+                    )
+                    if fa_matched > 0 and total_matched >= fa_min_confident and (all_chunks_ok or majority_ok):
                         return {
                             "ok": True,
                             "mode": "forced_align",
@@ -9817,6 +9932,11 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
                             "vocals_separated": vocals_separated,
                             "separator_model": separator_model,
                         }
+                    logger.warning(
+                        "[align-lyrics] Direct ForcedAligner insufficient/failed "
+                        "(fa_matched=%d/%d, succeeded_chunks=%d/%d, failed_clips=%d), falling back to estimate",
+                        fa_matched, len(lines), succeeded_chunks, planned_chunks, failed_clips,
+                    )
                 except Exception as exc:
                     logger.warning("[align-lyrics] Direct ForcedAligner fallback skipped: %s", exc)
 

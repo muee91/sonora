@@ -1877,9 +1877,9 @@ class ServerUnitTests(unittest.TestCase):
         import audiocpp_addons
         import breeze_engine
 
-        # 1. breeze_engine version constants & version comparator (macOS v0.9.9-97ec890, Windows v0.9.8-mr3-acemusic)
+        # 1. breeze_engine version constants & version comparator (macOS v0.9.9-97ec890, Windows v0.9.9)
         self.assertEqual(breeze_engine.AUDIOCPP_MAC_VERSION, "v0.9.9-97ec890")
-        self.assertEqual(breeze_engine.AUDIOCPP_WIN_VERSION, "v0.9.8-mr3-acemusic")
+        self.assertEqual(breeze_engine.AUDIOCPP_WIN_VERSION, "v0.9.9")
         self.assertIn("ACE-Music/ACE-Music-V1-Flash/releases/download/v0.3.0/", breeze_engine.AUDIOCPP_MAC_ARM64_URL)
         self.assertIn("windows-x64-vulkan-portable.zip", breeze_engine.AUDIOCPP_WIN_VULKAN_URL)
         self.assertIn("windows-x64-cpu-portable.zip", breeze_engine.AUDIOCPP_WIN_CPU_URL)
@@ -1941,7 +1941,7 @@ class ServerUnitTests(unittest.TestCase):
             sample_wav_bytes = sample_wav_path.read_bytes()
 
             with patch.object(server, "addon_manager", mgr):
-                # Status exposes all 6 addons & unified 7-key install state
+                # Status exposes all catalog addons & unified 7-key install state
                 st0 = client.get("/api/local/addons/status").json()
                 self.assertTrue(st0["ok"])
                 self.assertEqual(
@@ -1967,6 +1967,26 @@ class ServerUnitTests(unittest.TestCase):
                         "sheetsage2",
                         "yue2",
                         "mulacover",
+                        "ace_music_f16",
+                        "yingmusic_singer_plus_f32",
+                        "stable_audio_medium_f16",
+                        "stable_audio_small_music_f16",
+                        "stable_audio_small_sfx_f16",
+                        "mel_band_roformer",
+                        "bs_roformer_6stem_f32",
+                        "mossformer2_se_48k",
+                        "mossformer2_sr_48k",
+                        "fish_s2_pro",
+                        "fish_s2_pro_bf16",
+                        "indextts25",
+                        "voxcpm2",
+                        "soulx_singer_svs",
+                        "soulx_singer_svc_f16",
+                        "rosvot",
+                        "vevo2",
+                        "seed_vc",
+                        "muscriptor_large",
+                        "muscriptor_medium",
                     ],
                 )
                 self.assertTrue(
@@ -2756,7 +2776,10 @@ class ServerUnitTests(unittest.TestCase):
                 self.assertTrue(out_sfx.is_file())
                 sa3_load = next(p for ep, p in calls if ep == "/v1/models/load" and p["id"] == "addon-stable-audio")
                 self.assertEqual(sa3_load["family"], "stable_audio")
-                self.assertEqual(sa3_load["session_options"], {"stable_audio.mem_saver": True})
+                self.assertEqual(
+                    sa3_load["session_options"],
+                    {"stable_audio.weight_type": "native", "stable_audio.mem_saver": True},
+                )
                 sa3_run = next(p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-stable-audio")
                 self.assertEqual(sa3_run["request"]["options"]["duration_sec"], 240.0)
                 self.assertEqual(sa3_run["request"]["options"]["guidance_scale"], 3.0)  # bumped for negative_prompt

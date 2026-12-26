@@ -304,10 +304,10 @@ class NativeDownloadTests(unittest.TestCase):
                 22596189,
                 breeze.AUDIOCPP_MAC_ARM64_GZ_SHA256,
             ),
-            (breeze.AUDIOCPP_WIN_CPU_URL, 41084349, breeze.AUDIOCPP_WIN_CPU_SHA256),
+            (breeze.AUDIOCPP_WIN_CPU_URL, 42075187, breeze.AUDIOCPP_WIN_CPU_SHA256),
             (
                 breeze.AUDIOCPP_WIN_VULKAN_URL,
-                58397746,
+                59411087,
                 breeze.AUDIOCPP_WIN_VULKAN_SHA256,
             ),
         ):

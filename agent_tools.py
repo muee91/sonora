@@ -2855,7 +2855,7 @@ class ToolRegistry:
 
     def _register_defaults(self) -> None:
         self.register(ToolSpec(
-            "inspect_engine", "查看当前 Sonora 可用引擎、模型与能力状态。",
+            "inspect_engine", "查看可用引擎与模型状态。",
             _schema(), tool_inspect_engine, side_effect="read",
         ))
         self.register(ToolSpec(
@@ -3001,7 +3001,7 @@ class ToolRegistry:
             tool_ai_cover, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "remember_preference", "把用户喜好/事实写入本地可编辑长期记忆。",
+            "remember_preference", "写入长期偏好记忆。",
             _schema({
                 "kind": {"type": "string", "enum": ["preference", "taste", "fact"]},
                 "key": {"type": "string"},
@@ -3011,7 +3011,7 @@ class ToolRegistry:
             tool_remember_preference, side_effect="write",
         ))
         self.register(ToolSpec(
-            "forget_preference", "删除一条长期记忆。",
+            "forget_preference", "删除长期记忆。",
             _schema({
                 "id": {"type": "string"},
                 "kind": {"type": "string"},
@@ -3020,7 +3020,7 @@ class ToolRegistry:
             tool_forget_preference, side_effect="write",
         ))
         self.register(ToolSpec(
-            "save_project_version", "保存当前草稿/take/验收结果为带 provenance 的工程版本。",
+            "save_project_version", "保存当前工程版本快照。",
             _schema({
                 "project_id": {"type": "string"},
                 "name": {"type": "string"},
@@ -3030,12 +3030,12 @@ class ToolRegistry:
             tool_save_project_version, side_effect="write",
         ))
         self.register(ToolSpec(
-            "restore_project_version", "从历史工程版本恢复并生成新版本（不破坏旧版本）。",
+            "restore_project_version", "恢复指定历史工程版本。",
             _schema({"project_id": {"type": "string"}, "version": {"type": "integer"}}, ["version"]),
             tool_restore_project_version, side_effect="write",
         ))
         self.register(ToolSpec(
-            "compare_takes", "对比两份 take 的验收指标，给出自动建议与人工试听提示。",
+            "compare_takes", "对比两份 take 验收指标。",
             _schema({
                 "take_a": {"type": "object"},
                 "take_b": {"type": "object"},
@@ -3046,12 +3046,12 @@ class ToolRegistry:
         ))
         # ---- voice (配音台) profile tools
         self.register(ToolSpec(
-            "list_voices", "列出当前配音台可用的本地/云端音色，可按名称、语言、性别、描述筛选。",
+            "list_voices", "列出并筛选可用本地/云端音色。",
             _schema({"query": {"type": "string"}, "limit": {"type": "integer"}}),
             tool_list_voices, side_effect="read",
         ))
         self.register(ToolSpec(
-            "synthesize_voice", "调用配音引擎（Breeze/Fish S2 Pro/IndexTTS-2.5/VoxCPM2/CosyVoice3/Gemini）把文本合成为语音；默认复用当前选中音色、模型与参考音频。",
+            "synthesize_voice", "多引擎文本转语音（含情感/克隆/时长控制），默认复用当前音色与模型。",
             _schema({
                 "text": {"type": "string", "description": "要朗读/配音的文本"},
                 "voice_id": {"type": "string"},
@@ -3077,7 +3077,7 @@ class ToolRegistry:
             tool_synthesize_voice, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "voice_convert", "把现有配音/录音转换为目标音色（原声换音色 VC）。",
+            "voice_convert", "原声换音色（VC）。",
             _schema({
                 "audio_url": {"type": "string", "description": "源音频地址；省略时使用当前配音台源音频"},
                 "target_voice_id": {"type": "string"},
@@ -3090,7 +3090,7 @@ class ToolRegistry:
             tool_voice_convert, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "evaluate_voice", "对配音/换声结果做客观验收：文件、时长、响度、削波、静音与文本时长匹配。",
+            "evaluate_voice", "配音客观验收（时长/响度/削波/静音）。",
             _schema({
                 "audio_url": {"type": "string"},
                 "audio_path": {"type": "string"},
@@ -3101,7 +3101,7 @@ class ToolRegistry:
             tool_evaluate_voice, side_effect="read", retryable=True,
         ))
         self.register(ToolSpec(
-            "direct_longform_script", "用 AI 导演编排当前长篇剧本的语气、停顿 (pauseAfter) 与后处理参数。",
+            "direct_longform_script", "AI 编排长篇剧本语气、停顿与后处理。",
             _schema({
                 "instruction": {"type": "string", "description": "编排指令，如：改成电影预告感，关键转折前加停顿"},
                 "project": {"type": "object"},
@@ -3109,7 +3109,7 @@ class ToolRegistry:
             tool_direct_longform_script, side_effect="write",
         ))
         self.register(ToolSpec(
-            "batch_render_longform", "批量合成当前长篇剧本的全部或指定句子，自动跳过不兼容音色。",
+            "batch_render_longform", "批量合成长篇剧本段落。",
             _schema({
                 "segment_ids": {"type": "array", "items": {"type": "string"}},
                 "model": {"type": "string"},
@@ -3118,7 +3118,7 @@ class ToolRegistry:
             tool_batch_render_longform, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "patch_adr_segment", "对当前 ADR 会话的指定句执行无缝局部补录（支持 Breeze/Fish S2 Pro/IndexTTS-2.5/VoxCPM2/CosyVoice3/Gemini）。",
+            "patch_adr_segment", "对当前 ADR 指定句执行多引擎无缝补录。",
             _schema({
                 "target_index": {"type": "integer", "description": "句子索引（从 0 开始）"},
                 "new_text": {"type": "string", "description": "替换后的台词文本"},
@@ -3141,7 +3141,7 @@ class ToolRegistry:
             tool_patch_adr_segment, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "design_voice", "通过文字人设造音并试听（支持 Breeze-TTS-2、VoxCPM2 48kHz 与 Gemini TTS）。",
+            "design_voice", "文字人设造音并试听（Breeze/VoxCPM2/Gemini）。",
             _schema({
                 "persona": {"type": "string", "description": "音色人设描述"},
                 "display_name": {"type": "string"},
@@ -3156,7 +3156,7 @@ class ToolRegistry:
             tool_design_voice, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "clone_voice", "用现有音频作为参考样本克隆本地声优（Breeze/Cosy 本地参考音）。",
+            "clone_voice", "用参考音频克隆本地声优。",
             _schema({
                 "source_audio_url": {"type": "string", "description": "参考音频地址；省略时使用最近一段配音"},
                 "display_name": {"type": "string"},
@@ -3170,7 +3170,7 @@ class ToolRegistry:
             tool_clone_voice, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "remix_voice", "对现有音色做年龄/温暖度/音高/语速微调，可先试听或直接保存为新声优（支持 Breeze/Cosy/Gemini）。",
+            "remix_voice", "微调现有音色年龄/温暖度/音高/语速，可试听或另存。",
             _schema({
                 "base_voice": {"type": "string", "description": "基础音色 ID；省略时使用当前选中音色"},
                 "base_persona": {"type": "string"},
@@ -3191,7 +3191,7 @@ class ToolRegistry:
             tool_remix_voice, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "cast_arena", "按选角要求生成 A/B/C/D 四路盲听候选音色（支持 Breeze-TTS-2 与 Gemini TTS）。",
+            "cast_arena", "生成 A/B/C/D 四路盲听选角候选（Breeze/Gemini）。",
             _schema({
                 "brief": {"type": "string", "description": "选角要求/人设简介"},
                 "audition_text": {"type": "string"},
@@ -3203,7 +3203,7 @@ class ToolRegistry:
             tool_cast_arena, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "pick_cast_winner", "从最近一次选角盲听中选定胜出候选，并清理其余候选。",
+            "pick_cast_winner", "选定选角胜出候选并清理其余。",
             _schema({
                 "winner_slot": {"type": "string", "enum": ["A", "B", "C", "D"]},
                 "winner_id": {"type": "string"},
@@ -3212,14 +3212,14 @@ class ToolRegistry:
             tool_pick_cast_winner, side_effect="destructive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "delete_voice", "删除指定声优（云端自定义音色会调用 Gemini 删除接口；本地音色会从声优库移除并清理工程绑定）。",
+            "delete_voice", "删除指定声优并清理工程绑定。",
             _schema({
                 "voice_id": {"type": "string", "description": "要删除的音色 ID；省略时删除当前选中音色"},
             }),
             tool_delete_voice, side_effect="destructive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "save_voice", "把指定或最近一段配音保存为声优库里的本地音色。",
+            "save_voice", "把配音保存为本地声优。",
             _schema({
                 "audio_url": {"type": "string"},
                 "name": {"type": "string"},
@@ -3232,7 +3232,7 @@ class ToolRegistry:
             tool_save_voice, side_effect="write",
         ))
         self.register(ToolSpec(
-            "export_voice", "把指定或最近一段配音导出为 WAV/MP3/FLAC 到本机导出目录。",
+            "export_voice", "导出配音为 WAV/MP3/FLAC。",
             _schema({
                 "audio_url": {"type": "string"},
                 "format": {"type": "string", "enum": ["wav", "mp3", "flac"]},
@@ -3241,7 +3241,7 @@ class ToolRegistry:
             tool_export_voice, side_effect="write",
         ))
         self.register(ToolSpec(
-            "synthesize_dialogue", "把多角色多轮台词合成为一条对话母带（支持 Breeze/Cosy/Gemini）。",
+            "synthesize_dialogue", "合成多角色多轮对话母带。",
             _schema({
                 "turns": {
                     "type": "array",

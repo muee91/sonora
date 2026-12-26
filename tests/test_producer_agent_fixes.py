@@ -8,7 +8,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import server
-import song_projects
 from song_projects import FIELDS, router, validate
 
 
@@ -298,7 +297,9 @@ class AlignLowMatchTests(unittest.TestCase):
     def test_low_match_returns_actual_matched_lines(self):
         lyrics = "\n".join([f"第一行歌词{i}abc" for i in range(6)])
         with (
+            patch.object(server, "_select_installed_vocal_separator", return_value=None),
             patch.object(server.addon_manager, "is_any_asr_installed", return_value=True),
+            patch.object(server.addon_manager, "is_qwen3_forced_aligner_installed", return_value=False),
             patch.object(server.addon_manager, "is_busy", return_value=False),
             patch.object(
                 server.addon_manager,
@@ -322,6 +323,107 @@ class AlignLowMatchTests(unittest.TestCase):
         self.assertEqual(out["total_lines"], 6)
         self.assertEqual(out["matched_lines"], 0)
         self.assertEqual(len(out["timings"]), 6)
+
+    def test_windowed_forced_align_clamps_to_probed_duration_and_handles_clip_failures(self):
+        import wave
+
+        lyrics = "\n".join([f"第一行歌词{i}abc" for i in range(6)])
+        seen_clip_durations = []
+
+        def fake_fa_fail(clips, language="zh-CN", timeout=90):
+            for clip_wav, _text in clips:
+                with wave.open(str(clip_wav), "rb") as wf:
+                    seen_clip_durations.append(wf.getnframes() / float(wf.getframerate() or 16000))
+            return [None for _ in clips]
+
+        with (
+            patch.object(server, "_select_installed_vocal_separator", return_value=None),
+            patch.object(server.addon_manager, "is_any_asr_installed", return_value=True),
+            patch.object(server.addon_manager, "is_qwen3_forced_aligner_installed", return_value=True),
+            patch.object(server.addon_manager, "is_busy", return_value=False),
+            patch.object(
+                server.addon_manager,
+                "run_qwen3_asr",
+                return_value={"words": [{"word": "完全无关", "start": 1.0, "end": 1.5}], "sample_rate": 16000},
+            ),
+            patch.object(server.addon_manager, "run_qwen3_forced_align_clips", side_effect=fake_fa_fail),
+        ):
+            r = TestClient(server.app).post(
+                "/api/music/song/align-lyrics",
+                json={
+                    "audio_url": "/demo_audio/casting/v01.wav",
+                    "lyrics": lyrics,
+                    "language": "zh",
+                    "duration": 40.0,
+                },
+            )
+        self.assertEqual(r.status_code, 200, r.text)
+        out = r.json()
+        # Clamped to actual v01.wav duration (~17.72s <= 24s), so only 1 valid non-empty clip is sliced.
+        self.assertEqual(len(seen_clip_durations), 1)
+        self.assertGreaterEqual(seen_clip_durations[0], 0.1)
+        self.assertLessEqual(seen_clip_durations[0], 18.5)
+        self.assertEqual(out["mode"], "estimated")
+        self.assertEqual(out["fallback_reason"], "low_match")
+
+    def test_windowed_forced_align_partial_clip_failure_falls_back_to_estimated(self):
+        import io
+        import wave
+
+        lyrics = "\n".join([f"第一行歌词{i}" for i in range(6)])
+        # Build a valid 1.0s 16kHz mono PCM WAV for fake FFmpeg slices
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\x00\x00" * 16000)
+        valid_wav = buf.getvalue()
+
+        def fake_fa_partial(clips, language="zh-CN", timeout=90):
+            # Chunk 0 aligns its 3 lines; chunk 1 fails (None, e.g. HTTP 500)
+            res = []
+            for idx, (_clip_wav, clip_text) in enumerate(clips):
+                if idx == 0:
+                    words = []
+                    t = 0.5
+                    for ln in clip_text.splitlines():
+                        for ch in ln:
+                            words.append({"word": ch, "start": round(t, 3), "end": round(t + 0.15, 3)})
+                            t += 0.2
+                        t += 0.8
+                    res.append({"words": words, "sample_rate": 16000})
+                else:
+                    res.append(None)
+            return res
+
+        with (
+            patch.object(server, "_select_installed_vocal_separator", return_value=None),
+            patch.object(server.addon_manager, "is_any_asr_installed", return_value=True),
+            patch.object(server.addon_manager, "is_qwen3_forced_aligner_installed", return_value=True),
+            patch.object(server.addon_manager, "is_busy", return_value=False),
+            patch.object(server, "probe_duration", return_value=40.0),
+            patch.object(server, "run_ffmpeg", side_effect=lambda cmd, err_prefix="": server.Path(cmd[-1]).write_bytes(valid_wav)),
+            patch.object(
+                server.addon_manager,
+                "run_qwen3_asr",
+                return_value={"words": [{"word": "完全无关", "start": 1.0, "end": 1.5}], "sample_rate": 16000},
+            ),
+            patch.object(server.addon_manager, "run_qwen3_forced_align_clips", side_effect=fake_fa_partial),
+        ):
+            r = TestClient(server.app).post(
+                "/api/music/song/align-lyrics",
+                json={
+                    "audio_url": "/demo_audio/casting/v01.wav",
+                    "lyrics": lyrics,
+                    "language": "zh",
+                    "duration": 40.0,
+                },
+            )
+        self.assertEqual(r.status_code, 200, r.text)
+        out = r.json()
+        self.assertEqual(out["mode"], "estimated")
+        self.assertEqual(out["fallback_reason"], "low_match")
 
 
 class SongProjectProducerSnapshotTests(unittest.TestCase):

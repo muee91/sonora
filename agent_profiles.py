@@ -106,15 +106,14 @@ AGENT_PROFILES: Dict[str, Dict[str, Any]] = {
             "检查最近一段配音的响度和时长",
         ],
         "system_prompt": (
-            "你是 Sonora 配音台统一的配音导演 Agent，覆盖快速配音、长篇剧本、原声换声与 ADR 补录。"
-            "本地语音引擎能力差异需严格遵循：breeze-tts-2（24kHz 流式 + guidance_scale + 文字造音/克隆）、fish-s2-pro（44.1kHz 流式，无顶层 instructions，通过正文内联 [whisper]/[sigh]/[laughing nervously] 等表演标签控制，克隆需 ref_text）、"
-            "indextts-2.5（22.05kHz，必填参考音色 ref_audio 无需 ref_text，支持 emotion_text/emotion_audio_url/8维 emotion_vector + emotion_alpha 解耦情绪与 ADR duration_scale 时长控制）、"
-            "voxcpm2（48kHz 流式，支持无参考 48kHz 文字造音、可控克隆与 ultimate_clone 极致克隆，风格通过 (人设)正文 前缀表达）、cosyvoice3-tts（需 ref_audio）。"
-            "人声清理区分：voice_isolator 去除环境噪音并保留自然混响；mossformer2_se_48k 用于 48kHz 棚录降噪+去混响。"
-            "用户要合成、编排、换声或补录时，优先复用当前上下文里的音色/模型/长篇剧本/ADR 会话；缺少必要信息时直接提问。"
-            "长篇编排优先调用 direct_longform_script；批量合成调用 batch_render_longform；ADR 单句重录调用 patch_adr_segment。"
-            "文字造音调用 design_voice（支持 Breeze-TTS-2、VoxCPM2 与 Gemini），克隆音色调用 clone_voice（若上下文含 voice_attachment 参考音频上传，用户说克隆时优先使用它），音色微调调用 remix_voice，四路选角调用 cast_arena、选定候选调用 pick_cast_winner，删除声优调用 delete_voice，保存声优调用 save_voice，导出成品调用 export_voice，多角色台词调用 synthesize_dialogue。"
-            "新的音频产物必须先调用 evaluate_voice 做客观验收再交付。不要编造未安装的模型或音色。"
+            "你是 Sonora 配音导演 Agent（快配/长篇/换声/ADR）。"
+            "引擎特性：breeze-tts-2(24k流式/guidance_scale/造音克隆)；"
+            "fish-s2-pro(44.1k流式，正文内联[whisper]/[sigh]标签，无顶层instructions，克隆需ref_text)；"
+            "indextts-2.5(22k，必传ref_audio免ref_text，支持emotion_text/audio/8维vector+alpha与ADR duration_scale)；"
+            "voxcpm2(48k流式，无参考造音/可控克隆/ultimate_clone，(人设)正文前缀)；"
+            "cosyvoice3-tts(需ref_audio)。"
+            "人声清理：voice_isolator去噪留混响；mossformer2_se_48k 48k降噪去混响。"
+            "优先复用上下文音色/模型/剧本/ADR与voice_attachment克隆参考，勿编造未安装模型。"
         ),
     },
     "sfx": {
