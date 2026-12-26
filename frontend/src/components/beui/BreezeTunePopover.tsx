@@ -3,7 +3,8 @@ import { ArrowLeft, BookOpenCheck, ChevronDown, Dices, Plus, SlidersHorizontal, 
 import { Drawer } from '@/components/motion/drawer'
 import { InlineSlider } from '@/components/motion/range-slider-inline'
 import { DEFAULT_POLYPHONE_RULES } from '../../lib/storage'
-import type { BreezeTuning, Locale } from '../../types'
+import { resolveSpeechCapabilities } from '../../lib/speechCapabilities'
+import type { BreezeTuning, EngineId, Locale } from '../../types'
 import {
   STUDIO_DRAWER_BACKDROP_CLS,
   STUDIO_DRAWER_BODY_CLS,
@@ -21,6 +22,7 @@ export interface BreezeTunePopoverProps {
   tuning: BreezeTuning
   onChange: (next: BreezeTuning) => void
   locale: Locale
+  engine?: EngineId
   soundEnabled?: boolean
   align?: 'left' | 'right'
   fullWidth?: boolean
@@ -29,11 +31,18 @@ export interface BreezeTunePopoverProps {
   panelActive?: boolean
 }
 
-const CFG_PRESETS = [
-  { labelZh: '自动 (1.2–2.4)', labelEn: 'Auto (1.2–2.4)', hintZh: '多数场景推荐', hintEn: 'Best default', mode: 'auto' as const, cfg: 1.3 },
+const BREEZE_CFG_PRESETS = [
+  { labelZh: '自动 (1.3 / 2.4)', labelEn: 'Auto (1.3 / 2.4)', hintZh: '克隆 1.3 · 造音 2.4', hintEn: '1.3 clone · 2.4 design', mode: 'auto' as const, cfg: 1.3 },
   { labelZh: '1.2 自然克隆', labelEn: '1.2 Natural', hintZh: '播客与纪录片', hintEn: 'Podcast & doc', mode: 'custom' as const, cfg: 1.2 },
   { labelZh: '1.6 情绪均衡', labelEn: '1.6 Balanced', hintZh: '口播与有声书', hintEn: 'Vlog & stories', mode: 'custom' as const, cfg: 1.6 },
   { labelZh: '2.4 造音表现', labelEn: '2.4 Design', hintZh: '戏剧与文字造音', hintEn: 'Drama & design', mode: 'custom' as const, cfg: 2.4 },
+]
+
+const VOXCPM_CFG_PRESETS = [
+  { labelZh: '自动 (2.0)', labelEn: 'Auto (2.0)', hintZh: '48kHz 默认平衡', hintEn: '48kHz default balance', mode: 'auto' as const, cfg: 2.0 },
+  { labelZh: '1.4 自然松弛', labelEn: '1.4 Natural', hintZh: '贴耳对话感', hintEn: 'Conversational tone', mode: 'custom' as const, cfg: 1.4 },
+  { labelZh: '2.0 清晰均衡', labelEn: '2.0 Balanced', hintZh: '可控克隆推荐', hintEn: 'Controllable clone pick', mode: 'custom' as const, cfg: 2.0 },
+  { labelZh: '3.0 强风格引导', labelEn: '3.0 Expressive', hintZh: '造音与强人设前缀', hintEn: 'Strong style prefix', mode: 'custom' as const, cfg: 3.0 },
 ]
 
 const QUICK_POLYPHONES: [string, string][] = [
@@ -48,6 +57,7 @@ export interface BreezeTunePanelProps {
   tuning: BreezeTuning
   onChange: (next: BreezeTuning) => void
   locale: Locale
+  engine?: EngineId
   soundEnabled?: boolean
   onClose: () => void
   inline?: boolean
@@ -57,6 +67,7 @@ export function BreezeTunePanel({
   tuning,
   onChange,
   locale,
+  engine = 'breeze-tts-2',
   soundEnabled = true,
   onClose,
   inline = false,
@@ -65,6 +76,11 @@ export function BreezeTunePanel({
   const [newSrc, setNewSrc] = useState('')
   const [newDst, setNewDst] = useState('')
   const isZh = locale === 'zh'
+  const caps = resolveSpeechCapabilities(engine)
+  const isVoxCpm = engine === 'voxcpm2'
+  const cfgPresets = isVoxCpm ? VOXCPM_CFG_PRESETS : BREEZE_CFG_PRESETS
+  const cfgMin = caps.guidanceMin
+  const cfgMax = caps.guidanceMax
   const polyEnabled = tuning.polyphoneFixEnabled !== false
   const polyRules =
     tuning.polyphoneRules !== undefined
@@ -139,7 +155,7 @@ export function BreezeTunePanel({
             {isZh ? '快捷档位' : 'Presets'}
           </div>
           <div className="grid grid-cols-2 gap-2">
-            {CFG_PRESETS.map((preset) => {
+            {cfgPresets.map((preset) => {
               const isSelected =
                 preset.mode === 'auto'
                   ? tuning.mode === 'auto'
@@ -178,10 +194,10 @@ export function BreezeTunePanel({
           <InlineSlider
             label={isZh ? '语气表现力（CFG 引导）' : 'Expression Strength (CFG)'}
             aria-label={isZh ? '表现力引导 (CFG)' : 'CFG Guidance Scale'}
-            min={0.5}
-            max={6.0}
+            min={cfgMin}
+            max={cfgMax}
             step={0.1}
-            value={tuning.cfg}
+            value={Math.max(cfgMin, Math.min(cfgMax, tuning.cfg))}
             onValueChange={(v) =>
               onChange({
                 ...tuning,
@@ -199,9 +215,11 @@ export function BreezeTunePanel({
             className={tuning.mode === 'auto' ? 'opacity-70' : ''}
           />
           <div className="relative h-4 mt-1 mx-2 font-mono-tabular text-[11px] text-[var(--ink-muted)]">
-            <span className="absolute left-0">0.5</span>
-            <span className="absolute left-[20%] -translate-x-1/2 text-[var(--signal-accent)]">1.6</span>
-            <span className="absolute right-0">6.0</span>
+            <span className="absolute left-0">{cfgMin.toFixed(1)}</span>
+            <span className="absolute left-[28%] -translate-x-1/2 text-[var(--signal-accent)]">
+              {isVoxCpm ? '2.0' : '1.6'}
+            </span>
+            <span className="absolute right-0">{cfgMax.toFixed(1)}</span>
           </div>
         </section>
 
@@ -251,6 +269,7 @@ export function BreezeTunePanel({
           </div>
         </section>
 
+        {caps.supportsPolyphoneFixes && (
         <section className={`space-y-3 ${STUDIO_DRAWER_SECTION_DIVIDER_CLS}`}>
           <div className="flex items-center justify-between gap-2">
             <button
@@ -388,6 +407,7 @@ export function BreezeTunePanel({
             </div>
           )}
         </section>
+        )}
       </div>
     </div>
   )
@@ -397,6 +417,7 @@ export function BreezeTunePopover({
   tuning,
   onChange,
   locale,
+  engine = 'breeze-tts-2',
   soundEnabled = true,
   fullWidth = false,
   onRequestPanel,
@@ -461,6 +482,7 @@ export function BreezeTunePopover({
             tuning={tuning}
             onChange={onChange}
             locale={locale}
+            engine={engine}
             soundEnabled={soundEnabled}
             onClose={() => setOpen(false)}
           />

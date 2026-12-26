@@ -11,11 +11,14 @@ import {
   type PianoRollNote,
 } from '../../lib/abcPianoRoll'
 
+import type { BeatGridData } from '../../types'
+
 export interface PianoRollEditorProps {
   layers: { notes: PianoRollNote[] }[]
   audible: PianoRollNote[]
   notes: PianoRollNote[]
   chords?: PianoRollChord[]
+  beatGrid?: BeatGridData | null
   bpm: number
   meterNum: number
   totalBeats: number
@@ -170,6 +173,8 @@ interface PianoRollPalette {
   keyBlackText: string
   keyWhiteText: string
   railEdge: string
+  beatMarker: string
+  downbeatMarker: string
 }
 
 const DARK_PALETTE: PianoRollPalette = {
@@ -198,6 +203,8 @@ const DARK_PALETTE: PianoRollPalette = {
   keyBlackText: '#8c93a3',
   keyWhiteText: '#1b1f29',
   railEdge: 'rgba(255,255,255,0.12)',
+  beatMarker: 'rgba(56, 189, 248, 0.35)',
+  downbeatMarker: 'rgba(251, 191, 36, 0.72)',
 }
 
 // Warm Studio Bone light palette (matches index.css light tokens: #eae6de recessed, #f3f0ea canvas)
@@ -227,6 +234,8 @@ const LIGHT_PALETTE: PianoRollPalette = {
   keyBlackText: '#d8d3ca',
   keyWhiteText: '#1c1b19',
   railEdge: 'rgba(28,27,25,0.16)',
+  beatMarker: 'rgba(2, 132, 199, 0.38)',
+  downbeatMarker: 'rgba(217, 119, 6, 0.78)',
 }
 
 function pauseMainAudioBeforeAudition(): void {
@@ -314,6 +323,7 @@ function createSynthEngine(getGainScale: () => number) {
 export function PianoRollEditor({
   notes, layers, audible,
   chords = [],
+  beatGrid = null,
   bpm,
   meterNum,
   totalBeats,
@@ -486,6 +496,24 @@ export function PianoRollEditor({
           rctx.fillStyle = palette.chordText
           rctx.fillText(ch.symbol, cx, RULER_H / 2)
         }
+        // Beat This! detected beat & downbeat ticks along the ruler bottom
+        if (beatGrid && beatGrid.beats.length > 0) {
+          const gridBpm = Math.max(30, Math.min(240, beatGrid.bpm || bpm || 96))
+          const beatsPerSec = gridBpm / 60
+          const dbSet = new Set(beatGrid.downbeats.map((t) => Math.round(t * 20)))
+          for (const sec of beatGrid.beats) {
+            const x = KEY_RAIL_W + sec * beatsPerSec * BEAT_W
+            if (x < KEY_RAIL_W || x > canvasW) continue
+            const isDown = dbSet.has(Math.round(sec * 20))
+            rctx.strokeStyle = isDown ? palette.downbeatMarker : palette.beatMarker
+            rctx.lineWidth = isDown ? 1.75 : 1
+            rctx.beginPath()
+            rctx.moveTo(x, isDown ? RULER_H - 9 : RULER_H - 5)
+            rctx.lineTo(x, RULER_H)
+            rctx.stroke()
+          }
+          rctx.lineWidth = 1
+        }
 
       }
     }
@@ -528,6 +556,25 @@ export function PianoRollEditor({
       ctx.moveTo(x, 0)
       ctx.lineTo(x, gridH)
       ctx.stroke()
+    }
+
+    // Beat This! downbeat vertical guide overlay on grid
+    if (beatGrid && beatGrid.downbeats.length > 0) {
+      const gridBpm = Math.max(30, Math.min(240, beatGrid.bpm || bpm || 96))
+      const beatsPerSec = gridBpm / 60
+      ctx.save()
+      ctx.setLineDash([3, 3])
+      ctx.strokeStyle = palette.downbeatMarker
+      ctx.lineWidth = 1
+      for (const sec of beatGrid.downbeats) {
+        const x = KEY_RAIL_W + sec * beatsPerSec * BEAT_W + 0.5
+        if (x < KEY_RAIL_W || x > canvasW) continue
+        ctx.beginPath()
+        ctx.moveTo(x, 0)
+        ctx.lineTo(x, gridH)
+        ctx.stroke()
+      }
+      ctx.restore()
     }
 
     if (loopEnd > start) {
@@ -586,7 +633,7 @@ export function PianoRollEditor({
     ctx.lineTo(KEY_RAIL_W - 0.5, gridH)
     ctx.stroke()
 
-  }, [draft, layers, start, loopEnd, BEAT_W, notes, chords, minMidi, maxMidi, rowCount, effBeats, meterNum, canvasW, gridH, selectedId, palette])
+  }, [draft, layers, start, loopEnd, BEAT_W, notes, chords, beatGrid, bpm, minMidi, maxMidi, rowCount, effBeats, meterNum, canvasW, gridH, selectedId, palette])
 
   const getPointerPos = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current!.getBoundingClientRect()

@@ -14,11 +14,14 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  Scissors,
   Settings,
   SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
+  Upload,
+  Wand2,
   X,
 } from 'lucide-react'
 import {
@@ -39,8 +42,14 @@ import {
   ShortScrollArea,
   SlidingTabs,
   WaveformPlayer,
+  WaveformRangeSelector,
   playUiSound,
 } from '../components/beui'
+import {
+  buildSfxGeneratePayload,
+  resolveSfxAutoTranslate,
+  type SfxAudioGuideMode,
+} from '../lib/speechCapabilities'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
 import { useFocusTrap } from '../lib/hooks/use-focus-trap'
@@ -425,6 +434,65 @@ export function SfxView({
   const [recording, setRecording] = useState({ sourceUrl: '', name: '', role: 'bass+drums', style: '' })
   const [uploading, setUploading] = useState(false)
   const recordingInput = useRef<HTMLInputElement>(null)
+  const guideAudioInput = useRef<HTMLInputElement>(null)
+
+  // Tier 1: Stable Audio 3 Native Audio-Guided Mode (Style A2A / Inpaint / Continuation)
+  const [guideOpen, setGuideOpen] = useState(false)
+  const [guideMode, setGuideMode] = useState<SfxAudioGuideMode>('style')
+  const [guideSourceUrl, setGuideSourceUrl] = useState('')
+  const [guideSourceName, setGuideSourceName] = useState('')
+  const [guideSourceDuration, setGuideSourceDuration] = useState(0)
+  const [guideNoiseLevel, setGuideNoiseLevel] = useState(0.5)
+  const [guideInpaintStart, setGuideInpaintStart] = useState(0)
+  const [guideInpaintEnd, setGuideInpaintEnd] = useState(4)
+  const [guideUploading, setGuideUploading] = useState(false)
+
+  const hasLlmReady = Boolean(
+    backend.local_llm_ready ||
+      backend.has_gemini_key ||
+      backend.has_openai_key ||
+      backend.has_llm_api_key ||
+      state.llm.provider === 'openai_compat',
+  )
+
+  const importGuideAudio = async (file: File) => {
+    setGuideUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('source_audio', file)
+      const res = await apiPostForm<{ audio_url: string; duration: number }>(
+        '/api/music/song/upload-source',
+        fd,
+      )
+      const dur = Math.max(0.5, Number(res.duration) || 8)
+      setGuideSourceUrl(normalizeAudioUrl(res.audio_url))
+      setGuideSourceName(file.name)
+      setGuideSourceDuration(dur)
+      setGuideInpaintStart(Math.max(0, Number((dur * 0.25).toFixed(1))))
+      setGuideInpaintEnd(Math.min(dur, Number((dur * 0.75).toFixed(1))))
+      setGuideOpen(true)
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh ? `已载入引导音频「${file.name}」(${dur.toFixed(1)}s)` : `Loaded guide audio "${file.name}" (${dur.toFixed(1)}s)`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setGuideUploading(false)
+    }
+  }
+
+  const pickGuideFromTake = (take: SfxHistoryItem) => {
+    const dur = Math.max(0.5, Number(take.duration) || 8)
+    setGuideSourceUrl(normalizeAudioUrl(take.audioUrl))
+    setGuideSourceName(take.prompt.slice(0, 28) || take.id)
+    setGuideSourceDuration(dur)
+    setGuideInpaintStart(Math.max(0, Number((dur * 0.25).toFixed(1))))
+    setGuideInpaintEnd(Math.min(dur, Number((dur * 0.75).toFixed(1))))
+    setGuideOpen(true)
+    playUiSound('tick', soundEnabled)
+  }
   const accompanying = trackType === 'music' && backing
   const rtReady = Boolean(backend.addons?.addons?.find(a => a.id === 'magenta_rt3')?.installed)
   const importRecording = async (file: File) => {
@@ -763,6 +831,67 @@ export function SfxView({
       if (job) ctrl.signal.onabort = () => {
         void apiPost(`/api/sfx/accompany/${job}/cancel`, {}).catch(() => undefined)
       }
+      const activeAutoTranslate = resolveSfxAutoTranslate(
+        sfxCfg.autoTranslate,
+        activePrompt,
+        hasLlmReady,
+      )
+      const guidedReq =
+        !rec && guideOpen && guideSourceUrl
+          ? buildSfxGeneratePayload({
+              prompt: activePrompt,
+              negativePrompt: activeNegative,
+              duration: activeDuration,
+              steps: activeSteps,
+              cfgScale: activeCfg,
+              seed: seedVal,
+              trackType: activeType,
+              normalize: sfxCfg.normalize ?? true,
+              loopCrossfade: activeLoopCrossfade,
+              autoTranslate: activeAutoTranslate,
+              llm: state.llm,
+              guide: {
+                enabled: true,
+                mode: guideMode,
+                sourceAudioUrl: guideSourceUrl,
+                sourceDuration: guideSourceDuration || activeDuration,
+                targetDuration:
+                  guideMode === 'continue'
+                    ? Math.min(maxDuration, Math.max((guideSourceDuration || 8) + 4, activeDuration))
+                    : activeDuration,
+                initNoiseLevel: guideNoiseLevel,
+                inpaintStartSec: guideInpaintStart,
+                inpaintEndSec: guideInpaintEnd,
+              },
+            })
+          : buildSfxGeneratePayload({
+              prompt: activePrompt,
+              negativePrompt: activeNegative,
+              duration: activeDuration,
+              steps: activeSteps,
+              cfgScale: activeCfg,
+              seed: seedVal,
+              trackType: activeType,
+              normalize: sfxCfg.normalize ?? true,
+              loopCrossfade: activeLoopCrossfade,
+              autoTranslate: activeAutoTranslate,
+              llm: state.llm,
+            })
+
+      if (!rec && guidedReq.error) {
+        onNotify(
+          guidedReq.error === 'invalid_inpaint_bounds'
+            ? isZh
+              ? '局部重绘的结束时间必须大于开始时间'
+              : 'Inpaint end time must be greater than start time'
+            : isZh
+              ? '请先选择或上传引导音频'
+              : 'Attach or pick a source audio clip first',
+          'warning',
+        )
+        return
+      }
+
       const res = await apiPost<{
         ok: boolean
         id: string
@@ -783,19 +912,9 @@ export function SfxView({
         translation_note?: string
       }>(
         rec ? '/api/sfx/accompany' : '/api/sfx/generate',
-        rec ? { job, source_url: rec.sourceUrl, role: rec.role, style: rec.style, seed: seedVal } : {
-          prompt: activePrompt,
-          negative_prompt: activeNegative,
-          duration: activeDuration,
-          steps: activeSteps,
-          cfg_scale: activeCfg,
-          seed: seedVal,
-          track_type: activeType,
-          normalize: sfxCfg.normalize ?? true,
-          loop_crossfade: activeLoopCrossfade,
-          auto_translate: Boolean(sfxCfg.autoTranslate),
-          llm: state.llm,
-        },
+        rec
+          ? { job, source_url: rec.sourceUrl, role: rec.role, style: rec.style, seed: seedVal }
+          : guidedReq.payload,
         { signal: ctrl.signal },
       )
 
@@ -1217,17 +1336,21 @@ export function SfxView({
               <Switch
                 size="sm"
                 checked={Boolean(sfxCfg.autoTranslate)}
-                ariaLabel={isZh ? '智能英文润色' : 'Smart English Polish'}
+                ariaLabel={isZh ? '中文自动英文润色' : 'Auto English Translation'}
                 onCheckedChange={(v) => {
                   playUiSound('switch', soundEnabled)
-                  updateSfx({ autoTranslate: v })
+                  updateSfx({ autoTranslate: v, sfxAutoTranslateV2Migrated: true })
                 }}
               />
               <span
                 className="text-[12px] text-[var(--ink-secondary)]"
-                title={isZh ? '将中文场景描述润色为英文后再推理，提升细节表现' : 'Translate & polish Chinese prompts for richer detail'}
+                title={
+                  isZh
+                    ? 'LLM 就绪时默认将中文描述自动翻译润色为英文提示词，提升细节准确度'
+                    : 'Automatically translates Chinese prompts to English when an LLM is ready'
+                }
               >
-                {isZh ? '智能英文润色' : 'Smart English Polish'}
+                {isZh ? '中文自动译英' : 'Auto EN Translate'}
               </span>
             </div>
           </div>
@@ -1724,6 +1847,204 @@ export function SfxView({
                     </motion.button>
                   ))}
                 </div>
+              </div>
+
+              {/* Tier 1: Stable Audio 3 Native Audio-Guided Progressive Disclosure (Style A2A / Inpaint / Continue) */}
+              <div className="shrink-0 space-y-2">
+                <input
+                  ref={guideAudioInput}
+                  type="file"
+                  accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    e.target.value = ''
+                    if (f) void importGuideAudio(f)
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-expanded={guideOpen}
+                  onClick={() => {
+                    playUiSound('switch', soundEnabled)
+                    setGuideOpen((v) => !v)
+                  }}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-[8px] text-[12px] font-medium border cursor-pointer transition-colors ${
+                    guideOpen || Boolean(guideSourceUrl)
+                      ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                      : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                    <Wand2 className="w-3.5 h-3.5 text-[var(--mod-sfx)] shrink-0" />
+                    <span className="truncate">
+                      {isZh ? '音频引导（风格改造 / 重绘 / 续写）' : 'Audio-Guided (Style / Inpaint / Continue)'}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[11.5px] shrink-0">
+                    {guideSourceUrl && (
+                      <span className="px-1.5 py-0.5 rounded-[5px] bg-black/10 dark:bg-white/10">
+                        {guideMode === 'style'
+                          ? isZh ? '改造' : 'Style'
+                          : guideMode === 'inpaint'
+                            ? isZh ? '重绘' : 'Inpaint'
+                            : isZh ? '续写' : 'Continue'}
+                      </span>
+                    )}
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform duration-200 ${guideOpen ? 'rotate-180' : ''}`}
+                    />
+                  </span>
+                </button>
+
+                {guideOpen && (
+                  <div className="rounded-[10px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <SlidingTabs<SfxAudioGuideMode>
+                        layoutId="sfx-audio-guide-mode"
+                        ariaLabel={isZh ? '音频引导模式' : 'Audio-guided mode'}
+                        size="xs"
+                        soundEnabled={soundEnabled}
+                        value={guideMode}
+                        onChange={(next) => {
+                          setGuideMode(next)
+                          if (next === 'continue' && guideSourceDuration > 0 && clampedDuration <= guideSourceDuration) {
+                            updateSfx({
+                              duration: Math.min(maxDuration, Math.ceil(guideSourceDuration + 8)),
+                            })
+                          }
+                        }}
+                        options={[
+                          { value: 'style', label: isZh ? '风格改造' : 'Style A2A' },
+                          { value: 'inpaint', label: isZh ? '局部重绘' : 'Inpaint' },
+                          { value: 'continue', label: isZh ? '向后续写' : 'Continue' },
+                        ]}
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <PillButton
+                          size="xs"
+                          variant="secondary"
+                          disabled={guideUploading || isGenerating}
+                          soundEnabled={soundEnabled}
+                          onClick={() => guideAudioInput.current?.click()}
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>{guideUploading ? '…' : isZh ? '上传音频' : 'Upload'}</span>
+                        </PillButton>
+                        {filteredTakes.length > 0 && !guideSourceUrl && (
+                          <PillButton
+                            size="xs"
+                            variant="ghost"
+                            soundEnabled={soundEnabled}
+                            onClick={() => pickGuideFromTake(filteredTakes[0])}
+                          >
+                            <span>{isZh ? '用最近一条' : 'Use Latest'}</span>
+                          </PillButton>
+                        )}
+                      </div>
+                    </div>
+
+                    {guideSourceUrl ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-[var(--surface-card)] border border-[var(--border-subtle)]">
+                          <div className="min-w-0 flex items-center gap-2 text-[12px]">
+                            <span className="truncate text-[var(--ink-primary)] font-medium">
+                              {guideSourceName || (isZh ? '引导音频' : 'Guide Clip')}
+                            </span>
+                            <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)] shrink-0">
+                              {guideSourceDuration.toFixed(1)}s
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={isZh ? '清除引导音频' : 'Clear guide audio'}
+                            onClick={() => {
+                              setGuideSourceUrl('')
+                              setGuideSourceName('')
+                              setGuideSourceDuration(0)
+                            }}
+                            className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--status-rose-ink)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {guideMode === 'style' && (
+                          <InlineSlider
+                            label={isZh ? '风格改造强度 (Noise)' : 'Transform Strength'}
+                            min={0.1}
+                            max={0.95}
+                            step={0.05}
+                            value={guideNoiseLevel}
+                            onValueChange={setGuideNoiseLevel}
+                            format={(v) => `${Math.round(v * 100)}%`}
+                            showTicks={false}
+                          />
+                        )}
+
+                        {guideMode === 'inpaint' && guideSourceDuration > 0 && (
+                          <div className="space-y-2">
+                            <WaveformRangeSelector
+                              audioUrl={guideSourceUrl}
+                              duration={guideSourceDuration}
+                              startSec={guideInpaintStart}
+                              endSec={Math.max(guideInpaintStart + 0.2, Math.min(guideSourceDuration, guideInpaintEnd))}
+                              onChangeRange={(s, e) => {
+                                setGuideInpaintStart(s)
+                                setGuideInpaintEnd(e)
+                              }}
+                              isPlaying={player.track?.id === 'sfx-guide-preview' && player.isPlaying}
+                              currentTime={player.track?.id === 'sfx-guide-preview' ? player.currentTime : guideInpaintStart}
+                              onTogglePlay={onTogglePlay}
+                              onPlayAt={(sec) =>
+                                onPlayTrack(
+                                  {
+                                    id: 'sfx-guide-preview',
+                                    url: guideSourceUrl,
+                                    title: guideSourceName || (isZh ? '重绘源音频' : 'Inpaint Source'),
+                                    subtitle: `${guideInpaintStart.toFixed(1)}s – ${guideInpaintEnd.toFixed(1)}s`,
+                                    duration: guideSourceDuration,
+                                    source: 'sfx',
+                                    startTime: sec,
+                                    stopAt: guideInpaintEnd,
+                                  },
+                                  sec,
+                                )
+                              }
+                              isZh={isZh}
+                              accent="amber"
+                              startHandleLabel={isZh ? '重绘起点' : 'Inpaint start'}
+                              endHandleLabel={isZh ? '重绘终点' : 'Inpaint end'}
+                            />
+                            <div className="flex items-center justify-between text-[11.5px] font-mono-tabular text-[var(--ink-muted)] px-0.5">
+                              <span>
+                                <Scissors className="w-3 h-3 inline mr-1 text-[var(--mod-sfx)]" />
+                                {isZh ? '重绘区间' : 'Inpaint Span'}: {guideInpaintStart.toFixed(1)}s – {guideInpaintEnd.toFixed(1)}s
+                              </span>
+                              <span>
+                                {(Math.max(0, guideInpaintEnd - guideInpaintStart)).toFixed(1)}s
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {guideMode === 'continue' && (
+                          <div className="text-[11.5px] text-[var(--ink-muted)] leading-relaxed px-0.5">
+                            {isZh
+                              ? `保留原音频 0.0s – ${guideSourceDuration.toFixed(1)}s，向后续写至 ${Math.max(guideSourceDuration + 1, clampedDuration).toFixed(1)}s（可在上方调节目标时长）`
+                              : `Preserves 0.0s – ${guideSourceDuration.toFixed(1)}s and continues seamlessly to ${Math.max(guideSourceDuration + 1, clampedDuration).toFixed(1)}s`}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-[11.5px] text-[var(--ink-muted)] px-0.5">
+                        {isZh
+                          ? '上传一段音频或选用历史结果，通过 Stable Audio 3 原生编码器做风格迁移、局部重绘或向后续写。'
+                          : 'Attach an audio clip or pick a history take for Stable Audio 3 audio-to-audio, inpainting, or continuation.'}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Portal 生成参数 Trigger (ZERO left-column expansion/overflow) */}

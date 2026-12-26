@@ -1,6 +1,15 @@
 import { useNotifications } from './lib/useNotifications'
 import { buildAgentCoverItem } from './lib/agentCover'
-import { speechTightRhythm } from './lib/speechCapabilities'
+import {
+  buildSpeechTtsPayload,
+  isSpeechEngineReady,
+  resolveSpeechCapabilities,
+  speechEngineDisplayName,
+  speechEngineSettingsTarget,
+  speechEngineShortLabel,
+  speechRequestSeed,
+  speechTightRhythm,
+} from './lib/speechCapabilities'
 import { AgentChat } from './components/agent/AgentChat'
 import type { AgentRunResult } from './lib/sonoraAgent'
 import { removeProject, restoreProject } from './lib/projectRemoval'
@@ -2410,7 +2419,7 @@ export function App() {
           const localDelete = Boolean(lastGen.local)
           if (localDelete) {
             setState((prev) => {
-              const isLocalModel = prev.model === 'breeze-tts-2' || prev.model === 'cosyvoice3-tts'
+              const isLocalModel = resolveSpeechCapabilities(prev.model).isLocal
               return {
                 ...prev,
                 localBreezeVoices: prev.localBreezeVoices.filter((v) => v.id !== deletedId),
@@ -2439,12 +2448,12 @@ export function App() {
               }
             })
             if (selectedVoiceId === deletedId) {
-              setSelectedVoiceId(state.model === 'breeze-tts-2' || state.model === 'cosyvoice3-tts' ? 'breeze_preset_06' : 'Kore')
+              setSelectedVoiceId(resolveSpeechCapabilities(state.model).isLocal ? 'breeze_preset_06' : 'Kore')
             }
           } else {
             void refreshCloudVoices(true)
             if (selectedVoiceId === deletedId) {
-              setSelectedVoiceId(state.model === 'breeze-tts-2' || state.model === 'cosyvoice3-tts' ? 'breeze_preset_06' : 'Kore')
+              setSelectedVoiceId(resolveSpeechCapabilities(state.model).isLocal ? 'breeze_preset_06' : 'Kore')
             }
           }
         }
@@ -2703,33 +2712,19 @@ export function App() {
   useEffect(() => {
     if (!stateHydrated || !backend.checked || !backend.ok || autoSwitchedSpeechEngineRef.current) return
     autoSwitchedSpeechEngineRef.current = true
-    const breezeOk = Boolean(backend.breeze_ready)
-    const cosyOk = Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
-    const geminiOk = Boolean(backend.has_gemini_key)
-    const currReady =
-      state.model === 'breeze-tts-2'
-        ? breezeOk
-        : state.model === 'cosyvoice3-tts'
-          ? cosyOk
-          : geminiOk
-    if (currReady) return
-    const fallbackModel = breezeOk
-      ? 'breeze-tts-2'
-      : cosyOk
-        ? 'cosyvoice3-tts'
-        : geminiOk
-          ? (backend.default_tts_model && backend.default_tts_model.toLowerCase().startsWith('gemini-')
-              ? backend.default_tts_model
-              : 'gemini-3.8-flash-tts')
-          : null
+    if (isSpeechEngineReady(state.model, backend)) return
+    const candidates: EngineId[] = [
+      'breeze-tts-2',
+      'voxcpm2',
+      'fish-s2-pro',
+      'indextts-2.5',
+      'cosyvoice3-tts',
+      resolveDefaultCloudTtsModel(backend),
+    ]
+    const fallbackModel = candidates.find((m) => isSpeechEngineReady(m, backend)) || null
     if (!fallbackModel) return
     setState((prev) => ({ ...prev, model: fallbackModel }))
-    const friendly =
-      fallbackModel === 'cosyvoice3-tts'
-        ? 'CosyVoice3'
-        : fallbackModel === 'breeze-tts-2'
-          ? 'Breeze-TTS-2'
-          : 'Gemini TTS'
+    const friendly = speechEngineDisplayName(fallbackModel, isZh)
     onNotify(
       isZh
         ? `已自动切换至就绪引擎：${friendly}（打开即可配音）`
@@ -2738,13 +2733,7 @@ export function App() {
     )
   }, [
     stateHydrated,
-    backend.checked,
-    backend.ok,
-    backend.breeze_ready,
-    backend.cosyvoice3_tts_ready,
-    backend.vc_ready,
-    backend.has_gemini_key,
-    backend.default_tts_model,
+    backend,
     state.model,
     isZh,
     onNotify,
@@ -2911,21 +2900,14 @@ export function App() {
     }
     const snapshot = project
     const snapshotModel = state.model
+    const snapCaps = resolveSpeechCapabilities(snapshotModel)
     const isCosySnap = snapshotModel === 'cosyvoice3-tts'
     const isPureBreezeSnap = snapshotModel === 'breeze-tts-2'
-    const isLocalSnap = isPureBreezeSnap || isCosySnap
-    const engineReady = isCosySnap
-      ? Boolean(backend.cosyvoice3_tts_ready || backend.vc_ready)
-      : isPureBreezeSnap
-        ? Boolean(backend.breeze_ready)
-        : Boolean(backend.has_gemini_key)
+    const isLocalSnap = snapCaps.isLocal
+    const engineReady = isSpeechEngineReady(snapshotModel, backend)
     if (backend.checked && !engineReady) {
-      const target = isCosySnap ? 'cosyvoice3' : isPureBreezeSnap ? 'breeze' : 'api'
-      const engineName = isCosySnap
-        ? 'CosyVoice3'
-        : isPureBreezeSnap
-          ? 'Breeze-TTS-2'
-          : 'Gemini'
+      const target = speechEngineSettingsTarget(snapshotModel)
+      const engineName = speechEngineDisplayName(snapshotModel, isZh)
       onNotify(
         isZh
           ? `当前语音引擎（${engineName}）尚未就绪`
@@ -2935,7 +2917,6 @@ export function App() {
       )
       return
     }
-    const isBreezeSnap = isPureBreezeSnap
     const parsedSeed =
       state.breeze.seed.trim() === '' ? null : Number(state.breeze.seed.trim())
     const ctrl = new AbortController()
@@ -2974,9 +2955,9 @@ export function App() {
         const cloudVoice = cloudVoices.find((c) => (c.voice_id || c.id) === role?.voiceId)
         const voiceCompatible = isLocalSnap
           ? Boolean(
-              (localVoice && (!isCosySnap || localVoice.refAudio)) ||
-              (preset && (!isCosySnap || preset.audio)) ||
-              (role?.refAudio && (!isCosySnap || role.refAudio)),
+              (localVoice && (!snapCaps.requiresSpeakerRef || localVoice.refAudio)) ||
+              (preset && (!snapCaps.requiresSpeakerRef || preset.audio)) ||
+              (role?.refAudio && (!snapCaps.requiresSpeakerRef || role.refAudio)),
             )
           : Boolean(cloudVoice)
         if (!voiceCompatible) {
@@ -2986,21 +2967,21 @@ export function App() {
 
         const res = await apiPost<{ ok: boolean; audio_url: string; duration: number }>(
           '/api/tts/synthesize',
-          {
+          buildSpeechTtsPayload({
             model: snapshotModel,
-            voice_id: role?.voiceId || (isLocalSnap ? 'breeze_preset_06' : ''),
+            voiceId: role?.voiceId || (isLocalSnap ? 'breeze_preset_06' : ''),
             text: seg.text.trim(),
             style: seg.style.trim(),
-            voice_persona: role?.persona || preset?.persona || '',
-            ref_audio: isLocalSnap ? role?.refAudio || localVoice?.refAudio || preset?.audio || null : null,
-            ref_text: isLocalSnap ? role?.refText ?? localVoice?.refText ?? '' : '',
+            voicePersona: role?.persona || preset?.persona || '',
+            refAudio: isLocalSnap ? role?.refAudio || localVoice?.refAudio || preset?.audio || null : null,
+            refText: isLocalSnap ? role?.refText ?? localVoice?.refText ?? '' : '',
             language: role?.lang || snapshot.lang || 'zh-CN',
-            guidance_scale: isBreezeSnap ? state.breeze.guidanceScale : null,
-            seed: isBreezeSnap && Number.isFinite(parsedSeed) ? parsedSeed : null,
-            tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
-            polyphone_fixes: isBreezeSnap ? getEffectivePolyphoneMap(state.breeze) : null,
+            guidanceScale: snapCaps.supportsGuidanceScale ? state.breeze.guidanceScale : null,
+            seed: parsedSeed,
+            tightRhythm: speechTightRhythm(state.breeze.tightRhythm),
+            polyphoneFixes: isPureBreezeSnap ? getEffectivePolyphoneMap(state.breeze) : null,
             speed: isCosySnap ? cosySpeed : null,
-          },
+          }),
           { signal: ctrl.signal },
         )
 
@@ -3024,7 +3005,7 @@ export function App() {
               return { ...current, ...appendSegmentTake(current.takes, {
                 dur: res.duration || 3,
                 audio: res.audio_url,
-                seed: isBreezeSnap && Number.isFinite(parsedSeed) ? parsedSeed : null,
+                seed: speechRequestSeed(snapshotModel, parsedSeed),
                 synthText: seg.text.trim(),
                 synthStyle: seg.style.trim(),
                 synthRoleId: seg.roleId,
@@ -3065,7 +3046,7 @@ export function App() {
     (recipe: StarterRecipe) => {
       setPlayerViewOpen(false)
       setState((prev) => {
-        const isLocalModel = prev.model === 'breeze-tts-2' || prev.model === 'cosyvoice3-tts'
+        const isLocalModel = resolveSpeechCapabilities(prev.model).isLocal
         const isLocalVoice = recipe.voiceId.startsWith('breeze_')
         if (!isLocalModel && isLocalVoice && backend.breeze_ready) {
           return { ...prev, model: 'breeze-tts-2', activeTab: 'studio', studioMode: 'quick' }
@@ -3073,7 +3054,7 @@ export function App() {
         return { ...prev, activeTab: 'studio', studioMode: 'quick' }
       })
       setQuickMode(recipe.mode)
-      const isLocalModel = state.model === 'breeze-tts-2' || state.model === 'cosyvoice3-tts'
+      const isLocalModel = resolveSpeechCapabilities(state.model).isLocal
       const isLocalVoice = recipe.voiceId.startsWith('breeze_')
       if (!isLocalModel && isLocalVoice && !backend.breeze_ready) {
         const fallbackCloudId = cloudVoices[0]?.voice_id || cloudVoices[0]?.id || ''
@@ -3117,28 +3098,34 @@ export function App() {
         return
       }
       const hasRefAudio = Boolean(localMatch?.refAudio || presetMatch?.audio)
-      if (state.model === 'cosyvoice3-tts' && !isCloud && !hasRefAudio) {
+      const curCaps = resolveSpeechCapabilities(state.model)
+      if (curCaps.requiresSpeakerRef && !isCloud && !hasRefAudio) {
         onNotify(
           isZh
-            ? '该音色没有参考音频，CosyVoice3 暂不支持直接使用；请切换至 Breeze-TTS-2 或选择带样音的音色'
-            : 'This voice has no reference audio for CosyVoice3 — switch to Breeze-TTS-2 or pick a sampled voice',
+            ? `该音色没有参考音频，${curCaps.displayNameZh} 暂不支持直接使用；请切换至 Breeze-TTS-2 或选择带样音的音色`
+            : `This voice has no reference audio for ${curCaps.displayNameEn} — switch to Breeze-TTS-2 or pick a sampled voice`,
           'warning',
         )
         return
       }
       const defaultCloudModel = resolveDefaultCloudTtsModel(backend)
-      setState((prev) => ({
-        ...prev,
-        activeTab: 'studio',
-        studioMode: 'quick',
-        model: isCloud
-          ? defaultCloudModel
-          : isLocalRecipe
-            ? 'breeze-tts-2'
-            : prev.model === 'cosyvoice3-tts' && hasRefAudio
-              ? 'cosyvoice3-tts'
-              : 'breeze-tts-2',
-      }))
+      setState((prev) => {
+        const prevCaps = resolveSpeechCapabilities(prev.model)
+        return {
+          ...prev,
+          activeTab: 'studio',
+          studioMode: 'quick',
+          model: isCloud
+            ? defaultCloudModel
+            : isLocalRecipe
+              ? prevCaps.isLocal && !prevCaps.requiresSpeakerRef
+                ? prev.model
+                : 'breeze-tts-2'
+              : prevCaps.isLocal && (!prevCaps.requiresSpeakerRef || hasRefAudio)
+                ? prev.model
+                : 'breeze-tts-2',
+        }
+      })
       setSelectedVoiceId(voiceId)
       setQuickMode('preset')
     },
@@ -3375,65 +3362,48 @@ export function App() {
     onGenerateCover: handleGenerateCover,
   }
 
-  const engineShortLabel =
-    state.model === 'breeze-tts-2'
-      ? 'Breeze'
-      : state.model === 'cosyvoice3-tts'
-        ? 'CosyVoice3'
-        : 'Gemini'
+  const engineShortLabel = speechEngineShortLabel(state.model)
   const defaultCloudTtsModel = resolveDefaultCloudTtsModel(backend)
-  const engineReady =
-    state.model === 'breeze-tts-2'
-      ? backend.breeze_ready
-      : state.model === 'cosyvoice3-tts'
-        ? Boolean(backend.cosyvoice3_tts_ready ?? backend.vc_ready)
-        : backend.has_gemini_key
+  const engineReady = isSpeechEngineReady(state.model, backend)
 
   const handleSwitchVoiceEngine = useCallback(
     (next: EngineId) => {
       if (next === state.model) return
       playUiSound('switch', soundEnabled)
       setState((prev) => ({ ...prev, model: next }))
-      if (isGeminiTtsModel(next) && !backend.has_gemini_key) {
+      const nextCaps = resolveSpeechCapabilities(next)
+      const ready = isSpeechEngineReady(next, backend)
+      if (isGeminiTtsModel(next)) {
         onNotify(
-          isZh ? '已切换为 Gemini 3.8 Flash，请先在设置中填入 API Key' : 'Switched to Gemini 3.8 Flash — add API Key in Settings',
-          'warning',
-        )
-      } else if (next === 'cosyvoice3-tts') {
-        const cosyReady = Boolean(backend.cosyvoice3_tts_ready ?? backend.vc_ready)
-        onNotify(
-          cosyReady
-            ? isZh
-              ? '已切换为 CosyVoice3（本地可商用 · Apache-2.0）'
-              : 'Switched to CosyVoice3 (Apache-2.0 Commercial)'
-            : isZh
-              ? '已切换为 CosyVoice3，请先在「引擎与设置」安装 CosyVoice3'
-              : 'Switched to CosyVoice3 — install CosyVoice3 in Settings',
-          cosyReady ? 'success' : 'warning',
+          ready
+            ? isZh ? '已切换为 Gemini 3.8 Flash（云端）' : 'Switched to Gemini 3.8 Flash (Cloud)'
+            : isZh ? '已切换为 Gemini 3.8 Flash，请先在设置中填入 API Key' : 'Switched to Gemini 3.8 Flash — add API Key in Settings',
+          ready ? 'success' : 'warning',
         )
       } else {
         onNotify(
-          next === 'breeze-tts-2'
+          ready
             ? isZh
-              ? '已切换为 Breeze-TTS-2（本地离线）'
-              : 'Switched to Breeze-TTS-2 (Local)'
+              ? `已切换为 ${nextCaps.displayNameZh}（${nextCaps.subLabelZh}）`
+              : `Switched to ${nextCaps.displayNameEn} (${nextCaps.subLabelEn})`
             : isZh
-              ? '已切换为 Gemini 3.8 Flash（云端）'
-              : 'Switched to Gemini 3.8 Flash (Cloud)',
-          'success',
+              ? `已切换为 ${nextCaps.displayNameZh}，请先在「引擎与设置」安装模型`
+              : `Switched to ${nextCaps.displayNameEn} — install it in Settings`,
+          ready ? 'success' : 'warning',
         )
       }
     },
-    [state.model, soundEnabled, backend.has_gemini_key, backend.cosyvoice3_tts_ready, backend.vc_ready, isZh, onNotify],
+    [state.model, soundEnabled, backend, isZh, onNotify],
   )
   const voiceCounts = useMemo(() => {
     const onlyCurr = state.voicesCompatOnly
-    const isCosy = state.model === 'cosyvoice3-tts'
-    const isBreeze = state.model === 'breeze-tts-2' || isCosy
+    const curCaps = resolveSpeechCapabilities(state.model)
+    const isBreeze = curCaps.isLocal
+    const needsRef = curCaps.requiresSpeakerRef
     const localCnt = onlyCurr
       ? !isBreeze
         ? 0
-        : isCosy
+        : needsRef
           ? state.localBreezeVoices.filter((v) => Boolean(v.refAudio)).length
           : state.localBreezeVoices.length
       : state.localBreezeVoices.length
@@ -3449,7 +3419,7 @@ export function App() {
       if (!onlyCurr) return true
       const isLocalPreset = Boolean(p.hasRealAudio && p.isLocalPreset)
       if (!isBreeze) return !isLocalPreset
-      return isCosy ? Boolean(p.audio) : true
+      return needsRef ? Boolean(p.audio) : true
     }).length
     const mine = localCnt + cloudCustomCnt
     const builtin = cloudBuiltinCnt + poolCnt
@@ -4127,20 +4097,38 @@ export function App() {
                         {
                           id: 'breeze-tts-2' as const,
                           label: 'Breeze-TTS-2',
-                          sub: isZh ? '本地离线 · 非商用' : 'Local · Non-Commercial',
-                          ready: backend.breeze_ready,
+                          sub: isZh ? '24k 流式 · 造音克隆 · 非商用' : '24k Stream · Design/Clone · NC',
+                          ready: isSpeechEngineReady('breeze-tts-2', backend),
+                        },
+                        {
+                          id: 'voxcpm2' as const,
+                          label: 'VoxCPM2',
+                          sub: isZh ? '48k 棚录流式 · Apache-2.0' : '48k Studio Stream · Apache-2.0',
+                          ready: isSpeechEngineReady('voxcpm2', backend),
+                        },
+                        {
+                          id: 'fish-s2-pro' as const,
+                          label: 'Fish Audio S2 Pro',
+                          sub: isZh ? '44.1k 流式 · 表演标签' : '44.1k Stream · Acting Tags',
+                          ready: isSpeechEngineReady('fish-s2-pro', backend),
+                        },
+                        {
+                          id: 'indextts-2.5' as const,
+                          label: 'IndexTTS-2.5',
+                          sub: isZh ? '22k · 三路情感解耦 · ADR' : '22k · Disentangled Emotion',
+                          ready: isSpeechEngineReady('indextts-2.5', backend),
                         },
                         {
                           id: 'cosyvoice3-tts' as const,
                           label: 'CosyVoice3',
                           sub: isZh ? '本地可商用 · Apache-2.0' : 'Local · Apache-2.0',
-                          ready: Boolean(backend.cosyvoice3_tts_ready ?? backend.vc_ready),
+                          ready: isSpeechEngineReady('cosyvoice3-tts', backend),
                         },
                         {
                           id: defaultCloudTtsModel,
                           label: 'Gemini 3.8 Flash',
                           sub: isZh ? '云端引擎 · 需 Key' : 'Cloud · API Key',
-                          ready: backend.has_gemini_key,
+                          ready: isSpeechEngineReady(defaultCloudTtsModel, backend),
                         },
                       ] as const
                     )
@@ -5019,6 +5007,24 @@ export function App() {
               backend.sheetsage2_ready ||
                 backend.addons?.addons?.find((a) => a.id === 'sheetsage2')?.ready,
             )}
+            muscriptorReady={Boolean(
+              backend.muscriptor_ready ||
+                backend.addons?.addons?.some(
+                  (a) => (a.id === 'muscriptor_large' || a.id === 'muscriptor_medium') && a.ready,
+                ),
+            )}
+            beatsReady={Boolean(backend.beats_ready || backend.beats?.ready)}
+            soulxSvsReady={Boolean(
+              backend.soulx_svs_ready ||
+                backend.addons?.addons?.some((a) => a.id === 'soulx_singer_svs' && a.ready),
+            )}
+            localVoices={state.localBreezeVoices}
+            onPlayTrack={onPlayTrack}
+            onOpenAddonSettings={(target) => {
+              setScoreDrawerTarget(null)
+              setPlayerViewOpen(false)
+              handleOpenSettings(target)
+            }}
             onSaveAbc={(abc) => {
               scoreDrawerTarget?.onDraftChange?.(abc)
               if (scoreDrawerTarget?.songId) {

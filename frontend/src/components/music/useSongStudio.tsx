@@ -37,7 +37,8 @@ import { useRepaintSource } from '@/components/music/useRepaintSource'
 import { useSongHistoryFocus } from '@/components/music/useSongHistoryFocus'
 import { type AceTuning } from '@/data/songPromptLibrary'
 import type { AgentLlmFields, AgentRunResult } from '@/lib/sonoraAgent'
-import { apiPost, apiPostForm } from '@/lib/api'
+import { apiPost, apiPostForm, apiUrl } from '@/lib/api'
+import { registerAudioShutdownHook } from '@/lib/audio-shutdown'
 import { formatDesktopError } from '@/lib/errors'
 import { deriveSongTitle, formatTimecode, normalizeAudioUrl } from '@/lib/audio'
 import { isStoredLlmKeyHostUnbound } from '@/lib/llm'
@@ -479,6 +480,139 @@ export function useSongStudio({
   const flash = useFlash(isZh, onNotify, player.isPlaying, playbackMuted ? 0 : state.playbackVolume)
   const aiComposingRef = useRef(false)
   const songTask = useAddonTaskProgress(generating && !flash.progress.status, 'song')
+
+  // Tier 1: GGUF ACE Music V1 Flash live preview player (strictly separate from Native Flash MLX)
+  const ggufPreviewAvailable = Boolean(
+    generating &&
+      !flash.progress.status &&
+      songTask.active &&
+      songTask.preview_url &&
+      (songTask.preview_seconds ?? 0) > 0,
+  )
+  const ggufPreviewSeconds = songTask.preview_seconds ?? 0
+  const [ggufPreviewPlaying, setGgufPreviewPlaying] = useState(false)
+  const ggufPreviewAudioRef = useRef<HTMLAudioElement | null>(null)
+  const ggufPreviewLastReloadSecRef = useRef<number>(0)
+  const ggufPreviewPlayingRef = useRef<boolean>(false)
+  ggufPreviewPlayingRef.current = ggufPreviewPlaying
+
+  const stopGgufLivePreview = useCallback(() => {
+    const el = ggufPreviewAudioRef.current
+    if (el) {
+      el.onended = null
+      try {
+        el.pause()
+        el.removeAttribute('src')
+        el.load()
+      } catch {
+        // ignore
+      }
+      ggufPreviewAudioRef.current = null
+    }
+    ggufPreviewLastReloadSecRef.current = 0
+    setGgufPreviewPlaying(false)
+  }, [])
+
+  const loadGgufPreviewAt = useCallback(
+    (previewUrl: string, seekTime: number) => {
+      if (typeof Audio === 'undefined') return
+      const urlWithBust = `${apiUrl(previewUrl)}${previewUrl.includes('?') ? '&' : '?'}t=${Date.now()}`
+      let el = ggufPreviewAudioRef.current
+      if (!el) {
+        el = new Audio()
+        el.preload = 'auto'
+        ggufPreviewAudioRef.current = el
+      }
+      el.volume = playbackMuted ? 0 : Math.max(0, Math.min(1, state.playbackVolume))
+      el.onended = () => {
+        if (!ggufPreviewPlayingRef.current) return
+        if (songTask.active && songTask.preview_url && (songTask.preview_seconds ?? 0) > el!.currentTime + 0.5) {
+          ggufPreviewLastReloadSecRef.current = songTask.preview_seconds ?? 0
+          loadGgufPreviewAt(songTask.preview_url, el!.currentTime)
+        } else {
+          setGgufPreviewPlaying(false)
+        }
+      }
+      const resumeAt = Math.max(0, seekTime)
+      const onLoaded = () => {
+        el!.removeEventListener('loadedmetadata', onLoaded)
+        if (resumeAt > 0 && Number.isFinite(el!.duration) && resumeAt < el!.duration - 0.1) {
+          try {
+            el!.currentTime = resumeAt
+          } catch {
+            // ignore seek error on partial stream
+          }
+        }
+        el!.play().catch(() => {
+          setGgufPreviewPlaying(false)
+        })
+      }
+      el.addEventListener('loadedmetadata', onLoaded, { once: true })
+      el.src = urlWithBust
+      el.load()
+    },
+    [playbackMuted, state.playbackVolume, songTask.active, songTask.preview_url, songTask.preview_seconds],
+  )
+
+  const toggleGgufLivePreview = useCallback(() => {
+    if (ggufPreviewPlaying) {
+      playUiSound('tap', soundEnabled)
+      stopGgufLivePreview()
+      return
+    }
+    if (!ggufPreviewAvailable || !songTask.preview_url) return
+    playUiSound('pop', soundEnabled)
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sonora:pause-main-audio'))
+    }
+    if (player.isPlaying) onTogglePlay()
+    setGgufPreviewPlaying(true)
+    ggufPreviewLastReloadSecRef.current = ggufPreviewSeconds
+    loadGgufPreviewAt(songTask.preview_url, 0)
+  }, [
+    ggufPreviewPlaying,
+    ggufPreviewAvailable,
+    ggufPreviewSeconds,
+    songTask.preview_url,
+    soundEnabled,
+    player.isPlaying,
+    onTogglePlay,
+    stopGgufLivePreview,
+    loadGgufPreviewAt,
+  ])
+
+  useEffect(() => {
+    if (ggufPreviewAudioRef.current) {
+      ggufPreviewAudioRef.current.volume = playbackMuted
+        ? 0
+        : Math.max(0, Math.min(1, state.playbackVolume))
+    }
+  }, [playbackMuted, state.playbackVolume])
+
+  // Refresh GGUF preview buffer cleanly as newly synthesized audio grows
+  useEffect(() => {
+    if (!ggufPreviewPlaying || !ggufPreviewAvailable || !songTask.preview_url) return
+    const el = ggufPreviewAudioRef.current
+    if (!el) return
+    if (ggufPreviewSeconds - ggufPreviewLastReloadSecRef.current >= 6 && el.duration - el.currentTime < 3.5) {
+      ggufPreviewLastReloadSecRef.current = ggufPreviewSeconds
+      loadGgufPreviewAt(songTask.preview_url, el.currentTime)
+    }
+  }, [ggufPreviewPlaying, ggufPreviewAvailable, ggufPreviewSeconds, songTask.preview_url, loadGgufPreviewAt])
+
+  useEffect(() => {
+    if (!generating || Boolean(flash.progress.status)) {
+      stopGgufLivePreview()
+    }
+  }, [generating, flash.progress.status, stopGgufLivePreview])
+
+  useEffect(() => {
+    const unregister = registerAudioShutdownHook(() => stopGgufLivePreview())
+    return () => {
+      unregister()
+      stopGgufLivePreview()
+    }
+  }, [stopGgufLivePreview])
 
   const engines = useMemo(() => studioSelection(readyEngines(backend.addons?.addons, {
     flash_native: !!flash.available?.installed,
@@ -2798,7 +2932,9 @@ export function useSongStudio({
     generating, handleAiCompose, handleExecuteAgentPlan, hasLlm, setStylePrompt, stepFamily,
     isAceMusic, yue, language, setLanguage, durationOptions, durationSec, setDurationSec,
     durationDraft, durationEditingRef, setDurationDraft, commitDurationDraft, maxDurationSec,
-    bothSongEnginesReady, enginePicker, songEngineOptions, handleSwitchSongEngine, switchingEngine, isNative, flash, songTask, elapsed, abortRef, onNotify,
+    bothSongEnginesReady, enginePicker, songEngineOptions, handleSwitchSongEngine, switchingEngine, isNative, flash, songTask,
+    ggufPreviewAvailable, ggufPreviewSeconds, ggufPreviewPlaying, toggleGgufLivePreview, stopGgufLivePreview,
+    elapsed, abortRef, onNotify,
     agentPlanning, lyricsExpanded, styleExpanded, effectiveRoute, setRepaintMode,
     setRepaintStrength, repaintStart, repaintEnd, sourceSongDuration, setRepaintStart,
     setRepaintEnd, nativeStep, setExtendDraftPending, setExtendTuneOpen, setRoute, canEdit,

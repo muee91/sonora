@@ -5,6 +5,7 @@ import { FlashSettings } from '../components/music/FlashControls'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  Activity,
   AudioLines,
   Check,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
   KeyRound,
   Languages,
   Loader2,
+  Mic,
   Music2,
   Pause,
   Play,
@@ -80,7 +82,14 @@ import {
   setLlmProviderModel,
   switchLlmProviderConfig,
 } from '../lib/llm'
-import { CANONICAL_MODEL_META, isGeminiTtsModel, resolveDefaultCloudTtsModel } from '../lib/model-meta'
+import {
+  CANONICAL_MODEL_META,
+  getLocalLlmTierMeta,
+  isGeminiTtsModel,
+  LOCAL_LLM_TIERS,
+  resolveDefaultCloudTtsModel,
+} from '../lib/model-meta'
+import { isSpeechEngineReady, resolveSpeechCapabilities } from '../lib/speechCapabilities'
 import type {
   AddonId,
   AddonModelInfo,
@@ -88,11 +97,13 @@ import type {
   AddonsStatus,
   AsrEngine,
   AsrModelId,
+  BeatTrackerStatus,
   BreezeStatus,
   CoverModelId,
   EngineId,
   LocalLlmDiscoverResponse,
   LocalLlmStatus,
+  LocalLlmTierInfo,
   Locale,
   SettingsFocusTarget,
   SettingsTab,
@@ -179,21 +190,261 @@ const FALLBACK_ADDONS: AddonModelInfo[] = [
     task: 's2s',
     label_zh: 'Voice Isolator',
     label_en: 'Voice Isolator',
-    desc_zh: '48kHz 棚录人声隔离',
-    desc_en: '48 kHz studio foreground voice isolation',
+    desc_zh: '48kHz 前景人声与背景噪音隔离（保留自然混响）',
+    desc_en: '48 kHz foreground voice & noise isolation (keeps natural reverb)',
     size_gb: 0.24,
     installed: false,
     ready: false,
   },
   {
+    id: 'mossformer2_se_48k',
+    family: 'mossformer2',
+    task: 's2s',
+    label_zh: 'MossFormer2 SE 48K',
+    label_en: 'MossFormer2 SE 48K',
+    desc_zh: '48kHz 棚录级降噪 + 去房间混响（F32 原精度）',
+    desc_en: '48 kHz studio speech denoise + dereverb (FP32)',
+    size_gb: 0.21,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'Apache-2.0 可商用',
+    license_label_en: 'Apache-2.0',
+  },
+  {
+    id: 'mossformer2_sr_48k',
+    family: 'mossformer2',
+    task: 's2s',
+    label_zh: 'MossFormer2 SR 48K',
+    label_en: 'MossFormer2 SR 48K',
+    desc_zh: '48kHz 人声频带超分修复（F16）',
+    desc_en: '48 kHz speech bandwidth super-resolution (F16)',
+    size_gb: 0.21,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'Apache-2.0 可商用',
+    license_label_en: 'Apache-2.0',
+  },
+  {
+    id: 'mel_band_roformer',
+    family: 'mel_band_roformer',
+    task: 'sep',
+    label_zh: 'Mel-Band RoFormer · 2 轨分轨 F16',
+    label_en: 'Mel-Band RoFormer · 2-Stem F16',
+    desc_zh: '高精 60-band 人声/伴奏分离，首选翻唱与歌词对齐底轨',
+    desc_en: 'High-precision 60-band vocal/instrumental 2-stem split',
+    size_gb: 0.43,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'MIT 可商用',
+    license_label_en: 'MIT',
+  },
+  {
     id: 'bs_roformer_6stem',
     family: 'bs_roformer',
     task: 'stems',
-    label_zh: 'BS-RoFormer SW · 6 轨分轨',
-    label_en: 'BS-RoFormer SW · 6-Stem',
+    label_zh: 'BS-RoFormer SW · 6 轨分轨 Q8',
+    label_en: 'BS-RoFormer SW · 6-Stem Q8',
     desc_zh: '人声/鼓/贝斯/吉他/钢琴/其他分轨',
     desc_en: 'Split vocals/drums/bass/guitar/piano/other',
     size_gb: 0.19,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'bs_roformer_6stem_f32',
+    family: 'bs_roformer',
+    task: 'stems',
+    label_zh: 'BS-RoFormer SW · 6 轨分轨 F32',
+    label_en: 'BS-RoFormer SW · 6-Stem F32',
+    desc_zh: 'FP32 满精度 6 轨分轨（零量化串音更低）',
+    desc_en: 'Unquantized FP32 6-stem separation',
+    size_gb: 0.65,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'MIT 可商用',
+    license_label_en: 'MIT',
+  },
+  {
+    id: 'fish_s2_pro',
+    family: 'fish_audio',
+    task: 'tts',
+    label_zh: 'Fish Audio S2 Pro · Q8',
+    label_en: 'Fish Audio S2 Pro · Q8',
+    desc_zh: '44.1kHz 流式配音 · 句内表演标签 · 零样本克隆',
+    desc_en: '44.1 kHz streaming TTS · inline acting tags · zero-shot clone',
+    size_gb: 5.88,
+    installed: false,
+    ready: false,
+    license_tier: 'non_commercial',
+    license_label_zh: 'Fish Research 非商',
+    license_label_en: 'Research NC',
+  },
+  {
+    id: 'fish_s2_pro_bf16',
+    family: 'fish_audio',
+    task: 'tts',
+    label_zh: 'Fish Audio S2 Pro · BF16',
+    label_en: 'Fish Audio S2 Pro · BF16',
+    desc_zh: '满血 BF16 最高保真（建议 ≥24 GB 内存）',
+    desc_en: 'Full BF16 precision (24 GB+ RAM recommended)',
+    size_gb: 9.53,
+    installed: false,
+    ready: false,
+    license_tier: 'non_commercial',
+    license_label_zh: 'Fish Research 非商',
+    license_label_en: 'Research NC',
+  },
+  {
+    id: 'indextts25',
+    family: 'index_tts2',
+    task: 'tts',
+    label_zh: 'IndexTTS-2.5 · F16',
+    label_en: 'IndexTTS-2.5 · F16',
+    desc_zh: '三路情感解耦 · ADR 时长缩放 · 句内 <文字|发音>',
+    desc_en: 'Disentangled emotion control · ADR duration scale',
+    size_gb: 4.24,
+    installed: false,
+    ready: false,
+    license_tier: 'non_commercial',
+    license_label_zh: 'bilibili 模型协议',
+    license_label_en: 'bilibili License',
+  },
+  {
+    id: 'voxcpm2',
+    family: 'voxcpm2',
+    task: 'tts',
+    label_zh: 'VoxCPM2 · BF16 48kHz',
+    label_en: 'VoxCPM2 · BF16 48kHz',
+    desc_zh: '48kHz 棚录流式 · 文字造音 / 可控克隆 / 终极克隆',
+    desc_en: '48 kHz studio streaming · design, controllable & ultimate clone',
+    size_gb: 4.44,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'Apache-2.0 可商用',
+    license_label_en: 'Apache-2.0',
+  },
+  {
+    id: 'ace_music_f16',
+    family: 'ace_music',
+    task: 'song',
+    label_zh: 'ACE Music V1 Flash · F16',
+    label_en: 'ACE Music V1 Flash · F16',
+    desc_zh: '最高精度 F16 写歌引擎（建议 ≥24 GB 内存）',
+    desc_en: 'Max-precision F16 song engine (24 GB+ RAM)',
+    size_gb: 9.59,
+    installed: false,
+    ready: false,
+    license_tier: 'community_commercial',
+    license_label_zh: '社区商用 (<$500K · 需署名)',
+    license_label_en: 'Community (<$500K)',
+  },
+  {
+    id: 'soulx_singer_svc_f16',
+    family: 'soulx_singer_svc',
+    task: 'cover',
+    label_zh: 'SoulX-Singer SVC · F16',
+    label_en: 'SoulX-Singer SVC · F16',
+    desc_zh: 'F16 满精度保留原词翻唱',
+    desc_en: 'Full F16 original-lyric cover',
+    size_gb: 1.82,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'Apache-2.0 可商用',
+    license_label_en: 'Apache-2.0',
+  },
+  {
+    id: 'yingmusic_singer_plus_f32',
+    family: 'yingmusic_singer_plus',
+    task: 'cover',
+    label_zh: 'YingMusic-Singer+ · F32',
+    label_en: 'YingMusic-Singer+ · F32',
+    desc_zh: 'FP32 满精度改词翻唱（含中英混唱）',
+    desc_en: 'Full FP32 lyric cover (ZH/EN)',
+    size_gb: 2.34,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'soulx_singer_svs',
+    family: 'soulx_singer',
+    task: 'gen',
+    label_zh: 'SoulX-Singer SVS · 乐谱演唱',
+    label_en: 'SoulX-Singer SVS · Score Singing',
+    desc_zh: '由 ABC 乐谱与歌词直出演唱人声（F16）',
+    desc_en: 'Synthesize singing directly from ABC score & lyrics (F16)',
+    size_gb: 1.43,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'Apache-2.0 可商用',
+    license_label_en: 'Apache-2.0',
+  },
+  {
+    id: 'rosvot',
+    family: 'rosvot',
+    task: 'midi',
+    label_zh: 'ROSVOT · 歌声乐符提取',
+    label_en: 'ROSVOT · Vocal Note Extractor',
+    desc_zh: '为 SoulX-Singer SVS 提取音符与字边界（F32）',
+    desc_en: 'Extract singing note & word timing for SVS (F32)',
+    size_gb: 0.43,
+    installed: false,
+    ready: false,
+    license_tier: 'commercial',
+    license_label_zh: 'MIT 可商用',
+    license_label_en: 'MIT',
+  },
+  {
+    id: 'vevo2',
+    family: 'vevo2',
+    task: 'svc',
+    label_zh: 'Vevo2 · 唱腔风格翻唱 F16',
+    label_en: 'Vevo2 · Singing Style Cover F16',
+    desc_zh: '音色+唱腔风格解耦翻唱 / 哼唱转演唱',
+    desc_en: 'Style-preserved/converted singing cover & humming-to-singing',
+    size_gb: 4.68,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'seed_vc',
+    family: 'seed_vc',
+    task: 'svc',
+    label_zh: 'SeedVC · 44.1kHz 翻唱 F16',
+    label_en: 'SeedVC · 44.1kHz SVC F16',
+    desc_zh: '44.1kHz BigVGAN 高保真零样本翻唱',
+    desc_en: '44.1 kHz BigVGAN zero-shot singing voice conversion',
+    size_gb: 3.38,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'muscriptor_large',
+    family: 'muscriptor',
+    task: 'midi',
+    label_zh: 'MuScriptor-Large · 复调转 MIDI F32',
+    label_en: 'MuScriptor-Large · Polyphonic MIDI F32',
+    desc_zh: '1.37B FP32 多乐器复调转 .mid（钢琴/吉他/贝斯/弦乐）',
+    desc_en: '1.37B FP32 multi-instrument polyphonic audio-to-MIDI',
+    size_gb: 5.09,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'muscriptor_medium',
+    family: 'muscriptor',
+    task: 'midi',
+    label_zh: 'MuScriptor-Medium · 轻量复调 MIDI F32',
+    label_en: 'MuScriptor-Medium · Polyphonic MIDI F32',
+    desc_zh: '307M FP32 轻量多乐器复调转 .mid',
+    desc_en: '307M FP32 compact polyphonic audio-to-MIDI',
+    size_gb: 1.14,
     installed: false,
     ready: false,
   },
@@ -391,11 +642,83 @@ const ADDON_UI_META: Record<
   voice_isolator: {
     titleZh: 'Voice Isolator',
     titleEn: 'Voice Isolator',
-    subZh: '48kHz 棚录人声隔离',
-    subEn: '48 kHz studio voice isolation',
-    variantZh: 'F32 · 去混响/伴奏',
-    variantEn: 'F32 · De-reverb',
-    sizeNotInstalledZh: '240 MB',
+    subZh: '48kHz 前景人声与背景噪音隔离（保留自然混响）',
+    subEn: '48 kHz foreground voice & noise isolation (keeps reverb)',
+    variantZh: 'F32 · 保留自然混响',
+    variantEn: 'F32 · Keeps Reverb',
+    sizeNotInstalledZh: '244 MB',
+  },
+  mossformer2_se_48k: {
+    titleZh: 'MossFormer2 SE 48K',
+    titleEn: 'MossFormer2 SE 48K',
+    subZh: '48kHz 棚录降噪 + 去除房间混响',
+    subEn: '48 kHz studio denoise + room dereverb',
+    variantZh: 'F32 · Apache-2.0',
+    variantEn: 'F32 · Apache-2.0',
+    sizeNotInstalledZh: '211 MB',
+  },
+  mossformer2_sr_48k: {
+    titleZh: 'MossFormer2 SR 48K',
+    titleEn: 'MossFormer2 SR 48K',
+    subZh: '48kHz 语音高频带宽超分修复',
+    subEn: '48 kHz speech bandwidth super-resolution',
+    variantZh: 'F16 · Apache-2.0',
+    variantEn: 'F16 · Apache-2.0',
+    sizeNotInstalledZh: '210 MB',
+  },
+  mel_band_roformer: {
+    titleZh: 'Mel-Band RoFormer · 2 轨 F16',
+    titleEn: 'Mel-Band RoFormer · 2-Stem F16',
+    subZh: '高精 60-band 人声/伴奏分离，提升翻唱与歌词对齐',
+    subEn: '60-band vocal/instrumental separation for covers & lyrics',
+    variantZh: 'F16 · 44.1kHz 2 轨',
+    variantEn: 'F16 · 44.1kHz 2-Stem',
+    sizeNotInstalledZh: '435 MB',
+  },
+  fish_s2_pro: {
+    titleZh: 'Fish Audio S2 Pro · Q8',
+    titleEn: 'Fish Audio S2 Pro · Q8',
+    subZh: '44.1kHz 流式配音 · 句内表演标签 · 零样本克隆',
+    subEn: '44.1 kHz streaming · inline acting tags · clone',
+    variantZh: 'Q8_0 · 16GB 内存推荐',
+    variantEn: 'Q8_0 · 16GB RAM',
+    sizeNotInstalledZh: '6.32 GB',
+  },
+  fish_s2_pro_bf16: {
+    titleZh: 'Fish Audio S2 Pro · BF16',
+    titleEn: 'Fish Audio S2 Pro · BF16',
+    subZh: '44.1kHz 满血 BF16 精度（建议 ≥24GB 内存）',
+    subEn: '44.1 kHz full BF16 precision (24GB+ RAM)',
+    variantZh: 'BF16 · 最高质量',
+    variantEn: 'BF16 · Max Quality',
+    sizeNotInstalledZh: '10.23 GB',
+  },
+  indextts25: {
+    titleZh: 'IndexTTS-2.5 · F16',
+    titleEn: 'IndexTTS-2.5 · F16',
+    subZh: '三路情感解耦 · ADR 时长缩放 · 句内纠音',
+    subEn: 'Disentangled emotion · ADR duration scale',
+    variantZh: 'F16 · 22kHz',
+    variantEn: 'F16 · 22kHz',
+    sizeNotInstalledZh: '4.55 GB',
+  },
+  voxcpm2: {
+    titleZh: 'VoxCPM2 · BF16 48kHz',
+    titleEn: 'VoxCPM2 · BF16 48kHz',
+    subZh: '48kHz 棚录流式 · 文字造音 / 可控 / 终极克隆',
+    subEn: '48 kHz studio stream · design & ultimate clone',
+    variantZh: 'BF16 · Apache-2.0',
+    variantEn: 'BF16 · Apache-2.0',
+    sizeNotInstalledZh: '4.77 GB',
+  },
+  ace_music_f16: {
+    titleZh: 'ACE Music V1 Flash · F16',
+    titleEn: 'ACE Music V1 Flash · F16',
+    subZh: '满血 F16 精度写歌 · 建议 ≥24GB 内存',
+    subEn: 'Max-precision F16 song engine · 24GB+ RAM',
+    variantZh: 'F16 · 最高质量',
+    variantEn: 'F16 · Max Quality',
+    sizeNotInstalledZh: '10.30 GB',
   },
   ace_step: {
     titleZh: 'ACE-Step 1.5 Turbo',
@@ -461,13 +784,22 @@ const ADDON_UI_META: Record<
     sizeNotInstalledZh: '4.55 GB',
   },
   bs_roformer_6stem: {
-    titleZh: 'BS-RoFormer SW · 6 轨分轨',
-    titleEn: 'BS-RoFormer SW · 6-Stem',
+    titleZh: 'BS-RoFormer SW · 6 轨分轨 Q8',
+    titleEn: 'BS-RoFormer SW · 6-Stem Q8',
     subZh: '人声/鼓/贝斯/吉他/钢琴/其他分轨',
     subEn: 'Split vocals/drums/bass/guitar/piano/other',
     variantZh: 'Q8_0 · 6 轨独立导出',
     variantEn: 'Q8_0 · 6-Stem Split',
     sizeNotInstalledZh: '188 MB',
+  },
+  bs_roformer_6stem_f32: {
+    titleZh: 'BS-RoFormer SW · 6 轨分轨 F32',
+    titleEn: 'BS-RoFormer SW · 6-Stem F32',
+    subZh: '满精度 FP32 6 轨分轨 · 串音更低',
+    subEn: 'Unquantized FP32 6-stem split · cleaner bleed',
+    variantZh: 'F32 · 最高质量',
+    variantEn: 'F32 · Max Quality',
+    sizeNotInstalledZh: '667 MB',
   },
   heartmula: {
     titleZh: 'HeartMuLa 3B',
@@ -479,22 +811,94 @@ const ADDON_UI_META: Record<
     sizeNotInstalledZh: '7.7 GB',
   },
   soulx_singer_svc: {
-    titleZh: 'SoulX-Singer 保留原词翻唱',
-    titleEn: 'SoulX-Singer Original-Lyric Cover',
+    titleZh: 'SoulX-Singer 保留原词翻唱 · Q8',
+    titleEn: 'SoulX-Singer Cover · Q8',
     subZh: '保留原词换音色 + 伴奏分离',
     subEn: 'Original-lyric cover + stem separation',
-    variantZh: 'Q8_0 + BS-RoFormer',
-    variantEn: 'Q8_0 + BS-RoFormer',
+    variantZh: 'Q8_0 + RoFormer',
+    variantEn: 'Q8_0 + RoFormer',
     sizeNotInstalledZh: '1.8 GB',
   },
+  soulx_singer_svc_f16: {
+    titleZh: 'SoulX-Singer 保留原词翻唱 · F16',
+    titleEn: 'SoulX-Singer Cover · F16',
+    subZh: '满精度 F16 保留原词翻唱',
+    subEn: 'Full F16 original-lyric cover',
+    variantZh: 'F16 · Apache-2.0',
+    variantEn: 'F16 · Apache-2.0',
+    sizeNotInstalledZh: '1.96 GB',
+  },
   yingmusic_singer_plus: {
-    titleZh: 'YingMusic-Singer+ 改词翻唱',
-    titleEn: 'YingMusic-Singer+ Lyric Cover',
-    subZh: '保留原曲旋律 · 改写中文新词',
-    subEn: 'Sing new lyrics on original melody',
-    variantZh: 'F16 · 44.1kHz 立体声',
-    variantEn: 'F16 · 44.1kHz Stereo',
-    sizeNotInstalledZh: '2.0 GB',
+    titleZh: 'YingMusic-Singer+ 改词翻唱 · Q8',
+    titleEn: 'YingMusic-Singer+ Lyric Cover · Q8',
+    subZh: '保留原曲旋律 · 改写中文/英文新词',
+    subEn: 'Sing new lyrics on original melody (ZH/EN)',
+    variantZh: 'Q8_0 · 44.1kHz 立体声',
+    variantEn: 'Q8_0 · 44.1kHz Stereo',
+    sizeNotInstalledZh: '1.15 GB',
+  },
+  yingmusic_singer_plus_f32: {
+    titleZh: 'YingMusic-Singer+ 改词翻唱 · F32',
+    titleEn: 'YingMusic-Singer+ Lyric Cover · F32',
+    subZh: '满精度 FP32 改词翻唱（中英混唱）',
+    subEn: 'Full FP32 lyric cover (ZH/EN)',
+    variantZh: 'F32 · 最高质量',
+    variantEn: 'F32 · Max Quality',
+    sizeNotInstalledZh: '2.52 GB',
+  },
+  soulx_singer_svs: {
+    titleZh: 'SoulX-Singer SVS · 乐谱直出演唱',
+    titleEn: 'SoulX-Singer SVS · Score to Singing',
+    subZh: '由 ABC 乐谱与歌词直出演唱人声',
+    subEn: 'Synthesize singing from ABC score & lyrics',
+    variantZh: 'F16 · Apache-2.0',
+    variantEn: 'F16 · Apache-2.0',
+    sizeNotInstalledZh: '1.54 GB',
+  },
+  rosvot: {
+    titleZh: 'ROSVOT · 歌声乐符提取',
+    titleEn: 'ROSVOT · Singing Note Extractor',
+    subZh: '为 SoulX-Singer SVS 自动提取音符与字边界',
+    subEn: 'Auto-extract note & word alignment for SVS',
+    variantZh: 'F32 · MIT',
+    variantEn: 'F32 · MIT',
+    sizeNotInstalledZh: '456 MB',
+  },
+  vevo2: {
+    titleZh: 'Vevo2 · 唱腔风格翻唱 F16',
+    titleEn: 'Vevo2 · Singing Style Cover F16',
+    subZh: '音色+唱腔迁移 / 哼唱转演唱 / 乐器转演唱',
+    subEn: 'Style-converted SVC & humming-to-singing',
+    variantZh: 'F16 · 多路由',
+    variantEn: 'F16 · Multi-Route',
+    sizeNotInstalledZh: '5.02 GB',
+  },
+  seed_vc: {
+    titleZh: 'SeedVC · 44.1kHz 翻唱 F16',
+    titleEn: 'SeedVC · 44.1kHz SVC F16',
+    subZh: '44.1kHz BigVGAN 高保真零样本翻唱',
+    subEn: '44.1 kHz BigVGAN zero-shot SVC',
+    variantZh: 'F16 · 44.1kHz',
+    variantEn: 'F16 · 44.1kHz',
+    sizeNotInstalledZh: '3.63 GB',
+  },
+  muscriptor_large: {
+    titleZh: 'MuScriptor-Large · 复调转 MIDI',
+    titleEn: 'MuScriptor-Large · Polyphonic MIDI',
+    subZh: '1.37B FP32 多乐器复调转 .mid（免 Python）',
+    subEn: '1.37B FP32 multi-instrument audio-to-MIDI',
+    variantZh: 'F32 · 最高质量',
+    variantEn: 'F32 · Max Quality',
+    sizeNotInstalledZh: '5.47 GB',
+  },
+  muscriptor_medium: {
+    titleZh: 'MuScriptor-Medium · 复调转 MIDI',
+    titleEn: 'MuScriptor-Medium · Polyphonic MIDI',
+    subZh: '307M FP32 轻量多乐器复调转 .mid',
+    subEn: '307M FP32 compact audio-to-MIDI',
+    variantZh: 'F32 · 轻量',
+    variantEn: 'F32 · Compact',
+    sizeNotInstalledZh: '1.23 GB',
   },
   magenta_rt2: {
     titleZh: 'Magenta RT2 · 卷帘配器', titleEn: 'Magenta RT2 · Piano roll',
@@ -539,8 +943,8 @@ const ADDON_UI_META: Record<
   },
 }
 
-// Standalone single-variant core addons
-const ORDERED_SINGLE_ADDON_IDS: AddonId[] = ['cosyvoice3_vc', 'voice_isolator', 'bs_roformer_6stem', 'sheetsage2', 'magenta_rt2', 'magenta_rt3']
+// Standalone single-variant core addons (multi-variant families live in collapsible family rows below)
+const ORDERED_SINGLE_ADDON_IDS: AddonId[] = ['cosyvoice3_vc', 'magenta_rt2', 'magenta_rt3']
 
 const DOMESTIC_LLM_PRESETS = [
   {
@@ -996,18 +1400,44 @@ export function SettingsView({
   const [addonUnloading, setAddonUnloading] = useState(false)
   const [memPolicyBusy, setMemPolicyBusy] = useState(false)
   const [expandedFamilies, setExpandedFamilies] = useState<
-    Record<'sfx' | 'asr' | 'song' | 'cover' | 'nativeSong', boolean>
+    Record<
+      'sfx' | 'asr' | 'song' | 'cover' | 'nativeSong' | 'speechPro' | 'audioClean' | 'stems' | 'scoreMidi',
+      boolean
+    >
   >({
     nativeSong: false,
     sfx: false,
     asr: false,
     song: false,
     cover: false,
+    speechPro: false,
+    audioClean: false,
+    stems: false,
+    scoreMidi: false,
   })
-  const toggleFamily = useCallback((key: 'sfx' | 'asr' | 'song' | 'cover' | 'nativeSong') => {
-    playUiSound('tick', soundEnabled)
-    setExpandedFamilies((prev) => ({ ...prev, [key]: !prev[key] }))
-  }, [soundEnabled])
+  const toggleFamily = useCallback(
+    (
+      key:
+        | 'sfx'
+        | 'asr'
+        | 'song'
+        | 'cover'
+        | 'nativeSong'
+        | 'speechPro'
+        | 'audioClean'
+        | 'stems'
+        | 'scoreMidi',
+    ) => {
+      playUiSound('tick', soundEnabled)
+      setExpandedFamilies((prev) => ({ ...prev, [key]: !prev[key] }))
+    },
+    [soundEnabled],
+  )
+  const [breezeVariantBusy, setBreezeVariantBusy] = useState(false)
+  const [llmTierBusy, setLlmTierBusy] = useState(false)
+  const [beatsLive, setBeatsLive] = useState<BeatTrackerStatus | null>(null)
+  const [beatsBusy, setBeatsBusy] = useState(false)
+  const beatsPollRef = useRef<number | null>(null)
   const [addonsLive, setAddonsLive] = useState<AddonsStatus | null>(null)
   const seenActiveAddonsRef = useRef<Set<string>>(new Set())
   const [systemProfile, setSystemProfile] = useState<SystemProfile | null>(null)
@@ -1059,6 +1489,24 @@ export function SettingsView({
   const sfxStatus = sfxLive ?? backend.sfx ?? null
   const addonsStatus = addonsLive ?? backend.addons ?? null
   const localLlmStatus = localLlmLive ?? backend.local_llm ?? null
+  const beatsStatus = beatsLive ?? backend.beats ?? null
+
+  useEffect(() => {
+    if (backend.beats) setBeatsLive(backend.beats)
+  }, [backend.beats])
+
+  useEffect(() => {
+    if (group !== 'models' || (backend.checked && !backend.ok)) return
+    let alive = true
+    void apiGet<BeatTrackerStatus & { ok?: boolean }>('/api/local/beats/status')
+      .then((st) => {
+        if (alive && st && typeof st.installed === 'boolean') setBeatsLive(st)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [group, backend.checked, backend.ok])
 
   useEffect(() => {
     if (backend.breeze) setBreezeLive(backend.breeze)
@@ -1079,6 +1527,7 @@ export function SettingsView({
       if (sfxPollRef.current) window.clearInterval(sfxPollRef.current)
       if (addonsPollRef.current) window.clearInterval(addonsPollRef.current)
       if (localLlmPollRef.current) window.clearInterval(localLlmPollRef.current)
+      if (beatsPollRef.current) window.clearInterval(beatsPollRef.current)
     }
   }, [])
 
@@ -1116,6 +1565,14 @@ export function SettingsView({
     if (target === 'sfx' || target === 'cover' || target === 'asr' || target === 'song') {
       const family = target === 'song' && !nativeUnsupported ? 'nativeSong' : target
       setExpandedFamilies((prev) => ({ ...prev, [family]: true }))
+    } else if (target === 'fish_s2_pro' || target === 'indextts25' || target === 'voxcpm2') {
+      setExpandedFamilies((prev) => ({ ...prev, speechPro: true }))
+    } else if (target === 'mossformer2_se_48k') {
+      setExpandedFamilies((prev) => ({ ...prev, audioClean: true }))
+    } else if (target === 'sheetsage2' || target === 'muscriptor_large') {
+      setExpandedFamilies((prev) => ({ ...prev, scoreMidi: true }))
+    } else if (target === 'vevo2' || target === 'seed_vc' || target === 'soulx_singer_svs') {
+      setExpandedFamilies((prev) => ({ ...prev, cover: true }))
     }
 
     const scrollTimer = window.setTimeout(() => {
@@ -1357,52 +1814,51 @@ export function SettingsView({
     if (next === engine) return
     playUiSound('switch', soundEnabled)
     setState((prev) => ({ ...prev, model: next }))
-    if (next === defaultCloudTtsModel && !backend.has_gemini_key) {
-      setGeminiKeyOpen(true)
-      onNotify(
-        isZh
-          ? '已切换为 Gemini 3.8 Flash 云端引擎，请在下方填入 API Key'
-          : 'Switched to Gemini 3.8 Flash — enter your API Key below',
-        'warning',
-      )
-      window.setTimeout(() => {
-        const el = document.getElementById('cfg-gemini-key') as HTMLInputElement | null
-        el?.focus()
-      }, 80)
-    } else if (next === 'cosyvoice3-tts') {
-      const cosyReady = Boolean(backend.cosyvoice3_tts_ready ?? backend.vc_ready)
-      onNotify(
-        cosyReady
-          ? isZh
-            ? '已切换为 CosyVoice3（本地可商用 · Apache-2.0）'
-            : 'Active engine switched to CosyVoice3 (Apache-2.0 Commercial)'
-          : isZh
-            ? '已切换为 CosyVoice3，请先前往「模型库」下载安装模型'
-            : 'Switched to CosyVoice3 — install the model in Model library',
-        cosyReady ? 'success' : 'warning',
-        cosyReady
-          ? undefined
-          : {
-              label: isZh ? '前往模型库' : 'Open Models',
-              onClick: () => {
-                setActiveSubTab('engines')
-                setEngineGroup('models')
-                setExpandedFamilies((prev) => ({ ...prev, cosyvoice3: true }))
-              },
-            },
-      )
-    } else {
-      onNotify(
-        next === 'breeze-tts-2'
-          ? isZh
-            ? '已切换为 Breeze-TTS-2（本地离线）'
-            : 'Active engine switched to Breeze-TTS-2 (Local)'
-          : isZh
-            ? '已切换为 Gemini 3.8 Flash（云端）'
-            : 'Active engine switched to Gemini 3.8 Flash (Cloud)',
-        'success',
-      )
+    const nextCaps = resolveSpeechCapabilities(next)
+    const ready = isSpeechEngineReady(next, backend)
+    if (isGeminiTtsModel(next)) {
+      if (!backend.has_gemini_key) {
+        setGeminiKeyOpen(true)
+        onNotify(
+          isZh
+            ? '已切换为 Gemini 3.8 Flash 云端引擎，请在下方填入 API Key'
+            : 'Switched to Gemini 3.8 Flash — enter your API Key below',
+          'warning',
+        )
+        window.setTimeout(() => {
+          const el = document.getElementById('cfg-gemini-key') as HTMLInputElement | null
+          el?.focus()
+        }, 80)
+      } else {
+        onNotify(
+          isZh ? '已切换为 Gemini 3.8 Flash（云端）' : 'Active engine switched to Gemini 3.8 Flash (Cloud)',
+          'success',
+        )
+      }
+      return
     }
+    onNotify(
+      ready
+        ? isZh
+          ? `已切换为 ${nextCaps.displayNameZh}（${nextCaps.subLabelZh}）`
+          : `Active engine switched to ${nextCaps.displayNameEn}`
+        : isZh
+          ? `已切换为 ${nextCaps.displayNameZh}，请先前往「模型库」下载安装模型`
+          : `Switched to ${nextCaps.displayNameEn} — install the model in Model library`,
+      ready ? 'success' : 'warning',
+      ready
+        ? undefined
+        : {
+            label: isZh ? '前往模型库' : 'Open Models',
+            onClick: () => {
+              setActiveSubTab('engines')
+              setEngineGroup('models')
+              if (next === 'fish-s2-pro' || next === 'indextts-2.5' || next === 'voxcpm2') {
+                setExpandedFamilies((prev) => ({ ...prev, speechPro: true }))
+              }
+            },
+          },
+    )
   }
 
   const handleSaveGeminiKey = async () => {
@@ -1957,12 +2413,123 @@ export function SettingsView({
     }
   }
 
-  const handleLocalLlmInstall = async () => {
+  const handleBreezeVariantSwitch = async (variant: 'q8_0' | 'bf16') => {
+    if (breezeVariantBusy || breezeBusy) return
+    if ((breezeStatus?.model_variant || 'q8_0') === variant) return
+    setBreezeVariantBusy(true)
+    playUiSound('switch', soundEnabled)
+    try {
+      const st = await apiPost<BreezeStatus & { ok?: boolean }>('/api/local/breeze/variant', { variant })
+      if (st && typeof st.ready === 'boolean') setBreezeLive(st)
+      await refreshHealth()
+      playUiSound('success', soundEnabled)
+      onNotify(
+        variant === 'bf16'
+          ? isZh ? '已切换 Breeze-TTS-2 至 BF16 最高精度（如未下载可点击下载）' : 'Switched Breeze-TTS-2 to BF16 precision'
+          : isZh ? '已切换 Breeze-TTS-2 至 Q8_0 均衡精度' : 'Switched Breeze-TTS-2 to Q8_0',
+        'success',
+      )
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setBreezeVariantBusy(false)
+    }
+  }
+
+  const startBeatsPoll = () => {
+    if (beatsPollRef.current) return
+    beatsPollRef.current = window.setInterval(async () => {
+      try {
+        const st = await apiGet<BeatTrackerStatus & { ok?: boolean }>('/api/local/beats/status')
+        setBeatsLive(st)
+        const dlState = st.install?.state || 'idle'
+        if (!ACTIVE_ADDON_STATES.has(dlState)) {
+          if (beatsPollRef.current) {
+            window.clearInterval(beatsPollRef.current)
+            beatsPollRef.current = null
+          }
+          await refreshHealth()
+          if (st.ready) {
+            playUiSound('success', soundEnabled)
+            onNotify(isZh ? 'Beat This! ONNX 节拍分析模型已就绪' : 'Beat This! ONNX beat tracker ready', 'success')
+          }
+        }
+      } catch {
+        // retry on next tick
+      }
+    }, 1200)
+  }
+
+  const handleBeatsInstall = async () => {
+    if (beatsBusy) return
+    setBeatsBusy(true)
+    playUiSound('spark', soundEnabled)
+    try {
+      const st = await apiPost<BeatTrackerStatus & { ok?: boolean }>('/api/local/beats/install')
+      if (st && typeof st.installed === 'boolean') setBeatsLive(st)
+      startBeatsPoll()
+      onNotify(isZh ? '已开始下载 Beat This! ONNX (84 MB)…' : 'Downloading Beat This! ONNX (84 MB)…')
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setBeatsBusy(false)
+    }
+  }
+
+  const handleBeatsCancel = async () => {
+    if (beatsBusy) return
+    setBeatsBusy(true)
+    playUiSound('tap', soundEnabled)
+    try {
+      await apiPost('/api/local/beats/cancel')
+      const fresh = await apiGet<BeatTrackerStatus & { ok?: boolean }>('/api/local/beats/status')
+      setBeatsLive(fresh)
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setBeatsBusy(false)
+    }
+  }
+
+  const handleLocalLlmSelectTier = async (tierId: string) => {
+    if (llmTierBusy || localLlmBusy) return
+    setLlmTierBusy(true)
+    playUiSound('switch', soundEnabled)
+    try {
+      const st = await apiPost<LocalLlmStatus & { ok?: boolean }>('/api/local/llm/select-tier', {
+        tier_id: tierId,
+      })
+      if (typeof st?.installed === 'boolean') {
+        setLocalLlmLive(st)
+      } else {
+        const fresh = await apiGet<LocalLlmStatus & { ok?: boolean }>('/api/local/llm/status')
+        setLocalLlmLive(fresh)
+      }
+      await refreshHealth()
+      const meta = getLocalLlmTierMeta(tierId)
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh ? `已切换本地写词模型档位：${meta.label_zh}` : `Switched local LLM tier: ${meta.label_en}`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setLlmTierBusy(false)
+    }
+  }
+
+  const handleLocalLlmInstall = async (tierId?: string) => {
     if (localLlmBusy) return
     setLocalLlmBusy(true)
     playUiSound('spark', soundEnabled)
+    const targetTierId = tierId || localLlmStatus?.active_tier || 'qwen3.5-4b-q8'
+    const tierMeta = getLocalLlmTierMeta(targetTierId)
     try {
-      const st = await apiPost<LocalLlmStatus & { ok?: boolean }>('/api/local/llm/install')
+      const st = await apiPost<LocalLlmStatus & { ok?: boolean }>(
+        '/api/local/llm/install',
+        { tier_id: targetTierId },
+      )
       if (typeof st?.installed === 'boolean') {
         setLocalLlmLive(st)
       } else {
@@ -1970,10 +2537,14 @@ export function SettingsView({
         setLocalLlmLive(fresh)
       }
       startLocalLlmPoll()
-      onNotify(isZh ? '已开始下载内置离线 Qwen3.5-4B…' : 'Downloading local Qwen3.5-4B…')
+      onNotify(
+        isZh
+          ? `已开始下载 ${tierMeta.label_zh}…`
+          : `Downloading ${tierMeta.label_en}…`,
+      )
     } catch (err) {
       const msg = formatDesktopError(err, isZh)
-      onNotify(isZh ? `Qwen3.5-4B 下载失败：${msg}` : `Qwen3.5-4B download failed: ${msg}`, 'error')
+      onNotify(isZh ? `本地模型下载失败：${msg}` : `Local LLM download failed: ${msg}`, 'error')
     } finally {
       setLocalLlmBusy(false)
     }
@@ -2356,7 +2927,7 @@ export function SettingsView({
   const asr17Addon = addonById('qwen3_asr_1_7b')
   const activeAsrAddon = activeAsrModelId === 'qwen3_asr_1_7b' ? asr17Addon : asr06Addon
 
-  const visibleSongIds: SongModelId[] = STUDIO_ADDONS
+  const visibleSongIds: SongModelId[] = [...STUDIO_ADDONS, 'ace_music_f16']
   const rawSongModelId = addonsStatus?.song_model || backend.song_model || 'ace_step'
   const activeSongModelId: SongModelId = STUDIO_ADDONS.find(id => id === songPreference) ?? (visibleSongIds.includes(rawSongModelId)
     ? rawSongModelId
@@ -2367,9 +2938,17 @@ export function SettingsView({
   const activeCoverModelId: CoverModelId =
     addonsStatus?.cover_model || backend.cover_model || 'soulx_singer_svc'
   const soulxAddon = addonById('soulx_singer_svc')
-  const yingmusicAddon = addonById('yingmusic_singer_plus')
-  const activeCoverAddon =
-    activeCoverModelId === 'yingmusic_singer_plus' ? yingmusicAddon : soulxAddon
+  const activeCoverAddon = addonById(activeCoverModelId) || soulxAddon
+  const localLlmTiers: LocalLlmTierInfo[] = localLlmStatus?.tiers?.length
+    ? localLlmStatus.tiers
+    : [...LOCAL_LLM_TIERS]
+  const activeLocalLlmTierId =
+    localLlmStatus?.active_tier ||
+    (localLlmStatus?.installed && (localLlmStatus?.model_size_gb ?? 2.6) < 3.0
+      ? 'qwen3.5-4b-q4'
+      : 'qwen3.5-4b-q8')
+  const activeLocalLlmTier =
+    localLlmTiers.find((t) => t.id === activeLocalLlmTierId) || getLocalLlmTierMeta(activeLocalLlmTierId)
 
   const addonMemoryMb = addonsStatus?.memory_mb
 
@@ -2498,9 +3077,18 @@ export function SettingsView({
                       >
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent className="min-w-[230px]">
+                      <SelectContent className="min-w-[260px]">
                         <SelectItem value="breeze-tts-2">
-                          {isZh ? 'Breeze-TTS-2 · 本地离线' : 'Breeze-TTS-2 · Local'}
+                          {isZh ? 'Breeze-TTS-2 · 24k 流式' : 'Breeze-TTS-2 · 24k Stream'}
+                        </SelectItem>
+                        <SelectItem value="voxcpm2">
+                          {isZh ? 'VoxCPM2 · 48k 流式 · Apache-2.0' : 'VoxCPM2 · 48k Stream · Apache-2.0'}
+                        </SelectItem>
+                        <SelectItem value="fish-s2-pro">
+                          {isZh ? 'Fish Audio S2 Pro · 44.1k 流式' : 'Fish Audio S2 Pro · 44.1k Stream'}
+                        </SelectItem>
+                        <SelectItem value="indextts-2.5">
+                          {isZh ? 'IndexTTS-2.5 · 22k 情感解耦' : 'IndexTTS-2.5 · 22k Emotion'}
                         </SelectItem>
                         <SelectItem value="cosyvoice3-tts">
                           {isZh ? 'CosyVoice3 · Apache-2.0' : 'CosyVoice3 · Apache-2.0'}
@@ -2878,11 +3466,28 @@ export function SettingsView({
                             {state.llm.provider === 'local_llm' ? (
                               <div className="space-y-2.5">
                                 <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 rounded-2xl bg-[var(--surface-recessed)]/80 border border-[var(--border-subtle)]">
-                                  <div className="space-y-0.5 min-w-0">
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-[13px] font-medium text-[var(--ink-primary)]">
-                                        Qwen3.5-4B-Q4_K_M (llama.cpp)
-                                      </span>
+                                  <div className="space-y-1 min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <Select
+                                        value={activeLocalLlmTierId}
+                                        disabled={llmTierBusy || localLlmInstalling}
+                                        onValueChange={(tierId) => void handleLocalLlmSelectTier(tierId)}
+                                        className="w-[260px]"
+                                      >
+                                        <SelectTrigger
+                                          aria-label={isZh ? '选择本地写词模型档位' : 'Select local LLM tier'}
+                                          className="h-8 px-2.5 bg-surface-card border-border-default text-[12px] font-medium text-ink-primary"
+                                        >
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent className="min-w-[290px]">
+                                          {localLlmTiers.map((tier) => (
+                                            <SelectItem key={tier.id} value={tier.id}>
+                                              {`${isZh ? tier.label_zh : tier.label_en} (${tier.size_gb.toFixed(1)}G)`}
+                                            </SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
                                       {localInstalled ? (
                                         <span className="inline-flex items-center gap-1 text-[12px] font-mono-tabular px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-emerald-300">
                                           <Check className="w-3 h-3" />
@@ -2890,9 +3495,14 @@ export function SettingsView({
                                         </span>
                                       ) : (
                                         <span className="text-[12px] font-mono-tabular px-2 py-0.5 rounded-full bg-amber-500/12 border border-amber-400/30 text-amber-300">
-                                          {isZh ? '未下载 · 2.6 GB' : 'Not Installed · 2.6 GB'}
+                                          {isZh
+                                            ? `未下载 · ${activeLocalLlmTier.size_gb.toFixed(1)} GB`
+                                            : `Missing · ${activeLocalLlmTier.size_gb.toFixed(1)} GB`}
                                         </span>
                                       )}
+                                    </div>
+                                    <div className="text-[11.5px] text-ink-muted truncate">
+                                      {isZh ? activeLocalLlmTier.desc_zh : activeLocalLlmTier.desc_en}
                                     </div>
                                   </div>
                                   {localInstalled ? (
@@ -2916,7 +3526,7 @@ export function SettingsView({
                                       size="xs"
                                       disabled={localLlmBusy || localLlmInstalling}
                                       soundEnabled={soundEnabled}
-                                      onClick={() => void handleLocalLlmInstall()}
+                                      onClick={() => void handleLocalLlmInstall(activeLocalLlmTierId)}
                                     >
                                       {localLlmInstalling ? (
                                         <Loader2 className="w-3 h-3 animate-spin" />
@@ -2926,11 +3536,11 @@ export function SettingsView({
                                       <span>
                                         {localLlmInstalling
                                           ? isZh
-                                            ? '正在下载 Qwen3.5-4B…'
+                                            ? '正在下载…'
                                             : 'Downloading…'
                                           : isZh
-                                            ? '下载离线 Qwen3.5-4B (2.6 GB)'
-                                            : 'Download Qwen3.5-4B (2.6 GB)'}
+                                            ? `下载 (${activeLocalLlmTier.size_gb.toFixed(1)} GB)`
+                                            : `Download (${activeLocalLlmTier.size_gb.toFixed(1)} GB)`}
                                       </span>
                                     </PillButton>
                                   )}
@@ -3582,7 +4192,14 @@ export function SettingsView({
                   selectBusy,
                   onSelect,
                 }: {
-                  familyKey: 'asr' | 'song' | 'cover'
+                  familyKey:
+                    | 'asr'
+                    | 'song'
+                    | 'cover'
+                    | 'speechPro'
+                    | 'audioClean'
+                    | 'stems'
+                    | 'scoreMidi'
                   icon: ReactNode
                   titleZh: string
                   titleEn: string
@@ -3593,7 +4210,7 @@ export function SettingsView({
                   activeId: T
                   activeAddon?: AddonModelInfo
                   selectBusy: boolean
-                  onSelect: (id: T) => void
+                  onSelect?: (id: T) => void
                 }) => {
                   const isExpanded = expandedFamilies[familyKey]
                   const addonsList = ids.map((id) => ({
@@ -3962,7 +4579,25 @@ export function SettingsView({
                                     : 'text-ink-muted'
 
                                 return (
-                                  <div key={id} className="relative model-child py-2.5">
+                                  <div
+                                    key={id}
+                                    data-settings-target={
+                                      id === 'fish_s2_pro' ||
+                                      id === 'indextts25' ||
+                                      id === 'voxcpm2' ||
+                                      id === 'mossformer2_se_48k' ||
+                                      id === 'sheetsage2' ||
+                                      id === 'muscriptor_large' ||
+                                      id === 'soulx_singer_svs' ||
+                                      id === 'vevo2' ||
+                                      id === 'seed_vc'
+                                        ? id
+                                        : undefined
+                                    }
+                                    className={`relative model-child py-2.5 ${
+                                      highlightedTarget === id ? 'bg-amber-500/[0.08]' : ''
+                                    }`}
+                                  >
                                     <div className={MODEL_ROW_GRID}>
                                       <div className="flex items-start gap-2 min-w-0 pl-12">
                                         {renderLicenseLeading(
@@ -4073,7 +4708,7 @@ export function SettingsView({
                                                   <span>{isZh ? '使用中' : 'Active'}</span>
                                                 </span>
                                               )
-                                            ) : (
+                                            ) : onSelect ? (
                                               <button
                                                 type="button"
                                                 disabled={selectBusy}
@@ -4082,7 +4717,21 @@ export function SettingsView({
                                               >
                                                 <span>{isZh ? '启用' : 'Use'}</span>
                                               </button>
-                                            )}
+                                            ) : loaded ? (
+                                              <button
+                                                type="button"
+                                                disabled={addonUnloading}
+                                                onClick={handleAddonUnload}
+                                                className={MODEL_BTN_NEUTRAL}
+                                              >
+                                                {addonUnloading ? (
+                                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                                ) : (
+                                                  <Power className="w-3 h-3" />
+                                                )}
+                                                <span>{isZh ? '释放内存' : 'Free RAM'}</span>
+                                              </button>
+                                            ) : null}
                                             <button
                                               type="button"
                                               disabled={isBusy}
@@ -4219,7 +4868,9 @@ export function SettingsView({
                                       Breeze-TTS-2
                                     </div>
                                     <div className="text-[13.5px] text-ink-muted truncate leading-4 mt-0.5">
-                                      {isZh ? '本地零样本克隆与配音 · GGUF Q8_0' : 'Local zero-shot clone & TTS · GGUF Q8_0'}
+                                      {isZh
+                                        ? `本地 24k 流式零样本克隆 · GGUF ${(breezeStatus?.model_variant || 'q8_0').toUpperCase()}`
+                                        : `Local 24k streaming clone & TTS · GGUF ${(breezeStatus?.model_variant || 'q8_0').toUpperCase()}`}
                                       {renderNonCommercialSuffix(breezeStatus?.license_tier || 'non_commercial')}
                                     </div>
                                   </div>
@@ -4247,8 +4898,10 @@ export function SettingsView({
                                     : breezeStatus?.running
                                       ? `${((breezeStatus.memory_mb || 4800) / 1024).toFixed(1)} GB`
                                       : breezeStatus?.ready
-                                        ? `${(breezeStatus.model_size_gb || 4.7).toFixed(1)} GB`
-                                        : '5.1 GB',
+                                        ? `${(breezeStatus.model_size_gb || ((breezeStatus.model_variant === 'bf16') ? 6.84 : 4.73)).toFixed(1)} GB`
+                                        : breezeStatus?.model_variant === 'bf16'
+                                          ? '6.8 GB'
+                                          : '4.7 GB',
                                   breezeStatus?.running
                                     ? 'text-emerald-400/90'
                                     : breezeInstalling || !breezeStatus?.ready
@@ -4258,6 +4911,30 @@ export function SettingsView({
                               </div>
 
                               <div className="flex items-center md:justify-end gap-1.5">
+                                <div
+                                  role="group"
+                                  aria-label={isZh ? 'Breeze-TTS-2 精度切换' : 'Breeze-TTS-2 precision'}
+                                  className="inline-flex items-center rounded-[7px] bg-[var(--surface-recessed)] p-0.5 border border-[var(--border-subtle)] shrink-0"
+                                >
+                                  {(['q8_0', 'bf16'] as const).map((v) => {
+                                    const active = (breezeStatus?.model_variant || 'q8_0') === v
+                                    return (
+                                      <button
+                                        key={v}
+                                        type="button"
+                                        disabled={breezeVariantBusy || breezeInstalling}
+                                        onClick={() => void handleBreezeVariantSwitch(v)}
+                                        className={`h-6 px-2 rounded-[5px] font-mono-tabular text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                                          active
+                                            ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] border border-[var(--seg-active-border)]'
+                                            : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] border border-transparent'
+                                        }`}
+                                      >
+                                        {v === 'bf16' ? 'BF16' : 'Q8'}
+                                      </button>
+                                    )
+                                  })}
+                                </div>
                                 {!breezeStatus?.ready ? (
                                   <button
                                     type="button"
@@ -4682,6 +5359,83 @@ export function SettingsView({
                             onSelect: (id) => void handleSelectAsrModel(id),
                           })}
 
+                          {/* Tier 3: 多引擎本地配音 (Fish Audio S2 Pro / IndexTTS-2.5 / VoxCPM2) */}
+                          {renderAddonFamilyRow<AddonId>({
+                            familyKey: 'speechPro',
+                            icon: <Mic className="w-4 h-4" />,
+                            titleZh: '多引擎高表现力配音',
+                            titleEn: 'Pro Local Speech Engines',
+                            subZh: 'Fish S2 Pro · IndexTTS-2.5 · VoxCPM2 48K',
+                            subEn: 'Fish S2 Pro · IndexTTS-2.5 · VoxCPM2 48K',
+                            ids: ['voxcpm2', 'fish_s2_pro', 'fish_s2_pro_bf16', 'indextts25'],
+                            activeId:
+                              engine === 'fish-s2-pro'
+                                ? 'fish_s2_pro'
+                                : engine === 'indextts-2.5'
+                                  ? 'indextts25'
+                                  : 'voxcpm2',
+                            activeAddon:
+                              addonById(
+                                engine === 'fish-s2-pro'
+                                  ? 'fish_s2_pro'
+                                  : engine === 'indextts-2.5'
+                                    ? 'indextts25'
+                                    : 'voxcpm2',
+                              ) || addonById('voxcpm2'),
+                            selectBusy: false,
+                            onSelect: (id) => {
+                              if (id === 'voxcpm2') handleSelectEngine('voxcpm2')
+                              else if (id === 'fish_s2_pro' || id === 'fish_s2_pro_bf16') handleSelectEngine('fish-s2-pro')
+                              else if (id === 'indextts25') handleSelectEngine('indextts-2.5')
+                            },
+                          })}
+
+                          {/* Tier 2: 48kHz 人声清理与去混响 (Voice Isolator + MossFormer2 48K) */}
+                          {renderAddonFamilyRow<AddonId>({
+                            familyKey: 'audioClean',
+                            icon: <AudioLines className="w-4 h-4" />,
+                            titleZh: '人声隔离与 48K 去混响',
+                            titleEn: 'Voice Isolation & 48K Dereverb',
+                            subZh: 'Voice Isolator (保留混响) · MossFormer2 48K 去混响/超分',
+                            subEn: 'Voice Isolator · MossFormer2 SE/SR 48K',
+                            ids: ['voice_isolator', 'mossformer2_se_48k', 'mossformer2_sr_48k'],
+                            activeId: addonById('mossformer2_se_48k')?.installed ? 'mossformer2_se_48k' : 'voice_isolator',
+                            activeAddon: addonById('mossformer2_se_48k')?.installed
+                              ? addonById('mossformer2_se_48k')
+                              : addonById('voice_isolator'),
+                            selectBusy: false,
+                          })}
+
+                          {/* Tier 2: 音乐分轨引擎 (Mel-Band RoFormer 2-Stem + BS-RoFormer 6-Stem F32/Q8) */}
+                          {renderAddonFamilyRow<AddonId>({
+                            familyKey: 'stems',
+                            icon: <SlidersHorizontal className="w-4 h-4" />,
+                            titleZh: '音乐分轨引擎 (RoFormer)',
+                            titleEn: 'Stem Separation (RoFormer)',
+                            subZh: 'Mel-Band 2 轨 F16 · BS-RoFormer 6 轨 F32/Q8',
+                            subEn: 'Mel-Band 2-Stem F16 · BS-RoFormer 6-Stem F32/Q8',
+                            ids: ['mel_band_roformer', 'bs_roformer_6stem_f32', 'bs_roformer_6stem'],
+                            activeId: addonById('mel_band_roformer')?.installed ? 'mel_band_roformer' : 'bs_roformer_6stem',
+                            activeAddon: addonById('mel_band_roformer')?.installed
+                              ? addonById('mel_band_roformer')
+                              : addonById('bs_roformer_6stem'),
+                            selectBusy: false,
+                          })}
+
+                          {/* Tier 3: 扒谱与复调转 MIDI (SheetSage2 FP32 + MuScriptor F32) */}
+                          {renderAddonFamilyRow<AddonId>({
+                            familyKey: 'scoreMidi',
+                            icon: <FileMusic className="w-4 h-4" />,
+                            titleZh: '音频扒谱与复调转 MIDI',
+                            titleEn: 'Score & Polyphonic MIDI',
+                            subZh: 'SheetSage2 (ABC 乐谱) · MuScriptor-Large F32 (.mid)',
+                            subEn: 'SheetSage2 (ABC) · MuScriptor-Large F32 (.mid)',
+                            ids: ['sheetsage2', 'muscriptor_large', 'muscriptor_medium'],
+                            activeId: addonById('muscriptor_large')?.installed ? 'muscriptor_large' : 'sheetsage2',
+                            activeAddon: addonById('sheetsage2') || addonById('muscriptor_large'),
+                            selectBusy: false,
+                          })}
+
                           {/* Single-variant core addons */}
                           {orderedSingleAddons.map((addon) => {
                             const meta = ADDON_UI_META[addon.id]
@@ -4950,22 +5704,134 @@ export function SettingsView({
                             onSelect: (id) => void handleSelectSongModel(id),
                           })}
 
-                          {/* AI 翻唱引擎 */}
-                          {renderAddonFamilyRow<CoverModelId>({
+                          {/* AI 翻唱与乐谱演唱引擎 */}
+                          {renderAddonFamilyRow<AddonId>({
                             familyKey: 'cover',
                             icon: <Music2 className="w-4 h-4" />,
-                            titleZh: 'AI 翻唱引擎',
-                            titleEn: 'AI Cover Engine',
-                            subZh: '保留原词翻唱 · 改词填词翻唱',
-                            subEn: 'Original-lyric & rewritten-lyric cover',
-                            ids: ['soulx_singer_svc', 'yingmusic_singer_plus'],
+                            titleZh: 'AI 翻唱与乐谱演唱引擎',
+                            titleEn: 'AI Cover & Singing Engines',
+                            subZh: 'SoulX SVC/SVS · YingMusic · Vevo2 · SeedVC · ROSVOT',
+                            subEn: 'SoulX SVC/SVS · YingMusic · Vevo2 · SeedVC · ROSVOT',
+                            ids: [
+                              'soulx_singer_svc',
+                              'soulx_singer_svc_f16',
+                              'yingmusic_singer_plus',
+                              'yingmusic_singer_plus_f32',
+                              'vevo2',
+                              'seed_vc',
+                              'soulx_singer_svs',
+                              'rosvot',
+                            ],
                             activeId: activeCoverModelId,
                             activeAddon: activeCoverAddon,
                             selectBusy: coverSelectBusy,
-                            onSelect: (id) => void handleSelectCoverModel(id),
+                            onSelect: (id) => {
+                              if (
+                                id === 'soulx_singer_svc' ||
+                                id === 'soulx_singer_svc_f16' ||
+                                id === 'yingmusic_singer_plus' ||
+                                id === 'yingmusic_singer_plus_f32' ||
+                                id === 'vevo2' ||
+                                id === 'seed_vc'
+                              ) {
+                                void handleSelectCoverModel(id as CoverModelId)
+                              }
+                            },
                           })}
 
-                          {/* Qwen3.5-4B */}
+                          {/* Tier 3: Beat This! ONNX Beat & Downbeat Tracker */}
+                          {(() => {
+                            const inst = beatsStatus?.install ?? null
+                            const isRunningDl = ACTIVE_INSTALL_STATES.has(inst?.state || '')
+                            const isQueuedDl = inst?.state === 'queued'
+                            const isDownloading = isRunningDl || isQueuedDl
+                            const installed = Boolean(beatsStatus?.installed || backend.beats_ready)
+                            return (
+                              <div
+                                data-settings-target="beats"
+                                className={`px-5 py-3 transition-colors ${
+                                  highlightedTarget === 'beats'
+                                    ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
+                                    : ''
+                                }`}
+                              >
+                                <div className={MODEL_ROW_GRID}>
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div className="w-5 flex items-center justify-center text-[var(--mod-song)] shrink-0">
+                                      <Activity className="w-4 h-4" />
+                                    </div>
+                                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                                      {renderLicenseLeading('commercial', 'MIT 可商用', 'MIT')}
+                                      <div className="min-w-0 flex-1">
+                                        <div className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
+                                          Beat This! ONNX
+                                        </div>
+                                        <div className="text-[13.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                          {isZh
+                                            ? 'FP32 节拍 / 强拍网格与 BPM 节拍器检测（免 PyTorch）'
+                                            : 'FP32 beat, downbeat grid & BPM detector (zero PyTorch)'}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center">
+                                    {renderStatusReadout(
+                                      isRunningDl
+                                        ? 'bg-amber-400 animate-pulse'
+                                        : installed
+                                          ? 'bg-slate-400/60 dark:bg-white/35'
+                                          : 'bg-amber-400/85',
+                                      isRunningDl
+                                        ? `${Math.round(inst?.percent ?? 0)}%`
+                                        : installed
+                                          ? isZh ? '已就绪' : 'Ready'
+                                          : isZh ? '未下载' : 'Missing',
+                                      isRunningDl ? undefined : '84 MB',
+                                      isRunningDl || !installed ? 'text-amber-400/90' : 'text-ink-muted',
+                                    )}
+                                  </div>
+                                  <div className="flex items-center md:justify-end gap-1.5">
+                                    {isDownloading ? (
+                                      <button
+                                        type="button"
+                                        disabled={beatsBusy}
+                                        onClick={() => void handleBeatsCancel()}
+                                        className={MODEL_BTN_NEUTRAL}
+                                      >
+                                        <Pause className="w-3 h-3" />
+                                        <span>{isQueuedDl ? (isZh ? '取消' : 'Cancel') : isZh ? '暂停' : 'Pause'}</span>
+                                      </button>
+                                    ) : !installed ? (
+                                      <button
+                                        type="button"
+                                        disabled={beatsBusy}
+                                        onClick={() => void handleBeatsInstall()}
+                                        className={MODEL_BTN_DOWNLOAD}
+                                      >
+                                        {beatsBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                                        <span>{isZh ? '下载' : 'Download'}</span>
+                                      </button>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2 text-[12px] font-medium text-emerald-400/90 whitespace-nowrap">
+                                        <Check className="w-3 h-3" />
+                                        <span>{isZh ? '可用' : 'Ready'}</span>
+                                      </span>
+                                    )}
+                                    <span className="w-7 shrink-0" aria-hidden="true" />
+                                  </div>
+                                </div>
+                                {isDownloading && (
+                                  <LiveProgressBar
+                                    progress={inst}
+                                    fallbackLabel={isZh ? '正在下载 Beat This! ONNX (84 MB)…' : 'Downloading Beat This! ONNX…'}
+                                    isZh={isZh}
+                                  />
+                                )}
+                              </div>
+                            )
+                          })()}
+
+                          {/* Qwen3.5 Local LLM Multi-Tier Card */}
                           {(() => {
                             const inst = localLlmStatus?.install ?? null
                             const isRunningDl = ACTIVE_INSTALL_STATES.has(inst?.state || '')
@@ -4981,7 +5847,7 @@ export function SettingsView({
                                 ? localLlmStatus.partial_mb
                                 : 0
                             const hasPartial = partialMb > 0
-                            const sizeGb = localLlmStatus?.model_size_gb || 2.55
+                            const sizeGb = localLlmStatus?.model_size_gb || activeLocalLlmTier.size_gb || 4.17
                             const sizeLabel = formatCompactSizeMb(sizeGb * 1024)
 
                             return (
@@ -4999,13 +5865,15 @@ export function SettingsView({
                                         localLlmStatus?.license_note,
                                       )}
                                       <div className="min-w-0 flex-1">
-                                        <div className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
-                                          Qwen3.5-4B
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
+                                            {isZh ? '本地写词与导演模型 (Qwen3.5)' : 'Local Director LLM (Qwen3.5)'}
+                                          </span>
                                         </div>
                                         <div className="text-[13.5px] text-ink-muted truncate leading-4 mt-0.5">
                                           {isZh
-                                            ? '离线写词编曲 · AI 导演 · 提示词润色 · Q4_K_M'
-                                            : 'Offline lyrics, director & prompt LLM · Q4_K_M'}
+                                            ? `${activeLocalLlmTier.label_zh} · 离线写词/导演/翻译`
+                                            : `${activeLocalLlmTier.label_en} · Offline lyrics & director`}
                                           {renderNonCommercialSuffix(localLlmStatus?.license_tier)}
                                         </div>
                                       </div>
@@ -5046,7 +5914,7 @@ export function SettingsView({
                                             ? sizeLabel
                                             : hasPartial
                                               ? formatCompactSizeMb(partialMb)
-                                              : '2.6 GB',
+                                              : `${activeLocalLlmTier.size_gb.toFixed(1)} GB`,
                                       running
                                         ? 'text-emerald-400/90'
                                         : isRunningDl || (!installed && !hasPartial)
@@ -5082,7 +5950,7 @@ export function SettingsView({
                                         <button
                                           type="button"
                                           disabled={localLlmBusy}
-                                          onClick={handleLocalLlmInstall}
+                                          onClick={() => void handleLocalLlmInstall(activeLocalLlmTierId)}
                                           className={MODEL_BTN_DOWNLOAD}
                                         >
                                           {localLlmBusy ? (
@@ -5155,13 +6023,43 @@ export function SettingsView({
                                   </div>
                                 </div>
 
+                                <div className="mt-2.5 pl-8 flex flex-wrap items-center gap-1.5">
+                                  {localLlmTiers.map((tier) => {
+                                    const active = tier.id === activeLocalLlmTierId
+                                    return (
+                                      <button
+                                        key={tier.id}
+                                        type="button"
+                                        disabled={llmTierBusy || isDownloading}
+                                        onClick={() => void handleLocalLlmSelectTier(tier.id)}
+                                        title={isZh ? tier.desc_zh : tier.desc_en}
+                                        className={`h-6.5 px-2.5 rounded-[6px] font-mono-tabular text-[11px] border transition-colors cursor-pointer disabled:opacity-50 ${
+                                          active
+                                            ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)] font-medium'
+                                            : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                                        }`}
+                                      >
+                                        <span>
+                                          {tier.id
+                                            .replace(/^qwen3\.5-/i, '')
+                                            .toUpperCase()}
+                                        </span>
+                                        <span className="ml-1 opacity-70">{tier.size_gb.toFixed(1)}G</span>
+                                        {tier.installed && (
+                                          <span className="ml-1 text-emerald-400">●</span>
+                                        )}
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+
                                 {isDownloading && (
                                   <LiveProgressBar
                                     progress={inst}
                                     fallbackLabel={
                                       isQueuedDl
-                                        ? isZh ? '排队等待下载 Qwen3.5-4B…' : 'Queued: Qwen3.5-4B…'
-                                        : isZh ? '正在下载 Qwen3.5-4B (离线写词与导演)…' : 'Downloading Qwen3.5-4B…'
+                                        ? isZh ? `排队等待下载 ${activeLocalLlmTier.label_zh}…` : `Queued: ${activeLocalLlmTier.label_en}…`
+                                        : isZh ? `正在下载 ${activeLocalLlmTier.label_zh}…` : `Downloading ${activeLocalLlmTier.label_en}…`
                                     }
                                     isZh={isZh}
                                   />
@@ -5172,7 +6070,7 @@ export function SettingsView({
                                     <button
                                       type="button"
                                       disabled={localLlmBusy}
-                                      onClick={handleLocalLlmInstall}
+                                      onClick={() => void handleLocalLlmInstall(activeLocalLlmTierId)}
                                       className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[12px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
                                     >
                                       <RotateCcw className="w-3 h-3" />

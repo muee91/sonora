@@ -306,7 +306,10 @@ export const STARTER_RECIPES: StarterRecipe[] = [
   },
 ]
 
-export const ENGINE_CUES: Record<'breeze' | 'cosyvoice3' | 'gemini', VocalCueItem[]> = {
+export const ENGINE_CUES: Record<
+  'breeze' | 'cosyvoice3' | 'fish-s2-pro' | 'indextts-2.5' | 'voxcpm2' | 'gemini',
+  VocalCueItem[]
+> = {
   breeze: [
     { labelZh: '轻笑', labelEn: 'Chuckle', tag: '[轻笑]', category: 'emotion' },
     { labelZh: '笑声', labelEn: 'Laugh', tag: '[笑]', category: 'emotion' },
@@ -339,6 +342,26 @@ export const ENGINE_CUES: Record<'breeze' | 'cosyvoice3' | 'gemini', VocalCueIte
     { labelZh: '嗯哼', labelEn: 'Mn', tag: '<mn>', category: 'action' },
     { labelZh: '气声杂音', labelEn: 'Vocalized Noise', tag: '<vocalized-noise>', category: 'action' },
   ],
+  'fish-s2-pro': [
+    { labelZh: '低语', labelEn: 'Whisper', tag: '[whisper]', category: 'emotion' },
+    { labelZh: '哽咽破音', labelEn: 'Voice Breaking', tag: '[voice breaking]', category: 'emotion' },
+    { labelZh: '叹气', labelEn: 'Sigh', tag: '[sigh]', category: 'breath' },
+    { labelZh: '紧张发笑', labelEn: 'Laughing Nervously', tag: '[laughing nervously]', category: 'emotion' },
+    { labelZh: '兴奋', labelEn: 'Excited', tag: '[excited]', category: 'emotion' },
+    { labelZh: '轻笑', labelEn: 'Chuckle', tag: '[chuckle]', category: 'emotion' },
+    { labelZh: '倒吸气', labelEn: 'Gasp', tag: '[gasp]', category: 'breath' },
+    { labelZh: '咳嗽', labelEn: 'Cough', tag: '[cough]', category: 'action' },
+  ],
+  'indextts-2.5': [
+    { labelZh: '多音字标注', labelEn: 'Pronunciation Override', tag: '<重|chong2>', category: 'emphasis' },
+    { labelZh: '行业读音', labelEn: 'Pinyin Override', tag: '<行|hang2>', category: 'emphasis' },
+    { labelZh: '短停顿', labelEn: 'Short Pause', tag: '，', category: 'breath' },
+    { labelZh: '长留白', labelEn: 'Long Pause', tag: '……', category: 'breath' },
+  ],
+  voxcpm2: [
+    { labelZh: '短停顿', labelEn: 'Short Pause', tag: '，', category: 'breath' },
+    { labelZh: '长留白', labelEn: 'Long Pause', tag: '……', category: 'breath' },
+  ],
   gemini: [
     { labelZh: '轻笑', labelEn: 'Chuckle', tag: '<chuckle>', category: 'emotion' },
     { labelZh: '大笑', labelEn: 'Laugh', tag: '<laugh>', category: 'emotion' },
@@ -351,6 +374,16 @@ export const ENGINE_CUES: Record<'breeze' | 'cosyvoice3' | 'gemini', VocalCueIte
     { labelZh: '咳嗽', labelEn: 'Cough', tag: '<cough>', category: 'action' },
     { labelZh: '清嗓子', labelEn: 'Throat Clear', tag: '<throat-clearing>', category: 'action' },
   ],
+}
+
+export function getEngineCues(model?: string | null): VocalCueItem[] {
+  const raw = (model || '').trim()
+  if (raw === 'cosyvoice3-tts') return ENGINE_CUES.cosyvoice3
+  if (raw === 'fish-s2-pro') return ENGINE_CUES['fish-s2-pro']
+  if (raw === 'indextts-2.5') return ENGINE_CUES['indextts-2.5']
+  if (raw === 'voxcpm2') return ENGINE_CUES.voxcpm2
+  if (raw === 'breeze-tts-2') return ENGINE_CUES.breeze
+  return ENGINE_CUES.gemini
 }
 
 export const STYLE_PRESETS: StylePresetItem[] = [
@@ -507,7 +540,14 @@ export const MASTERING_PRESETS: Record<
 export function sanitizeVoiceModel(modelId?: string | null): EngineId {
   const raw = (modelId || '').trim()
   if (!raw || raw === 'breeze-tts-2') return 'breeze-tts-2'
-  if (raw === 'cosyvoice3-tts') return 'cosyvoice3-tts'
+  if (
+    raw === 'cosyvoice3-tts' ||
+    raw === 'fish-s2-pro' ||
+    raw === 'indextts-2.5' ||
+    raw === 'voxcpm2'
+  ) {
+    return raw
+  }
   if (raw.toLowerCase().startsWith('gemini-')) return raw
   return 'breeze-tts-2'
 }
@@ -693,11 +733,12 @@ export function getDefaultState(): AppState {
       cfgScale: 2.5,
       negativePrompt: '',
       seed: '',
-      autoTranslate: false,
+      autoTranslate: true,
       trackType: 'sfx',
       normalize: true,
       loopCrossfade: false,
       sfxNativeZhMigrated: true,
+      sfxAutoTranslateV2Migrated: true,
     },
     breeze: {
       guidanceScale: null,
@@ -1127,9 +1168,10 @@ export function normalizeAppState(savedInput: unknown): AppState {
 
   const savedSfx = (saved.sfx && typeof saved.sfx === 'object' ? saved.sfx : {}) as Record<string, unknown>
   const mergedSfx: AppState['sfx'] = { ...base.sfx, ...(savedSfx as Partial<AppState['sfx']>) }
-  if (!savedSfx.sfxNativeZhMigrated) {
-    mergedSfx.autoTranslate = false
+  if (!savedSfx.sfxAutoTranslateV2Migrated) {
+    mergedSfx.autoTranslate = true
     mergedSfx.sfxNativeZhMigrated = true
+    mergedSfx.sfxAutoTranslateV2Migrated = true
   }
   if (mergedSfx.trackType !== 'sfx' && mergedSfx.trackType !== 'music' && mergedSfx.trackType !== 'instrument') {
     mergedSfx.trackType = 'sfx'
