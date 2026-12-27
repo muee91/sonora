@@ -1620,6 +1620,7 @@ class ServerBackendBridge:
 
     def _song_addon_ids(self) -> Set[str]:
         ids: Set[str] = {str(x) for x in (getattr(self._srv, "SONG_MODEL_IDS", ()) or ()) if x}
+        ids.update({"ace_music_f16", "yue2", "mulacover", "heartmula"})
         registry = getattr(self._srv, "SONG_REGISTRY", {}) or {}
         for mid, spec in registry.items():
             if isinstance(spec, dict) and spec.get("runtime") == "audiocpp":
@@ -1670,12 +1671,28 @@ class ServerBackendBridge:
         sfx_st = self._srv.sfx_manager.get_status()
         addons_st = self._srv.addon_manager.get_status()
         has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
-        cosy_ready = bool(self._srv.addon_manager.is_installed("cosyvoice3_vc"))
+
+        def _is_addon_ready(aid: str) -> bool:
+            try:
+                return bool(self._srv.addon_manager.is_installed(aid))
+            except Exception:
+                return False
+
+        cosy_ready = _is_addon_ready("cosyvoice3_vc")
+        fish_ready = _is_addon_ready("fish_s2_pro") or _is_addon_ready("fish_s2_pro_bf16")
+        indextts_ready = _is_addon_ready("indextts25")
+        voxcpm2_ready = _is_addon_ready("voxcpm2")
         tts_engines: List[str] = []
         if breeze_st.get("ready"):
             tts_engines.append("breeze-tts-2")
         if cosy_ready:
             tts_engines.append("cosyvoice3-tts")
+        if fish_ready:
+            tts_engines.append("fish-s2-pro")
+        if indextts_ready:
+            tts_engines.append("indextts-2.5")
+        if voxcpm2_ready:
+            tts_engines.append("voxcpm2")
         if has_gemini:
             tts_engines.extend([self._srv.DEFAULT_GEMINI_TTS_MODEL, self._srv.DEFAULT_GEMINI_TTS_LITE_MODEL])
         registry = getattr(self._srv, "SONG_REGISTRY", {}) or {}
@@ -1717,6 +1734,9 @@ class ServerBackendBridge:
             "has_cloud_tts": has_gemini,
             "breeze_ready": bool(breeze_st.get("ready")),
             "cosyvoice3_ready": cosy_ready,
+            "fish_s2_pro_ready": fish_ready,
+            "indextts25_ready": indextts_ready,
+            "voxcpm2_ready": voxcpm2_ready,
             "sfx": bool(sfx_st.get("ready")),
             "sfx_max_duration": float(sfx_st.get("max_duration") or 60.0),
             "song": song_ready,
@@ -1748,7 +1768,7 @@ class ServerBackendBridge:
                 if callable(is_busy) and bool(is_busy()):
                     return True
             addon_mgr = getattr(self._srv, "addon_manager", None)
-            if (not model or model == "cosyvoice3-tts") and addon_mgr is not None:
+            if (not model or model in ("cosyvoice3-tts", "fish-s2-pro", "indextts-2.5", "voxcpm2")) and addon_mgr is not None:
                 is_busy = getattr(addon_mgr, "is_busy", None)
                 if callable(is_busy) and bool(is_busy()):
                     return True
@@ -1949,6 +1969,11 @@ class RemoteGenerateTtsReq(BaseModel):
     model: Optional[str] = Field(default=None, max_length=64)
     language: str = Field(default="zh-CN", max_length=24)
     speed: Optional[float] = Field(default=None, ge=0.5, le=2.0)
+    guidance_scale: Optional[float] = Field(default=None, ge=0.0, le=10.0)
+    emotion_text: str = Field(default="", max_length=300)
+    emotion_alpha: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    ultimate_clone: bool = False
+    prefer_bf16: bool = False
 
 
 class RemoteGenerateSfxReq(BaseModel):
@@ -1981,6 +2006,7 @@ class RemoteGenerateSongReq(BaseModel):
         "ace_step_xl_turbo_q8dit",
         "ace_step_xl_sft_q8dit",
         "ace_music",
+        "ace_music_f16",
         "ace_music_q4",
         "yue2",
         "mulacover",
@@ -3244,6 +3270,8 @@ class RemoteControlManager:
                     "lang": p["lang"],
                     "gender": p["gender"],
                     "source": "builtin",
+                    "has_ref_audio": bool(p.get("ref_audio")),
+                    "has_ref_text": bool(p.get("ref_audio")),
                 }
             )
         for lv in (state.get("localBreezeVoices") or []):
@@ -3258,17 +3286,24 @@ class RemoteControlManager:
                     "source": sanitize_remote_text(lv.get("source"), max_len=24, fallback="clone"),
                     "group": sanitize_remote_text(lv.get("group"), max_len=48),
                     "mood_tag": sanitize_remote_text(lv.get("moodTag"), max_len=48),
+                    "has_ref_audio": bool(str(lv.get("refAudio") or "").strip()),
+                    "has_ref_text": bool(str(lv.get("refText") or "").strip()),
                 }
             )
         if caps.get("has_cloud_tts"):
             for cv in _BUILTIN_CLOUD_VOICES:
-                voices.append(dict(cv))
+                voices.append({**dict(cv), "has_ref_audio": False, "has_ref_text": False})
 
         return {
             "ok": True,
             "capabilities": {
                 "tts": bool(caps.get("tts")),
                 "tts_engines": list(caps.get("tts_engines") or []),
+                "breeze_ready": bool(caps.get("breeze_ready")),
+                "cosyvoice3_ready": bool(caps.get("cosyvoice3_ready")),
+                "fish_s2_pro_ready": bool(caps.get("fish_s2_pro_ready")),
+                "indextts25_ready": bool(caps.get("indextts25_ready")),
+                "voxcpm2_ready": bool(caps.get("voxcpm2_ready")),
                 "sfx": bool(caps.get("sfx")),
                 "song": bool(caps.get("song")),
                 "song_models": list(caps.get("song_models") or []),
@@ -3799,6 +3834,12 @@ class RemoteControlManager:
                     chosen_model = "breeze-tts-2"
                 elif caps.get("cosyvoice3_ready"):
                     chosen_model = "cosyvoice3-tts"
+                elif caps.get("fish_s2_pro_ready"):
+                    chosen_model = "fish-s2-pro"
+                elif caps.get("voxcpm2_ready"):
+                    chosen_model = "voxcpm2"
+                elif caps.get("indextts25_ready"):
+                    chosen_model = "indextts-2.5"
                 elif caps.get("has_cloud_tts"):
                     chosen_model = default_cloud_tts
                 else:
@@ -3806,7 +3847,7 @@ class RemoteControlManager:
             elif chosen_model not in (caps.get("tts_engines") or []):
                 raise HTTPException(status_code=503, detail="所选语音引擎尚未安装或未配置。")
 
-            if chosen_model in ("breeze-tts-2", "cosyvoice3-tts") and voice["is_cloud"]:
+            if chosen_model in ("breeze-tts-2", "cosyvoice3-tts", "fish-s2-pro", "indextts-2.5", "voxcpm2") and voice["is_cloud"]:
                 raise HTTPException(status_code=400, detail=f"{chosen_model} 本地引擎不支持云端音色，请选择本地预设或自定义音色。")
             if chosen_model.startswith("gemini-") and not voice["is_cloud"]:
                 raise HTTPException(status_code=400, detail="云端引擎仅支持标准云端音色。")
@@ -3822,6 +3863,16 @@ class RemoteControlManager:
                 "language": req.language,
                 "speed": req.speed,
             }
+            if req.guidance_scale is not None:
+                synth_kwargs["guidance_scale"] = req.guidance_scale
+            if req.emotion_text.strip():
+                synth_kwargs["emotion_text"] = req.emotion_text.strip()
+            if req.emotion_alpha is not None:
+                synth_kwargs["emotion_alpha"] = req.emotion_alpha
+            if req.ultimate_clone:
+                synth_kwargs["ultimate_clone"] = True
+            if req.prefer_bf16:
+                synth_kwargs["prefer_bf16"] = True
 
             task_id = f"rtask_{secrets.token_urlsafe(16)}"
 
