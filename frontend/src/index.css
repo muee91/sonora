@@ -522,7 +522,11 @@ input[type='range'].dock-volume-slider.is-boosted::-moz-range-thumb {
   }
 }
 
-/* Native macOS window uses transparent titlebar above content; sidebar brand needs no traffic-light offset. */
+/* Immersive macOS TitleBarStyle::Overlay: keep traffic lights clear of sidebar brand */
+html.is-desktop-app.is-macos .sidebar-brand {
+  padding-top: 30px;
+  height: 84px;
+}
 
 [data-drag-region],
 [data-tauri-drag-region] {

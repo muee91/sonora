@@ -2544,17 +2544,20 @@ export function VocalCoverView({
                                       )
                                     }}
                                   >
-                                    <SlidersHorizontal className="w-3 h-3" />
+                                    <SlidersHorizontal
+                                      className={`w-3 h-3 shrink-0 ${remixOpenId === item.id ? '' : 'text-[var(--mod-cover)]'}`}
+                                    />
                                     <span>{isZh ? '重混音量' : 'Remix'}</span>
                                   </PillButton>
                                 )}
                                 <PillButton
-                                  variant="secondary"
+                                  variant="ghost"
                                   size="xs"
                                   soundEnabled={soundEnabled}
+                                  className="px-2 text-[11.5px] gap-1 whitespace-nowrap"
                                   onClick={() => handleDownloadItem(item, activeStem)}
                                 >
-                                  <Download className="w-3 h-3" />
+                                  <Download className="w-3 h-3 text-[var(--signal-accent)] shrink-0" />
                                   <span>WAV</span>
                                 </PillButton>
                                 <PillButton

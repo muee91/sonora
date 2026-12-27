@@ -135,6 +135,7 @@ export interface AudioExportMenuProps {
   ariaLabel?: string
   titleTooltip?: string
   triggerClassName?: string
+  iconClassName?: string
   stopPropagation?: boolean
   align?: 'start' | 'center' | 'end'
   successMode?: 'filename' | 'path'
@@ -157,6 +158,7 @@ export function AudioExportMenu({
   ariaLabel,
   titleTooltip,
   triggerClassName,
+  iconClassName,
   stopPropagation = false,
   align = 'end',
   successMode = 'filename',
@@ -184,7 +186,7 @@ export function AudioExportMenu({
             onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
             className={
               triggerClassName ??
-              'w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-300 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer'
+              'w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-[var(--signal-accent)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer'
             }
           >
             <Download className="w-3.5 h-3.5" />
@@ -198,7 +200,7 @@ export function AudioExportMenu({
             title={resolvedTooltip}
             className={triggerClassName}
           >
-            <Download className="w-3 h-3 shrink-0" />
+            <Download className={`w-3 h-3 shrink-0 ${iconClassName ?? 'text-[var(--signal-accent)]'}`} />
             <span>{triggerLabel ?? txt(COPY.actions.export, isZh)}</span>
           </PillButton>
         )}

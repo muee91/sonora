@@ -2078,7 +2078,7 @@ export function VoiceConvertView({
                                 soundEnabled={soundEnabled}
                                 onClick={() => handleRerollTake(item)}
                               >
-                                <Dices className="w-3 h-3 text-amber-300" />
+                                <Dices className="w-3 h-3 text-[var(--signal-accent)] shrink-0" />
                                 <span>{isZh ? '再换一版' : 'Re-roll'}</span>
                               </PillButton>
                             )}
@@ -2090,12 +2090,12 @@ export function VoiceConvertView({
                             >
                               {item.isSaved ? (
                                 <>
-                                  <BookmarkCheck className="w-3 h-3" />
+                                  <BookmarkCheck className="w-3 h-3 text-emerald-400 shrink-0" />
                                   <span>{isZh ? '已存声优' : 'Saved'}</span>
                                 </>
                               ) : (
                                 <>
-                                  <BookmarkPlus className="w-3 h-3" />
+                                  <BookmarkPlus className="w-3 h-3 text-[var(--mod-voices)] shrink-0" />
                                   <span>{isZh ? '存为声优' : 'Save Voice'}</span>
                                 </>
                               )}

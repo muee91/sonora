@@ -3195,8 +3195,8 @@ export function QuickStudioView({
                             }
                           />
 
-                          <div className="flex items-center justify-between gap-1 mt-3 pt-2.5 border-t border-border-subtle">
-                            <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto subtle-scroll">
+                          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 mt-3 pt-2.5 border-t border-border-subtle">
+                            <div className="flex flex-wrap items-center gap-1 min-w-0">
                               <PillButton
                                 size="xs"
                                 variant="ghost"
@@ -3206,7 +3206,7 @@ export function QuickStudioView({
                                     ? isZh ? '已保存至声优库' : 'Saved to voice library'
                                     : isZh ? '保存为可复用声优' : 'Save as reusable voice'
                                 }
-                                className="px-2 text-[12px] gap-1 whitespace-nowrap shrink-0"
+                                className="px-2 text-[11.5px] gap-1 whitespace-nowrap shrink-0"
                                 onClick={() => handleSaveTakeToVoices(take)}
                               >
                                 {take.isSaved ? (
@@ -3216,7 +3216,7 @@ export function QuickStudioView({
                                   </>
                                 ) : (
                                   <>
-                                    <BookmarkPlus className="w-3 h-3 opacity-75 shrink-0" />
+                                    <BookmarkPlus className="w-3 h-3 text-[var(--mod-voices)] shrink-0" />
                                     <span>{isZh ? '存为声优' : 'Save Voice'}</span>
                                   </>
                                 )}
@@ -3226,10 +3226,10 @@ export function QuickStudioView({
                                 variant="ghost"
                                 soundEnabled={soundEnabled}
                                 title={isZh ? '复用声优、台词与参数' : 'Reuse voice, script & params'}
-                                className="px-2 text-[12px] gap-1 whitespace-nowrap shrink-0"
+                                className="px-2 text-[11.5px] gap-1 whitespace-nowrap shrink-0"
                                 onClick={() => handleReuseTake(take)}
                               >
-                                <RefreshCw className="w-3 h-3 opacity-75 shrink-0" />
+                                <RefreshCw className="w-3 h-3 text-[var(--signal-accent)] shrink-0" />
                                 <span>{isZh ? '复用' : 'Reuse'}</span>
                               </PillButton>
                               {onSendToVoiceConvert && (
@@ -3238,7 +3238,7 @@ export function QuickStudioView({
                                   variant="ghost"
                                   soundEnabled={soundEnabled}
                                   title={isZh ? '送到口播换声' : 'Send to Voice Convert'}
-                                  className="px-2 text-[12px] gap-1 whitespace-nowrap shrink-0"
+                                  className="px-2 text-[11.5px] gap-1 whitespace-nowrap shrink-0"
                                   onClick={() =>
                                     onSendToVoiceConvert({
                                       url: take.audioUrl,
@@ -3247,7 +3247,7 @@ export function QuickStudioView({
                                     })
                                   }
                                 >
-                                  <AudioLines className="w-3 h-3 opacity-75 shrink-0" />
+                                  <AudioLines className="w-3 h-3 text-[var(--mod-vc)] shrink-0" />
                                   <span>{isZh ? '变声' : 'Convert'}</span>
                                 </PillButton>
                               )}
@@ -3262,7 +3262,7 @@ export function QuickStudioView({
                               onNotify={onNotify}
                               triggerVariant="ghost"
                               ariaLabel={`${txt(COPY.actions.export, isZh)} ${take.voiceName}`}
-                              triggerClassName="px-2 text-[12px] gap-1 whitespace-nowrap shrink-0"
+                              triggerClassName="px-2 text-[11.5px] gap-1 whitespace-nowrap shrink-0"
                               successMode="path"
                             />
                           </div>

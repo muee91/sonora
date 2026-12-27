@@ -2565,11 +2565,11 @@ export function SfxView({
                                     </PillButton>}
                                     {!specialLabel(take) && <>
                                     <PillButton
-                                      variant="secondary"
+                                      variant="ghost"
                                       size="xs"
                                       disabled={isGenerating}
                                       soundEnabled={soundEnabled}
-                                      className="px-2 text-[12px] whitespace-nowrap"
+                                      className="px-2 text-[11.5px] whitespace-nowrap gap-1"
                                       onClick={() => {
                                         const freshSeed = Math.floor(10000 + Math.random() * 89999)
                                         handleGenerate({
@@ -2585,17 +2585,17 @@ export function SfxView({
                                         })
                                       }}
                                     >
-                                      <Dices className="w-3 h-3 opacity-75" />
+                                      <Dices className="w-3 h-3 text-[var(--signal-accent)] shrink-0" />
                                       <span>{isZh ? '变奏' : 'Vary'}</span>
                                     </PillButton>
                                     <PillButton
-                                      variant="secondary"
+                                      variant="ghost"
                                       size="xs"
                                       soundEnabled={soundEnabled}
-                                      className="px-2 text-[12px] whitespace-nowrap"
+                                      className="px-2 text-[11.5px] whitespace-nowrap gap-1"
                                       onClick={() => handleReuseParams(take)}
                                     >
-                                      <RotateCcw className="w-3 h-3" />
+                                      <RotateCcw className="w-3 h-3 text-[var(--mod-sfx)] shrink-0" />
                                       <span>{isZh ? '复用' : 'Reuse'}</span>
                                     </PillButton>
                                     </>}
@@ -2606,9 +2606,9 @@ export function SfxView({
                                       isZh={isZh}
                                       soundEnabled={soundEnabled}
                                       onNotify={onNotify}
-                                      triggerVariant="secondary"
+                                      triggerVariant="ghost"
                                       ariaLabel={`${txt(COPY.actions.export, isZh)} ${take.prompt.slice(0, 16)}`}
-                                      triggerClassName="px-2 text-[12px] whitespace-nowrap"
+                                      triggerClassName="px-2 text-[11.5px] whitespace-nowrap gap-1"
                                     />
                                   </div>
 

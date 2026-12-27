@@ -754,7 +754,7 @@ pub fn run() {
             // all 19 views/drawers verified zero clipping/overflow at 1024x680 on 2026-12-22.
             .min_inner_size(1024.0, 680.0)
             .center()
-            .background_color(Color(11, 12, 14, 255))
+            .background_color(Color(20, 17, 13, 255))
             .on_navigation(move |url| {
                 let allowed_port = nav_port.load(Ordering::SeqCst);
                 if is_local_url_for_port(url, allowed_port) {
@@ -777,7 +777,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 builder = builder
-                    .title_bar_style(TitleBarStyle::Transparent)
+                    .title_bar_style(TitleBarStyle::Overlay)
                     .hidden_title(true)
                     .theme(Some(Theme::Dark));
             }
