@@ -54,10 +54,8 @@ import { useSubmitShortcut } from '@/lib/useSubmitShortcut'
 import { submitKey } from '@/lib/shortcuts'
 import { modEnterShortcutLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
-import { useAgentSession } from '@/hooks/useAgentSession'
 import { AgentChat } from '@/components/agent/AgentChat'
-import { AgentRunCard } from '@/components/agent/AgentRunCard'
-import { readAgentAutoApprove, shouldUseSfxDeepAgent, type AgentRunResult } from '@/lib/sonoraAgent'
+import { shouldUseSfxDeepAgent, type AgentRunResult } from '@/lib/sonoraAgent'
 import { COPY, txt } from '../lib/copy'
 import { HISTORY_LIMITS } from '../lib/storage'
 import type { AudioTrack, SfxHistoryItem, SfxTrackType, SfxViewProps } from '../types'
@@ -417,7 +415,7 @@ export function SfxView({
     llm_base_url: state.llm.base_url,
     llm_api_key: state.llm.api_key || '',
   }), [state.llm])
-  const agentSession = useAgentSession({ profile: 'sfx', isZh, llm: agentLlm })
+  const [pendingAgentCmd, setPendingAgentCmd] = useState<{ id: number; text: string } | null>(null)
   const [internalSfxRightPanel, setInternalSfxRightPanel] = useState<'takes' | 'agent'>('takes')
   const sfxRightPanel: 'takes' | 'agent' =
     agentOpen !== undefined ? (agentOpen ? 'agent' : 'takes') : internalSfxRightPanel
@@ -1346,50 +1344,147 @@ export function SfxView({
   const agentTakeKeyRef = useRef('')
   const applySfxAgentResult = (res: AgentRunResult | null) => {
     if (!res || (res.profile && res.profile !== 'sfx')) return
-    if (agentSession.restoredRunId && res.run_id === agentSession.restoredRunId) return
+    const runId = res.run_id || ''
     const lg = res.last_generation && typeof res.last_generation === 'object'
       ? (res.last_generation as Record<string, unknown>)
       : null
-    if (!lg) return
-    const audioUrlRaw = String(lg.audio_url || '')
-    if (!audioUrlRaw) return
-    const key = `${res.run_id || ''}:${audioUrlRaw}`
+    const candidates: Array<{
+      url: string
+      prompt: string
+      effectivePrompt: string
+      duration: number
+      trackType: SfxTrackType
+      steps?: number
+      cfgScale?: number
+      seed?: number | null
+      modelId?: string
+      loopCrossfade?: boolean
+    }> = []
+    const seenUrls = new Set<string>()
+
+    const pushCandidate = (urlRaw: unknown, meta: {
+      prompt?: unknown
+      effectivePrompt?: unknown
+      duration?: unknown
+      trackType?: unknown
+      route?: unknown
+      steps?: unknown
+      cfgScale?: unknown
+      seed?: unknown
+      modelId?: unknown
+      loopCrossfade?: unknown
+    }) => {
+      const rawStr = String(urlRaw || '').trim()
+      if (!rawStr) return
+      const norm = normalizeAudioUrl(rawStr)
+      if (!norm || seenUrls.has(norm)) return
+      seenUrls.add(norm)
+      const route = String(meta.route || '')
+      const rawType = String(meta.trackType || (route === 'sfx_duck_mix' ? 'music' : state.sfx.trackType || 'sfx'))
+      const tType: SfxTrackType = rawType === 'music' || rawType === 'instrument' ? rawType : 'sfx'
+      const pText = String(meta.prompt || res.message || (isZh ? '音效助手生成' : 'Agent take'))
+      candidates.push({
+        url: norm,
+        prompt: pText,
+        effectivePrompt: String(meta.effectivePrompt || pText),
+        duration: Number(meta.duration || 0),
+        trackType: tType,
+        steps: Number(meta.steps || state.sfx.steps || 12),
+        cfgScale: Number(meta.cfgScale || state.sfx.cfgScale || 2.5),
+        seed: typeof meta.seed === 'number' ? meta.seed : null,
+        modelId: String(meta.modelId || ''),
+        loopCrossfade: Boolean(meta.loopCrossfade),
+      })
+    }
+
+    if (Array.isArray(res.artifacts)) {
+      for (const art of res.artifacts) {
+        if (art && art.type === 'audio' && art.url) {
+          pushCandidate(art.url, {
+            prompt: art.title || lg?.prompt || res.message,
+            duration: (art as { duration?: number }).duration || lg?.duration || 0,
+            trackType: lg?.track_type,
+            route: lg?.route,
+          })
+        }
+      }
+    }
+    if (lg && lg.audio_url) {
+      pushCandidate(lg.audio_url, {
+        prompt: lg.prompt || lg.text || res.message,
+        effectivePrompt: lg.effective_prompt,
+        duration: lg.duration,
+        trackType: lg.track_type,
+        route: lg.route,
+        steps: lg.steps,
+        cfgScale: lg.cfg_scale,
+        seed: lg.seed,
+        modelId: lg.model_id,
+        loopCrossfade: lg.loop_crossfade,
+      })
+    }
+
+    if (candidates.length === 0) return
+    const key = `${runId}:${candidates.map((c) => c.url).join('|')}`
     if (agentTakeKeyRef.current === key) return
     agentTakeKeyRef.current = key
-    const normUrl = normalizeAudioUrl(audioUrlRaw)
+
+    const createdAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    let addedNewestId = ''
     setState((prev) => {
-      if (prev.sfxHistory.some((h) => normalizeAudioUrl(h.audioUrl) === normUrl)) return prev
-      const route = String(lg.route || '')
-      const promptText = String(lg.prompt || lg.text || res.message || (isZh ? 'Agent 生成' : 'Agent take'))
-      const rawType = String(lg.track_type || (route === 'mix' ? 'sfx' : prev.sfx.trackType || 'sfx'))
-      const takeType: SfxTrackType = rawType === 'music' || rawType === 'instrument' ? rawType : 'sfx'
-      const take: SfxHistoryItem = {
-        id: `agent_${res.run_id || Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        prompt: promptText,
-        effectivePrompt: String(lg.effective_prompt || promptText),
-        audioUrl: normUrl,
-        duration: Number(lg.duration || 0),
-        sampleRate: 44100,
-        steps: Number(lg.steps || prev.sfx.steps || 12),
-        cfgScale: Number(lg.cfg_scale || prev.sfx.cfgScale || 2.5),
-        seed: typeof lg.seed === 'number' ? lg.seed : null,
-        createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        trackType: takeType,
-        modelId: String(lg.model_id || ''),
-        normalized: prev.sfx.normalize ?? true,
-        loopCrossfade: Boolean(lg.loop_crossfade),
+      const existing = new Set(prev.sfxHistory.map((h) => normalizeAudioUrl(h.audioUrl)))
+      const newTakes: SfxHistoryItem[] = []
+      for (const c of candidates) {
+        if (existing.has(c.url)) continue
+        existing.add(c.url)
+        const id = `agent_${runId || Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+        newTakes.push({
+          id,
+          prompt: c.prompt,
+          effectivePrompt: c.effectivePrompt,
+          audioUrl: c.url,
+          duration: c.duration,
+          sampleRate: 44100,
+          steps: c.steps ?? (prev.sfx.steps || 12),
+          cfgScale: c.cfgScale ?? (prev.sfx.cfgScale || 2.5),
+          seed: c.seed ?? null,
+          createdAt,
+          trackType: c.trackType,
+          modelId: c.modelId || '',
+          normalized: prev.sfx.normalize ?? true,
+          loopCrossfade: Boolean(c.loopCrossfade),
+        })
       }
-      return { ...prev, sfxHistory: [take, ...prev.sfxHistory].slice(0, HISTORY_LIMITS.sfx) }
+      if (newTakes.length === 0) return prev
+      addedNewestId = newTakes[newTakes.length - 1].id
+      return {
+        ...prev,
+        sfxHistory: [...newTakes.reverse(), ...prev.sfxHistory].slice(0, HISTORY_LIMITS.sfx),
+      }
     })
+    if (addedNewestId) {
+      setExpandedSfxId(addedNewestId)
+    }
   }
-  useEffect(() => {
-    applySfxAgentResult(agentSession.result)
-  }, [agentSession.result, isZh, setState])
+
+  const focusedTake = useMemo(() => {
+    const playingMatch = player.track?.id?.startsWith('sfx-track-')
+      ? filteredTakes.find((t) => `sfx-track-${t.id}` === player.track?.id)
+      : undefined
+    if (playingMatch) return playingMatch
+    if (expandedSfxId) {
+      const exp = filteredTakes.find((t) => t.id === expandedSfxId)
+      if (exp) return exp
+    }
+    return filteredTakes[0] || state.sfxHistory[0] || null
+  }, [player.track?.id, filteredTakes, expandedSfxId, state.sfxHistory])
+
+  const latestVoiceTake = state.quickHistory[0] || null
 
   const sfxAgentContext = useMemo(() => ({
     board: 'sfx',
     sfx: state.sfx,
-    sfx_history: state.sfxHistory.slice(0, 12).map((h) => ({
+    sfx_history: state.sfxHistory.slice(0, 40).map((h) => ({
       id: h.id,
       prompt: h.prompt,
       effective_prompt: h.effectivePrompt,
@@ -1398,56 +1493,75 @@ export function SfxView({
       track_type: h.trackType,
       sample_rate: h.sampleRate,
       model_id: h.modelId,
+      loop_crossfade: Boolean(h.loopCrossfade),
     })),
+    focused_sfx_take: focusedTake
+      ? {
+          id: focusedTake.id,
+          prompt: focusedTake.prompt,
+          effective_prompt: focusedTake.effectivePrompt,
+          audio_url: focusedTake.audioUrl,
+          duration: focusedTake.duration,
+          track_type: focusedTake.trackType,
+          loop_crossfade: Boolean(focusedTake.loopCrossfade),
+        }
+      : null,
+    guide_audio: guideSourceUrl
+      ? {
+          name: guideSourceName,
+          source_url: guideSourceUrl,
+          duration: guideSourceDuration,
+          mode: guideMode,
+        }
+      : null,
+    latest_voice_take: latestVoiceTake
+      ? {
+          id: latestVoiceTake.id,
+          voice_name: latestVoiceTake.voiceName,
+          text: latestVoiceTake.text,
+          audio_url: latestVoiceTake.audioUrl,
+          duration: latestVoiceTake.duration,
+        }
+      : null,
     backing_input: backingInput
       ? { name: backingInput.name, source_url: backingInput.sourceUrl }
-      : null,
-    backing_url: backingInput?.sourceUrl || filteredTakes[0]?.audioUrl || state.sfxHistory[0]?.audioUrl || '',
+      : recording.sourceUrl
+        ? { name: recording.name, source_url: recording.sourceUrl }
+        : null,
+    backing_url: backingInput?.sourceUrl || focusedTake?.audioUrl || '',
     recording_url: recording.sourceUrl || '',
-    active_sfx_url: filteredTakes[0]?.audioUrl || state.sfxHistory[0]?.audioUrl || '',
+    active_sfx_url: focusedTake?.audioUrl || '',
     conversation_history: [],
-  }), [state.sfx, state.sfxHistory, backingInput, recording.name, recording.sourceUrl, filteredTakes])
+  }), [
+    state.sfx,
+    state.sfxHistory,
+    focusedTake,
+    guideSourceUrl,
+    guideSourceName,
+    guideSourceDuration,
+    guideMode,
+    latestVoiceTake,
+    backingInput,
+    recording.name,
+    recording.sourceUrl,
+  ])
 
-  const sfxAgentActive = Boolean(agentSession.run || agentSession.running || agentSession.error)
-  const sfxAgentBusy = agentSession.running || agentSession.run?.status === 'waiting_approval'
   const sfxAgentIntent = !accompanying && shouldUseSfxDeepAgent(prompt)
 
-  const runSfxAgent = async (raw: string) => {
+  const dispatchToSfxAgent = (raw: string) => {
     const cmd = raw.trim()
-    if (!cmd || sfxAgentBusy) return
+    if (!cmd) return
     setPrompt('')
-    await agentSession.startRun(cmd, {
-      board: 'sfx',
-      sfx: state.sfx,
-      sfx_history: state.sfxHistory.slice(0, 12).map((h) => ({
-        id: h.id,
-        prompt: h.prompt,
-        effective_prompt: h.effectivePrompt,
-        audio_url: h.audioUrl,
-        duration: h.duration,
-        track_type: h.trackType,
-        sample_rate: h.sampleRate,
-        model_id: h.modelId,
-      })),
-      backing_input: backingInput
-        ? { name: backingInput.name, source_url: backingInput.sourceUrl }
-        : recording.sourceUrl
-          ? { name: recording.name, source_url: recording.sourceUrl }
-          : null,
-      recording_url: recording.sourceUrl || '',
-      active_sfx_url: filteredTakes[0]?.audioUrl || state.sfxHistory[0]?.audioUrl || '',
-      conversation_history: [],
-    }, { autoApprove: readAgentAutoApprove() })
+    setSfxRightPanel('agent')
+    setPendingAgentCmd({ id: Date.now() + Math.floor(Math.random() * 1000), text: cmd })
   }
 
   const submitSfxComposer = () => {
-    if (sfxAgentBusy) return
     const raw = prompt.trim()
     if (!accompanying && shouldUseSfxDeepAgent(raw)) {
-      void runSfxAgent(raw)
+      dispatchToSfxAgent(raw)
       return
     }
-    agentSession.clearRun()
     handleGenerate()
   }
 
@@ -1762,45 +1876,17 @@ export function SfxView({
                   placeholder={promptPlaceholder}
                   className="w-full lg:flex-1 min-h-[120px] rounded-[10px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--border-strong)] resize-none"
                 />
-                {sfxAgentIntent && !sfxAgentActive && (
+                {sfxAgentIntent && (
                   <p className="px-1 text-[11.5px] text-amber-300/85 flex items-center gap-1.5">
                     <Sparkles className="w-3 h-3 shrink-0" />
                     <span>
                       {isZh
-                        ? '检测到检查、检索、混音或多步指令：将由音效 Agent 在当前窗口内执行并验收'
-                        : 'Multi-step / check / search / mix command: the SFX Agent will run and verify it here'}
+                        ? '检测到精修、闪避混音、检索或验收指令：将转入右侧「音效助手」统一执行'
+                        : 'Post-FX / duck-mix / search / check detected: will route to the right SFX Assistant panel'}
                     </span>
                   </p>
                 )}
               </div>
-
-              {sfxAgentActive && (
-                <div className="shrink-0 space-y-1.5">
-                  {agentSession.run?.command && (
-                    <div className="rounded-[9px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-3 py-2 text-[12px] leading-relaxed text-[var(--ink-secondary)] break-words">
-                      <span className="text-[var(--ink-muted)]">{isZh ? '你：' : 'You: '}</span>
-                      {agentSession.run.command}
-                    </div>
-                  )}
-                  <AgentRunCard
-                    title={isZh ? '音效与配乐设计师' : 'Sound & Score Designer'}
-                    run={agentSession.run}
-                    events={agentSession.events}
-                    result={agentSession.result}
-                    running={agentSession.running}
-                    error={agentSession.error}
-                    isZh={isZh}
-                    onApprove={() => void agentSession.handleApprove()}
-                    onReject={() => void agentSession.handleReject()}
-                    onCancel={() => void agentSession.handleCancel()}
-                    onResume={() => void agentSession.handleResume()}
-                    onSuggestionClick={(suggestion) => setPrompt(suggestion)}
-                    onPlayTrack={onPlayTrack}
-                    audioSource="sfx"
-                    compact
-                  />
-                </div>
-              )}
 
               {/* Duration Slider (1 – up to 380s on Medium) + Quick Chips + BPM×Bars Calculator (Rule #8) */}
               <ConcentricCard level="recessed" padding="sm" className="space-y-2 shrink-0">
@@ -2289,7 +2375,6 @@ export function SfxView({
                       variant="primary"
                       size="lg"
                       soundEnabled={soundEnabled}
-                      disabled={sfxAgentBusy}
                       onClick={() => submitSfxComposer()}
                       className="flex-1"
                     >
@@ -2297,8 +2382,8 @@ export function SfxView({
                       <span>
                         {sfxAgentIntent
                           ? isZh
-                            ? '交给音效 Agent 执行'
-                            : 'Run with SFX Agent'
+                            ? '转入音效助手执行'
+                            : 'Send to SFX Assistant'
                           : trackType === 'music'
                             ? isZh
                               ? '生成配乐'
@@ -2357,6 +2442,8 @@ export function SfxView({
                   context={sfxAgentContext}
                   llm={agentLlm}
                   active={isActiveView && sfxRightPanel === 'agent'}
+                  pendingCommand={pendingAgentCmd}
+                  onPendingCommandConsumed={() => setPendingAgentCmd(null)}
                   onResult={(res) => applySfxAgentResult(res)}
                   onPlayTrack={onPlayTrack}
                   onClose={() => setSfxRightPanel('takes')}

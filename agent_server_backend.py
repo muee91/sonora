@@ -1084,3 +1084,19 @@ class SonoraAgentBackend:
         req = Req(**data)
         result = srv.api_sfx_mix(req)
         return result if isinstance(result, dict) else {}
+
+    def postprocess_sfx(self, *, payload: Dict[str, Any], llm_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        srv = self.srv
+        Req = getattr(srv, "SfxPostprocessReq")
+        data = {k: v for k, v in (payload or {}).items() if v is not None and k in Req.model_fields}
+        req = Req(**data)
+        result = srv.api_sfx_postprocess(req)
+        return result if isinstance(result, dict) else {}
+
+    def duck_mix_voice_bgm(self, *, payload: Dict[str, Any], llm_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        srv = self.srv
+        Req = getattr(srv, "SfxDuckMixReq")
+        data = {k: v for k, v in (payload or {}).items() if v is not None and k in Req.model_fields}
+        req = Req(**data)
+        result = srv.api_sfx_duck_mix(req)
+        return result if isinstance(result, dict) else {}

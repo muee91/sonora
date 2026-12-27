@@ -2724,12 +2724,45 @@ def tool_generate_sfx(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
+_SFX_BILINGUAL_SYNONYMS: List[tuple[str, ...]] = [
+    ("雨", "rain", "rainy", "drizzle"),
+    ("雷", "thunder", "storm"),
+    ("风", "wind", "breeze"),
+    ("海", "浪", "ocean", "wave", "sea"),
+    ("火", "柴火", "fire", "campfire", "crackle"),
+    ("钢琴", "piano", "felt"),
+    ("吉他", "guitar", "acoustic"),
+    ("大提琴", "cello"),
+    ("小提琴", "violin", "strings"),
+    ("古筝", "guzheng"),
+    ("鼓", "drum", "drums", "percussion", "beat"),
+    ("贝斯", "bass"),
+    ("悬疑", "紧张", "suspense", "thriller", "tension"),
+    ("温暖", "治愈", "warm", "cozy", "healing"),
+    ("脚步", "footstep", "footsteps", "step"),
+    ("门", "door", "slam", "creak"),
+    ("城市", "街头", "city", "street", "urban"),
+    ("警笛", "siren"),
+    ("转场", "whoosh", "riser", "transition"),
+]
+
+
+def _expand_sfx_query_tokens(query: str) -> List[str]:
+    base = [t for t in _text_tokens(query) if t]
+    low = query.lower()
+    expanded = set(base)
+    for group in _SFX_BILINGUAL_SYNONYMS:
+        if any(term in low or term in expanded for term in group):
+            expanded.update(group)
+    return list(expanded)
+
+
 def tool_search_sfx_library(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     query = str(args.get("query") or "").strip()
     limit = max(1, min(20, int(args.get("limit") or 8)))
     raw = ctx.context.get("sfx_history") or ctx.context.get("sfx_library")
     items = [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
-    tokens = _text_tokens(query)
+    tokens = _expand_sfx_query_tokens(query)
     scored: List[tuple[float, Dict[str, Any]]] = []
     for item in items:
         hay = " ".join(str(item.get(k) or "") for k in ("prompt", "effectivePrompt", "effective_prompt", "trackType", "track_type", "name", "title")).lower()
@@ -2799,6 +2832,138 @@ def tool_mix_sfx(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         artifacts=[artifact],
         state_patch={"last_generation": take, "takes": takes[-12:]},
         suggestions=["运行 evaluate_sfx 检查成品"],
+    )
+
+
+def tool_postprocess_sfx(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
+    resolved = _resolve_board_audio(ctx, args, ["active_sfx_url", "sfx_audio_url", "active_audio_url"], ["sfx_history"])
+    audio_url = resolved["audio_url"]
+    if not audio_url:
+        return _fail("没有可精修的音效，请先生成或指定 audio_url", code="missing_audio")
+    payload: Dict[str, Any] = {"audio_url": audio_url}
+    for key in ("trim_start_sec", "trim_end_sec", "fade_in_sec", "fade_out_sec", "gain_db", "highpass_hz", "lowpass_hz", "stereo_width"):
+        if args.get(key) is not None:
+            try:
+                payload[key] = float(args[key])
+            except (TypeError, ValueError):
+                pass
+    if args.get("seamless_loop") is not None:
+        payload["seamless_loop"] = bool(args["seamless_loop"])
+    if args.get("loop_crossfade_ms") is not None:
+        try:
+            payload["loop_crossfade_ms"] = int(args["loop_crossfade_ms"])
+        except (TypeError, ValueError):
+            pass
+    reverb = str(args.get("reverb_preset") or "none").strip().lower()
+    if reverb in {"none", "room", "hall", "garage", "outdoor"}:
+        payload["reverb_preset"] = reverb
+    if args.get("normalize") is not None:
+        payload["normalize"] = bool(args["normalize"])
+    try:
+        result = _call_backend(ctx, "postprocess_sfx", payload=payload) or {}
+    except Exception as exc:
+        msg = getattr(exc, "detail", None) or str(exc)
+        return _fail(f"音效精修失败：{msg}", code="backend_error")
+    out_url = str(result.get("audio_url") or "").strip()
+    if not out_url:
+        return _fail("音效精修未返回音频地址", code="backend_error")
+    ops = result.get("operations") if isinstance(result.get("operations"), list) else []
+    op_label = " / ".join(str(x) for x in ops[:4]) if ops else "精修"
+    take = {
+        "audio_url": out_url,
+        "duration": result.get("duration") or 0,
+        "route": "sfx_postprocess",
+        "kind": "sfx",
+        "prompt": f"精修：{op_label}",
+        "loop_crossfade": bool(result.get("loop_crossfade")),
+        "track_type": (resolved.get("history_item") or {}).get("track_type") or (resolved.get("history_item") or {}).get("trackType") or "sfx",
+        "created_at": time.time(),
+    }
+    takes = list(ctx.state.get("takes") or []) if isinstance(ctx.state.get("takes"), list) else []
+    takes.append(take)
+    artifact = {
+        "type": "audio",
+        "role": "take",
+        "url": out_url,
+        "title": f"精修：{op_label}"[:32],
+        "duration": take["duration"],
+    }
+    return _ok(
+        f"已完成音效精修（{op_label}），时长 {round(float(take['duration'] or 0), 2)}s",
+        data={"take": take, "result": result, "operations": ops},
+        artifacts=[artifact],
+        state_patch={"last_generation": take, "takes": takes[-12:]},
+        suggestions=["运行 evaluate_sfx 检查响度与削波", "可继续叠加混响或裁剪淡出"],
+    )
+
+
+def tool_duck_mix_voice_bgm(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
+    latest_voice = ctx.context.get("latest_voice_take") if isinstance(ctx.context.get("latest_voice_take"), dict) else {}
+    quick = _history_items(ctx, ["quick_history"])
+    voice_url = str(
+        args.get("voice_url")
+        or latest_voice.get("audio_url")
+        or latest_voice.get("audioUrl")
+        or ctx.context.get("recording_url")
+        or (quick[0].get("audio_url") or quick[0].get("audioUrl") if quick else "")
+        or ""
+    ).strip()
+    focused_sfx = ctx.context.get("focused_sfx_take") if isinstance(ctx.context.get("focused_sfx_take"), dict) else {}
+    sfx_hist = _history_items(ctx, ["sfx_history"])
+    bgm_url = str(
+        args.get("bgm_url")
+        or ctx.context.get("active_sfx_url")
+        or focused_sfx.get("audio_url")
+        or focused_sfx.get("audioUrl")
+        or ctx.context.get("backing_url")
+        or (sfx_hist[0].get("audio_url") or sfx_hist[0].get("audioUrl") if sfx_hist else "")
+        or ""
+    ).strip()
+    if not voice_url:
+        return _fail("未找到可用的配音或录音（请先在配音台生成一句旁白，或传入 voice_url）", code="missing_audio")
+    if not bgm_url:
+        return _fail("未找到可用的背景配乐（请先生成一段配乐，或传入 bgm_url）", code="missing_audio")
+    payload: Dict[str, Any] = {"voice_url": voice_url, "bgm_url": bgm_url}
+    for key in ("voice_db", "bgm_db", "duck_amount", "intro_pad_sec", "outro_pad_sec", "bgm_fade_in_sec", "bgm_fade_out_sec"):
+        if args.get(key) is not None:
+            try:
+                payload[key] = float(args[key])
+            except (TypeError, ValueError):
+                pass
+    try:
+        result = _call_backend(ctx, "duck_mix_voice_bgm", payload=payload) or {}
+    except Exception as exc:
+        msg = getattr(exc, "detail", None) or str(exc)
+        return _fail(f"自动闪避混音失败：{msg}", code="backend_error")
+    out_url = str(result.get("audio_url") or "").strip()
+    if not out_url:
+        return _fail("自动闪避混音未返回音频地址", code="backend_error")
+    take = {
+        "audio_url": out_url,
+        "duration": result.get("duration") or 0,
+        "route": "sfx_duck_mix",
+        "kind": "sfx",
+        "track_type": "music",
+        "prompt": "配音 + 配乐自动闪避混音",
+        "voice_url": voice_url,
+        "bgm_url": bgm_url,
+        "created_at": time.time(),
+    }
+    takes = list(ctx.state.get("takes") or []) if isinstance(ctx.state.get("takes"), list) else []
+    takes.append(take)
+    artifact = {
+        "type": "audio",
+        "role": "take",
+        "url": out_url,
+        "title": "配音 + 配乐自动闪避",
+        "duration": take["duration"],
+    }
+    return _ok(
+        f"已完成配音 + 配乐自动闪避混音，成品时长 {round(float(take['duration'] or 0), 2)}s",
+        data={"take": take, "result": result},
+        artifacts=[artifact],
+        state_patch={"last_generation": take, "takes": takes[-12:]},
+        suggestions=["运行 evaluate_sfx 检查母带削波与响度", "如需调整背景音量可改 bgm_db 或 duck_amount 重混"],
     )
 
 
@@ -3352,6 +3517,40 @@ class ToolRegistry:
                 "backing_db": {"type": "number"},
             }),
             tool_mix_sfx, side_effect="expensive", requires_approval=True,
+        ))
+        self.register(ToolSpec(
+            "postprocess_sfx", "对已有音效/配乐执行确定性 FFmpeg 后期精修（裁剪、淡入淡出、无缝循环、增益、高/低通滤波、混响预设、立体声展宽）。",
+            _schema({
+                "audio_url": {"type": "string"},
+                "trim_start_sec": {"type": "number"},
+                "trim_end_sec": {"type": "number"},
+                "fade_in_sec": {"type": "number"},
+                "fade_out_sec": {"type": "number"},
+                "seamless_loop": {"type": "boolean"},
+                "loop_crossfade_ms": {"type": "integer"},
+                "gain_db": {"type": "number"},
+                "highpass_hz": {"type": "number"},
+                "lowpass_hz": {"type": "number"},
+                "reverb_preset": {"type": "string", "enum": ["none", "room", "hall", "garage", "outdoor"]},
+                "stereo_width": {"type": "number"},
+                "normalize": {"type": "boolean"},
+            }),
+            tool_postprocess_sfx, side_effect="write", requires_approval=False,
+        ))
+        self.register(ToolSpec(
+            "duck_mix_voice_bgm", "跨板块将配音旁白与背景配乐做 sidechain 自动闪避混音（BGM 自动循环铺满、说话压低、停顿抬起、首尾渐入渐出）。",
+            _schema({
+                "voice_url": {"type": "string"},
+                "bgm_url": {"type": "string"},
+                "voice_db": {"type": "number"},
+                "bgm_db": {"type": "number"},
+                "duck_amount": {"type": "number"},
+                "intro_pad_sec": {"type": "number"},
+                "outro_pad_sec": {"type": "number"},
+                "bgm_fade_in_sec": {"type": "number"},
+                "bgm_fade_out_sec": {"type": "number"},
+            }),
+            tool_duck_mix_voice_bgm, side_effect="write", requires_approval=False,
         ))
         self.register(ToolSpec(
             "evaluate_sfx", "对音效/配乐结果做客观验收：文件、时长、响度、削波、静音与尾部静音。",

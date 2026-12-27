@@ -39,5 +39,8 @@ describe('shouldUseSfxDeepAgent', () => {
     expect(shouldUseSfxDeepAgent('对比最近两条音效')).toBe(true)
     expect(shouldUseSfxDeepAgent('记住我喜欢干净少混响的音效')).toBe(true)
     expect(shouldUseSfxDeepAgent('生成一段 8 秒音效然后验收')).toBe(true)
+    expect(shouldUseSfxDeepAgent('去掉开头 1 秒、结尾淡出 2 秒并做成无缝循环')).toBe(true)
+    expect(shouldUseSfxDeepAgent('给当前音效加地下车库混响并滤掉低频底噪')).toBe(true)
+    expect(shouldUseSfxDeepAgent('给刚才的配音配一段钢琴底乐并自动闪避')).toBe(true)
   })
 })

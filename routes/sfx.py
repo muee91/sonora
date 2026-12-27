@@ -67,6 +67,201 @@ def api_sfx_mix(req: BackingMixReq):
     return {"id": uid, "audio_url": f"/workspace_audio/sfx/{output.name}", "duration": _s.probe_duration(output)}
 
 
+_REVERB_PRESETS: Dict[str, str] = {
+    "room": "aecho=0.8:0.75:28|54:0.28|0.16",
+    "hall": "aecho=0.8:0.85:65|130|210:0.42|0.28|0.16",
+    "garage": "aecho=0.85:0.88:42|95|168:0.50|0.34|0.22",
+    "outdoor": "aecho=0.85:0.7:110|240:0.26|0.12",
+}
+
+
+class SfxPostprocessReq(BaseModel):
+    audio_url: str = Field(min_length=1, max_length=512)
+    trim_start_sec: Optional[float] = Field(default=None, ge=0.0, le=380.0)
+    trim_end_sec: Optional[float] = Field(default=None, gt=0.0, le=380.0)
+    fade_in_sec: float = Field(default=0.0, ge=0.0, le=30.0)
+    fade_out_sec: float = Field(default=0.0, ge=0.0, le=30.0)
+    seamless_loop: bool = False
+    loop_crossfade_ms: int = Field(default=200, ge=50, le=1000)
+    gain_db: float = Field(default=0.0, ge=-24.0, le=18.0)
+    highpass_hz: Optional[float] = Field(default=None, ge=20.0, le=2000.0)
+    lowpass_hz: Optional[float] = Field(default=None, ge=200.0, le=20000.0)
+    reverb_preset: Literal["none", "room", "hall", "garage", "outdoor"] = "none"
+    stereo_width: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+    normalize: bool = True
+
+
+@router.post("/api/sfx/postprocess")
+def api_sfx_postprocess(req: SfxPostprocessReq):
+    src = _s.resolve_local_audio(req.audio_url)
+    if not src.is_file():
+        raise HTTPException(404, "源音频文件已移除或不存在")
+    src_dur = _s.probe_duration(src)
+    if not (0.0 < src_dur <= 380.0):
+        raise HTTPException(400, "源音频时长无效（需在 0–380 秒内）")
+
+    start = float(req.trim_start_sec) if req.trim_start_sec is not None else 0.0
+    end = min(float(req.trim_end_sec), src_dur) if req.trim_end_sec is not None else src_dur
+    eff_dur = end - start
+    if eff_dur < 0.2:
+        raise HTTPException(400, "裁剪后的音频时长至少需要 0.2 秒")
+
+    filters: List[str] = []
+    ops: List[str] = []
+    if start > 0.005 or end < src_dur - 0.005:
+        filters.append(f"atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS")
+        ops.append(f"trim {start:.2f}s-{end:.2f}s")
+    if req.highpass_hz is not None:
+        filters.append(f"highpass=f={float(req.highpass_hz):.1f}")
+        ops.append(f"highpass {int(round(req.highpass_hz))}Hz")
+    if req.lowpass_hz is not None:
+        filters.append(f"lowpass=f={float(req.lowpass_hz):.1f}")
+        ops.append(f"lowpass {int(round(req.lowpass_hz))}Hz")
+    if req.reverb_preset != "none":
+        preset_filter = _REVERB_PRESETS.get(req.reverb_preset)
+        if preset_filter:
+            filters.append(preset_filter)
+            ops.append(f"reverb:{req.reverb_preset}")
+    if req.stereo_width is not None and abs(float(req.stereo_width) - 1.0) > 0.02:
+        filters.append(f"stereotools=mlev=1:slev={float(req.stereo_width):.2f}")
+        ops.append(f"width {float(req.stereo_width):.2f}")
+    if abs(float(req.gain_db)) > 0.05:
+        filters.append(f"volume={float(req.gain_db):.2f}dB")
+        ops.append(f"gain {float(req.gain_db):+.1f}dB")
+    if req.fade_in_sec > 0.01:
+        fd_in = min(float(req.fade_in_sec), eff_dur * 0.45)
+        filters.append(f"afade=t=in:st=0:d={fd_in:.3f}")
+        ops.append(f"fade_in {fd_in:.2f}s")
+    if req.fade_out_sec > 0.01:
+        fd_out = min(float(req.fade_out_sec), eff_dur * 0.45)
+        filters.append(f"afade=t=out:st={max(0.0, eff_dur - fd_out):.3f}:d={fd_out:.3f}")
+        ops.append(f"fade_out {fd_out:.2f}s")
+    filters.append("alimiter=limit=0.95:level=false")
+
+    _s.SFX_DIR.mkdir(parents=True, exist_ok=True)
+    uid = f"sfx_{uuid.uuid4().hex}"
+    output = _s.SFX_DIR / f"{uid}.wav"
+    try:
+        _s.run_ffmpeg(
+            [
+                "ffmpeg", "-nostdin", "-y", "-i", str(src),
+                "-af", ",".join(filters),
+                "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
+                str(output),
+            ],
+            err_prefix="音效精修失败",
+        )
+        did_loop = False
+        if req.seamless_loop and output.is_file():
+            did_loop = bool(_s._apply_loop_crossfade_wav(output, fade_ms=int(req.loop_crossfade_ms)))
+            if did_loop:
+                ops.append(f"loop {int(req.loop_crossfade_ms)}ms")
+        if req.normalize and output.is_file():
+            _s.normalize_sfx_wav(output)
+            ops.append("normalize")
+    except Exception:
+        output.unlink(missing_ok=True)
+        raise
+
+    return {
+        "ok": True,
+        "id": uid,
+        "audio_url": f"/workspace_audio/sfx/{output.name}",
+        "duration": round(_s.probe_duration(output), 3),
+        "loop_crossfade": did_loop,
+        "operations": ops,
+    }
+
+
+class SfxDuckMixReq(BaseModel):
+    voice_url: str = Field(min_length=1, max_length=512)
+    bgm_url: str = Field(min_length=1, max_length=512)
+    voice_db: float = Field(default=0.0, ge=-24.0, le=12.0)
+    bgm_db: float = Field(default=-8.0, ge=-36.0, le=6.0)
+    duck_amount: float = Field(default=0.65, ge=0.0, le=1.0)
+    intro_pad_sec: float = Field(default=0.6, ge=0.0, le=10.0)
+    outro_pad_sec: float = Field(default=2.0, ge=0.0, le=15.0)
+    bgm_fade_in_sec: float = Field(default=0.8, ge=0.0, le=10.0)
+    bgm_fade_out_sec: float = Field(default=2.0, ge=0.0, le=12.0)
+
+
+@router.post("/api/sfx/duck-mix")
+def api_sfx_duck_mix(req: SfxDuckMixReq):
+    voice = _s.resolve_local_audio(req.voice_url)
+    bgm = _s.resolve_local_audio(req.bgm_url)
+    if not voice.is_file() or not bgm.is_file():
+        raise HTTPException(404, "配音或背景配乐文件已移除或不存在")
+    voice_dur = _s.probe_duration(voice)
+    bgm_dur = _s.probe_duration(bgm)
+    if not (0.0 < voice_dur <= 380.0) or not (0.0 < bgm_dur <= 380.0):
+        raise HTTPException(400, "配音或配乐时长无效（需在 0–380 秒内）")
+
+    intro = float(req.intro_pad_sec)
+    outro = float(req.outro_pad_sec)
+    total_dur = min(380.0, voice_dur + intro + outro)
+    delay_ms = int(round(intro * 1000.0))
+
+    bgm_chain = [
+        "aformat=sample_rates=48000:channel_layouts=stereo",
+        f"atrim=0:{total_dur:.3f}",
+        "asetpts=PTS-STARTPTS",
+        f"volume={float(req.bgm_db):.2f}dB",
+    ]
+    if req.bgm_fade_in_sec > 0.01:
+        fi = min(float(req.bgm_fade_in_sec), total_dur * 0.45)
+        bgm_chain.append(f"afade=t=in:st=0:d={fi:.3f}")
+    if req.bgm_fade_out_sec > 0.01:
+        fo = min(float(req.bgm_fade_out_sec), total_dur * 0.45)
+        bgm_chain.append(f"afade=t=out:st={max(0.0, total_dur - fo):.3f}:d={fo:.3f}")
+
+    duck_val = max(0.0, min(1.0, float(req.duck_amount)))
+    if duck_val > 0.05:
+        ratio = 2.0 + 8.0 * duck_val
+        duck_stage = f"[b_pre][v_sc]sidechaincompress=threshold=0.025:ratio={ratio:.2f}:attack=25:release=360:makeup=1[b_duck]"
+    else:
+        duck_stage = "[b_pre]anull[b_duck]"
+
+    voice_stage = (
+        f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+        f"volume={float(req.voice_db):.2f}dB,"
+        f"adelay={delay_ms}|{delay_ms},"
+        f"apad=whole_dur={total_dur:.3f},"
+        f"asplit=2[v_mix][v_sc]"
+    )
+    bgm_stage = f"[1:a]{','.join(bgm_chain)}[b_pre]"
+    mix_stage = "[v_mix][b_duck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=false"
+    filter_complex = ";".join([voice_stage, bgm_stage, duck_stage, mix_stage])
+
+    _s.SFX_DIR.mkdir(parents=True, exist_ok=True)
+    uid = f"sfx_{uuid.uuid4().hex}"
+    output = _s.SFX_DIR / f"{uid}.wav"
+    try:
+        _s.run_ffmpeg(
+            [
+                "ffmpeg", "-nostdin", "-y",
+                "-i", str(voice),
+                "-stream_loop", "-1", "-i", str(bgm),
+                "-filter_complex", filter_complex,
+                "-t", f"{total_dur:.3f}",
+                "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
+                str(output),
+            ],
+            err_prefix="自动闪避混音失败",
+        )
+    except Exception:
+        output.unlink(missing_ok=True)
+        raise
+
+    return {
+        "ok": True,
+        "id": uid,
+        "audio_url": f"/workspace_audio/sfx/{output.name}",
+        "duration": round(_s.probe_duration(output), 3),
+        "voice_duration": round(voice_dur, 3),
+        "duck_amount": duck_val,
+    }
+
+
 class RollNote(BaseModel):
     midi: int = Field(ge=0, le=127)
     startBeat: float = Field(ge=0, le=4096)
@@ -733,6 +928,8 @@ def api_sfx_generate(req: SfxGenerateReq):
 __all__ = [
     "AccompanimentReq",
     "BackingMixReq",
+    "SfxDuckMixReq",
+    "SfxPostprocessReq",
     "RollNote",
     "RollReq",
     "SfxAccompanyReq",
@@ -751,9 +948,11 @@ __all__ = [
     "api_sfx_cancel",
     "api_sfx_cancel_accompaniment",
     "api_sfx_delete_model",
+    "api_sfx_duck_mix",
     "api_sfx_generate",
     "api_sfx_install",
     "api_sfx_mix",
+    "api_sfx_postprocess",
     "api_sfx_roll",
     "api_sfx_select",
     "api_sfx_status",

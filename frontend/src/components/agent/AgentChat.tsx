@@ -52,12 +52,22 @@ const PROFILE_COPY: Record<AgentProfileId, { zh: string; en: string; zhDesc: str
   sfx: {
     zh: '音效与配乐设计师',
     en: 'Sound & Score Designer',
-    zhDesc: '生成音效/配乐、检索历史、混音与验收',
-    enDesc: 'Generate SFX/score, search history, mix and verify',
-    zhPlaceholder: '例如：来一段 8 秒的雨夜窗檐音效；生成 12 秒悬疑配乐…',
-    enPlaceholder: 'e.g. Make an 8s rainy window sound; generate a 12s suspense cue…',
-    zhQuick: ['来一段 8 秒的雨夜窗檐音效', '生成一段 12 秒悬疑感配乐', '在历史里找一下雨声', '检查最近生成的音效时长和削波'],
-    enQuick: ['Make an 8s rainy window sound', 'Generate a 12s suspense cue', 'Find rain sounds in history', 'Check the latest SFX take'],
+    zhDesc: '生成音效/配乐、FFmpeg 后期精修、配音+配乐自动闪避与中英检索',
+    enDesc: 'Generate SFX/score, FFmpeg post-FX, voice+BGM ducking & search',
+    zhPlaceholder: '例如：去掉开头 1 秒并淡出 2 秒；给刚才配音配一段钢琴底乐并自动闪避…',
+    enPlaceholder: 'e.g. Trim first 1s, fade out 2s and loop; duck a soft piano bed under my latest voiceover…',
+    zhQuick: [
+      '给刚才的配音自动配一段克制钢琴底乐并做闪避混音',
+      '把当前音效去掉开头 1 秒、结尾淡出 2 秒并做成无缝循环',
+      '给当前音效加一点地下车库混响并滤掉 80Hz 以下低频底噪',
+      '在历史里找一下雨声或雷雨素材',
+    ],
+    enQuick: [
+      'Duck a restrained piano bed under my latest voiceover',
+      'Trim first 1s, fade out 2s and make a seamless loop',
+      'Add subtle garage reverb and highpass below 80Hz',
+      'Find rain or thunder clips in history',
+    ],
   },
 }
 
@@ -122,6 +132,8 @@ export function AgentChat({
   onPlayTrack,
   asrEngine,
   onNotify,
+  pendingCommand,
+  onPendingCommandConsumed,
 }: {
   profile: AgentProfileId
   isZh: boolean
@@ -144,6 +156,10 @@ export function AgentChat({
   asrEngine?: string
   /** Optional toast callback to surface non-blocking warnings (e.g. ASR fallback). */
   onNotify?: (message: string, tone?: 'default' | 'success' | 'warning' | 'error') => void
+  /** Optional external one-shot command dispatched by the host composer into this single session. */
+  pendingCommand?: { id: number; text: string } | null
+  /** Fired once pendingCommand has been submitted to this session. */
+  onPendingCommandConsumed?: () => void
 }) {
   const copy = PROFILE_COPY[profile]
   const audioSource = profileAudioSource(profile)
@@ -181,6 +197,7 @@ export function AgentChat({
   const notifiedResultRef = useRef<Set<string>>(new Set())
 
   const historyHydratedRef = useRef(false)
+  const consumedCommandIdRef = useRef<number | null>(null)
   useEffect(() => {
     const restoredId = session.restoredRunId
     if (restoredId) notifiedResultRef.current.add(restoredId)
@@ -323,6 +340,15 @@ export function AgentChat({
     setAttachmentWarning('')
     await session.startRun(command, mergedContext, { autoApprove })
   }
+
+  useEffect(() => {
+    if (!pendingCommand || !pendingCommand.text.trim()) return
+    if (consumedCommandIdRef.current === pendingCommand.id) return
+    if (session.running || attachmentUploading || session.run?.status === 'waiting_approval') return
+    consumedCommandIdRef.current = pendingCommand.id
+    onPendingCommandConsumed?.()
+    void handleSend(pendingCommand.text)
+  }, [pendingCommand, session.running, attachmentUploading, session.run?.status])
 
   const handleReset = () => {
     session.resetSession()

@@ -74,6 +74,16 @@ class FakeBoardBackend:
         self.mix_calls.append(dict(payload or {}))
         return {"ok": True, "audio_url": f"file://{self.sfx_wav}", "duration": self.sfx_duration}
 
+    def postprocess_sfx(self, *, payload=None, llm_config=None, **kwargs):
+        p = dict(payload or {})
+        self.mix_calls.append({"postprocess": True, **p})
+        return {"ok": True, "audio_url": f"file://{self.sfx_wav}", "duration": 6.0, "loop_crossfade": bool(p.get("seamless_loop")), "operations": ["trim 1.00s-7.00s", "fade_out 1.50s"]}
+
+    def duck_mix_voice_bgm(self, *, payload=None, llm_config=None, **kwargs):
+        p = dict(payload or {})
+        self.mix_calls.append({"duck_mix": True, **p})
+        return {"ok": True, "audio_url": f"file://{self.sfx_wav}", "duration": 6.6, "voice_duration": 4.0, "duck_amount": p.get("duck_amount", 0.65)}
+
     def direct_longform_script(self, *, payload=None, llm_config=None, **kwargs):
         self.director_calls.append(dict(payload or {}))
         return {
@@ -154,8 +164,10 @@ class ProfileToolTests(unittest.TestCase):
     def test_profiles_filter_tools_and_block_cross_board_calls(self):
         reg = ToolRegistry()
         self.assertEqual(len(reg.specs(allowed=allowed_tools("voice"))), 22)
-        self.assertEqual(len(reg.specs(allowed=allowed_tools("sfx"))), 10)
-        self.assertEqual(len(reg.specs()), 38)
+        self.assertEqual(len(reg.specs(allowed=allowed_tools("sfx"))), 12)
+        self.assertEqual(len(reg.specs()), 40)
+        self.assertFalse(reg.get("postprocess_sfx").requires_approval)
+        self.assertFalse(reg.get("duck_mix_voice_bgm").requires_approval)
         self.assertTrue(reg.get("synthesize_voice").requires_approval)
         self.assertTrue(reg.get("voice_convert").requires_approval)
         self.assertTrue(reg.get("batch_render_longform").requires_approval)

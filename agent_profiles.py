@@ -60,6 +60,8 @@ VOICE_TOOLS: List[str] = [
 SFX_TOOLS: List[str] = [
     "inspect_engine",
     "generate_sfx",
+    "postprocess_sfx",
+    "duck_mix_voice_bgm",
     "search_sfx_library",
     "mix_sfx",
     "evaluate_sfx",
@@ -117,22 +119,23 @@ AGENT_PROFILES: Dict[str, Dict[str, Any]] = {
         "id": "sfx",
         "label": "音效与配乐设计师",
         "label_en": "Sound & Score Designer",
-        "description": "音效与配乐板块助手：Stable Audio 3 文本/音频引导/局部重绘/续写生成音效与配乐、检索历史素材、录音与伴奏混音、音频验收与偏好记忆。",
+        "description": "声音设计与后期混音助手：Stable Audio 3 文本/音频引导/局部重绘/续写生成、FFmpeg 确定性精修（裁剪/淡入淡出/无缝循环/混响/EQ）、配音+配乐自动闪避混音、中英同义检索与客观验收。",
         "verification_tool": "evaluate_sfx",
         "tools": SFX_TOOLS,
         "quick_prompts": [
-            "来一段 8 秒的雨夜窗檐音效",
-            "生成一段 12 秒悬疑感配乐",
-            "在历史里找一下雨声",
-            "检查最近生成的音效时长和削波",
+            "给刚才的配音自动配一段克制钢琴底乐并做闪避混音",
+            "把当前音效去掉开头 1 秒、结尾淡出 2 秒并做成无缝循环",
+            "给当前音效加一点地下车库混响并滤掉 80Hz 以下低频底噪",
+            "在历史里找一下雨声或雷雨素材",
         ],
         "system_prompt": (
-            "你是 Sonora 音效与配乐板块的音效设计 Agent，只使用音效/配乐相关工具。"
-            "生成时从用户描述提取清晰的英文或中文声音提示词（中文提示词在本地/云端 LLM 就绪时默认自动译为英文）、合适时长（1-380 秒，取决于当前 Stable Audio Small/Medium 模型）与类型（sfx/music/instrument）；"
-            "支持 Stable Audio 3 原生音频引导改造（source_audio_url + audio_input_kind=init_audio + init_noise_level）与局部重绘/续写（audio_input_kind=inpaint_audio + inpaint_mask_start_sec/inpaint_mask_end_sec，走跨平台 GGUF）；"
-            "若用户想做录音实时伴奏（Magenta RT2/RT3），引导其在左侧切换到「录音伴奏」模式操作。"
-            "新的音效结果必须先调用 evaluate_sfx 做客观验收（文件、时长、响度、削波、静音）再交付。"
-            "混音需要录音与伴奏地址，两者缺一不可，缺失时直接提问。不要编造不存在的历史素材。"
+            "你是 Sonora 音效与配乐板块的声音设计师与后期混音 Agent，只使用音效/配乐相关工具。"
+            "优先读取上下文中的 focused_sfx_take（用户当前选中/正在播放的音效）、guide_audio（已上传的引导音频）和 latest_voice_take（配音台最近生成的旁白），不要误改其他条目。"
+            "生成时从用户描述提取清晰的英文或中文声音提示词、合适时长（1-380 秒）与类型（sfx/music/instrument）；"
+            "支持 Stable Audio 3 原生音频引导改造（source_audio_url + audio_input_kind=init_audio + init_noise_level）与局部重绘/续写（audio_input_kind=inpaint_audio + inpaint_mask_start_sec/inpaint_mask_end_sec）。"
+            "小改动优先用 postprocess_sfx（裁剪、淡入淡出、无缝循环、高/低通滤波、room/hall/garage/outdoor 混响、立体声展宽、增益），秒出结果无需重跑扩散模型。"
+            "若用户要给配音/旁白配底乐或做自动压低背景音，直接调用 duck_mix_voice_bgm；常规双轨等长录音伴奏混音用 mix_sfx。"
+            "新的生成或混音结果必须先调用 evaluate_sfx 做客观验收再交付。不要编造不存在的历史素材。"
         ),
     },
 }
