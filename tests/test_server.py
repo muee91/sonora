@@ -1661,13 +1661,13 @@ class ServerUnitTests(unittest.TestCase):
                 self.assertEqual(server._resolve_data_dir(), server.Path(td).resolve())
                 self.assertEqual(server._resolve_bundle_dir(), server.Path(td).resolve())
 
-        # 4. sfx_engine Windows Scripts/python.exe & Lib/site-packages/diffusers discovery
+        # 4. sfx_engine Windows Scripts/python.exe & Lib/site-packages/mlx_audio discovery
         with tempfile.TemporaryDirectory() as td:
             root = server.Path(td)
             win_py = root / "models" / "sfx" / ".venv" / "Scripts" / "python.exe"
             win_py.parent.mkdir(parents=True, exist_ok=True)
             win_py.write_text("", encoding="utf-8")
-            (root / "models" / "sfx" / ".venv" / "Lib" / "site-packages" / "diffusers").mkdir(parents=True, exist_ok=True)
+            (root / "models" / "sfx" / ".venv" / "Lib" / "site-packages" / "mlx_audio").mkdir(parents=True, exist_ok=True)
             with (
                 patch.object(sfx_engine, "IS_WINDOWS", True),
                 patch.object(sfx_engine, "is_apple_silicon", return_value=False),

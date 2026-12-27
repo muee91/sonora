@@ -1,4 +1,4 @@
-"""Standalone Stable Audio SFX HTTP worker (MLX on Apple Silicon, PyTorch/Diffusers on Windows/Linux).
+"""Standalone Stable Audio SFX HTTP worker (MLX on Apple Silicon).
 
 Launched inside the isolated `models/sfx/.venv` Python environment so the main
 Sonora FastAPI server stays lightweight and dependency-free.
@@ -13,7 +13,6 @@ import importlib.util
 import io
 import math
 import os
-import platform
 import random
 import re
 import secrets
@@ -43,7 +42,6 @@ app = FastAPI(title="Sonora Stable Audio SFX Worker")
 _LOCK = threading.Lock()
 _MODEL = None
 _BACKEND = ""
-_TORCH_DEVICE = "cpu"
 _MODEL_ID = DEFAULT_MODEL_ID
 _ALLOWED_OUT_DIR: Optional[Path] = None
 _WORKER_TOKEN: str = os.environ.get("SONORA_SFX_WORKER_TOKEN", "").strip()
@@ -89,52 +87,26 @@ async def _local_worker_guard(request: Request, call_next):
 
 
 def _detect_backend() -> str:
-    if platform.system() == "Darwin" and platform.machine() == "arm64":
-        if importlib.util.find_spec("mlx_audio") is not None:
-            return "mlx"
-    if importlib.util.find_spec("diffusers") is not None and importlib.util.find_spec("torch") is not None:
-        return "torch"
     if importlib.util.find_spec("mlx_audio") is not None:
         return "mlx"
-    raise RuntimeError("Neither mlx_audio nor torch+diffusers is installed in SFX worker environment.")
+    raise RuntimeError("mlx_audio is not installed in SFX worker environment.")
 
 
 def _ensure_model_loaded():
-    global _MODEL, _BACKEND, _TORCH_DEVICE, _SAMPLE_RATE, _MAX_DURATION
+    global _MODEL, _BACKEND, _SAMPLE_RATE, _MAX_DURATION
     if _MODEL is not None:
         return _MODEL
     backend = _detect_backend()
     _BACKEND = backend
-    if backend == "mlx":
-        import mlx.core as mx
-        from mlx_audio.music import load_model
+    import mlx.core as mx
+    from mlx_audio.music import load_model
 
-        model = load_model(_MODEL_ID)
-        _MODEL = model
-        _SAMPLE_RATE = int(getattr(model, "sample_rate", 44100) or 44100)
-        default_cap = 380 if "medium" in (_MODEL_ID or "").lower() else 120
-        _MAX_DURATION = int(getattr(model, "max_duration", default_cap) or default_cap)
-        mx.clear_cache()
-        return _MODEL
-
-    import torch
-    from diffusers import StableAudioPipeline
-
-    if torch.cuda.is_available():
-        _TORCH_DEVICE = "cuda"
-        dtype = torch.float16
-    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        _TORCH_DEVICE = "mps"
-        dtype = torch.float16
-    else:
-        _TORCH_DEVICE = "cpu"
-        dtype = torch.float32
-
-    pipe = StableAudioPipeline.from_pretrained(_MODEL_ID, torch_dtype=dtype)
-    pipe = pipe.to(_TORCH_DEVICE)
-    _MODEL = pipe
-    _SAMPLE_RATE = int(getattr(getattr(pipe, "vae", None), "sampling_rate", 44100) or 44100)
-    _MAX_DURATION = 11 if "open-small" in (_MODEL_ID or "").lower() else 47
+    model = load_model(_MODEL_ID)
+    _MODEL = model
+    _SAMPLE_RATE = int(getattr(model, "sample_rate", 44100) or 44100)
+    default_cap = 380 if "medium" in (_MODEL_ID or "").lower() else 120
+    _MAX_DURATION = int(getattr(model, "max_duration", default_cap) or default_cap)
+    mx.clear_cache()
     return _MODEL
 
 
@@ -184,7 +156,7 @@ def health():
     return {
         "ok": True,
         "model_loaded": _MODEL is not None,
-        "backend": _BACKEND or ("mlx" if (platform.system() == "Darwin" and platform.machine() == "arm64") else "torch"),
+        "backend": _BACKEND or "mlx",
         "model_id": _MODEL_ID,
         "sample_rate": _SAMPLE_RATE,
         "max_duration": _MAX_DURATION,
@@ -223,14 +195,6 @@ def unload():
                 import mlx.core as mx
 
                 mx.clear_cache()
-            except Exception:
-                pass
-        elif _BACKEND == "torch":
-            try:
-                import torch
-
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
             except Exception:
                 pass
     return {"ok": True, "model_loaded": False}
@@ -272,43 +236,23 @@ def generate(req: GenerateReq):
                 cfg = 3.0
 
             t0 = time.perf_counter()
-            if _BACKEND == "mlx":
-                import mlx.core as mx
+            import mlx.core as mx
 
-                result = next(
-                    model.generate(
-                        effective_prompt,
-                        duration=dur,
-                        steps=int(req.steps),
-                        seed=used_seed,
-                        cfg_scale=cfg,
-                        negative_prompt=neg,
-                    )
-                )
-                elapsed = time.perf_counter() - t0
-                wav_np = np.asarray(result.audio, dtype=np.float32)
-                sr = int(result.sample_rate or _SAMPLE_RATE)
-                _LAST_PEAK_MEM_GB = float(getattr(result, "peak_memory_usage", 0.0) or 0.0)
-                mx.clear_cache()
-            else:
-                import torch
-
-                generator = torch.Generator(device=_TORCH_DEVICE).manual_seed(used_seed)
-                out = model(
+            result = next(
+                model.generate(
                     effective_prompt,
+                    duration=dur,
+                    steps=int(req.steps),
+                    seed=used_seed,
+                    cfg_scale=cfg,
                     negative_prompt=neg,
-                    num_inference_steps=int(req.steps),
-                    audio_end_in_s=dur,
-                    guidance_scale=cfg,
-                    generator=generator,
                 )
-                elapsed = time.perf_counter() - t0
-                audio_t = out.audios[0].detach().to(torch.float32).cpu().numpy()
-                wav_np = np.asarray(audio_t, dtype=np.float32)
-                sr = _SAMPLE_RATE
-                if torch.cuda.is_available():
-                    _LAST_PEAK_MEM_GB = float(torch.cuda.max_memory_allocated() / (1024 ** 3))
-                    torch.cuda.empty_cache()
+            )
+            elapsed = time.perf_counter() - t0
+            wav_np = np.asarray(result.audio, dtype=np.float32)
+            sr = int(result.sample_rate or _SAMPLE_RATE)
+            _LAST_PEAK_MEM_GB = float(getattr(result, "peak_memory_usage", 0.0) or 0.0)
+            mx.clear_cache()
 
             # Ensure shape is (samples,) or (samples, channels)
             if wav_np.ndim == 2 and wav_np.shape[0] <= 2 and wav_np.shape[1] > 2:

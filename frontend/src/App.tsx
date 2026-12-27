@@ -375,7 +375,7 @@ export function App() {
   }>({ open: false, options: null })
   const confirmResolverRef = useRef<((v: boolean) => void) | null>(null)
 
-  // Real HTML5 <audio> Unified Engine + Web Audio Gain/Limiter Graph (0%–300% boost)
+  // Real HTML5 <audio> Unified Engine + Web Audio Space DSP / Limiter Graph (unity 0%–100% volume)
   const audioElRef = useRef<HTMLAudioElement | null>(null)
   const activeTrackRef = useRef<AudioTrack | null>(null)
   const pendingStart = useRef<{ time: number } | null>(null)
@@ -600,7 +600,7 @@ export function App() {
     }
     if (audioGraphFailedRef.current) return null
     if (!hasUserGestureRef.current) return null
-    // Only attach MediaElementAudioSourceNode when >100% boost OR non-studio space DSP is needed,
+    // Only attach MediaElementAudioSourceNode when non-studio space DSP (or gain > unity) is needed,
     // avoiding macOS WebKit MTAudioProcessingTap's leading-frame drop at normal flat playback.
     if (effectiveGainRef.current <= 1.001 && audioSpaceRef.current === 'studio') return null
     const AudioCtx =

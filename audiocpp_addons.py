@@ -46,8 +46,18 @@ from breeze_engine import (
     probe_binary_version,
     probe_devices,
 )
+from speech_addons import (
+    SPEECH_ADDON_SPECS,
+    _format_voxcpm2_text_prefix,
+    parse_speech_sse_line,
+)
 
 logger = logging.getLogger("sonora.audiocpp")
+
+
+def _speech_addon_files(addon_id: str) -> List[Dict[str, Any]]:
+    """Return a fresh copy of the verified file manifest from speech_addons.SPEECH_ADDON_SPECS."""
+    return [dict(f) for f in SPEECH_ADDON_SPECS[addon_id]["files"]]
 
 
 class _CancelScope:
@@ -269,13 +279,10 @@ def _format_voxcpm2_text(text: str, style: str, *, ultimate_clone: bool) -> str:
         raise ValueError("合成文本不能为空。")
     if ultimate_clone:
         return clean_text
-    clean_style = (style or "").strip()
-    if not clean_style:
-        return clean_text
     if clean_text.startswith("(") and ")" in clean_text:
         return clean_text
-    clean_style = clean_style.strip("()（）").strip()
-    return f"({clean_style}){clean_text}" if clean_style else clean_text
+    clean_style = (style or "").strip().strip("()（）").strip()
+    return _format_voxcpm2_text_prefix(clean_text, clean_style)
 
 
 def _build_yingmusic_lyric_alignment_artifact(
@@ -1072,14 +1079,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         "desc_zh": "48 kHz FP32 神经语音增强，同时强效去除房间混响与环境噪声，输出 48 kHz 单声道棚录干声（221 MB）",
         "desc_en": "48 kHz FP32 neural speech enhancement removing room reverb & noise to clean 48 kHz mono studio voice (221 MB)",
         "size_gb": 0.22,
-        "files": [
-            {
-                "filename": "mossformer2-se-48k-f32.gguf",
-                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/MossFormer2-GGUF/mossformer2-se-48k-f32.gguf",
-                "size_bytes": 221204900,
-                "sha256": "5bf9c8bfc1b08a0c7a655a3cbd408967f0c807ad8cab3a3365cad5b8f743246c",
-            }
-        ],
+        "files": _speech_addon_files("mossformer2_se_48k"),
     },
     {
         "id": "mossformer2_sr_48k",
@@ -1091,14 +1091,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         "desc_zh": "48 kHz F16 神经带宽扩展与高频细节修复，拯救电话音与低采样率旧录音（220 MB）",
         "desc_en": "48 kHz F16 neural speech super-resolution restoring crisp highs for low-bandwidth recordings (220 MB)",
         "size_gb": 0.22,
-        "files": [
-            {
-                "filename": "mossformer2-sr-48k-f16.gguf",
-                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/MossFormer2-GGUF/mossformer2-sr-48k-f16.gguf",
-                "size_bytes": 219883232,
-                "sha256": "03cc96163a039b64ee048c9852731395661fd647d88ff752dc4035ff3b7ff680",
-            }
-        ],
+        "files": _speech_addon_files("mossformer2_sr_48k"),
     },
     {
         "id": "fish_s2_pro",
@@ -1110,14 +1103,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         "desc_zh": "44.1 kHz 流式情绪演技语音模型（6.32 GB），支持内联 [whisper]/[sigh] 表演标签、零样本克隆与多角色对话",
         "desc_en": "44.1 kHz streaming expressive TTS (6.32 GB) with inline acting tags, zero-shot clone & multi-speaker dialogue",
         "size_gb": 6.32,
-        "files": [
-            {
-                "filename": "fish-audio-s2-pro-q8_0.gguf",
-                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-q8_0.gguf",
-                "size_bytes": 6317915552,
-                "sha256": "4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a",
-            }
-        ],
+        "files": _speech_addon_files("fish_s2_pro"),
     },
     {
         "id": "fish_s2_pro_bf16",
@@ -1129,14 +1115,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         "desc_zh": "44.1 kHz BF16 满血版情绪演技配音（10.23 GB，推荐 24GB+ 内存，支持低延迟流式输出与内联表演标签）",
         "desc_en": "44.1 kHz BF16 max-quality expressive streaming TTS (10.23 GB, 24GB+ RAM recommended)",
         "size_gb": 10.23,
-        "files": [
-            {
-                "filename": "fish-audio-s2-pro-bf16.gguf",
-                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-bf16.gguf",
-                "size_bytes": 10229282400,
-                "sha256": "b938ecf9968fc0a432c04d2b05cc6f729663017d1b1c0a079c90e3c504750447",
-            }
-        ],
+        "files": _speech_addon_files("fish_s2_pro_bf16"),
     },
     {
         "id": "indextts25",
@@ -1148,14 +1127,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         "desc_zh": "22.05 kHz F16（4.55 GB），音色/情绪独立控制（情绪参考音/文本/8D向量）、精确 ADR 时长缩放与 <字|拼音> 读音纠偏",
         "desc_en": "22.05 kHz F16 (4.55 GB) with 3 disentangled emotion modes, ADR duration scaling & inline <text|phoneme> overrides",
         "size_gb": 4.55,
-        "files": [
-            {
-                "filename": "index-tts2_5-f16.gguf",
-                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/IndexTTS2.5-GGUF/index-tts2_5-f16.gguf",
-                "size_bytes": 4547359840,
-                "sha256": "505f896d83aa5d309a3180e5e72f95a9b192c95930d6d9d534b93c0ca8b42e73",
-            }
-        ],
+        "files": _speech_addon_files("indextts25"),
     },
     {
         "id": "voxcpm2",
@@ -1167,14 +1139,7 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
         "desc_zh": "48 kHz Apache-2.0 商用旗舰（4.77 GB BF16），支持无参考音色捏声、风格可控克隆、终极克隆与 48kHz 流式输出",
         "desc_en": "48 kHz Apache-2.0 BF16 flagship (4.77 GB) for voice design, controllable/ultimate clone & 48kHz streaming",
         "size_gb": 4.77,
-        "files": [
-            {
-                "filename": "voxcpm2-bf16.gguf",
-                "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/b0cc520b36ebcf0434a97184224a670677379895/VoxCPM2-GGUF/voxcpm2-bf16.gguf",
-                "size_bytes": 4772295296,
-                "sha256": "dc48028ebf08b9fd2456cbf5fa1ab52568d16660e34d0fa418c35e251ca1ecab",
-            }
-        ],
+        "files": _speech_addon_files("voxcpm2"),
     },
     {
         "id": "soulx_singer_svs",
@@ -5823,34 +5788,16 @@ class AudioCppAddonManager:
                 if "text/event-stream" in ctype:
                     for raw_line in resp:
                         self._raise_if_cancelled()
-                        line = raw_line.decode("utf-8", errors="replace").strip()
-                        if not line or line.startswith(":") or not line.startswith("data:"):
+                        event = parse_speech_sse_line(raw_line)
+                        if event is None:
                             continue
-                        body = line[5:].strip()
-                        if body == "[DONE]":
+                        kind = event.get("type")
+                        if kind == "delta":
+                            chunk = event.get("pcm") or b""
+                            if chunk:
+                                yield chunk
+                        elif kind in ("eof", "done"):
                             break
-                        try:
-                            obj = json.loads(body)
-                        except ValueError as exc:
-                            raise RuntimeError("audio.cpp 语音流式响应 JSON 无效") from exc
-                        if not isinstance(obj, dict):
-                            continue
-                        kind = obj.get("type")
-                        if kind == "speech.audio.delta":
-                            b64 = obj.get("audio") or ""
-                            if b64:
-                                try:
-                                    chunk = base64.b64decode(b64, validate=False)
-                                except (binascii.Error, ValueError) as exc:
-                                    raise RuntimeError(f"audio.cpp 语音流式块 base64 无效：{exc}") from exc
-                                if chunk:
-                                    yield chunk
-                        elif kind == "speech.audio.done":
-                            break
-                        elif kind == "error":
-                            err = obj.get("error")
-                            msg = err.get("message") if isinstance(err, dict) else str(err)
-                            raise RuntimeError(f"audio.cpp 语音流式合成失败：{msg}")
                 else:
                     while True:
                         self._raise_if_cancelled()

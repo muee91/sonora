@@ -125,7 +125,6 @@ SFX_MODEL_CATALOG: List[Dict[str, Any]] = [
 SFX_MODEL_MAP: Dict[str, Dict[str, Any]] = {spec["id"]: spec for spec in SFX_MODEL_CATALOG}
 SFX_MODEL_ID = SFX_MODEL_MAP[DEFAULT_SFX_MODEL_KEY]["repo_id"]
 SFX_MODEL_CACHE_DIRNAME = f"models--{SFX_MODEL_ID.replace('/', '--')}"
-SFX_TORCH_MODEL_ID = os.environ.get("SFX_TORCH_MODEL_ID", "stabilityai/stable-audio-open-small").strip()
 DEFAULT_SFX_PORT = 17869
 MAX_LOG_BYTES = 2 * 1024 * 1024
 
@@ -259,7 +258,7 @@ def check_sfx_env_ready(base_dir: Path, models_dir: Optional[Path] = None) -> bo
         return False
     # Fast filesystem check for backend package in site-packages to avoid slow subprocess on every status poll
     venv_root = py.parent.parent
-    pkg_name = "mlx_audio" if is_apple_silicon() else "diffusers"
+    pkg_name = "mlx_audio"
     if IS_WINDOWS:
         win_sp = venv_root / "Lib" / "site-packages" / pkg_name
         if win_sp.is_dir():
@@ -1569,39 +1568,15 @@ class SfxEngineManager:
                 self._set_install("running", "venv", 15, "正在创建独立 Python 3.12 音效与配乐环境…", mid, expected_cancel_ev=cancel)
                 venv_dir.parent.mkdir(parents=True, exist_ok=True)
                 self._run_install_cmd([uv_bin, "venv", "--python", "3.12", str(venv_dir)], "创建 Python 3.12 虚拟环境", cancel_event=cancel)
-                if is_apple_silicon():
-                    self._set_install("running", "deps", 35, "正在安装 mlx-audio 与 Metal 运行时…", mid, expected_cancel_ev=cancel)
-                    self._run_install_cmd(
-                        [
-                            uv_bin, "pip", "install", "--python", str(py_bin),
-                            "mlx-audio>=0.4.3", "soundfile", "scipy", "fastapi", "uvicorn",
-                        ],
-                        "安装 mlx-audio 依赖",
-                        cancel_event=cancel,
-                    )
-                else:
-                    use_cuda = has_nvidia_gpu()
-                    self._set_install(
-                        "running",
-                        "deps",
-                        30,
-                        f"正在安装 PyTorch ({'CUDA' if use_cuda else 'CPU'}) 与 Diffusers 音效运行时…",
-                        mid,
-                        expected_cancel_ev=cancel,
-                    )
-                    torch_cmd = [uv_bin, "pip", "install", "--python", str(py_bin), "torch", "torchaudio"]
-                    if use_cuda:
-                        torch_cmd += ["--index-url", "https://download.pytorch.org/whl/cu124"]
-                    self._run_install_cmd(torch_cmd, "安装 PyTorch 运行时", cancel_event=cancel)
-                    self._run_install_cmd(
-                        [
-                            uv_bin, "pip", "install", "--python", str(py_bin),
-                            "diffusers", "transformers", "accelerate", "safetensors", "einops",
-                            "scipy", "soundfile", "fastapi", "uvicorn", "huggingface-hub",
-                        ],
-                        "安装 Diffusers 音效依赖",
-                        cancel_event=cancel,
-                    )
+                self._set_install("running", "deps", 35, "正在安装 mlx-audio 与 Metal 运行时…", mid, expected_cancel_ev=cancel)
+                self._run_install_cmd(
+                    [
+                        uv_bin, "pip", "install", "--python", str(py_bin),
+                        "mlx-audio>=0.4.3", "soundfile", "scipy", "fastapi", "uvicorn",
+                    ],
+                    "安装 mlx-audio 依赖",
+                    cancel_event=cancel,
+                )
 
             if cancel.is_set():
                 raise _InstallCancelled()
