@@ -291,7 +291,7 @@ export function WaveformPlayer({
                     ? activeColor
                     : isHovered
                       ? activeGlow
-                      : 'bg-white/[0.16]'
+                      : 'bg-[var(--border-strong)]'
                 }`}
               />
             </div>

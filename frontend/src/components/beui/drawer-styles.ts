@@ -3,7 +3,7 @@
  * Shared across VocalCuePicker, StylePresetPicker, and BreezeTunePopover.
  */
 export const STUDIO_DRAWER_PANEL_CLS =
-  'z-[90] w-[400px] max-w-[92vw] bg-[var(--surface-card)] border-l border-[var(--border-default)] text-[var(--ink-primary)] shadow-[-16px_0_40px_-16px_rgba(0,0,0,0.45)]'
+  'z-[90] w-[400px] max-w-[92vw] bg-[var(--popover)] backdrop-blur-2xl border-l border-[var(--border-default)] text-[var(--ink-primary)] shadow-[-16px_0_40px_-16px_rgba(0,0,0,0.45)]'
 
 export const STUDIO_DRAWER_BACKDROP_CLS =
   'z-[89] bg-black/15'

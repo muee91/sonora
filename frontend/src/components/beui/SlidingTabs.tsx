@@ -133,8 +133,8 @@ export function SlidingTabs<T extends string>({
                 <motion.span
                   layoutId={layoutId}
                   transition={BEUI_SPRING_SNAPPY}
-                  style={{ backgroundColor: 'var(--tab-indicator)' }}
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full shadow-[0_0_8px_rgba(255,174,46,0.45)]"
+                  style={{ background: 'var(--primary-gradient)' }}
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full shadow-[0_0_8px_rgba(255,190,69,0.42)]"
                 />
               )}
             </button>

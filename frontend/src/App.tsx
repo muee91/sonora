@@ -3549,7 +3549,7 @@ export function App() {
         transition={BEUI_SPRING_SHEET}
         aria-hidden={isImmersive || undefined}
         aria-label={txt(COPY.a11y.sidebarNav, isZh)}
-        className={`shrink-0 bg-[var(--surface-sidebar)] flex-col overflow-hidden border-r border-[var(--border-subtle)] ${
+        className={`shrink-0 bg-[var(--surface-sidebar)] studio-glass-sidebar flex-col overflow-hidden border-r border-[var(--border-subtle)] ${
           narrowViewport ? 'absolute left-0 top-0 bottom-0 z-40 shadow-2xl' : 'h-full'
         } ${isImmersive ? 'hidden' : 'flex'}`}
       >
@@ -4088,7 +4088,7 @@ export function App() {
 
       {/* ==================== RIGHT WORKSPACE STAGE ==================== */}
       <div
-        className="flex-1 min-w-0 h-full bg-[var(--surface-canvas)] flex flex-col overflow-hidden relative"
+        className="flex-1 min-w-0 h-full bg-transparent flex flex-col overflow-hidden relative"
       >
         {/* PERSISTENT SEAMLESS TOPBAR (floats transparently over aurora in immersive mode!) */}
         <header
@@ -4098,7 +4098,7 @@ export function App() {
           className={`h-[52px] px-5 sm:px-7 flex items-center justify-between gap-3 shrink-0 transition-colors ${
             isImmersive
               ? 'absolute left-0 right-44 top-0 z-40 border-b border-transparent bg-transparent pointer-events-none'
-              : 'border-b border-[var(--border-subtle)] bg-[var(--surface-canvas)]'
+              : 'border-b border-[var(--border-subtle)] bg-[var(--surface-sidebar)] studio-glass-sidebar'
           }`}
         >
           <div

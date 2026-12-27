@@ -1641,8 +1641,8 @@ export function AdrView({
               }}
               className={`h-8 px-3 rounded-full text-[12px] border transition-colors cursor-pointer shrink-0 ${
                 adrTightRhythm
-                  ? 'bg-[var(--status-emerald-bg)] text-[var(--status-emerald-ink)] border-[var(--status-emerald-border)]'
-                  : 'bg-[var(--surface-recessed)] text-[var(--ink-muted)] border-[var(--border-subtle)] hover:text-[var(--ink-primary)]'
+                  ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)] [box-shadow:var(--control-active-shadow)]'
+                  : 'bg-[var(--surface-recessed)] text-[var(--ink-muted)] border-[var(--border-subtle)] hover:text-[var(--ink-primary)] hover:border-[var(--control-active-border)]'
               }`}
             >
               {isZh ? '紧凑节奏' : 'Tight Pacing'}

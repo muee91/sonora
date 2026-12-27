@@ -10,7 +10,7 @@ export interface ConcentricCardProps extends React.HTMLAttributes<HTMLDivElement
 
 const LEVEL_CLASSES: Record<NonNullable<ConcentricCardProps['level']>, string> = {
   outer:
-    'rounded-[14px] bg-[var(--surface-card)] border border-[var(--border-subtle)]',
+    'rounded-[14px] bg-[var(--surface-card)] studio-glass-surface border border-[var(--border-subtle)]',
   inner:
     'rounded-[10px] bg-[var(--surface-inner)] border border-transparent',
   recessed:

@@ -46,7 +46,6 @@ import {
   BEUI_SPRING_TACTILE,
   BreezeTunePanel,
   BreezeTunePopover,
-  ConcentricCard,
   PillButton,
   SlidingTabs,
   StudioOutputPane,
@@ -1492,39 +1491,50 @@ export function QuickStudioView({
   return (
     <StudioWorkbenchShell
       ratio="7:5"
+      rightVariant="divider"
       leftClassName="gap-4 lg:overflow-y-auto subtle-scroll pr-0.5"
       left={
         <>
-          {/* STEP 01: VOICE SOURCE */}
-          <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5 [@media(max-height:700px)]:py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
-              <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
-                {isZh ? '声源与音色' : 'Voice Source'}
+          {/* OPEN-CANVAS HEADER & MODE SWITCH (aligns with SongStudioView) */}
+          <div className="shrink-0 flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="studio-page-title">
+                {isZh ? '文字转语音' : 'Text to Speech'}
               </h2>
-
-              <SlidingTabs<QuickVoiceMode>
-                layoutId="quick-voice-mode-pill"
-                ariaLabel={txt(COPY.a11y.quickVoiceModeTabs, isZh)}
-                size="sm"
-                soundEnabled={soundEnabled}
-                value={quickMode}
-                onChange={setQuickMode}
-                options={[
-                  { value: 'preset', label: isZh ? '选声优' : 'Select' },
-                  { value: 'clone', label: isZh ? '克隆声音' : 'Clone' },
-                  ...(caps.supportsVoiceDesign ? [{ value: 'design' as const, label: isZh ? '文字造音' : 'Design' }] : []),
-                ]}
-              />
+              <p className="text-[12.5px] text-[var(--ink-muted)] mt-1">
+                {isZh
+                  ? '选声优、克隆或造音，写下台词即可生成'
+                  : 'Pick, clone, or design a voice — type your script to synthesize'}
+              </p>
             </div>
 
-              {/* MODE 1: SELECT VOICE (Single consolidated concentric bar — zero duplicate voice name) */}
+            <SlidingTabs<QuickVoiceMode>
+              layoutId="quick-voice-mode-pill"
+              ariaLabel={txt(COPY.a11y.quickVoiceModeTabs, isZh)}
+              size="sm"
+              soundEnabled={soundEnabled}
+              value={quickMode}
+              onChange={setQuickMode}
+              options={[
+                { value: 'preset', label: isZh ? '选声优' : 'Select' },
+                { value: 'clone', label: isZh ? '克隆声音' : 'Clone' },
+                ...(caps.supportsVoiceDesign ? [{ value: 'design' as const, label: isZh ? '文字造音' : 'Design' }] : []),
+              ]}
+            />
+          </div>
+
+              {/* MODE 1: SINGLE-LAYER VOICE BAR (no box-in-box!) */}
               {quickMode === 'preset' && (
-              <div key="qs-mode-preset" className="space-y-2.5">
+              <div key="qs-mode-preset" className="shrink-0 space-y-2.5">
                   {activeVoice ? (
-                    <div className="p-3 rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] space-y-2">
+                    <div className="p-2.5 pl-3 rounded-2xl bg-[var(--surface-card)] studio-glass-surface border border-[var(--border-subtle)] space-y-1.5">
                       <div className="flex items-center gap-2.5">
                         <div
-                          className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-semibold bg-[var(--control-active-bg)] border border-[var(--control-active-border)] text-[var(--control-active-ink)]"
+                          className="w-10 h-10 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-semibold text-[#261403]"
+                          style={{
+                            background: 'radial-gradient(circle at 30% 26%, #ffefba 0%, #ffb338 50%, #d96b1f 100%)',
+                            boxShadow: '0 4px 14px -4px rgba(245, 158, 11, 0.45)',
+                          }}
                         >
                           {activeVoice.code}
                         </div>
@@ -2247,16 +2257,11 @@ export function QuickStudioView({
                   )}
                 </div>
               )}
-          </ConcentricCard>
 
-          {/* STEP 02: SCRIPT & DELIVERY (expands flush to bottom edge) */}
-          <ConcentricCard
-            level="outer"
-            padding="none"
-            className="shrink-0 lg:grow lg:shrink-0 lg:basis-auto flex flex-col p-4 sm:p-5 [@media(max-height:700px)]:py-3"
-          >
-            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 mb-3">
-              <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
+          {/* STEP 02: OPEN-CANVAS SCRIPT & DELIVERY (expands flush to bottom edge) */}
+          <div className="shrink-0 lg:grow lg:shrink-0 lg:basis-auto flex flex-col gap-2.5 pt-1">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5">
+              <h2 className="font-display text-[13.5px] font-semibold text-[var(--ink-secondary)]">
                 {quickMode === 'design'
                   ? isZh ? '试听样句' : 'Audition Sample Text'
                   : isZh ? '台词与语气' : 'Script & Delivery'}
@@ -2418,7 +2423,7 @@ export function QuickStudioView({
               </div>
             </div>
 
-            <div className="lg:flex-1 lg:min-h-[144px] flex flex-col rounded-[10px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] transition-colors p-3.5 mb-3">
+            <div className="lg:flex-1 lg:min-h-[144px] flex flex-col rounded-2xl bg-[var(--surface-card)] studio-glass-surface border border-[var(--border-subtle)] focus-within:border-[var(--control-active-border)] transition-colors p-4 mb-1">
               <textarea
                 ref={textareaRef}
                 rows={3}
@@ -2672,7 +2677,7 @@ export function QuickStudioView({
                 )}
               </div>
             </div>
-          </ConcentricCard>
+          </div>
         </>
       }
       right={
@@ -3020,7 +3025,7 @@ export function QuickStudioView({
                                 setExpandedTakeId(take.id)
                               }
                             }}
-                            className="group flex items-center gap-3 px-3 py-2.5 rounded-xl bg-white/[0.025] hover:bg-[var(--surface-hover)] border border-transparent hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                            className="group flex items-center gap-3 px-2.5 py-2.5 border-b border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:rounded-xl hover:border-transparent transition-colors cursor-pointer"
                           >
                             <button
                               type="button"
@@ -3089,9 +3094,9 @@ export function QuickStudioView({
                           animate={{ opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, scale: 0.96 }}
                           transition={BEUI_SPRING_SNAPPY}
-                          className={`p-4 rounded-2xl border transition-colors ${
+                          className={`p-4 rounded-2xl studio-glass-surface border transition-colors ${
                             isThisActive
-                              ? 'bg-[var(--surface-inner)] border-[var(--control-active-border)]'
+                              ? 'bg-[var(--surface-elevated)] border-[var(--control-active-border)]'
                               : 'bg-[var(--surface-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                           }`}
                         >
