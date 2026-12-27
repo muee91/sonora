@@ -1524,7 +1524,7 @@ export function QuickStudioView({
                     <div className="p-3 rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] space-y-2">
                       <div className="flex items-center gap-2.5">
                         <div
-                          className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-semibold bg-[var(--surface-inner)] border border-[var(--border-default)] text-[var(--ink-primary)]"
+                          className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-semibold bg-[var(--control-active-bg)] border border-[var(--control-active-border)] text-[var(--control-active-ink)]"
                         >
                           {activeVoice.code}
                         </div>
@@ -2281,8 +2281,8 @@ export function QuickStudioView({
                   }}
                   className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
                     state.breeze.tightRhythm
-                      ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)]'
-                      : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                      ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)] [box-shadow:var(--control-active-shadow)]'
+                      : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:border-[var(--control-active-border)]'
                   }`}
                 >
                   <Zap className="w-3 h-3 shrink-0" />
@@ -2317,8 +2317,8 @@ export function QuickStudioView({
                     }}
                     className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-[6px] font-mono-tabular text-[12px] font-medium border transition-colors cursor-pointer ${
                       preferBf16
-                        ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)]'
-                        : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
+                        ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)] [box-shadow:var(--control-active-shadow)]'
+                        : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:border-[var(--control-active-border)]'
                     }`}
                   >
                     <span>BF16</span>
@@ -2339,8 +2339,8 @@ export function QuickStudioView({
                     }}
                     className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
                       ultimateClone
-                        ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)]'
-                        : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
+                        ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)] [box-shadow:var(--control-active-shadow)]'
+                        : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:border-[var(--control-active-border)]'
                     }`}
                   >
                     <Sparkles className="w-3 h-3 shrink-0" />
@@ -3102,7 +3102,7 @@ export function QuickStudioView({
                                   {take.voiceName}
                                 </span>
                                 {idx === 0 && (
-                                  <span className="text-[12px] px-1.5 py-0.5 rounded-lg bg-[var(--surface-inner)] text-ink-secondary shrink-0">
+                                  <span className="text-[11px] px-1.5 py-0.5 rounded-md bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border border-[var(--control-active-border)] shrink-0">
                                     {isZh ? '最新' : 'Latest'}
                                   </span>
                                 )}

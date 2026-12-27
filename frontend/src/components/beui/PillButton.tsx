@@ -14,15 +14,15 @@ export interface PillButtonProps extends Omit<HTMLMotionProps<'button'>, 'childr
 
 const VARIANT_CLS: Record<NonNullable<PillButtonProps['variant']>, string> = {
   primary:
-    'bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold border border-transparent hover:bg-[var(--primary-hover)]',
+    '[background:var(--primary-gradient)] hover:[background:var(--primary-gradient-hover)] [box-shadow:var(--primary-shadow)] text-[var(--primary-foreground)] font-semibold border border-transparent',
   secondary:
-    'bg-[var(--surface-inner)] text-[var(--ink-primary)] font-medium border border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]',
+    'bg-[var(--surface-inner)] text-[var(--ink-primary)] font-medium border border-[var(--border-default)] [box-shadow:inset_0_1px_0_rgba(255,255,255,0.06)] hover:bg-[var(--surface-hover)] hover:border-[var(--control-active-border)]',
   ghost:
     'bg-transparent text-[var(--ink-secondary)] font-medium border border-transparent hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]',
   danger:
     'bg-[var(--status-rose-bg)] text-[var(--status-rose-ink)] font-medium border border-[var(--status-rose-border)] hover:opacity-90',
   emerald:
-    'bg-[var(--surface-inner)] text-[var(--ink-primary)] font-medium border border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]',
+    'bg-[var(--surface-inner)] text-[var(--ink-primary)] font-medium border border-[var(--border-default)] [box-shadow:inset_0_1px_0_rgba(255,255,255,0.06)] hover:bg-[var(--surface-hover)] hover:border-[var(--control-active-border)]',
 }
 
 const SIZE_CLS: Record<NonNullable<PillButtonProps['size']>, string> = {
@@ -45,7 +45,7 @@ export function PillButton({
   ...rest
 }: PillButtonProps) {
   const activeRing = active
-    ? 'border-[var(--seg-active-border)] bg-[var(--seg-active-bg)] [box-shadow:var(--seg-active-shadow)] text-[var(--ink-primary)]'
+    ? 'border-[var(--control-active-border)] bg-[var(--control-active-bg)] [box-shadow:var(--control-active-shadow)] text-[var(--control-active-ink)]'
     : ''
   const variantCls =
     variant === 'primary' && disabled

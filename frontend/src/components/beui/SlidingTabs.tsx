@@ -64,7 +64,7 @@ export function SlidingTabs<T extends string>({
   variant = 'pill',
   soundEnabled = true,
   className = '',
-  activeTextClassName = 'text-[var(--ink-primary)]',
+  activeTextClassName = 'text-[var(--seg-active-ink)]',
 }: SlidingTabsProps<T>) {
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const isUnderline = variant === 'underline'
@@ -134,7 +134,7 @@ export function SlidingTabs<T extends string>({
                   layoutId={layoutId}
                   transition={BEUI_SPRING_SNAPPY}
                   style={{ backgroundColor: 'var(--tab-indicator)' }}
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px]"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full shadow-[0_0_8px_rgba(255,174,46,0.45)]"
                 />
               )}
             </button>

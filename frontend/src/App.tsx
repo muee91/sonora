@@ -3650,7 +3650,7 @@ export function App() {
                   <motion.span
                     layoutId="sidebar-nav-pill"
                     transition={BEUI_SPRING_SNAPPY}
-                    className="absolute inset-0 rounded-[7px] bg-[var(--surface-hover)]"
+                    className="absolute inset-0 rounded-[7px] bg-[var(--control-active-bg)] border border-[var(--control-active-border)] [box-shadow:var(--control-active-shadow)]"
                   />
                 )}
                 {isBusy && (
@@ -3697,7 +3697,7 @@ export function App() {
               <motion.span
                 layoutId="sidebar-nav-pill"
                 transition={BEUI_SPRING_SNAPPY}
-                className="absolute inset-0 rounded-[7px] bg-[var(--surface-hover)]"
+                className="absolute inset-0 rounded-[7px] bg-[var(--control-active-bg)] border border-[var(--control-active-border)] [box-shadow:var(--control-active-shadow)]"
               />
             )}
             <span className="relative z-10 flex items-center gap-2.5">
@@ -4022,7 +4022,7 @@ export function App() {
                 ${effectiveCompact ? 'justify-center' : 'px-3'}
                 ${active ? 'text-[var(--ink-primary)] font-medium' : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]'}`}>
               {active && <motion.span layoutId="sidebar-nav-pill" transition={BEUI_SPRING_SNAPPY}
-                className="absolute inset-0 rounded-[7px] bg-[var(--surface-hover)]"/>}
+                className="absolute inset-0 rounded-[7px] bg-[var(--control-active-bg)] border border-[var(--control-active-border)] [box-shadow:var(--control-active-shadow)]"/>}
               <span className="relative z-10 flex items-center gap-2.5">
                 <Icon size={16} className={active ? 'text-[var(--signal-accent)]' : 'opacity-75'}/>{!effectiveCompact && label}
               </span>
@@ -4042,7 +4042,7 @@ export function App() {
               <motion.span
                 layoutId="sidebar-nav-pill"
                 transition={BEUI_SPRING_SNAPPY}
-                className="pointer-events-none absolute inset-0 rounded-[7px] bg-[var(--surface-hover)]"
+                className="pointer-events-none absolute inset-0 rounded-[7px] bg-[var(--control-active-bg)] border border-[var(--control-active-border)] [box-shadow:var(--control-active-shadow)]"
               />
             )}
             <button
@@ -4476,11 +4476,11 @@ export function App() {
                   onClick={handleToggle}
                   className={`no-drag inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] border text-[12px] font-medium transition-colors cursor-pointer shrink-0 ${
                     activeOpen
-                      ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
-                      : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                      ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)] [box-shadow:var(--control-active-shadow)]'
+                      : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--control-active-border)]'
                   }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--signal-accent)]" aria-hidden="true" />
                   <span>{label}</span>
                 </button>
               )
@@ -4532,7 +4532,7 @@ export function App() {
                       }
                     }}
                     className={`relative w-7 h-7 rounded-[6px] inline-flex items-center justify-center transition-colors cursor-pointer ${
-                      active ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                      active ? 'text-[var(--seg-active-ink)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
                     {active && (
