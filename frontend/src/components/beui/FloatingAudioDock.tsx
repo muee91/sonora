@@ -299,7 +299,7 @@ export function FloatingAudioDock({
                             ? isZh ? '收起全屏播放器' : 'Collapse Player'
                             : isZh ? '展开全屏播放器与歌词' : 'Open Fullscreen Player'
                         }
-                        className="shrink-0 rounded-lg transition-all hover:ring-2 hover:ring-amber-400/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer"
+                        className="shrink-0 rounded-lg transition-[box-shadow,transform] hover:ring-2 hover:ring-amber-400/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer"
                       >
                         {thumbNode}
                       </button>

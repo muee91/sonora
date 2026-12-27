@@ -170,13 +170,13 @@
     --status-rose-bg: rgba(244, 63, 94, 0.11);
     --status-rose-border: rgba(251, 113, 133, 0.30);
     --status-rose-ink: #fda4af;
-    /* Studio enamel module colors (unboxed icon coding across content views) */
-    --mod-voice: #66a9d9;
-    --mod-song: #e59a38;
-    --mod-sfx: #57b88f;
-    --mod-cover: #a88cd9;
-    --mod-vc: #dc828c;
-    --mod-voices: #d4a46a;
+    /* Studio enamel module colors (Golden-Hour warm analog palette) */
+    --mod-voice: #fbbf24;
+    --mod-song: #f59e0b;
+    --mod-sfx: #fb923c;
+    --mod-cover: #e8a57a;
+    --mod-vc: #f08a8e;
+    --mod-voices: #e6c173;
     /* shadcn & beUI semantic bridge (Frameless Amber Glass Dark) */
     --background: #14110d;
     --foreground: #fffaf2;
@@ -577,7 +577,7 @@ html[data-theme='light'] {
   --accent-emerald: #16a34a;
   --text-primary: #23170b;
   --text-secondary: #5e462d;
-  --text-muted: #8a7054;
+  --text-muted: #6c543b;
   /* Semantic frosted-glass surface & ink tokens (Sunlit Alabaster) */
   --surface-canvas: #fcf9f4;
   --surface-sidebar: rgba(255, 252, 246, 0.68);
@@ -593,10 +593,10 @@ html[data-theme='light'] {
   --seg-active-ink: #8c4303;
   --ink-primary: #23170b;
   --ink-secondary: #5e462d;
-  --ink-muted: #8a7054;
-  --border-subtle: rgba(84, 48, 14, 0.08);
-  --border-strong: rgba(217, 119, 6, 0.34);
-  --border-default: rgba(84, 48, 14, 0.12);
+  --ink-muted: #6c543b;
+  --border-subtle: rgba(84, 48, 14, 0.12);
+  --border-strong: rgba(217, 119, 6, 0.38);
+  --border-default: rgba(84, 48, 14, 0.18);
   --status-emerald-bg: #edf4ef;
   --status-emerald-border: rgba(45, 122, 88, 0.28);
   --status-emerald-ink: #256447;
@@ -613,12 +613,12 @@ html[data-theme='light'] {
   --status-rose-bg: #f9eded;
   --status-rose-border: rgba(185, 58, 58, 0.26);
   --status-rose-ink: #993030;
-  /* Studio enamel module colors (Light calibrated) */
-  --mod-voice: #25639c;
-  --mod-song: #b45309;
-  --mod-sfx: #267352;
-  --mod-cover: #68489c;
-  --mod-vc: #ad404e;
+  /* Studio enamel module colors (Light calibrated — Golden-Hour warm analog) */
+  --mod-voice: #b45309;
+  --mod-song: #c2410c;
+  --mod-sfx: #a15207;
+  --mod-cover: #9a5b32;
+  --mod-vc: #b84856;
   --mod-voices: #8a6128;
   /* shadcn & beUI semantic bridge (Sunlit Amber Glass Light) */
   --background: #fcf9f4;
@@ -627,22 +627,22 @@ html[data-theme='light'] {
   --card-foreground: #23170b;
   --popover: rgba(255, 253, 249, 0.95);
   --popover-foreground: #23170b;
-  --primary: #d97706;
-  --primary-hover: #b45309;
-  --primary-foreground: #ffffff;
-  --primary-gradient: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-  --primary-gradient-hover: linear-gradient(135deg, #fbbf24 0%, #e0820b 100%);
-  --primary-shadow: 0 8px 20px -6px rgba(217, 119, 6, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  --primary: #f59e0b;
+  --primary-hover: #d97706;
+  --primary-foreground: #1e1204;
+  --primary-gradient: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+  --primary-gradient-hover: linear-gradient(135deg, #fcd34d 0%, #fbbf24 100%);
+  --primary-shadow: 0 8px 20px -6px rgba(217, 119, 6, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.42);
   --secondary: rgba(255, 255, 255, 0.84);
   --secondary-foreground: #3a2a1a;
   --muted: rgba(245, 238, 226, 0.65);
-  --muted-foreground: #7a6248;
+  --muted-foreground: #6c543b;
   --accent: rgba(217, 119, 6, 0.065);
   --accent-foreground: #23170b;
   --destructive: #c43a3a;
   --destructive-foreground: #faf8f4;
-  --border: rgba(84, 48, 14, 0.12);
-  --input: rgba(84, 48, 14, 0.14);
+  --border: rgba(84, 48, 14, 0.16);
+  --input: rgba(84, 48, 14, 0.18);
   --ring: rgba(217, 119, 6, 0.50);
 }
 
@@ -1164,7 +1164,7 @@ html[data-theme='light'] [class*='text-amber-500/'] {
 .model-child, .song-family { padding-inline: 0; }
 .model-library-row, .song-model-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 160px 138px;
+  grid-template-columns: minmax(0, 1fr) 152px 214px;
   align-items: center;
   gap: 16px;
 }

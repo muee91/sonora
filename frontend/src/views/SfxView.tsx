@@ -1470,6 +1470,7 @@ export function SfxView({
     <>
       <StudioWorkbenchShell
         ratio="5:7"
+        rightVariant="divider"
         notice={
           backend.checked && backend.ok && (accompanying ? !rtReady : !activeModelReady) ? (
             <ModelNotice gate={gate}>
@@ -1492,11 +1493,35 @@ export function SfxView({
           ) : undefined
         }
         left={
-            <ConcentricCard
-              level="outer"
-              padding="md"
-              className="lg:flex-1 lg:min-h-0 flex flex-col gap-3 [@media(max-height:700px)]:gap-2 lg:overflow-y-auto subtle-scroll"
-            >
+            <div className="lg:flex-1 lg:min-h-0 flex flex-col gap-3.5 [@media(max-height:700px)]:gap-2 lg:overflow-y-auto subtle-scroll pr-0.5">
+              <div className="shrink-0">
+                <h2 className="studio-page-title">
+                  {trackType === 'music'
+                    ? isZh
+                      ? '氛围垫乐'
+                      : 'BGM & Underscore'
+                    : trackType === 'instrument'
+                      ? isZh
+                        ? '乐器 Loop'
+                        : 'Instrument Loops'
+                      : isZh
+                        ? '音效与拟音'
+                        : 'SFX & Foley'}
+                </h2>
+                <p className="text-[12.5px] text-[var(--ink-muted)] mt-1">
+                  {trackType === 'music'
+                    ? isZh
+                      ? '输入情绪与乐器描述，或导入录音生成独立伴奏轨'
+                      : 'Describe a mood and arrangement, or accompany a recording'
+                    : trackType === 'instrument'
+                      ? isZh
+                        ? '生成干净独奏乐句与节拍循环，适合编曲与垫底'
+                        : 'Generate clean solo instrument riffs and rhythm loops'
+                      : isZh
+                        ? '输入画面与声场描述，合成 44.1kHz 立体声拟音与环境声'
+                        : 'Describe a scene to synthesize 44.1 kHz stereo foley & ambience'}
+                </p>
+              </div>
               {trackType === 'music' && (
                 <div className="flex items-center">
                   <SlidingTabs<'text' | 'backing'>
@@ -1844,7 +1869,7 @@ export function SfxView({
 
                 {/* Rule #8 Gated BPM × Bars Exact Duration Calculator (instrument / music ONLY) */}
                 {showBpmCalculator && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)]">
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)] overflow-x-auto subtle-scroll">
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="text-[12px] text-[var(--ink-muted)]">BPM</span>
                       <input
@@ -1859,10 +1884,10 @@ export function SfxView({
                           setCalcBpm(nextBpm)
                           if (calcBars != null) applyBpmBars(nextBpm, calcBars)
                         }}
-                        className="w-14 h-6.5 px-2 rounded-[6px] bg-[var(--surface-card)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--ink-primary)] text-center focus:outline-none focus:border-[var(--ring)]"
+                        className="w-13 h-6.5 px-1.5 rounded-[6px] bg-[var(--surface-card)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--ink-primary)] text-center focus:outline-none focus:border-[var(--ring)]"
                       />
                     </div>
-                    <div className="flex items-center gap-1 flex-1 justify-end">
+                    <div className="flex items-center gap-1 shrink-0">
                       {BAR_OPTIONS.map((bars) => {
                         const active = calcBars === bars
                         return (
@@ -1873,13 +1898,13 @@ export function SfxView({
                               playUiSound('tick', soundEnabled)
                               applyBpmBars(calcBpm, bars)
                             }}
-                            className={`h-6.5 px-2 rounded-[6px] font-mono-tabular text-[12px] whitespace-nowrap border transition-colors cursor-pointer ${
+                            className={`h-6.5 px-1.5 rounded-[6px] font-mono-tabular text-[11.5px] whitespace-nowrap border transition-colors cursor-pointer ${
                               active
                                 ? 'bg-[var(--seg-active-bg)] border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)] text-[var(--ink-primary)] font-medium'
                                 : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                             }`}
                           >
-                            {bars} {isZh ? '小节' : 'Bars'}
+                            {bars}{isZh ? '小节' : 'B'}
                           </button>
                         )
                       })}
@@ -2294,12 +2319,13 @@ export function SfxView({
                 </div>
               </div>
 
-            </ConcentricCard>
+            </div>
         }
         right={
           <>
               {/* Fixed Non-Scrolling Header */}
               <StudioOutputHeader
+                className="px-1 pt-0.5 pb-3.5"
                 title={
                   trackType === 'music'
                     ? isZh
@@ -2338,9 +2364,9 @@ export function SfxView({
               </div>
 
               {/* Inner Scrollable Card Body */}
-              <ShortScrollArea className={sfxRightPanel === 'takes' ? 'flex-1 min-h-0' : 'hidden'} gutterClassName="pr-3.5" contentClassName="px-4 py-4 pb-24 space-y-5">
+              <ShortScrollArea className={sfxRightPanel === 'takes' ? 'flex-1 min-h-0' : 'hidden'} gutterClassName="pr-3.5" contentClassName="px-1 py-4 pb-24 space-y-5">
                 {filteredTakes.length === 0 ? (
-                  <ConcentricCard level="recessed" padding="lg" className="text-center py-10">
+                  <div className="rounded-2xl bg-[var(--surface-recessed)] border border-dashed border-[var(--border-subtle)] text-center py-10 px-4">
                     <p className="text-[13.5px] text-[var(--ink-secondary)]">
                       {trackType === 'music'
                         ? isZh
@@ -2359,11 +2385,10 @@ export function SfxView({
                         ? '输入中文或英文描述，或点击下方灵感卡即可一键生成 44.1kHz 立体声'
                         : 'Describe a scene or pick a starter card below to synthesize 44.1 kHz stereo'}
                     </p>
-                  </ConcentricCard>
+                  </div>
                 ) : (
-                  <div className="space-y-2">
-                    <AnimatePresence initial={false}>
-                      {filteredTakes.map((take, idx) => {
+                  <div key={`takes-${trackType}`} className="space-y-2.5">
+                    {filteredTakes.map((take, idx) => {
                         const trackId = `sfx-track-${take.id}`
                         const isActive = player.track?.id === trackId
                         const isPlaying = isActive && player.isPlaying
@@ -2374,11 +2399,9 @@ export function SfxView({
                           return (
                             <motion.div
                               key={take.id}
-                              layout
-                              initial={{ opacity: 0, y: -8 }}
+                              initial={{ opacity: 0, y: -6 }}
                               animate={{ opacity: 1, y: 0 }}
-                              exit={{ opacity: 0, scale: 0.98 }}
-                              transition={BEUI_SPRING_TACTILE}
+                              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                               role="button"
                               tabIndex={0}
                               onClick={() => {
@@ -2447,17 +2470,15 @@ export function SfxView({
                         return (
                           <motion.div
                             key={take.id}
-                            layout
-                            initial={{ opacity: 0, y: -10, scale: 0.985 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, scale: 0.96 }}
-                            transition={BEUI_SPRING_TACTILE}
+                            initial={{ opacity: 0, y: -8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
                           >
                             <ConcentricCard
                               level="inner"
                               accent={isActive ? 'amber' : 'none'}
                               padding="md"
-                              className="space-y-3"
+                              className="space-y-3 studio-glass-surface"
                             >
                               <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0 space-y-0.5">
@@ -2626,7 +2647,6 @@ export function SfxView({
                           </motion.div>
                         )
                       })}
-                    </AnimatePresence>
                   </div>
                 )}
 

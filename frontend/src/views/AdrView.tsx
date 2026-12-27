@@ -1000,6 +1000,16 @@ export function AdrView({
   return (
     <div className="h-full overflow-y-auto px-6 sm:px-8 pt-6 pb-dock">
       <div className="max-w-[1180px] mx-auto space-y-5">
+      <div className="shrink-0">
+        <h2 className="studio-page-title">
+          {isZh ? '录音改词' : 'Speech Edit & ADR'}
+        </h2>
+        <p className="text-[12.5px] text-[var(--ink-muted)] mt-1">
+          {isZh
+            ? '导入录音或视频自动分句，直接修改文字即可原地重配'
+            : 'Import audio or video, edit any sentence inline, and patch seamlessly in place'}
+        </p>
+      </div>
       <input
         ref={fileInputRef}
         type="file"
@@ -1066,7 +1076,7 @@ export function AdrView({
         level="outer"
         accent={dragOver ? 'amber' : 'none'}
         padding="lg"
-        className="space-y-4 transition-colors"
+        className="space-y-4 transition-colors studio-glass-surface"
         onDragOver={(e) => {
           e.preventDefault()
           setDragOver(true)
@@ -1424,7 +1434,7 @@ export function AdrView({
         {adrSession ? (
           <ConcentricCard
             level="recessed"
-            accent={monitorMode === 'patched' && patchedCount > 0 ? 'emerald' : 'none'}
+            accent={monitorMode === 'patched' && patchedCount > 0 ? 'amber' : 'none'}
             padding="md"
             className="space-y-3"
           >

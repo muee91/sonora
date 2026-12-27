@@ -986,6 +986,16 @@ export function LongformView({
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
           className="max-w-[1040px] mx-auto space-y-4 will-change-transform"
         >
+          <div className="shrink-0">
+            <h2 className="studio-page-title">
+              {isZh ? '长篇剧本' : 'Longform Script'}
+            </h2>
+            <p className="text-[12.5px] text-[var(--ink-muted)] mt-1">
+              {isZh
+                ? '多角色分镜对戏、逐句精修语气并一键连播导出母带'
+                : 'Multi-speaker screenplay editing, per-line direction, and master export'}
+            </p>
+          </div>
           {/* Batch Render Live Progress Strip */}
           <AnimatePresence>
             {batchProgress.active && (
@@ -1418,7 +1428,7 @@ export function LongformView({
                         value={seg.style}
                         onChange={(e) => updateSegment(seg.id, { style: e.target.value })}
                         placeholder={isZh ? '本句语气' : 'Delivery cue'}
-                        className="w-32 sm:w-40 h-7 px-2.5 rounded-full bg-white/[0.03] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-recessed)] border border-transparent focus:border-amber-400/40 text-[12px] text-ink-secondary focus:text-[var(--status-amber-ink)] focus:outline-none transition-colors"
+                        className="flex-1 min-w-[200px] sm:min-w-[240px] max-w-[380px] h-7 px-2.5 rounded-full bg-[var(--surface-recessed)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] focus:border-[var(--control-active-border)] text-[12px] text-[var(--ink-secondary)] focus:text-[var(--ink-primary)] focus:outline-none transition-colors"
                       />
 
                       {isDirty && (

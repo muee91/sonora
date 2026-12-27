@@ -131,7 +131,9 @@ export function VoiceConvertView({
       .map((lv) => ({
         id: lv.id,
         name: lv.name,
-        code: (lv.name || 'MY').slice(0, 2).toUpperCase(),
+        code: /[\u4e00-\u9fff]/.test((lv.name || '').trim())
+          ? (lv.name || '').trim().slice(0, 1)
+          : (lv.name || 'MY').replace(/\s+/g, '').slice(0, 2).toUpperCase() || 'MY',
         badge: lv.source === 'design' ? 'DESIGN' : lv.source === 'remix' ? 'REMIX' : 'CLONE',
         gender: lv.gender,
         group: 'mine',
@@ -1296,12 +1298,23 @@ export function VoiceConvertView({
     <>
       <StudioWorkbenchShell
         ratio="7:5"
+        rightVariant="divider"
         notice={backend.checked && backend.ok && !vcReady ? <ModelNotice gate={gate} /> : undefined}
         leftClassName="gap-4 lg:overflow-y-auto subtle-scroll pr-0.5"
         left={
           <>
-          {/* CARD 1: TARGET VOICE */}
-          <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5">
+          <div className="shrink-0">
+            <h2 className="studio-page-title">
+              {isZh ? '口播换声' : 'Voice Conversion'}
+            </h2>
+            <p className="text-[12.5px] text-[var(--ink-muted)] mt-1">
+              {isZh
+                ? '保留原录音的语气、停顿与情绪，无缝替换目标音色'
+                : 'Preserve original cadence and emotion while swapping to a target voice'}
+            </p>
+          </div>
+          {/* SECTION 1: TARGET VOICE */}
+          <div className="shrink-0 rounded-2xl bg-[var(--surface-card)] studio-glass-surface border border-[var(--border-subtle)] p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
               <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
                 {isZh ? '目标音色' : 'Target Voice'}
@@ -1456,13 +1469,11 @@ export function VoiceConvertView({
                 )}
               </div>
             )}
-          </ConcentricCard>
+          </div>
 
-          {/* CARD 2: SOURCE AUDIO / LIVE MIC (expands flush to bottom edge) */}
-          <ConcentricCard
-            level="outer"
-            padding="none"
-            className="lg:flex-1 lg:min-h-0 flex flex-col p-4 sm:p-5"
+          {/* SECTION 2: SOURCE AUDIO / LIVE MIC (expands flush to bottom edge) */}
+          <div
+            className="lg:flex-1 lg:min-h-0 flex flex-col rounded-2xl bg-[var(--surface-card)] studio-glass-surface border border-[var(--border-subtle)] p-4 sm:p-5"
           >
             <div className="shrink-0 flex items-center justify-between gap-2.5 mb-3">
               <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
@@ -1829,7 +1840,7 @@ export function VoiceConvertView({
                 </div>
               )}
             </div>
-          </ConcentricCard>
+          </div>
           </>
         }
         right={
@@ -1873,6 +1884,7 @@ export function VoiceConvertView({
                   className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
                 >
             <StudioOutputPane
+              className="px-1 pt-0.5 pb-3.5"
               title={isZh ? '换声试听' : 'Swapped Takes'}
               count={state.vcHistory.length > 0 ? state.vcHistory.length : undefined}
               onClear={state.vcHistory.length > 0 ? handleClearHistory : undefined}

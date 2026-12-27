@@ -208,14 +208,14 @@ export function ProducerChatPane({
             ))}
           </div>
 
-          <div className="flex items-center justify-center gap-4 text-[12px] text-[var(--ink-muted)]">
+          <div className="flex flex-wrap items-center justify-center gap-1.5 text-[12px] text-[var(--ink-muted)]">
             <button
               type="button"
               onClick={() => {
                 playUiSound('tick', soundEnabled)
                 onRefreshStarters()
               }}
-              className="inline-flex items-center gap-1 hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-[7px] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" />
               <span>{isZh ? '换一批' : 'Shuffle'}</span>
@@ -223,7 +223,7 @@ export function ProducerChatPane({
             <button
               type="button"
               onClick={onRandomIdea}
-              className="inline-flex items-center gap-1 hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-[7px] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
             >
               <Dices className="w-3.5 h-3.5" />
               <span>{isZh ? '随机一首' : 'Surprise me'}</span>
@@ -232,10 +232,10 @@ export function ProducerChatPane({
               type="button"
               aria-pressed={promptLibOpen}
               onClick={onOpenLibrary}
-              className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1 h-7 px-2 rounded-[7px] border transition-colors cursor-pointer ${
                 promptLibOpen
-                  ? 'px-2 py-1 -my-1 rounded-[6px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
-                  : 'hover:text-[var(--ink-primary)]'
+                  ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                  : 'border-transparent hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
               }`}
             >
               <BookOpen className="w-3.5 h-3.5" />
@@ -244,7 +244,7 @@ export function ProducerChatPane({
             <button
               type="button"
               onClick={onAttachAction}
-              className="inline-flex items-center gap-1 hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-[7px] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
             >
               <Paperclip className="w-3.5 h-3.5" />
               <span>{isZh ? '改编已有歌' : 'Attach song'}</span>

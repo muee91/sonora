@@ -395,7 +395,7 @@ export function SongStudioView(props: SongStudioViewProps) {
             type="button"
             aria-pressed={selected}
             onClick={() => setQuickBatchCount(n)}
-            className={`h-full px-2.5 rounded-[6px] font-mono-tabular text-[12px] font-medium transition-all cursor-pointer ${
+            className={`h-full px-2.5 rounded-[6px] font-mono-tabular text-[12px] font-medium transition-colors cursor-pointer ${
               selected
                 ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] border border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)]'
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] border border-transparent'
@@ -2568,7 +2568,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                             ? '首次加载与生成整首歌曲约需 1–3 分钟，可在后台运行'
                             : 'First load & generation typically takes 1–3 min and runs in background'
                     }
-                    className="h-9 px-5 text-[13px]"
+                    className="h-10 px-5 text-[13px]"
                   >
                     <Music2 className="w-3.5 h-3.5" />
                     <span>
@@ -2594,7 +2594,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                     disabled={extendingLyrics}
                     soundEnabled={soundEnabled}
                     onClick={() => handleGenerateSong()}
-                    className="h-9 px-5 text-[13px]"
+                    className="h-10 px-5 text-[13px]"
                   >
                     {extendingLyrics ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2803,7 +2803,7 @@ export function SongStudioView(props: SongStudioViewProps) {
               {!canShowDraftTab && (
               <div className="shrink-0 flex items-center justify-between gap-2 pb-3.5 border-b border-[var(--border-subtle)]">
                 <div className="flex items-baseline gap-2">
-                  <h2 className="studio-section-label">
+                  <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
                     {isZh ? '最近作品' : 'Recent Tracks'}
                   </h2>
                   {state.songHistory.length > 0 && (

@@ -340,7 +340,7 @@ export function VocalCuePicker({
                   ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
                   : 'bg-[var(--surface-inner)] border-[var(--border-default)] hover:border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
               }`
-            : `h-6.5 px-2.5 rounded-[6px] border text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
+            : `h-[26px] px-2.5 rounded-[6px] border text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                 active
                   ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
                   : 'bg-[var(--surface-inner)] hover:bg-[var(--surface-hover)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'

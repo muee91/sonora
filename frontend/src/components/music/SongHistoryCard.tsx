@@ -294,10 +294,10 @@ export function SongHistoryCard({ item, actions }: {
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, scale: 0.96 }}
       transition={BEUI_SPRING_SNAPPY}
-      className={`border-b border-[var(--border-subtle)] pb-4 mb-2 transition-colors ${
+      className={`p-2.5 xl:p-3.5 rounded-2xl studio-glass-surface border mb-2.5 transition-colors ${
         isThisActive
-          ? 'bg-[var(--surface-card)] rounded-[12px] p-1 border border-[var(--border-default)]'
-          : ''
+          ? 'bg-[var(--surface-elevated)] border-[var(--control-active-border)]'
+          : 'bg-[var(--surface-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
       }`}
     >
       <div
@@ -306,7 +306,7 @@ export function SongHistoryCard({ item, actions }: {
           e.dataTransfer.setData('application/x-sonora-song-id', item.id)
           e.dataTransfer.effectAllowed = 'copy'
         }}
-        className="py-2 px-1"
+        className=""
       >
       <div className="flex items-start justify-between gap-3.5 mb-3">
         {onUpdateSongMeta ? (
@@ -528,8 +528,8 @@ export function SongHistoryCard({ item, actions }: {
           </button>
         </div>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 mt-3 pt-2.5 border-t border-border-subtle">
-        <div className="flex flex-wrap items-center justify-start gap-1 min-w-0">
+      <div className="flex items-center justify-between gap-1 mt-3 pt-2.5 border-t border-border-subtle">
+        <div className="flex items-center justify-start gap-0.5 min-w-0 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -555,7 +555,7 @@ export function SongHistoryCard({ item, actions }: {
                   ? '附加到左侧灵感框，用自然语言改编'
                   : 'Attach to composer box'
             }
-            className={`inline-flex items-center justify-center gap-1 h-7 rounded-[6px] px-2 text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer border ${
+            className={`inline-flex items-center justify-center gap-1 h-7 rounded-[6px] px-1.5 text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer border ${
               attachedSongId === item.id
                 ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
                 : 'bg-transparent border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]'
@@ -584,7 +584,7 @@ export function SongHistoryCard({ item, actions }: {
               soundEnabled={soundEnabled}
               onClick={() => handleSeparateSong(item, '2stem')}
               title={isZh ? '提取纯伴奏与人声 (BS-RoFormer 2 轨)' : 'Extract pure backing track (2-stem)'}
-              className="px-1.5 xl:px-2 text-[11px] whitespace-nowrap gap-1"
+              className="px-1 xl:px-2 text-[11px] whitespace-nowrap gap-0.5 xl:gap-1"
             >
               {separatingIds[item.id] ? (
                 <Loader2 className="w-3 h-3 animate-spin shrink-0 text-[var(--mod-sfx)]" />
@@ -638,7 +638,7 @@ export function SongHistoryCard({ item, actions }: {
                 })
               }
               title={isZh ? '查看 / 扒谱 (ABC 五线谱)' : 'View / transcribe ABC score'}
-              className="px-1.5 xl:px-2 text-[11px] whitespace-nowrap gap-1"
+              className="px-1 xl:px-2 text-[11px] whitespace-nowrap gap-0.5 xl:gap-1"
             >
               <FileMusic className="w-3 h-3 shrink-0 text-[var(--mod-cover)]" />
               <span>{isZh ? '乐谱' : 'Score'}</span>
@@ -646,7 +646,7 @@ export function SongHistoryCard({ item, actions }: {
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-1 ml-auto shrink-0">
+        <div className="flex items-center justify-end gap-0.5 ml-auto shrink-0">
           <button
             type="button"
             aria-label={isZh ? '喜欢' : 'Like'}
@@ -662,7 +662,7 @@ export function SongHistoryCard({ item, actions }: {
                 ),
               }))
             }}
-            className={`w-6.5 h-6.5 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
+            className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
               item.rating === 'like'
                 ? 'bg-amber-500/18 text-amber-300'
                 : 'text-ink-muted hover:text-amber-300 hover:bg-white/[0.07]'
@@ -685,7 +685,7 @@ export function SongHistoryCard({ item, actions }: {
                 ),
               }))
             }}
-            className={`w-6.5 h-6.5 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
+            className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
               item.rating === 'dislike'
                 ? 'bg-rose-500/18 text-rose-300'
                 : 'text-ink-muted hover:text-rose-300 hover:bg-white/[0.07]'
@@ -693,7 +693,7 @@ export function SongHistoryCard({ item, actions }: {
           >
             <ThumbsDown className="w-3 h-3" />
           </button>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-0.5 xl:gap-1.5 shrink-0">
           <DropdownMenu sound={soundEnabled}>
             <DropdownMenuTrigger>
               <PillButton
@@ -703,7 +703,7 @@ export function SongHistoryCard({ item, actions }: {
                 soundEnabled={soundEnabled}
                 aria-label={isZh ? '导出音频' : 'Export audio'}
                 title={isZh ? '导出 WAV / MP3 / FLAC' : 'Export WAV / MP3 / FLAC'}
-                className="px-2 text-[11px] gap-1 whitespace-nowrap shrink-0"
+                className="px-1.5 xl:px-2 text-[11px] gap-0.5 xl:gap-1 whitespace-nowrap shrink-0"
               >
                 {exportingKeys[`song:${item.id}`] ? (
                   <Loader2 className="w-3 h-3 shrink-0 animate-spin text-[var(--mod-song)]" />

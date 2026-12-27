@@ -94,7 +94,7 @@ export function CoverGalleryPicker({
             }}
             title={isZh ? '无封面（使用黑胶唱片）' : 'No cover (vinyl record)'}
             aria-pressed={!value}
-            className={`group relative aspect-square rounded-xl flex flex-col items-center justify-center gap-1 bg-surface-inner border transition-all cursor-pointer ${
+            className={`group relative aspect-square rounded-xl flex flex-col items-center justify-center gap-1 bg-surface-inner border transition-[border-color,box-shadow,background-color] cursor-pointer ${
               !value
                 ? 'border-amber-400/80 ring-2 ring-amber-400/35 text-amber-500 dark:text-amber-300'
                 : 'border-border-default hover:border-border-strong text-ink-muted hover:text-ink-primary'
@@ -120,7 +120,7 @@ export function CoverGalleryPicker({
                 title={label}
                 aria-label={label}
                 aria-pressed={active}
-                className={`group relative aspect-square rounded-xl overflow-hidden bg-surface-inner border transition-all cursor-pointer ${
+                className={`group relative aspect-square rounded-xl overflow-hidden bg-surface-inner border transition-[border-color,box-shadow,background-color] cursor-pointer ${
                   active
                     ? 'border-amber-400/90 ring-2 ring-amber-400/45'
                     : 'border-border-subtle hover:border-border-strong'
@@ -163,7 +163,7 @@ export function CoverGalleryPicker({
               return (
                 <div
                   key={item.filename}
-                  className={`group relative aspect-square rounded-xl overflow-hidden bg-surface-inner border transition-all ${
+                  className={`group relative aspect-square rounded-xl overflow-hidden bg-surface-inner border transition-[border-color,box-shadow,background-color] ${
                     active
                       ? 'border-amber-400/90 ring-2 ring-amber-400/45'
                       : 'border-border-subtle hover:border-border-strong'

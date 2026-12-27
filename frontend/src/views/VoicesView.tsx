@@ -958,9 +958,17 @@ export function VoicesView({
   return (
     <div className="h-full overflow-y-auto px-5 sm:px-7 pt-5 pb-24">
       <div className="max-w-[1360px] mx-auto space-y-5">
-      {/* Header Control Bar — primary category tabs live in #studio-topbar; keep group chips & filters flush here */}
+      {/* Header Control Bar — page title + group chips & filters flush here */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
+          <div className="flex items-baseline gap-2 shrink-0">
+            <h2 className="studio-page-title">
+              {isZh ? '声优库' : 'Voice Library'}
+            </h2>
+            <span className="font-mono-tabular text-[12.5px] text-[var(--ink-muted)]">
+              {visibleVoices.length}
+            </span>
+          </div>
           {category === 'mine' && distinctGroups.length > 0 && (
             <>
               <button
@@ -1019,7 +1027,7 @@ export function VoicesView({
                 soundEnabled={soundEnabled}
                 onClick={onOpenReplicate}
               >
-                <UserPlus className="w-3.5 h-3.5 text-sky-300" />
+                <UserPlus className="w-3.5 h-3.5 text-[var(--mod-voices)]" />
                 <span>{isZh ? 'Gemini 授权克隆' : 'Gemini Replicate'}</span>
               </PillButton>
             </>

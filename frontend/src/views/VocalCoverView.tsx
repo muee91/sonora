@@ -256,7 +256,9 @@ export function VocalCoverView({
       out.push({
         id: lv.id,
         name: lv.name,
-        code: lv.name.replace(/\s+/g, '').slice(0, 2).toUpperCase() || 'MY',
+        code: /[\u4e00-\u9fff]/.test((lv.name || '').trim())
+          ? (lv.name || '').trim().slice(0, 1)
+          : lv.name.replace(/\s+/g, '').slice(0, 2).toUpperCase() || 'MY',
         badge: isZh ? '我的声优' : 'Saved',
         gender: lv.gender,
         desc: lv.desc || lv.persona || (lv.refText ? `“${lv.refText.slice(0, 42)}”` : ''),
@@ -1234,12 +1236,23 @@ export function VocalCoverView({
   return (
     <StudioWorkbenchShell
       ratio="7:5"
+      rightVariant="divider"
       notice={backend.checked && backend.ok && !activeModeReady ? <ModelNotice gate={gate} /> : undefined}
       leftClassName="gap-2.5 xl:gap-3.5 lg:overflow-hidden pr-0.5"
       left={
         <>
-            {/* CARD 1: TARGET SINGING VOICE */}
-            <ConcentricCard level="outer" padding="none" className="shrink-0 p-3 xl:p-5">
+            <div className="shrink-0">
+              <h2 className="studio-page-title">
+                {isZh ? 'AI 翻唱' : 'AI Vocal Cover'}
+              </h2>
+              <p className="text-[12.5px] text-[var(--ink-muted)] mt-0.5">
+                {isZh
+                  ? '保留伴奏与唱腔，一键切换音色或改词纠音'
+                  : 'Swap singing voice or fix lyrics while keeping the arrangement intact'}
+              </p>
+            </div>
+            {/* SECTION 1: TARGET SINGING VOICE */}
+            <div className="shrink-0 rounded-2xl bg-[var(--surface-card)] studio-glass-surface border border-[var(--border-subtle)] p-3 xl:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2 xl:mb-3">
                 <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
                   {isZh ? '翻唱音色' : 'Cover Voice'}
@@ -1351,13 +1364,11 @@ export function VocalCoverView({
                   )}
                 </div>
               )}
-            </ConcentricCard>
+            </div>
 
-            {/* CARD 2: SOURCE SONG & MODE-GATED COVER PARAMS (flex-1 flush bottom!) */}
-            <ConcentricCard
-              level="outer"
-              padding="none"
-              className="lg:flex-1 lg:min-h-0 flex flex-col justify-between gap-2.5 xl:gap-3 p-3.5 xl:p-5 overflow-hidden"
+            {/* SECTION 2: SOURCE SONG & MODE-GATED COVER PARAMS (flex-1 flush bottom!) */}
+            <div
+              className="lg:flex-1 lg:min-h-0 flex flex-col justify-between gap-2.5 xl:gap-3 rounded-2xl bg-[var(--surface-card)] studio-glass-surface border border-[var(--border-subtle)] p-3.5 xl:p-5 overflow-hidden"
             >
               <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto subtle-scroll flex flex-col gap-2 xl:gap-2.5 pb-1 pr-1">
                 <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -2007,9 +2018,9 @@ export function VocalCoverView({
                                     playUiSound('tick', soundEnabled)
                                     setPitchShift(preset.val)
                                   }}
-                                  className={`h-5 px-1.5 xl:px-2 rounded-full text-[12px] font-mono-tabular border transition-colors cursor-pointer ${
+                                  className={`h-7 px-2.5 rounded-full text-[12px] font-mono-tabular border transition-colors cursor-pointer ${
                                     active
-                                      ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
+                                      ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)] [box-shadow:var(--control-active-shadow)]'
                                       : 'bg-[var(--surface-inner)] border-[var(--border-default)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                                   }`}
                                 >
@@ -2312,7 +2323,7 @@ export function VocalCoverView({
                       title={missingInput}
                       soundEnabled={soundEnabled}
                       onClick={() => void handleStartCover()}
-                      className="flex-1 h-9 disabled:border-[var(--border-default)]"
+                      className="flex-1 h-10 disabled:border-[var(--border-default)]"
                     >
                       <Sparkles className={`w-3.5 h-3.5 ${converting ? 'animate-spin' : ''}`} />
                       <span>
@@ -2349,7 +2360,7 @@ export function VocalCoverView({
                   )}
                 </div>
               </div>
-            </ConcentricCard>
+            </div>
         </>
       }
       right={
@@ -2392,6 +2403,7 @@ export function VocalCoverView({
                     className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
                   >
               <StudioOutputPane
+                className="px-1 pt-0.5 pb-3.5"
                 title={isZh ? '翻唱试听' : 'Cover Takes'}
                 titleAs="h3"
                 count={coverHistory.length}
