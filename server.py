@@ -43,6 +43,11 @@ from fastapi.params import Param as _FastAPIParam
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
+from pydantic.fields import FieldInfo as _PydanticFieldInfo
+try:
+    from pydantic_core import PydanticUndefined as _PydanticUndefined
+except Exception:  # pragma: no cover
+    _PydanticUndefined = ...
 from starlette.background import BackgroundTask
 import uvicorn
 
@@ -441,9 +446,14 @@ def _addon_installed(addon_id: str) -> bool:
 
 
 def _unwrap_form(val: Any, default: Any = None) -> Any:
-    """Safely resolve FastAPI Form/File default descriptors when endpoints are invoked directly in Python."""
-    if isinstance(val, _FastAPIParam):
-        return default if val.default is ... else val.default
+    """Safely resolve FastAPI Form/File/Query/FieldInfo default descriptors when endpoints are invoked directly in Python."""
+    if isinstance(val, (_FastAPIParam, _PydanticFieldInfo)) or (
+        hasattr(val, "default") and type(val).__module__.startswith(("fastapi", "pydantic"))
+    ):
+        inner = val.default
+        if inner is ... or inner is _PydanticUndefined or inner is None:
+            return default
+        return inner
     return default if val is None else val
 
 

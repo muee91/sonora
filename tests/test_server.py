@@ -2863,9 +2863,10 @@ class ServerUnitTests(unittest.TestCase):
                 patch.object(mgr, "_ensure_server_running"),
                 patch.object(mgr, "_loopback_request", side_effect=fake_loopback),
             ):
-                # 2. ACE-Step route="complete" is rejected (422); text2music + instrumental + retake_variance passes;
+                # 2. ACE-Step route="complete" succeeds (with complete_track_classes) while invalid route is rejected (422);
+                #    text2music + instrumental + retake_variance passes;
                 #    repaint auto-locks reference_audio + use_cot_caption=False to preserve singer timbre
-                r_comp_rej = client.post(
+                r_comp_ok = client.post(
                     "/api/music/song",
                     json={
                         "lyrics": "[verse]\n测试",
@@ -2873,9 +2874,26 @@ class ServerUnitTests(unittest.TestCase):
                         "model_id": "ace_step",
                         "route": "complete",
                         "source_song_url": "/demo_audio/casting/v01.wav",
+                        "complete_track_classes": ["drums", "bass"],
                     },
                 )
-                self.assertEqual(r_comp_rej.status_code, 422)
+                self.assertEqual(r_comp_ok.status_code, 200, r_comp_ok.text)
+                server.resolve_local_audio(r_comp_ok.json()["audio_url"]).unlink(missing_ok=True)
+                comp_run = [p for ep, p in calls if ep == "/v1/tasks/run" and p["model"] == "addon-ace-step"][-1]
+                self.assertEqual(comp_run["request"]["options"]["route"], "complete")
+                self.assertEqual(comp_run["request"]["options"]["complete_track_classes"], '["drums", "bass"]')
+
+                r_bad_route = client.post(
+                    "/api/music/song",
+                    json={
+                        "lyrics": "[verse]\n测试",
+                        "style_prompt": "folk",
+                        "model_id": "ace_step",
+                        "route": "nonexistent_route",
+                        "source_song_url": "/demo_audio/casting/v01.wav",
+                    },
+                )
+                self.assertEqual(r_bad_route.status_code, 422)
 
                 r_inst = client.post(
                     "/api/music/song",

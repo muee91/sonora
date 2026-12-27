@@ -15,10 +15,7 @@ class SongRegistryTests(unittest.TestCase):
                 else:
                     self.assertEqual(row["family"], audio.ADDON_MAP[key]["family"])
                     self.assertIn(key, audio.SONG_MODEL_IDS)
-        self.assertEqual(
-            set(audio.SONG_MODEL_IDS) - set(audio.STUDIO_ADDONS),
-            {"heartmula", "mulacover", "yue2"},
-        )
+        self.assertEqual(set(audio.SONG_MODEL_IDS) - set(audio.STUDIO_ADDONS), set())
 
     def test_probe_does_not_inherit_other_models(self):
         manager = audio.AudioCppAddonManager.__new__(audio.AudioCppAddonManager)
