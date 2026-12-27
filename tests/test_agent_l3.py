@@ -230,12 +230,12 @@ class ToolAndRuntimeTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_registry_has_38_tools_and_validation(self):
+    def test_registry_has_40_tools_and_validation(self):
         from agent_profiles import allowed_tools
         reg = ToolRegistry()
         names = {s.name for s in reg.specs(allowed=allowed_tools("song"))}
         self.assertEqual(len(names), 18)
-        self.assertEqual(len(reg.specs()), 38)
+        self.assertEqual(len(reg.specs()), 40)
         self.assertIn("compose_song", names)
         self.assertIn("compare_takes", names)
         with self.assertRaises(Exception):
@@ -535,10 +535,10 @@ class AgentApiTests(unittest.TestCase):
     def test_health_tools_memory_projects_and_stats(self):
         r = self.client.get("/api/agent/health")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["tools"], 38)
+        self.assertEqual(r.json()["tools"], 40)
         self.assertEqual(set(r.json().get("profiles") or []), {"song", "voice", "sfx"})
         tools = self.client.get("/api/agent/tools").json()["tools"]
-        self.assertEqual(len(tools), 38)
+        self.assertEqual(len(tools), 40)
         self.assertIn("requires_approval", tools[0])
 
         saved = self.client.post("/api/agent/memory", json={"kind": "taste", "key": "genre", "value": "city pop"})
@@ -565,7 +565,7 @@ class AgentApiTests(unittest.TestCase):
 
         stats = self.client.get("/api/agent/stats").json()
         self.assertIn("runs_by_status", stats["stats"])
-        self.assertEqual(len(stats["tools"]), 38)
+        self.assertEqual(len(stats["tools"]), 40)
 
     def test_run_lifecycle_and_sse_stream(self):
         resp = self.client.post("/api/agent/runs", json={
