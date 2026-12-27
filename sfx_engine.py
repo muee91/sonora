@@ -507,6 +507,7 @@ class SfxEngineManager:
 
     def set_addon_manager(self, addon_manager: Any) -> None:
         self.addon_manager = addon_manager
+        self.invalidate_status_cache()
 
     def set_before_start_hook(self, hook: Optional[Any]) -> None:
         """Register a callback invoked before activating MLX SFX worker (for single-slot memory eviction)."""
@@ -523,8 +524,25 @@ class SfxEngineManager:
                         return addon_paths[0]
                 except Exception:
                     pass
+            if addon_id:
+                direct_addon = self.models_root / "audiocpp" / addon_id / str(spec["gguf_f16_filename"])
+                if direct_addon.is_file() and direct_addon.stat().st_size > 0:
+                    return direct_addon
             return self.models_root / "sfx" / "gguf" / str(spec["gguf_f16_filename"])
         return self.models_root / "sfx" / "gguf" / str(spec["gguf_filename"])
+
+    def _resolve_f16_gguf(self, model_key: Optional[str] = None) -> Optional[Path]:
+        """Locate an installed Stable Audio 3 F16 GGUF (preferring addon_manager weights)."""
+        primary = (model_key or self.get_active_model_id()).strip()
+        ordered_keys: List[str] = []
+        for cand in (primary, "medium", "small-music", "small-sfx"):
+            if cand in SFX_MODEL_MAP and cand not in ordered_keys:
+                ordered_keys.append(cand)
+        for key in ordered_keys:
+            p = self.gguf_model_path(key, precision="f16")
+            if p.is_file() and p.stat().st_size > 0:
+                return p
+        return None
 
     def resolve_audio_conditioning_gguf(
         self,
@@ -538,9 +556,15 @@ class SfxEngineManager:
         for cand in (primary, "medium", "small-music", "small-sfx"):
             if cand in SFX_MODEL_MAP and cand not in ordered_keys:
                 ordered_keys.append(cand)
-        precisions = ("f16", "q8_0") if prefer_f16 else ("q8_0", "f16")
+        if prefer_f16:
+            for prec in ("f16", "q8_0"):
+                for key in ordered_keys:
+                    p = self.gguf_model_path(key, precision=prec)
+                    if p.is_file() and p.stat().st_size > 0:
+                        return p
+            return None
         for key in ordered_keys:
-            for prec in precisions:
+            for prec in ("q8_0", "f16"):
                 p = self.gguf_model_path(key, precision=prec)
                 if p.is_file() and p.stat().st_size > 0:
                     return p
@@ -549,6 +573,15 @@ class SfxEngineManager:
     def audio_conditioning_capabilities(self, model_key: Optional[str] = None) -> Dict[str, Any]:
         """Return cross-platform capability metadata for init_audio / inpaint_audio / continuation."""
         gguf = self.resolve_audio_conditioning_gguf(model_key, prefer_f16=True)
+        f16_gguf = self._resolve_f16_gguf(model_key)
+        installed_f16_models: List[str] = []
+        for spec in SFX_MODEL_CATALOG:
+            fp = self.gguf_model_path(spec["id"], precision="f16")
+            if fp.is_file() and fp.stat().st_size > 0:
+                installed_f16_models.append(spec["id"])
+        active_prec = ""
+        if gguf is not None:
+            active_prec = "f16" if gguf.name.lower().endswith("-f16.gguf") else "q8_0"
         return {
             "supported": True,
             "routes_via_audiocpp": audio_conditioning_routes_via_audiocpp(),
@@ -557,13 +590,20 @@ class SfxEngineManager:
             "mlx_same_encoder_available": False,
             "gguf_ready": gguf is not None,
             "gguf_path": str(gguf) if gguf is not None else "",
+            "f16_ready": f16_gguf is not None,
+            "f16_path": str(f16_gguf) if f16_gguf is not None else "",
+            "audio_conditioning_ready": gguf is not None,
+            "active_precision": active_prec,
+            "installed_f16_models": installed_f16_models,
         }
 
-    def _scan_gguf_model(self, model_key: str) -> Tuple[Optional[Path], float, float]:
-        p = self.gguf_model_path(model_key)
-        if p.is_file() and p.stat().st_size > 0:
-            sz = p.stat().st_size
-            return p, round(sz / (1024 ** 3), 2), round(sz / (1024 ** 2), 1)
+    def _scan_gguf_model(self, model_key: str, *, prefer_f16: bool = True) -> Tuple[Optional[Path], float, float]:
+        precisions = ("f16", "q8_0") if prefer_f16 else ("q8_0", "f16")
+        for prec in precisions:
+            p = self.gguf_model_path(model_key, precision=prec)
+            if p.is_file() and p.stat().st_size > 0:
+                sz = p.stat().st_size
+                return p, round(sz / (1024 ** 3), 2), round(sz / (1024 ** 2), 1)
         return None, 0.0, 0.0
 
     @staticmethod
@@ -851,15 +891,21 @@ class SfxEngineManager:
                 snap, sz_gb, sz_mb = _scan_hf_repo_snapshot(repo)
                 display_size_gb = spec["size_gb"]
             else:
-                repo = f"audio-cpp/audio.cpp-gguf/{spec['gguf_filename']}"
-                snap, sz_gb, sz_mb = self._scan_gguf_model(mid)
-                display_size_gb = spec["gguf_size_gb"]
+                snap, sz_gb, sz_mb = self._scan_gguf_model(mid, prefer_f16=True)
+                if snap is not None and snap.name.lower().endswith("-f16.gguf"):
+                    repo = f"audio-cpp/audio.cpp-gguf/{spec['gguf_f16_filename']}"
+                    display_size_gb = spec["gguf_f16_size_gb"]
+                else:
+                    repo = f"audio-cpp/audio.cpp-gguf/{spec['gguf_filename']}"
+                    display_size_gb = spec["gguf_size_gb"]
             is_inst = snap is not None
             if is_inst:
                 installed_models.append(mid)
             if mid == active_mid:
                 active_snap = snap
                 active_size_gb = sz_gb
+                if not apple_si:
+                    active_repo = repo
             f16_path = self.gguf_model_path(mid, precision="f16")
             f16_installed = bool(f16_path.is_file() and f16_path.stat().st_size > 0)
             models_status.append({
@@ -873,6 +919,8 @@ class SfxEngineManager:
                 "gguf_f16_addon_id": spec["gguf_f16_addon_id"],
                 "gguf_f16_size_gb": spec["gguf_f16_size_gb"],
                 "gguf_f16_installed": f16_installed,
+                "f16_ready": f16_installed,
+                "gguf_f16_path": str(f16_path) if f16_installed else "",
                 "supports_audio_conditioning": True,
                 "audio_conditioning_backend": AUDIO_CONDITIONING_BACKEND,
                 "max_duration": model_max_dur,
@@ -904,12 +952,14 @@ class SfxEngineManager:
             backend_name = "mlx-metal"
         else:
             ast = self.addon_manager.get_status() if self.addon_manager is not None else {}
-            running = bool(ast.get("running") and ast.get("loaded_model_id") == "addon-stable-audio")
+            loaded_addon_mid = str(ast.get("loaded_model_id") or "")
+            running = bool(ast.get("running") and loaded_addon_mid.startswith("addon-stable-audio"))
             model_loaded = running
             active_max_dur = int(next((m["max_duration"] for m in models_status if m["id"] == active_mid), 380))
             mem_mb = float(ast.get("memory_mb") or 0.0) if running else 0.0
             loaded_mid = active_repo if running else ""
             backend_name = "audiocpp-gguf"
+        ac_caps = self.audio_conditioning_capabilities(active_mid)
         res = {
             "supported": True,
             "ready": bool(env_ready and active_model_ready),
@@ -929,9 +979,12 @@ class SfxEngineManager:
             "memory_mb": round(mem_mb, 1),
             "port": self._port,
             "backend": backend_name,
+            "f16_ready": bool(ac_caps["f16_ready"]),
+            "installed_f16_models": list(ac_caps["installed_f16_models"]),
             "supports_audio_conditioning": True,
+            "audio_conditioning_ready": bool(ac_caps["gguf_ready"]),
             "audio_conditioning_backend": AUDIO_CONDITIONING_BACKEND,
-            "audio_conditioning": self.audio_conditioning_capabilities(active_mid),
+            "audio_conditioning": ac_caps,
             "device_name": detect_apple_chip_name(),
             "install": inst_copy,
             "license_tier": "community_commercial",
@@ -1076,15 +1129,17 @@ class SfxEngineManager:
                         "请前往「引擎与设置」下载安装（macOS mlx-audio 不含 SAME 编码器，均由 audio.cpp 统一执行）。"
                     )
             else:
-                gguf_path = self.gguf_model_path(active_mid)
-                if not gguf_path.is_file() or gguf_path.stat().st_size <= 0:
-                    f16_cand = self.gguf_model_path(active_mid, precision="f16")
-                    if f16_cand.is_file() and f16_cand.stat().st_size > 0:
-                        gguf_path = f16_cand
-                    else:
-                        raise RuntimeError(
-                            f"当前选中的 {spec['label_zh']} GGUF 权重尚未下载，请前往「引擎与设置」一键下载。"
-                        )
+                precisions = ("f16", "q8_0") if prefer_f16 else ("q8_0", "f16")
+                gguf_path = None
+                for prec in precisions:
+                    cand = self.gguf_model_path(active_mid, precision=prec)
+                    if cand.is_file() and cand.stat().st_size > 0:
+                        gguf_path = cand
+                        break
+                if gguf_path is None:
+                    raise RuntimeError(
+                        f"当前选中的 {spec['label_zh']} GGUF 权重尚未下载，请前往「引擎与设置」一键下载。"
+                    )
             t0 = time.perf_counter()
             from sfx_worker import format_track_prompt
             eff_prompt = format_track_prompt(prompt, track_type)

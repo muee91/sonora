@@ -93,8 +93,27 @@ VEVO2_SVC_ROUTES = frozenset({
     "humming_to_singing",
     "instrument_to_singing",
 })
+VEVO2_VC_ROUTES = frozenset({
+    "style_preserved_vc",
+    "style_converted_vc",
+})
 VEVO2_S2S_ROUTES = frozenset({"editing"})
 VEVO2_TTS_ROUTES = frozenset({"text_to_singing", "svs"})
+SEED_VC_VC_ROUTES = frozenset({
+    "v2_vc",
+    "v1_whisper_bigvgan_vc",
+    "v1_xlsr_hift_vc",
+})
+ACE_STEP_ROUTES = frozenset({
+    "text2music",
+    "cover",
+    "cover-nofsq",
+    "repaint",
+    "extract",
+    "lego",
+    "complete",
+})
+_FISH_SPEAKER_TAG_RE = re.compile(r"<\|speaker:\d+\|>")
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _HOST_MEMORY_CACHE: Dict[str, Optional[float]] = {}
 
@@ -257,6 +276,134 @@ def _format_voxcpm2_text(text: str, style: str, *, ultimate_clone: bool) -> str:
         return clean_text
     clean_style = clean_style.strip("()（）").strip()
     return f"({clean_style}){clean_text}" if clean_style else clean_text
+
+
+def _build_yingmusic_lyric_alignment_artifact(
+    lyric_segments: Optional[Sequence[Dict[str, Any]]],
+    sample_rate: int = 44100,
+) -> Optional[Dict[str, Any]]:
+    """Build YingMusic-Singer+ TranscriptAlignment artifact payload (base64 JSON) for `/v1/tasks/run` `artifacts`."""
+    if not lyric_segments:
+        return None
+    sr = int(sample_rate)
+    if sr <= 0:
+        raise ValueError(f"Invalid sample_rate for lyric alignment: {sample_rate!r}")
+    built: List[Dict[str, Any]] = []
+    for seg in lyric_segments:
+        if not isinstance(seg, dict):
+            raise ValueError("Each lyric_segments entry must be a dict with start_sec/end_sec/text.")
+        text = str(seg.get("text") or "").strip()
+        if not text:
+            continue
+        if seg.get("start_sec") is not None or seg.get("start") is not None:
+            raw_start = seg.get("start_sec") if seg.get("start_sec") is not None else seg.get("start")
+            raw_end = seg.get("end_sec") if seg.get("end_sec") is not None else seg.get("end")
+            if raw_end is None:
+                raise ValueError(f"Lyric segment missing end_sec: {seg!r}")
+            s_val = float(raw_start)
+            e_val = float(raw_end)
+            if not (math.isfinite(s_val) and math.isfinite(e_val)):
+                raise ValueError(f"Lyric segment timing must be finite: {seg!r}")
+            start_sample = int(round(s_val * sr))
+            end_sample = int(round(e_val * sr))
+        elif seg.get("start_sample") is not None and seg.get("end_sample") is not None:
+            start_sample = int(seg["start_sample"])
+            end_sample = int(seg["end_sample"])
+        else:
+            raise ValueError(f"Lyric segment requires start_sec/end_sec (or start_sample/end_sample): {seg!r}")
+        if start_sample < 0 or end_sample <= start_sample:
+            raise ValueError(
+                f"Invalid lyric segment sample span [{start_sample}, {end_sample}] for text {text!r}."
+            )
+        line_idx = int(seg["line"]) if seg.get("line") is not None else len(built)
+        built.append({
+            "start_sample": start_sample,
+            "end_sample": end_sample,
+            "line": line_idx,
+            "text": text,
+        })
+    if not built:
+        return None
+    raw_json = json.dumps(
+        {"sample_rate": sr, "segments": built},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return {
+        "id": "lyrics",
+        "kind": "transcript_alignment",
+        "payload": base64.b64encode(raw_json).decode("ascii"),
+    }
+
+
+def _apply_magenta_rt2_options(
+    options: Dict[str, Any],
+    *,
+    drums: Optional[int] = None,
+    guidance_scale: Optional[float] = None,
+    note_guidance_scale: Optional[float] = None,
+    drum_guidance_scale: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Validate and merge Magenta RealTime 2 request options against `magenta_realtime_2.json` bounds."""
+    out = dict(options)
+    if drums is not None:
+        out["drums"] = drums
+    if guidance_scale is not None:
+        out["guidance_scale"] = guidance_scale
+    if note_guidance_scale is not None:
+        out["note_guidance_scale"] = note_guidance_scale
+    if drum_guidance_scale is not None:
+        out["drum_guidance_scale"] = drum_guidance_scale
+
+    if "drums" in out and out["drums"] is not None:
+        d = int(out["drums"])
+        if d not in (-1, 0, 1):
+            raise ValueError(f"Magenta RT2 drums must be -1, 0, or 1, got {out['drums']!r}.")
+        out["drums"] = d
+    for key in ("guidance_scale", "note_guidance_scale", "drum_guidance_scale"):
+        if key in out and out[key] is not None:
+            val = float(out[key])
+            if not math.isfinite(val) or val < -1.0 or val > 7.0:
+                raise ValueError(f"Magenta RT2 {key} must be within [-1.0, 7.0], got {out[key]!r}.")
+            out[key] = round(val, 3)
+    return out
+
+
+def _apply_magenta_rt3_options(
+    options: Dict[str, Any],
+    *,
+    guidance_scale: Optional[float] = None,
+    audio_guidance_scale: Optional[float] = None,
+    role_guidance_scale: Optional[float] = None,
+    style_rvq_levels: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Validate and merge Magenta RealTime 3 request options against `magenta_realtime_3.json` bounds."""
+    out = dict(options)
+    if guidance_scale is not None:
+        out["guidance_scale"] = guidance_scale
+    if audio_guidance_scale is not None:
+        out["audio_guidance_scale"] = audio_guidance_scale
+    if role_guidance_scale is not None:
+        out["role_guidance_scale"] = role_guidance_scale
+    if style_rvq_levels is not None:
+        out["style_rvq_levels"] = style_rvq_levels
+
+    for key, lo, hi in (
+        ("guidance_scale", -1.0, 4.0),
+        ("audio_guidance_scale", 0.0, 2.0),
+        ("role_guidance_scale", -1.0, 4.0),
+    ):
+        if key in out and out[key] is not None:
+            val = float(out[key])
+            if not math.isfinite(val) or val < lo or val > hi:
+                raise ValueError(f"Magenta RT3 {key} must be within [{lo}, {hi}], got {out[key]!r}.")
+            out[key] = round(val, 3)
+    if "style_rvq_levels" in out and out["style_rvq_levels"] is not None:
+        lv = int(out["style_rvq_levels"])
+        if lv < 0 or lv > 12:
+            raise ValueError(f"Magenta RT3 style_rvq_levels must be within [0, 12], got {out['style_rvq_levels']!r}.")
+        out["style_rvq_levels"] = lv
+    return out
 
 
 def _detect_host_memory_gb(backend: str) -> Optional[float]:
@@ -1569,6 +1716,7 @@ class AudioCppAddonManager:
         self._loaded_model_session_opts: set[str] = set()
         self._static_server_mode: Optional[bool] = None
         self._loaded_stable_audio_path: str = ""
+        self._loaded_seed_vc_route: str = ""
         self._before_start_hook: Optional[Any] = None
         self._status_cache: Optional[Tuple[float, dict]] = None
         self._download_sem = threading.Semaphore(MAX_CONCURRENT_DOWNLOADS)
@@ -3458,7 +3606,26 @@ class AudioCppAddonManager:
             self._loaded_model_sig = ""
             self._loaded_model_params = {}
             self._loaded_model_session_opts = set()
+            self._loaded_seed_vc_route = ""
             self.invalidate_status_cache()
+
+    @staticmethod
+    def _lora_session_options(
+        prefix: str,
+        lora_path: Optional[str],
+        lora_scale: float = 1.0,
+    ) -> Optional[Dict[str, Any]]:
+        """Build exact `<family>.lora` & `<family>.lora_scale` session options when a LoRA path is supplied."""
+        clean = str(lora_path).strip() if lora_path is not None else ""
+        if not clean:
+            return None
+        scale = float(1.0 if lora_scale is None else lora_scale)
+        if not math.isfinite(scale):
+            raise ValueError(f"{prefix}.lora_scale must be finite, got {lora_scale!r}.")
+        return {
+            f"{prefix}.lora": clean,
+            f"{prefix}.lora_scale": round(scale, 4),
+        }
 
     def _ensure_addon_loaded(
         self,
@@ -3678,8 +3845,11 @@ class AudioCppAddonManager:
         repaint_mode: Optional[str] = None,
         repaint_strength: Optional[float] = None,
         instrumental: bool = False,
+        track_name: Optional[str] = None,
+        complete_track_classes: Optional[Any] = None,
         retake_seed: Optional[int] = None,
         retake_variance: Optional[float] = None,
+        audio_codes: Optional[str] = None,
         num_inference_steps: Optional[int] = None,
         guidance_scale: Optional[float] = None,
         sampler_mode: Optional[str] = None,
@@ -3697,17 +3867,21 @@ class AudioCppAddonManager:
         timeout: Optional[int] = None,
     ) -> Tuple[bytes, int]:
         eff_route = (route or "text2music").strip().lower()
-        if eff_route not in ("text2music", "cover", "repaint"):
+        if eff_route not in ACE_STEP_ROUTES:
             raise ValueError(
-                "当前 ACE-Step 1.5 模型仅支持写歌 (text2music)、换风 (cover) 与局部重绘 (repaint) 模式。"
+                f"ACE-Step 1.5 不支持的路由：{eff_route}（支持 {', '.join(sorted(ACE_STEP_ROUTES))}）。"
             )
-        if eff_route in ("cover", "repaint") and source_song_path is None:
+        clean_audio_codes = (audio_codes or "").strip()
+        if eff_route in ("cover", "cover-nofsq", "repaint", "extract", "lego") and source_song_path is None and not clean_audio_codes:
             raise ValueError(f"ACE-Step {eff_route} 路由需要提供原曲音频（source_song_url）。")
         if eff_route == "repaint":
             if repainting_start is None or repainting_end is None:
                 raise ValueError("局部重绘（repaint）需要指定起止时间（repainting_start / repainting_end）。")
             if float(repainting_start) < 0.0 or float(repainting_end) <= float(repainting_start):
                 raise ValueError("局部重绘起止时间无效：结束时间必须大于开始时间。")
+        elif eff_route == "lego" and repainting_start is not None and repainting_end is not None:
+            if float(repainting_start) < 0.0 or float(repainting_end) <= float(repainting_start):
+                raise ValueError("ACE-Step lego 区间无效：结束时间必须大于开始时间。")
         ts_raw = (timesignature or "").strip()
         if ts_raw and ts_raw.lower() != "auto" and ts_raw not in ("2", "3", "4", "6"):
             raise ValueError(
@@ -3794,7 +3968,7 @@ class AudioCppAddonManager:
                     options["lm_top_p"] = round(max(0.1, min(1.0, float(lm_top_p))), 2)
                 if lm_repetition_penalty is not None:
                     options["lm_repetition_penalty"] = round(max(0.8, min(1.5, float(lm_repetition_penalty))), 2)
-                if eff_route == "text2music":
+                if eff_route in ("text2music", "complete"):
                     options["duration_sec"] = eff_dur
                 if lang_val and lang_val.lower() != "auto" and not instrumental:
                     options["language"] = lang_val
@@ -3814,11 +3988,22 @@ class AudioCppAddonManager:
                     options["negative_prompt"] = neg_val
                 if seed is not None:
                     options["seed"] = int(seed)
-                if retake_seed is not None and int(retake_seed) >= 0:
+                if track_name is not None and str(track_name).strip():
+                    options["track_name"] = str(track_name).strip()
+                if complete_track_classes is not None:
+                    if isinstance(complete_track_classes, (list, tuple)):
+                        cleaned_classes = [str(c).strip() for c in complete_track_classes if str(c).strip()]
+                        if cleaned_classes:
+                            options["complete_track_classes"] = json.dumps(cleaned_classes, ensure_ascii=False)
+                    elif isinstance(complete_track_classes, str) and complete_track_classes.strip():
+                        options["complete_track_classes"] = complete_track_classes.strip()
+                if retake_seed is not None and int(retake_seed) >= -1:
                     options["retake_seed"] = int(retake_seed)
                 if retake_variance is not None:
                     options["retake_variance"] = round(max(0.0, min(1.0, float(retake_variance))), 3)
-                if eff_route == "cover":
+                if clean_audio_codes:
+                    options["audio_codes"] = clean_audio_codes
+                if eff_route in ("cover", "cover-nofsq"):
                     options["audio_cover_strength"] = max(0.0, min(1.0, float(cover_strength)))
                     if cover_noise_strength is not None:
                         options["cover_noise_strength"] = round(
@@ -3832,6 +4017,9 @@ class AudioCppAddonManager:
                         options["repaint_mode"] = rm
                     if repaint_strength is not None:
                         options["repaint_strength"] = max(0.0, min(1.0, float(repaint_strength)))
+                elif eff_route == "lego" and repainting_start is not None and repainting_end is not None:
+                    options["repainting_start"] = round(float(repainting_start), 3)
+                    options["repainting_end"] = round(float(repainting_end), 3)
                 if reference_audio_path is not None and not instrumental:
                     options["reference_audio"] = str(Path(reference_audio_path).resolve())
                     # CRITICAL (#258): prevent planner from rewriting into instrumental when timbre reference is set
@@ -3841,7 +4029,7 @@ class AudioCppAddonManager:
                     "text": eff_prompt,
                     "options": options,
                 }
-                if source_song_path is not None and eff_route in ("cover", "repaint"):
+                if source_song_path is not None and eff_route in ("cover", "cover-nofsq", "repaint", "extract", "lego", "complete"):
                     req_obj["audio"] = str(Path(source_song_path).resolve())
 
                 self._set_task_state(
@@ -3974,12 +4162,14 @@ class AudioCppAddonManager:
         lora_path: Optional[str] = None,
         lora_scale: float = 1.0,
         addon_id: str = "ace_music",
+        model_id: Optional[str] = None,
         out_meta: Optional[Dict[str, Any]] = None,
         on_audio_chunk: Optional[Callable[[bytes, float], None]] = None,
         timeout: int = 900,
     ) -> Tuple[bytes, int]:
         """Generate 48kHz stereo song or instrumental via ACE Music V1 Flash."""
-        eff_addon = addon_id if addon_id in FLASH_ADDON_IDS else "ace_music"
+        req_addon = model_id if (model_id and model_id in FLASH_ADDON_IDS) else addon_id
+        eff_addon = req_addon if req_addon in FLASH_ADDON_IDS else "ace_music"
         cap = (style_prompt or "").strip()
         lyr = "" if instrumental else (lyrics or "").strip()
         if not cap:
@@ -4193,14 +4383,23 @@ class AudioCppAddonManager:
         style: str,
         lyrics: str = "",
         abc: str = "",
-        cot: str = "full",
-        stop_after: str = "audio",
+        cot: Optional[str] = "full",
+        stop_after: Optional[str] = "audio",
+        semantic_prefix: Optional[Any] = None,
+        export_semantic: bool = False,
         seed: Optional[int] = None,
         num_inference_steps: Optional[int] = None,
         guidance_scale: Optional[float] = None,
+        lyrics_guidance_scale: Optional[float] = None,
+        ar_lora: Optional[str] = None,
+        ar_lora_scale: float = 1.0,
+        nar_lora: Optional[str] = None,
+        nar_lora_scale: float = 1.0,
+        ar_lora_path: Optional[str] = None,
+        nar_lora_path: Optional[str] = None,
         timeout: int = 900,
     ) -> Dict[str, Any]:
-        """Generate ABC score and/or full 48kHz stereo song/instrumental via YuE2 3B."""
+        """Generate ABC score, semantic tokens, and/or 48kHz stereo song/instrumental via YuE2 3B."""
         eff_style = (style or "").strip()
         if not eff_style:
             raise ValueError("YuE2 需要填写曲风/乐器描述（style）。")
@@ -4216,6 +4415,39 @@ class AudioCppAddonManager:
         eff_abc = (abc or "").strip()
         if eff_abc and eff_cot == "off":
             eff_cot = "full"
+
+        eff_semantic_prefix: Optional[str] = None
+        if semantic_prefix is not None:
+            if isinstance(semantic_prefix, (list, tuple)):
+                parsed_ints = [int(v) for v in semantic_prefix]
+                if parsed_ints:
+                    eff_semantic_prefix = json.dumps(parsed_ints, separators=(",", ":"))
+            elif isinstance(semantic_prefix, str):
+                stripped = semantic_prefix.strip()
+                if stripped:
+                    parsed_arr = json.loads(stripped)
+                    if not isinstance(parsed_arr, list):
+                        raise ValueError("YuE2 semantic_prefix 必须是整数 JSON 数组。")
+                    eff_semantic_prefix = json.dumps([int(v) for v in parsed_arr], separators=(",", ":"))
+            else:
+                raise ValueError(f"Unsupported type for YuE2 semantic_prefix: {type(semantic_prefix).__name__}")
+
+        sess_override: Dict[str, Any] = {}
+        eff_ar_lora = str(ar_lora if ar_lora is not None else (ar_lora_path or "")).strip()
+        eff_nar_lora = str(nar_lora if nar_lora is not None else (nar_lora_path or "")).strip()
+        if eff_ar_lora:
+            ar_scale = float(1.0 if ar_lora_scale is None else ar_lora_scale)
+            if not math.isfinite(ar_scale):
+                raise ValueError(f"yue2.ar_lora_scale must be finite, got {ar_lora_scale!r}.")
+            sess_override["yue2.ar_lora"] = eff_ar_lora
+            sess_override["yue2.ar_lora_scale"] = round(ar_scale, 4)
+        if eff_nar_lora:
+            nar_scale = float(1.0 if nar_lora_scale is None else nar_lora_scale)
+            if not math.isfinite(nar_scale):
+                raise ValueError(f"yue2.nar_lora_scale must be finite, got {nar_lora_scale!r}.")
+            sess_override["yue2.nar_lora"] = eff_nar_lora
+            sess_override["yue2.nar_lora_scale"] = round(nar_scale, 4)
+
         with self._infer_lock:
             self.reset_task_cancel()
             self._set_task_state(
@@ -4228,7 +4460,10 @@ class AudioCppAddonManager:
                 stage="1/3 · 加载 YuE2 3B 乐谱写歌模型…",
             )
             try:
-                model_id = self._ensure_addon_loaded("yue2")
+                if sess_override:
+                    model_id = self._ensure_addon_loaded("yue2", session_options_override=sess_override)
+                else:
+                    model_id = self._ensure_addon_loaded("yue2")
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
                 options: Dict[str, Any] = {
@@ -4241,14 +4476,24 @@ class AudioCppAddonManager:
                     options["num_inference_steps"] = max(1, min(32, int(num_inference_steps)))
                 if eff_abc:
                     options["abc"] = eff_abc
+                if eff_semantic_prefix:
+                    options["semantic_prefix"] = eff_semantic_prefix
+                if export_semantic:
+                    options["export_semantic"] = True
                 if guidance_scale is not None:
                     options["guidance_scale"] = round(max(0.0, min(20.0, float(guidance_scale))), 3)
+                if lyrics_guidance_scale is not None:
+                    options["lyrics_guidance_scale"] = round(max(0.0, min(20.0, float(lyrics_guidance_scale))), 3)
                 if seed is not None:
                     options["seed"] = max(0, int(seed))
                 stage_msg = (
                     "2/3 · 正在编写 ABC 乐谱…"
                     if eff_stop == "abc"
-                    else ("2/3 · 正在照谱编曲并合成立体声…" if eff_abc else "2/3 · 正在谱曲并合成 48kHz 立体声…")
+                    else (
+                        "2/3 · 正在生成语义编码…"
+                        if eff_stop == "semantic"
+                        else ("2/3 · 正在照谱编曲并合成立体声…" if eff_abc else "2/3 · 正在谱曲并合成 48kHz 立体声…")
+                    )
                 )
                 self._set_task_state(
                     active=True,
@@ -4268,6 +4513,7 @@ class AudioCppAddonManager:
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
                 abc_out, _, _ = self._extract_abc_artifact(res)
+                semantic_out = self._extract_semantic_artifact(res)
                 if eff_stop == "abc":
                     if not abc_out and not eff_abc:
                         raise RuntimeError(f"YuE2 未返回 ABC 乐谱：{str(res)[:240]}")
@@ -4275,6 +4521,15 @@ class AudioCppAddonManager:
                         "wav_bytes": None,
                         "sample_rate": 48000,
                         "abc": abc_out or eff_abc,
+                    }
+                if eff_stop == "semantic":
+                    if not semantic_out:
+                        raise RuntimeError(f"YuE2 未返回语义编码产物：{str(res)[:240]}")
+                    return {
+                        "wav_bytes": None,
+                        "sample_rate": 48000,
+                        "abc": abc_out or eff_abc,
+                        "semantic": semantic_out,
                     }
                 self._set_task_state(
                     active=True,
@@ -4286,11 +4541,14 @@ class AudioCppAddonManager:
                     stage="3/3 · 正在导出立体声成品…",
                 )
                 wav_bytes = self._extract_wav_bytes(res, "YuE2 3B")
-                return {
+                out: Dict[str, Any] = {
                     "wav_bytes": wav_bytes,
                     "sample_rate": int(res.get("sample_rate") or 48000),
                     "abc": abc_out or eff_abc,
                 }
+                if semantic_out:
+                    out["semantic"] = semantic_out
+                return out
             finally:
                 self._clear_task_state()
 
@@ -4301,14 +4559,157 @@ class AudioCppAddonManager:
             self.cancel_active_task()
             return True
 
-    def generate_accompaniment(self, source: Path, role: str, style: str, seed: int, job: str = "") -> bytes:
-        request = {"audio": str(source.resolve()), "options": {"target_role": role, "seed": seed}}
-        if style.strip():
-            request["text"] = style.strip()
-        return self.generate_magenta("magenta_rt3", request, job)
+    def generate_accompaniment(
+        self,
+        source: Path,
+        role: str,
+        style: str,
+        seed: int,
+        job: str = "",
+        *,
+        guidance_scale: Optional[float] = None,
+        audio_guidance_scale: Optional[float] = None,
+        role_guidance_scale: Optional[float] = None,
+        style_rvq_levels: Optional[int] = None,
+    ) -> bytes:
+        return self.generate_accompaniment_magenta_rt3(
+            source=source,
+            role=role,
+            style=style,
+            seed=seed,
+            job=job,
+            guidance_scale=guidance_scale,
+            audio_guidance_scale=audio_guidance_scale,
+            role_guidance_scale=role_guidance_scale,
+            style_rvq_levels=style_rvq_levels,
+        )
 
-    def generate_magenta(self, addon: str, request: dict, job: str) -> bytes:
+    def generate_accompaniment_magenta_rt2(
+        self,
+        *,
+        style: str = "",
+        pianoroll_file: Optional[Path] = None,
+        duration_sec: Optional[float] = None,
+        seed: Optional[int] = None,
+        drums: Optional[int] = None,
+        guidance_scale: Optional[float] = None,
+        note_guidance_scale: Optional[float] = None,
+        drum_guidance_scale: Optional[float] = None,
+        temperature: Optional[float] = None,
+        top_k: Optional[int] = None,
+        use_mapper: Optional[bool] = None,
+        audio_style_path: Optional[Path] = None,
+        job: str = "",
+    ) -> bytes:
+        """Generate 48kHz stereo instrumental music via Magenta RealTime 2 with piano-roll / drum / CFG controls."""
+        options: Dict[str, Any] = {}
+        if pianoroll_file is not None:
+            options["pianoroll_file"] = str(Path(pianoroll_file).resolve())
+        if duration_sec is not None:
+            options["duration_sec"] = max(0.04, float(duration_sec))
+        if seed is not None:
+            options["seed"] = max(0, int(seed))
+        if temperature is not None:
+            options["temperature"] = max(0.0, float(temperature))
+        if top_k is not None:
+            options["top_k"] = max(0, min(1024, int(top_k)))
+        if use_mapper is not None:
+            options["use_mapper"] = bool(use_mapper)
+        options = _apply_magenta_rt2_options(
+            options,
+            drums=drums,
+            guidance_scale=guidance_scale,
+            note_guidance_scale=note_guidance_scale,
+            drum_guidance_scale=drum_guidance_scale,
+        )
+        req_obj: Dict[str, Any] = {"options": options}
+        if audio_style_path is not None:
+            req_obj["audio"] = str(Path(audio_style_path).resolve())
+        if (style or "").strip():
+            req_obj["text"] = style.strip()
+        return self.generate_magenta("magenta_rt2", req_obj, job)
+
+    def generate_accompaniment_magenta_rt3(
+        self,
+        source: Optional[Path] = None,
+        role: str = "masked",
+        style: str = "",
+        seed: Optional[int] = None,
+        job: str = "",
+        *,
+        duration_sec: Optional[float] = None,
+        guidance_scale: Optional[float] = None,
+        audio_guidance_scale: Optional[float] = None,
+        role_guidance_scale: Optional[float] = None,
+        style_rvq_levels: Optional[int] = None,
+        temperature: Optional[float] = None,
+        top_k: Optional[int] = None,
+        use_mapper: Optional[bool] = None,
+        style_audio_path: Optional[Path] = None,
+    ) -> bytes:
+        """Generate 48kHz stereo accompaniment via Magenta RealTime 3 with style/audio/role CFG & RVQ controls."""
+        options: Dict[str, Any] = {"target_role": (role or "masked").strip() or "masked"}
+        if seed is not None:
+            options["seed"] = max(0, int(seed))
+        if source is None and duration_sec is not None:
+            options["duration_sec"] = max(0.04, float(duration_sec))
+        if temperature is not None:
+            options["temperature"] = max(0.0, float(temperature))
+        if top_k is not None:
+            options["top_k"] = max(0, min(1024, int(top_k)))
+        if use_mapper is not None:
+            options["use_mapper"] = bool(use_mapper)
+        options = _apply_magenta_rt3_options(
+            options,
+            guidance_scale=guidance_scale,
+            audio_guidance_scale=audio_guidance_scale,
+            role_guidance_scale=role_guidance_scale,
+            style_rvq_levels=style_rvq_levels,
+        )
+        req_obj: Dict[str, Any] = {"options": options}
+        if source is not None:
+            req_obj["audio"] = str(Path(source).resolve())
+        if style_audio_path is not None:
+            req_obj["voice_ref"] = str(Path(style_audio_path).resolve())
+        elif (style or "").strip():
+            req_obj["text"] = style.strip()
+        return self.generate_magenta("magenta_rt3", req_obj, job)
+
+    def generate_magenta(
+        self,
+        addon: str,
+        request: dict,
+        job: str,
+        *,
+        drums: Optional[int] = None,
+        guidance_scale: Optional[float] = None,
+        note_guidance_scale: Optional[float] = None,
+        drum_guidance_scale: Optional[float] = None,
+        audio_guidance_scale: Optional[float] = None,
+        role_guidance_scale: Optional[float] = None,
+        style_rvq_levels: Optional[int] = None,
+    ) -> bytes:
         label = ADDON_MAP[addon]["label_zh"]
+        req_copy = dict(request)
+        opts = dict(req_copy.get("options") or {})
+        if addon == "magenta_rt2":
+            opts = _apply_magenta_rt2_options(
+                opts,
+                drums=drums,
+                guidance_scale=guidance_scale,
+                note_guidance_scale=note_guidance_scale,
+                drum_guidance_scale=drum_guidance_scale,
+            )
+        elif addon == "magenta_rt3":
+            opts = _apply_magenta_rt3_options(
+                opts,
+                guidance_scale=guidance_scale,
+                audio_guidance_scale=audio_guidance_scale,
+                role_guidance_scale=role_guidance_scale,
+                style_rvq_levels=style_rvq_levels,
+            )
+        if opts or "options" in req_copy:
+            req_copy["options"] = opts
         with self._infer_lock:
             self.reset_task_cancel()
             with self._backing_lock:
@@ -4322,7 +4723,7 @@ class AudioCppAddonManager:
                 self._set_task_state(active=True, task_type="sfx", model_id=addon,
                                      step=2, total_steps=2, percent=40, stage=f"{label} · 生成配乐…")
                 _, result = self._loopback_request(
-                    "/v1/tasks/run", payload={"model": model, "request": request},
+                    "/v1/tasks/run", payload={"model": model, "request": req_copy},
                     method="POST", timeout=900,
                 )
                 if self.is_task_cancelled():
@@ -4697,6 +5098,7 @@ class AudioCppAddonManager:
         lyrics: str,
         reference_text: str,
         lyric_alignment: str = "sentence_level",
+        lyric_segments: Optional[List[Dict[str, Any]]] = None,
         preserve_accompaniment: bool = True,
         vocal_gain_db: float = 2.5,
         num_inference_steps: int = 36,
@@ -4709,7 +5111,10 @@ class AudioCppAddonManager:
         timeout: int = 900,
     ) -> Dict[str, Any]:
         """Melody-conditioned lyric rewrite cover via YingMusic-Singer-Plus (44.1kHz stereo) + optional BS-RoFormer."""
+        alignment_artifact = _build_yingmusic_lyric_alignment_artifact(lyric_segments, sample_rate=44100)
         lines = [ln.strip() for ln in re.split(r"[\r\n|]+", lyrics or "") if ln.strip()]
+        if not lines and lyric_segments:
+            lines = [str(seg.get("text") or "").strip() for seg in lyric_segments if isinstance(seg, dict) and str(seg.get("text") or "").strip()]
         norm_lyrics = "|".join(lines)
         ref_txt = (reference_text or "").strip()
         if not norm_lyrics:
@@ -4782,7 +5187,9 @@ class AudioCppAddonManager:
                         "num_inference_steps": max(1, min(60, int(num_inference_steps))),
                         "guidance_scale": max(0.0, min(8.0, float(guidance_scale))),
                     }
-                    if audio_chunk_duration_sec is not None and float(audio_chunk_duration_sec) > 0:
+                    # Strict C++ invariant (yingmusic_singer_plus/session.cpp:59):
+                    # audio_chunk_duration_sec is rejected unless a lyrics TranscriptAlignment artifact is attached.
+                    if alignment_artifact is not None and audio_chunk_duration_sec is not None and float(audio_chunk_duration_sec) > 0:
                         options["audio_chunk_duration_sec"] = round(float(audio_chunk_duration_sec), 2)
                     if seed is not None:
                         options["seed"] = int(seed)
@@ -4796,14 +5203,17 @@ class AudioCppAddonManager:
                         percent=66,
                         stage="3/4 · 正在按新歌词填词对齐并合成演唱…",
                     )
+                    req_obj: Dict[str, Any] = {
+                        "audio": str(vocals_in.resolve()),
+                        "voice_ref": str(ref_wav.resolve()),
+                        "text": norm_lyrics,
+                        "options": options,
+                    }
+                    if alignment_artifact is not None:
+                        req_obj["artifacts"] = [alignment_artifact]
                     payload = {
                         "model": model_id,
-                        "request": {
-                            "audio": str(vocals_in.resolve()),
-                            "voice_ref": str(ref_wav.resolve()),
-                            "text": norm_lyrics,
-                            "options": options,
-                        },
+                        "request": req_obj,
                     }
                     if self.is_task_cancelled():
                         raise RuntimeError("TASK_CANCELLED")
@@ -4859,6 +5269,8 @@ class AudioCppAddonManager:
                     }
             finally:
                 self._clear_task_state()
+
+    run_lyric_cover_yingmusic = singing_lyric_cover_yingmusic
 
     def generate_stable_audio_gguf(
         self,
@@ -5001,7 +5413,10 @@ class AudioCppAddonManager:
         num_inference_steps: int = 10,
         seed: Optional[int] = None,
         timeout: int = 240,
+        lora_path: Optional[str] = None,
+        lora_scale: float = 1.0,
     ) -> bytes:
+        lora_opts = self._lora_session_options("cosyvoice3", lora_path, lora_scale)
         with self._infer_lock:
             self.reset_task_cancel()
             self._set_task_state(
@@ -5014,7 +5429,10 @@ class AudioCppAddonManager:
                 stage="1/3 · 加载 CosyVoice3 换声模型…",
             )
             try:
-                model_id = self._ensure_addon_loaded("cosyvoice3_vc")
+                if lora_opts:
+                    model_id = self._ensure_addon_loaded("cosyvoice3_vc", session_options_override=lora_opts)
+                else:
+                    model_id = self._ensure_addon_loaded("cosyvoice3_vc")
                 spd = max(0.5, min(2.0, float(speed)))
                 opts: Dict[str, Any] = {
                     "speed": f"{spd:.2f}",
@@ -5316,12 +5734,15 @@ class AudioCppAddonManager:
         speed: float = 1.0,
         num_inference_steps: int = 10,
         seed: Optional[int] = None,
+        lora_path: Optional[str] = None,
+        lora_scale: float = 1.0,
         timeout: int = 240,
     ) -> bytes:
         """Synthesize speech using CosyVoice3 (Apache-2.0) via already-installed cosyvoice3_vc GGUF."""
         clean_text = (text or "").strip()
         if not clean_text:
             raise ValueError("合成文本不能为空。")
+        lora_opts = self._lora_session_options("cosyvoice3", lora_path, lora_scale)
         with self._infer_lock:
             self.reset_task_cancel()
             self._set_task_state(
@@ -5334,7 +5755,10 @@ class AudioCppAddonManager:
                 stage="1/2 · 加载 CosyVoice3 语音模型…",
             )
             try:
-                model_id = self._ensure_addon_loaded("cosyvoice3_vc")
+                if lora_opts:
+                    model_id = self._ensure_addon_loaded("cosyvoice3_vc", session_options_override=lora_opts)
+                else:
+                    model_id = self._ensure_addon_loaded("cosyvoice3_vc")
                 clean_instruct = (instruct or "").strip()
                 clean_ref_text = (ref_text or "").strip()
                 if clean_instruct:
@@ -5504,6 +5928,8 @@ class AudioCppAddonManager:
         text_chunk_size: int = 200,
         seed: Optional[int] = None,
         prefer_bf16: bool = False,
+        lora_path: Optional[str] = None,
+        lora_scale: float = 1.0,
         timeout: int = 240,
     ) -> bytes:
         """Synthesize 44.1 kHz mono WAV speech via Fish Audio S2 Pro (inline tags, zero-shot clone)."""
@@ -5514,6 +5940,7 @@ class AudioCppAddonManager:
         if ref_audio_path is not None and not clean_ref_text:
             raise ValueError("Fish Audio S2 Pro 零样本克隆必须提供参考音频对应的逐字文本 (ref_text)。")
         eff_addon = self._resolve_fish_s2_addon(prefer_bf16=prefer_bf16)
+        lora_opts = self._lora_session_options("fish_audio", lora_path, lora_scale)
         opts = self._build_fish_s2_options(
             multi_reference_cond=multi_reference_cond,
             temperature=temperature,
@@ -5535,7 +5962,10 @@ class AudioCppAddonManager:
                 stage="1/2 · 加载 Fish Audio S2 Pro 模型…",
             )
             try:
-                model_id = self._ensure_addon_loaded(eff_addon, mode="streaming")
+                if lora_opts:
+                    model_id = self._ensure_addon_loaded(eff_addon, mode="streaming", session_options_override=lora_opts)
+                else:
+                    model_id = self._ensure_addon_loaded(eff_addon, mode="streaming")
                 self._set_task_state(
                     active=True,
                     task_type="tts",
@@ -5573,6 +6003,8 @@ class AudioCppAddonManager:
         text_chunk_size: int = 200,
         seed: Optional[int] = None,
         prefer_bf16: bool = False,
+        lora_path: Optional[str] = None,
+        lora_scale: float = 1.0,
         timeout: int = 240,
     ) -> Iterator[bytes]:
         """Stream raw 44.1 kHz mono pcm_s16le chunks from Fish Audio S2 Pro via POST /v1/audio/speech SSE."""
@@ -5583,6 +6015,7 @@ class AudioCppAddonManager:
         if ref_audio_path is not None and not clean_ref_text:
             raise ValueError("Fish Audio S2 Pro 零样本克隆必须提供参考音频对应的逐字文本 (ref_text)。")
         eff_addon = self._resolve_fish_s2_addon(prefer_bf16=prefer_bf16)
+        lora_opts = self._lora_session_options("fish_audio", lora_path, lora_scale)
         opts = self._build_fish_s2_options(
             multi_reference_cond=multi_reference_cond,
             temperature=temperature,
@@ -5606,7 +6039,10 @@ class AudioCppAddonManager:
                     stage="1/2 · 加载 Fish Audio S2 Pro 流式模型…",
                 )
                 try:
-                    model_id = self._ensure_addon_loaded(eff_addon, mode="streaming")
+                    if lora_opts:
+                        model_id = self._ensure_addon_loaded(eff_addon, mode="streaming", session_options_override=lora_opts)
+                    else:
+                        model_id = self._ensure_addon_loaded(eff_addon, mode="streaming")
                     self._set_task_state(
                         active=True,
                         task_type="tts",
@@ -5633,6 +6069,95 @@ class AudioCppAddonManager:
                     self._finish_task_cancel()
 
         return _gen()
+
+    def synthesize_dialogue_fish_s2(
+        self,
+        dialogue_text: str,
+        speakers: List[dict],
+        temperature: float = 0.8,
+        top_p: float = 0.8,
+        top_k: int = 30,
+        seed: Optional[int] = None,
+        prefer_bf16: bool = False,
+        lora_path: Optional[str] = None,
+        lora_scale: float = 1.0,
+        timeout: int = 360,
+    ) -> bytes:
+        """Synthesize native single-pass multi-speaker dialogue via Fish Audio S2 Pro (44.1 kHz mono WAV).
+
+        Each entry in ``speakers`` is ``{"audio": str|Path, "text": str}`` ordered by speaker index
+        ``0, 1, ...``; missing ``<|speaker:N|>`` prefixes are added automatically, and ``multi_reference_cond``
+        is serialized as a JSON array string alongside ``<|speaker:N|>`` tagged ``dialogue_text``.
+        """
+        clean_dialogue = (dialogue_text or "").strip()
+        if not clean_dialogue:
+            raise ValueError("Fish Audio S2 Pro 多角色对话文本不能为空。")
+        if not speakers or not isinstance(speakers, (list, tuple)):
+            raise ValueError("Fish Audio S2 Pro 多角色对话至少需要提供一位角色的参考音频与文本。")
+        cond_entries: List[Dict[str, str]] = []
+        for idx, sp in enumerate(speakers):
+            if not isinstance(sp, dict):
+                raise ValueError(f"speakers[{idx}] must be a dict with 'audio' and 'text'.")
+            raw_audio = sp.get("audio")
+            raw_text = str(sp.get("text") or "").strip()
+            if not raw_audio or not str(raw_audio).strip():
+                raise ValueError(f"speakers[{idx}] 缺少参考音频路径 (audio)。")
+            if not raw_text:
+                raise ValueError(f"speakers[{idx}] 缺少参考音频对应的逐字文本 (text)。")
+            tagged_text = raw_text if _FISH_SPEAKER_TAG_RE.search(raw_text) else f"<|speaker:{idx}|>{raw_text}"
+            cond_entries.append({
+                "audio": str(Path(raw_audio).resolve()),
+                "text": tagged_text,
+            })
+
+        eff_addon = self._resolve_fish_s2_addon(prefer_bf16=prefer_bf16)
+        lora_opts = self._lora_session_options("fish_audio", lora_path, lora_scale)
+        opts = self._build_fish_s2_options(
+            multi_reference_cond=cond_entries,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            max_tokens=2048,
+            text_chunk_size=512,
+            seed=seed,
+        )
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="tts",
+                model_id=eff_addon,
+                step=1,
+                total_steps=2,
+                percent=22,
+                stage="1/2 · 加载 Fish Audio S2 Pro 多角色对戏模型…",
+            )
+            try:
+                if lora_opts:
+                    model_id = self._ensure_addon_loaded(eff_addon, mode="streaming", session_options_override=lora_opts)
+                else:
+                    model_id = self._ensure_addon_loaded(eff_addon, mode="streaming")
+                self._set_task_state(
+                    active=True,
+                    task_type="tts",
+                    model_id=eff_addon,
+                    step=2,
+                    total_steps=2,
+                    percent=62,
+                    stage="2/2 · 正在原生一段式合成 44.1kHz 多角色对话…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "text": clean_dialogue,
+                        "options": opts,
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, "Fish Audio S2 Pro Dialogue")
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
 
     def synthesize_tts_indextts25(
         self,
@@ -5765,9 +6290,12 @@ class AudioCppAddonManager:
         ultimate_clone: bool = False,
         retry_badcase: bool = True,
         seed: Optional[int] = None,
+        lora_path: Optional[str] = None,
+        lora_scale: float = 1.0,
         timeout: int = 240,
     ) -> bytes:
         """Synthesize 48 kHz mono WAV speech via VoxCPM2 (Voice Design, Controllable Clone, Ultimate Clone)."""
+        lora_opts = self._lora_session_options("voxcpm2", lora_path, lora_scale)
         eff_text, voice_ref, eff_ref_text, opts = self._prepare_voxcpm2_inputs(
             text=text,
             style=style,
@@ -5793,7 +6321,10 @@ class AudioCppAddonManager:
                 stage="1/2 · 加载 VoxCPM2 48kHz 模型…",
             )
             try:
-                model_id = self._ensure_addon_loaded("voxcpm2", mode="offline")
+                if lora_opts:
+                    model_id = self._ensure_addon_loaded("voxcpm2", mode="offline", session_options_override=lora_opts)
+                else:
+                    model_id = self._ensure_addon_loaded("voxcpm2", mode="offline")
                 self._set_task_state(
                     active=True,
                     task_type="tts",
@@ -5830,9 +6361,12 @@ class AudioCppAddonManager:
         num_inference_steps: int = 10,
         ultimate_clone: bool = False,
         seed: Optional[int] = None,
+        lora_path: Optional[str] = None,
+        lora_scale: float = 1.0,
         timeout: int = 240,
     ) -> Iterator[bytes]:
         """Stream raw 48 kHz mono pcm_s16le chunks from VoxCPM2 (forces retry_badcase=False)."""
+        lora_opts = self._lora_session_options("voxcpm2", lora_path, lora_scale)
         eff_text, voice_ref, eff_ref_text, opts = self._prepare_voxcpm2_inputs(
             text=text,
             style=style,
@@ -5860,7 +6394,10 @@ class AudioCppAddonManager:
                     stage="1/2 · 加载 VoxCPM2 48kHz 流式模型…",
                 )
                 try:
-                    model_id = self._ensure_addon_loaded("voxcpm2", mode="streaming")
+                    if lora_opts:
+                        model_id = self._ensure_addon_loaded("voxcpm2", mode="streaming", session_options_override=lora_opts)
+                    else:
+                        model_id = self._ensure_addon_loaded("voxcpm2", mode="streaming")
                     self._set_task_state(
                         active=True,
                         task_type="tts",
@@ -6037,6 +6574,8 @@ class AudioCppAddonManager:
         cross_fade_duration_sec: float = 1.0,
         seed: Optional[int] = None,
         timeout: int = 480,
+        prosody_ref: Optional[Path] = None,
+        style_ref_text: str = "",
     ) -> bytes:
         """Run Vevo2 F16 singing style/timbre conversion, humming-to-singing, or editing (24 kHz mono WAV).
 
@@ -6065,9 +6604,10 @@ class AudioCppAddonManager:
             )
             try:
                 model_id = self._ensure_addon_loaded("vevo2", task_override=eff_task)
+                resolved_source = str(Path(source_audio_path).resolve())
                 opts: Dict[str, Any] = {
                     "route": eff_route,
-                    "source_audio": str(Path(source_audio_path).resolve()),
+                    "source_audio": resolved_source,
                     "target_voice": str(Path(target_voice_path).resolve()),
                     "use_prosody_code": bool(use_prosody_code),
                     "use_pitch_shift": bool(use_pitch_shift),
@@ -6077,10 +6617,17 @@ class AudioCppAddonManager:
                     "audio_chunk_duration_sec": round(max(5.0, min(60.0, float(audio_chunk_duration_sec or 20.0))), 2),
                     "cross_fade_duration_sec": round(max(0.0, min(5.0, float(cross_fade_duration_sec or 1.0))), 2),
                 }
+                if prosody_ref is not None:
+                    opts["prosody_ref"] = str(Path(prosody_ref).resolve())
+                elif eff_route in ("humming_to_singing", "instrument_to_singing"):
+                    # Per vevo2/session.cpp:1124-1139, MelodyControl routes require explicit prosody_ref.
+                    opts["prosody_ref"] = resolved_source
                 if style_ref_path is not None:
                     opts["style_ref"] = str(Path(style_ref_path).resolve())
                 if (target_text or "").strip():
                     opts["target_text"] = target_text.strip()
+                if (style_ref_text or "").strip():
+                    opts["style_ref_text"] = style_ref_text.strip()
                 if seed is not None:
                     opts["seed"] = int(seed)
                 self._set_task_state(
@@ -6103,6 +6650,119 @@ class AudioCppAddonManager:
             finally:
                 self._clear_task_state()
                 self._finish_task_cancel()
+
+    def run_vevo2_vc(
+        self,
+        source_audio: Path,
+        target_voice: Optional[Path] = None,
+        route: str = "style_preserved_vc",
+        prosody_ref: Optional[Path] = None,
+        style_ref: Optional[Path] = None,
+        target_text: str = "",
+        style_ref_text: str = "",
+        use_prosody_code: Optional[bool] = None,
+        use_pitch_shift: Optional[bool] = None,
+        source_shift_steps: int = 0,
+        num_inference_steps: int = 32,
+        seed: Optional[int] = None,
+        timeout: int = 360,
+    ) -> bytes:
+        """Run Vevo2 speech voice conversion (`task="vc"`) or speech editing (`task="s2s"`, `route="editing"`).
+
+        Always passes explicit ``options.source_audio``, ``options.target_voice``, and ``options.prosody_ref``
+        (never ``request.voice_ref``) so Vevo2's reference precedence never shadows ``target_voice``.
+        """
+        eff_route = (route or "style_preserved_vc").strip().lower()
+        if eff_route == "editing":
+            eff_task = "s2s"
+        elif eff_route in VEVO2_VC_ROUTES:
+            eff_task = "vc"
+        else:
+            raise ValueError(
+                f"Unsupported Vevo2 VC/editing route: {route!r} "
+                "(expected 'style_preserved_vc', 'style_converted_vc', or 'editing')."
+            )
+        clean_target_text = (target_text or "").strip()
+        if eff_route in ("style_converted_vc", "editing") and not clean_target_text:
+            raise ValueError(f"Vevo2 {eff_route} 路由需要填写目标文本 (target_text)。")
+        if eff_route == "style_preserved_vc" and target_voice is None:
+            raise ValueError("Vevo2 style_preserved_vc 路由需要提供目标音色参考音频 (target_voice)。")
+
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="vc",
+                model_id="vevo2",
+                step=1,
+                total_steps=2,
+                percent=22,
+                stage="1/2 · 加载 Vevo2 F16 语音转换模型…",
+            )
+            try:
+                model_id = self._ensure_addon_loaded("vevo2", task_override=eff_task)
+                opts: Dict[str, Any] = {
+                    "route": eff_route,
+                    "source_audio": str(Path(source_audio).resolve()),
+                    "source_shift_steps": max(-24, min(24, int(source_shift_steps or 0))),
+                    "num_inference_steps": max(1, min(64, int(num_inference_steps or 32))),
+                }
+                if target_voice is not None:
+                    opts["target_voice"] = str(Path(target_voice).resolve())
+                if prosody_ref is not None:
+                    opts["prosody_ref"] = str(Path(prosody_ref).resolve())
+                if style_ref is not None:
+                    opts["style_ref"] = str(Path(style_ref).resolve())
+                if clean_target_text:
+                    opts["target_text"] = clean_target_text
+                if (style_ref_text or "").strip():
+                    opts["style_ref_text"] = style_ref_text.strip()
+                if use_prosody_code is not None:
+                    opts["use_prosody_code"] = bool(use_prosody_code)
+                if use_pitch_shift is not None:
+                    opts["use_pitch_shift"] = bool(use_pitch_shift)
+                if seed is not None:
+                    opts["seed"] = max(0, int(seed))
+                self._set_task_state(
+                    active=True,
+                    task_type="vc",
+                    model_id="vevo2",
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · Vevo2 正在执行语音风格编辑与换声…" if eff_route == "editing" else "2/2 · Vevo2 正在执行风格化语音转换…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "options": opts,
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, "Vevo2 VC")
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def _reset_seed_vc_if_route_changed(self, target_route: str) -> None:
+        """Unload cached SeedVC session if switching routes (seed_vc/session.cpp locks route per prepared session)."""
+        if (
+            self._loaded_model_id == ADDON_MAP["seed_vc"]["server_model_id"]
+            and self._loaded_seed_vc_route
+            and self._loaded_seed_vc_route != target_route
+        ):
+            if self.is_running() and not self._static_server_mode:
+                try:
+                    self._loopback_request(
+                        "/v1/models/unload",
+                        payload={"id": self._loaded_model_id},
+                        method="POST",
+                        timeout=10,
+                    )
+                except Exception:
+                    pass
+            self._loaded_model_sig = ""
+            self._loaded_seed_vc_route = ""
 
     def run_seed_vc_svc(
         self,
@@ -6130,7 +6790,9 @@ class AudioCppAddonManager:
                 stage="1/2 · 加载 SeedVC F16 (44.1kHz BigVGAN)…",
             )
             try:
+                self._reset_seed_vc_if_route_changed("v1_svc")
                 model_id = self._ensure_addon_loaded("seed_vc")
+                self._loaded_seed_vc_route = "v1_svc"
                 opts: Dict[str, Any] = {
                     "route": "v1_svc",
                     "f0_condition": True,
@@ -6160,6 +6822,100 @@ class AudioCppAddonManager:
                 }
                 res = self._run_task_cancellable(payload, timeout=timeout)
                 return self._extract_wav_bytes(res, "SeedVC")
+            finally:
+                self._clear_task_state()
+                self._finish_task_cancel()
+
+    def run_seed_vc_vc(
+        self,
+        source_audio: Path,
+        target_voice: Optional[Path] = None,
+        route: str = "v2_vc",
+        voice_anonymization: bool = False,
+        intelligibility_guidance_scale: float = 0.7,
+        similarity_guidance_scale: float = 0.7,
+        inference_guidance_scale: float = 0.7,
+        duration_scale: float = 1.0,
+        f0_condition: Optional[bool] = None,
+        auto_f0_adjust: bool = False,
+        semitone_shift: int = 0,
+        steps: int = 25,
+        seed: Optional[int] = None,
+        timeout: int = 300,
+    ) -> bytes:
+        """Run SeedVC F16 speech voice conversion (`task="vc"`: `v2_vc`, `v1_whisper_bigvgan_vc`, `v1_xlsr_hift_vc`).
+
+        Allows ``target_voice=None`` when ``voice_anonymization=True`` on ``v2_vc``; in that mode,
+        ``source_audio`` is passed as placeholder ``voice_ref`` to satisfy C++ ``require_target_audio()``
+        while ``v2_cfm.cpp`` zeroes both prompt and speaker style conditioning under ``random_voice=true``.
+        """
+        eff_route = (route or "v2_vc").strip().lower()
+        if eff_route not in SEED_VC_VC_ROUTES:
+            raise ValueError(
+                f"Unsupported SeedVC VC route: {route!r} "
+                f"(expected one of {', '.join(sorted(SEED_VC_VC_ROUTES))})."
+            )
+        dur_scale = float(duration_scale)
+        if not math.isfinite(dur_scale) or dur_scale <= 0.0:
+            raise ValueError(f"SeedVC duration_scale must be finite and > 0, got {duration_scale!r}.")
+        if target_voice is None and not (eff_route == "v2_vc" and bool(voice_anonymization)):
+            raise ValueError(
+                "SeedVC 语音转换需要提供目标音色参考音频 (target_voice)，仅 v2_vc 匿名变声模式可省略。"
+            )
+        resolved_source = str(Path(source_audio).resolve())
+        resolved_voice_ref = str(Path(target_voice if target_voice is not None else source_audio).resolve())
+
+        with self._infer_lock:
+            self.reset_task_cancel()
+            self._set_task_state(
+                active=True,
+                task_type="vc",
+                model_id="seed_vc",
+                step=1,
+                total_steps=2,
+                percent=22,
+                stage=f"1/2 · 加载 SeedVC ({eff_route}) 语音转换模型…",
+            )
+            try:
+                self._reset_seed_vc_if_route_changed(eff_route)
+                model_id = self._ensure_addon_loaded("seed_vc", task_override="vc")
+                self._loaded_seed_vc_route = eff_route
+                opts: Dict[str, Any] = {
+                    "route": eff_route,
+                    "num_inference_steps": max(1, min(64, int(steps or 25))),
+                    "duration_scale": round(dur_scale, 4),
+                }
+                if eff_route == "v2_vc":
+                    opts["voice_anonymization"] = bool(voice_anonymization)
+                    opts["intelligibility_guidance_scale"] = round(float(intelligibility_guidance_scale), 3)
+                    opts["similarity_guidance_scale"] = round(float(similarity_guidance_scale), 3)
+                else:
+                    opts["inference_guidance_scale"] = round(float(inference_guidance_scale), 3)
+                    if f0_condition is not None:
+                        opts["f0_condition"] = bool(f0_condition)
+                    opts["auto_f0_adjust"] = bool(auto_f0_adjust)
+                    opts["semitone_shift"] = max(-24, min(24, int(semitone_shift or 0)))
+                if seed is not None:
+                    opts["seed"] = max(0, int(seed))
+                self._set_task_state(
+                    active=True,
+                    task_type="vc",
+                    model_id="seed_vc",
+                    step=2,
+                    total_steps=2,
+                    percent=65,
+                    stage="2/2 · SeedVC 正在执行语音匿名化…" if (eff_route == "v2_vc" and voice_anonymization) else "2/2 · SeedVC 正在执行语音音色转换…",
+                )
+                payload = {
+                    "model": model_id,
+                    "request": {
+                        "audio": resolved_source,
+                        "voice_ref": resolved_voice_ref,
+                        "options": opts,
+                    },
+                }
+                res = self._run_task_cancellable(payload, timeout=timeout)
+                return self._extract_wav_bytes(res, "SeedVC VC")
             finally:
                 self._clear_task_state()
                 self._finish_task_cancel()
@@ -6245,10 +7001,16 @@ class AudioCppAddonManager:
         return_timestamps: bool = True,
         model_id: str = "auto",
         timeout: int = 180,
+        lora_path: Optional[str] = None,
+        lora_scale: float = 1.0,
     ) -> dict:
+        lora_opts = self._lora_session_options("qwen3_asr", lora_path, lora_scale)
         with self._infer_lock:
             eff_addon = self.resolve_effective_asr_model(model_id)
-            srv_model_id = self._ensure_addon_loaded(eff_addon)
+            if lora_opts:
+                srv_model_id = self._ensure_addon_loaded(eff_addon, session_options_override=lora_opts)
+            else:
+                srv_model_id = self._ensure_addon_loaded(eff_addon)
             lang_code = _map_qwen3_lang(language)
             payload: Dict[str, Any] = {
                 "model": srv_model_id,
@@ -6362,6 +7124,32 @@ class AudioCppAddonManager:
         return fallback
 
     @staticmethod
+    def _extract_semantic_artifact(res: dict) -> str:
+        """Extract YuE2 semantic codec JSON array artifact from an audio.cpp /v1/tasks/run response."""
+        artifacts = res.get("artifacts")
+        if not isinstance(artifacts, list):
+            return ""
+        for entry in artifacts:
+            if not isinstance(entry, dict):
+                continue
+            aid = str(entry.get("id") or "").strip().lower()
+            meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+            fmt = str(meta.get("format") or "").strip().lower()
+            if aid != "semantic" and fmt != "yue2-semantic-codec":
+                continue
+            if isinstance(entry.get("text"), str) and entry["text"].strip():
+                return entry["text"].strip()
+            payload = entry.get("payload")
+            if isinstance(payload, str) and payload.strip():
+                try:
+                    decoded = base64.b64decode(payload).decode("utf-8", errors="ignore").strip()
+                except (binascii.Error, ValueError):
+                    decoded = ""
+                if decoded:
+                    return decoded
+        return ""
+
+    @staticmethod
     def _extract_wav_bytes(res: dict, label: str) -> bytes:
         b64 = res.get("audio") or ""
         if not b64:
@@ -6411,6 +7199,7 @@ class AudioCppAddonManager:
             self._loaded_model_sig = ""
             self._loaded_model_params = {}
             self._loaded_model_session_opts = set()
+            self._loaded_seed_vc_route = ""
             if proc is not None and proc.poll() is None:
                 proc.terminate()
                 try:
