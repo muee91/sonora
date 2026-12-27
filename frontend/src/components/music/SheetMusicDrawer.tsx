@@ -34,7 +34,12 @@ import type { AudioTrack, BeatGridData, LocalVoice, Locale, SettingsFocusTarget 
 import { PillButton } from '../beui/PillButton'
 import { SlidingTabs } from '../beui/SlidingTabs'
 import { playUiSound } from '../beui/uiSound'
-import { PianoRollEditor } from './PianoRollEditor'
+import {
+  DEFAULT_MAGENTA_RT2_TUNING,
+  MagentaRt2TuningPopover,
+  PianoRollEditor,
+  type MagentaRt2Tuning,
+} from './PianoRollEditor'
 
 export interface SheetMusicDrawerProps {
   open: boolean
@@ -240,6 +245,7 @@ export function SheetMusicDrawer({
   const audible = useMemo(() => tracks.filter(t => solo ? t.id === solo : !muted.includes(t.id))
     .flatMap(t => t.notes), [tracks, muted, solo])
   const [rollStyle, setRollStyle] = useState('acoustic piano solo')
+  const [rt2Tuning, setRt2Tuning] = useState<MagentaRt2Tuning>(DEFAULT_MAGENTA_RT2_TUNING)
   const [rollJob, setRollJob] = useState('')
   const renderRoll = async () => {
     if (!rt2Ready) return onSetupRoll?.()
@@ -248,8 +254,15 @@ export function SheetMusicDrawer({
     setRollJob(job)
     try {
       const result = await apiPost<{ id: string; audio_url: string; duration: number; seed: number }>('/api/sfx/roll', {
-        job, style: rollStyle.trim(), bpm: parsedScore.meta.bpm, beats: Math.max(...tracks.map(t => t.totalBeats)),
+        job,
+        style: rollStyle.trim(),
+        bpm: parsedScore.meta.bpm,
+        beats: Math.max(...tracks.map(t => t.totalBeats)),
         notes: audible.map(({ midi, startBeat, durationBeats }) => ({ midi, startBeat, durationBeats })),
+        drums: rt2Tuning.drums,
+        note_guidance_scale: rt2Tuning.noteGuidanceScale,
+        drum_guidance_scale: rt2Tuning.drumGuidanceScale,
+        guidance_scale: rt2Tuning.guidanceScale,
       })
       onRoll?.(result, rollStyle.trim())
       onNotify?.(isZh ? '已保存至音效与配乐 → 氛围垫乐' : 'Saved to Scoring', 'success')
@@ -1017,6 +1030,14 @@ export function SheetMusicDrawer({
             <input aria-label={isZh ? '配器风格' : 'Instrument style'} value={rollStyle} disabled={!!rollJob}
               maxLength={600} onChange={e => setRollStyle(e.target.value)}
               className="min-w-0 flex-1 rounded-full bg-surface-recessed border border-border-subtle px-3 py-1 text-xs text-ink-primary" />
+            {rt2Ready && (
+              <MagentaRt2TuningPopover
+                tuning={rt2Tuning}
+                onChange={setRt2Tuning}
+                isZh={isZh}
+                disabled={!!rollJob}
+              />
+            )}
             <PillButton size="xs" variant="secondary" disabled={!!rollJob || (rt2Ready && (!audible.length || !rollStyle.trim()))}
               title={isZh ? '按当前可听声部生成器乐，音符为引导条件' : 'Guide music with audible notes'}
               onClick={() => void renderRoll()}>

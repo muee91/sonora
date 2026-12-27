@@ -427,6 +427,16 @@ export function useSongStudio({
     setRetakeSeed(t.retakeSeed)
   }
   const [coverNoiseStrength, setCoverNoiseStrength] = useState<number>(0.0)
+  const [aceTrackName, setAceTrackName] = useState<string>('')
+  const [aceCompleteTrackClasses, setAceCompleteTrackClasses] = useState<string[]>([])
+  // YuE2 GGUF deep parameters (verified against audio.cpp yue2.json)
+  const [yueCot, setYueCot] = useState<'full' | 'melody' | 'off'>('full')
+  const [yueLyricsGuidance, setYueLyricsGuidance] = useState<number>(1.0)
+  const [yueExportSemantic, setYueExportSemantic] = useState<boolean>(false)
+  const [yueArLoraPath, setYueArLoraPath] = useState<string>('')
+  const [yueArLoraScale, setYueArLoraScale] = useState<number>(1.0)
+  const [yueNarLoraPath, setYueNarLoraPath] = useState<string>('')
+  const [yueNarLoraScale, setYueNarLoraScale] = useState<number>(1.0)
   const [loraPath, setLoraPath] = useState<string>('')
   const [loraScale, setLoraScale] = useState<number>(1.0)
   const [loraOpen, setLoraOpen] = useState<boolean>(false)
@@ -624,12 +634,15 @@ export function useSongStudio({
   const effectiveSongModel = engines.active ?? 'ace_step'
   const {native:isNative, step:stepFamily, flash:isAceMusic, arrangement, maxDuration:maxDurationSec} = capabilities(effectiveSongModel)
   const yue = effectiveSongModel === 'yue2_native'
+  const isYue2Gguf = effectiveSongModel === 'yue2'
+  const isHeartMula = effectiveSongModel === 'heartmula'
+  const isMulaCover = effectiveSongModel === 'mulacover'
   const nativeStep = effectiveSongModel === 'step_native'
   const isAceStep = stepFamily && !isNative
   const engineAutoMeta = isAceMusic || isNative
   const { edit: canEdit, cover: canCover } = editCapabilities(effectiveSongModel, flash.available?.stepEditing)
   const isAceStepNonTurbo = ACE_STEP_NON_TURBO_ENGINE_IDS.includes(effectiveSongModel)
-  const supportsInstrumental = stepFamily || isAceMusic || yue
+  const supportsInstrumental = stepFamily || isAceMusic || yue || isYue2Gguf || isHeartMula || isMulaCover
   const visibleSimpleIdeas = useMemo(() => {
     const pool =
       instrumental && supportsInstrumental
@@ -2116,6 +2129,12 @@ export function useSongStudio({
             payload.lora_path = loraPath.trim()
             payload.lora_scale = loraScale
           }
+          if (aceTrackName.trim()) {
+            payload.track_name = aceTrackName.trim()
+          }
+          if (aceCompleteTrackClasses.length > 0) {
+            payload.complete_track_classes = aceCompleteTrackClasses
+          }
           if (
             (runRoute === 'cover' || runRoute === 'repaint' || runRoute === 'extend') &&
             sourceSongUrl
@@ -2144,6 +2163,32 @@ export function useSongStudio({
           payload.loop_depth = loopDepth
           payload.sampler_mode = aceMusicSampler
           payload.num_inference_steps = aceMusicSteps
+        } else if (isYue2Gguf) {
+          payload.language = useLanguage !== 'auto' ? useLanguage : 'auto'
+          payload.instrumental = useInstrumental
+          payload.cot = yueCot
+          if (Math.abs(yueLyricsGuidance - 1.0) > 0.01) {
+            payload.lyrics_guidance_scale = yueLyricsGuidance
+          }
+          if (yueExportSemantic) payload.export_semantic = true
+          if (yueArLoraPath.trim()) {
+            payload.ar_lora_path = yueArLoraPath.trim()
+            payload.ar_lora_scale = yueArLoraScale
+          }
+          if (yueNarLoraPath.trim()) {
+            payload.nar_lora_path = yueNarLoraPath.trim()
+            payload.nar_lora_scale = yueNarLoraScale
+          }
+        } else if (isMulaCover) {
+          payload.language = useLanguage !== 'auto' ? useLanguage : 'auto'
+          payload.instrumental = useInstrumental
+          if (runRoute === 'cover' && sourceSongUrl) {
+            payload.route = 'cover'
+            payload.source_song_url = sourceSongUrl
+          }
+        } else if (isHeartMula) {
+          payload.language = useLanguage !== 'auto' ? useLanguage : 'auto'
+          payload.instrumental = useInstrumental
         }
 
         const res = await apiPost<{
@@ -2162,7 +2207,10 @@ export function useSongStudio({
 
         const usedModelId = res.model_id || effectiveSongModel
         const usedAce = ACE_STEP_ENGINE_IDS.includes(usedModelId as SongEngineId)
-        const usedAceMusic = usedModelId === 'ace_music' || usedModelId === 'ace_music_q4'
+        const usedAceMusic =
+          usedModelId === 'ace_music' ||
+          usedModelId === 'ace_music_f16' ||
+          usedModelId === 'ace_music_q4'
         const finalLyrics = useInstrumental ? '[Instrumental]' : effectiveLyrics
         const resolvedTitle = resolvedSongTitle
         const item: SongHistoryItem = {
@@ -2322,6 +2370,18 @@ export function useSongStudio({
       aceShift,
       retakeVariance,
       coverNoiseStrength,
+      aceTrackName,
+      aceCompleteTrackClasses,
+      isYue2Gguf,
+      isHeartMula,
+      isMulaCover,
+      yueCot,
+      yueLyricsGuidance,
+      yueExportSemantic,
+      yueArLoraPath,
+      yueArLoraScale,
+      yueNarLoraPath,
+      yueNarLoraScale,
       loraPath,
       loraScale,
       seed,
@@ -2689,9 +2749,22 @@ export function useSongStudio({
           Math.abs(aceShift - 3.0) > 0.05 ||
           retakeVariance > 0.001 ||
           coverNoiseStrength > 0.001 ||
+          Boolean(aceTrackName.trim()) ||
+          aceCompleteTrackClasses.length > 0 ||
           Boolean(loraPath.trim()),
       )
-    : Boolean(
+    : isYue2Gguf
+      ? Boolean(
+          yueCot !== 'full' ||
+            Math.abs(yueLyricsGuidance - 1.0) > 0.01 ||
+            yueExportSemantic ||
+            Boolean(yueArLoraPath.trim()) ||
+            Boolean(yueNarLoraPath.trim()) ||
+            seed.trim(),
+        )
+      : isHeartMula || isMulaCover
+        ? Boolean(seed.trim())
+        : Boolean(
         generateScore ||
           loopDepth !== 2 ||
           aceMusicSampler !== 'ab3' ||
@@ -2955,11 +3028,15 @@ export function useSongStudio({
     onUpdateSongMeta, promptLibOpen, setBpm, setKeyscale, singerModalTarget,
     setSingerModalTarget, setState,
     tuning: {
-      tuneOpen, setTuneOpen, isZh, yue, nativeStep, flash, isNative, isAceStep, hasCustomTuning,
+      tuneOpen, setTuneOpen, isZh, yue, isYue2Gguf, isHeartMula, isMulaCover, isAceMusic, nativeStep, flash, isNative, isAceStep, hasCustomTuning,
       soundEnabled, setBpm, setKeyscale, setTimesignature, setNegativePrompt, setRefVoiceId,
       setEnableThinking, setLmTemperature, setLmGuidanceScale, setLmTopK, setRetakeSeed,
       setLmTopP, setLmRepetitionPenalty, setSamplerMode, setAceSteps, setAceCfgSteps,
       setAceGuidanceScale, setAceShift, setRetakeVariance, setCoverNoiseStrength,
+      aceTrackName, setAceTrackName, aceCompleteTrackClasses, setAceCompleteTrackClasses,
+      yueCot, setYueCot, yueLyricsGuidance, setYueLyricsGuidance, yueExportSemantic, setYueExportSemantic,
+      yueArLoraPath, setYueArLoraPath, yueArLoraScale, setYueArLoraScale,
+      yueNarLoraPath, setYueNarLoraPath, yueNarLoraScale, setYueNarLoraScale,
       setGenerateScore, setLoopDepth, setAceMusicSampler, setAceMusicSteps, setSeed, arrangement,
       bpm, keyscale, timesignature, onOpenScore, openFlashDraft, composerMode, simpleIdea,
       stylePrompt, instrumental, lyrics, durationSec, seed, setDurationSec, onNotify,

@@ -598,6 +598,87 @@ const FALLBACK_ADDONS: AddonModelInfo[] = [
     license_label_zh: 'CC BY-NC 4.0 非商',
     license_label_en: 'CC BY-NC 4.0',
   },
+  {
+    id: 'yue2',
+    family: 'yue2',
+    task: 'music',
+    label_zh: 'YuE2 3B · Q8 乐谱写歌',
+    label_en: 'YuE2 3B · Q8 Score-to-Song',
+    desc_zh: '支持先写/导入 ABC 乐谱再生成歌曲或纯音乐换音色重奏（4.22 GB）',
+    desc_en: 'Symbolic ABC score planning & score-conditioned generation (4.22 GB)',
+    size_gb: 4.22,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'heartmula',
+    family: 'heartmula',
+    task: 'gen',
+    label_zh: 'HeartMuLa 3B · 轻量写歌',
+    label_en: 'HeartMuLa 3B · Compact Song',
+    desc_zh: '7.66 GB 单文件 48kHz 立体声写歌模型，支持中英歌词与标签',
+    desc_en: '7.66 GB 48kHz stereo vocal song model, 16GB RAM friendly',
+    size_gb: 7.66,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'mulacover',
+    family: 'mulacover',
+    task: 'music',
+    label_zh: 'MuLaCover · Q8 旋律改编',
+    label_en: 'MuLaCover · Q8 Reference Cover',
+    desc_zh: '根据参考音频提取旋律与和弦，换风格、换乐器或填新词重编（7.66 GB）',
+    desc_en: 'Re-arrange reference audio melody & chords with new styles or lyrics (7.66 GB)',
+    size_gb: 7.66,
+    installed: false,
+    ready: false,
+  },
+  {
+    id: 'stable_audio_medium_f16',
+    family: 'stable_audio',
+    task: 'gen',
+    label_zh: 'Stable Audio 3 Medium · F16',
+    label_en: 'Stable Audio 3 Medium · F16',
+    desc_zh: '全精度 F16 · 音频重绘/续写 (macOS+Win) · 5.56 GiB · ≤ 380s',
+    desc_en: 'Full F16 · Audio Inpaint/Continue (macOS+Win) · 5.56 GiB · ≤ 380s',
+    size_gb: 5.56,
+    installed: false,
+    ready: false,
+    license_tier: 'community_commercial',
+    license_label_zh: '社区商用 (<$1M)',
+    license_label_en: 'Community (<$1M)',
+  },
+  {
+    id: 'stable_audio_small_music_f16',
+    family: 'stable_audio',
+    task: 'gen',
+    label_zh: 'Stable Audio 3 Small-Music · F16',
+    label_en: 'Stable Audio 3 Small-Music · F16',
+    desc_zh: '全精度 F16 · 音频重绘/续写 (macOS+Win) · 2.25 GiB · ≤ 120s',
+    desc_en: 'Full F16 · Audio Inpaint/Continue (macOS+Win) · 2.25 GiB · ≤ 120s',
+    size_gb: 2.25,
+    installed: false,
+    ready: false,
+    license_tier: 'community_commercial',
+    license_label_zh: '社区商用 (<$1M)',
+    license_label_en: 'Community (<$1M)',
+  },
+  {
+    id: 'stable_audio_small_sfx_f16',
+    family: 'stable_audio',
+    task: 'gen',
+    label_zh: 'Stable Audio 3 Small-SFX · F16',
+    label_en: 'Stable Audio 3 Small-SFX · F16',
+    desc_zh: '全精度 F16 · 音频重绘/续写 (macOS+Win) · 2.25 GiB · ≤ 120s',
+    desc_en: 'Full F16 · Audio Inpaint/Continue (macOS+Win) · 2.25 GiB · ≤ 120s',
+    size_gb: 2.25,
+    installed: false,
+    ready: false,
+    license_tier: 'community_commercial',
+    license_label_zh: '社区商用 (<$1M)',
+    license_label_en: 'Community (<$1M)',
+  },
 ]
 
 const ADDON_UI_META: Record<
@@ -940,6 +1021,33 @@ const ADDON_UI_META: Record<
     variantZh: 'Q8_0 改编',
     variantEn: 'Q8_0 Cover',
     sizeNotInstalledZh: '7.66 GB',
+  },
+  stable_audio_medium_f16: {
+    titleZh: 'Stable Audio 3 Medium · F16',
+    titleEn: 'Stable Audio 3 Medium · F16',
+    subZh: '全能音效与配乐 · ≤ 380s · SAME 编码器重绘/续写',
+    subEn: 'All-in-one SFX & BGM · ≤ 380s · SAME encoder inpaint/continue',
+    variantZh: '全精度 F16 · 音频重绘/续写 (macOS+Win)',
+    variantEn: 'Full F16 · Audio Inpaint/Continue (macOS+Win)',
+    sizeNotInstalledZh: '5.56 GiB',
+  },
+  stable_audio_small_music_f16: {
+    titleZh: 'Stable Audio 3 Small-Music · F16',
+    titleEn: 'Stable Audio 3 Small-Music · F16',
+    subZh: '轻量配乐与乐器循环 · ≤ 120s · 音频引导/重绘',
+    subEn: 'Fast BGM & instrument loop · ≤ 120s · audio-guided/inpaint',
+    variantZh: '全精度 F16 · 音频重绘/续写 (macOS+Win)',
+    variantEn: 'Full F16 · Audio Inpaint/Continue (macOS+Win)',
+    sizeNotInstalledZh: '2.25 GiB',
+  },
+  stable_audio_small_sfx_f16: {
+    titleZh: 'Stable Audio 3 Small-SFX · F16',
+    titleEn: 'Stable Audio 3 Small-SFX · F16',
+    subZh: '轻量拟音与电影音效 · ≤ 120s · 音频引导/重绘',
+    subEn: 'Fast foley & film SFX · ≤ 120s · audio-guided/inpaint',
+    variantZh: '全精度 F16 · 音频重绘/续写 (macOS+Win)',
+    variantEn: 'Full F16 · Audio Inpaint/Continue (macOS+Win)',
+    sizeNotInstalledZh: '2.25 GiB',
   },
 }
 
@@ -1562,8 +1670,13 @@ export function SettingsView({
     else if (target === 'models' || !['remote', 'storage', 'updates'].includes(target)) setEngineGroup('models')
     if (target === 'api') setGeminiKeyOpen(true)
     if (target === 'llm') setLlmOpen(true)
-    if (target === 'sfx' || target === 'cover' || target === 'asr' || target === 'song') {
-      const family = target === 'song' && !nativeUnsupported ? 'nativeSong' : target
+    if (target === 'sfx' || target === 'stable_audio_f16' || target === 'cover' || target === 'asr' || target === 'song') {
+      const family =
+        target === 'stable_audio_f16'
+          ? 'sfx'
+          : target === 'song' && !nativeUnsupported
+            ? 'nativeSong'
+            : target
       setExpandedFamilies((prev) => ({ ...prev, [family]: true }))
     } else if (target === 'fish_s2_pro' || target === 'indextts25' || target === 'voxcpm2') {
       setExpandedFamilies((prev) => ({ ...prev, speechPro: true }))
@@ -2927,7 +3040,7 @@ export function SettingsView({
   const asr17Addon = addonById('qwen3_asr_1_7b')
   const activeAsrAddon = activeAsrModelId === 'qwen3_asr_1_7b' ? asr17Addon : asr06Addon
 
-  const visibleSongIds: SongModelId[] = [...STUDIO_ADDONS, 'ace_music_f16']
+  const visibleSongIds: SongModelId[] = [...STUDIO_ADDONS]
   const rawSongModelId = addonsStatus?.song_model || backend.song_model || 'ace_step'
   const activeSongModelId: SongModelId = STUDIO_ADDONS.find(id => id === songPreference) ?? (visibleSongIds.includes(rawSongModelId)
     ? rawSongModelId
@@ -5294,6 +5407,230 @@ export function SettingsView({
                                         </div>
                                       )
                                     })}
+
+                                    {/* Stable Audio 3 Native F16 GGUF Cards (audio.cpp SAME encoder: init_audio / inpaint_audio / continue) */}
+                                    <div
+                                      data-settings-target="stable_audio_f16"
+                                      className={`transition-all ${
+                                        highlightedTarget === 'stable_audio_f16'
+                                          ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
+                                          : ''
+                                      }`}
+                                    >
+                                      <div className="px-5 pt-3 pb-1.5 pl-12 flex flex-wrap items-center justify-between gap-2">
+                                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold px-2 py-0.5 rounded-[6px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)]">
+                                          {isZh
+                                            ? '全精度 F16 · 音频重绘/续写 (macOS+Win)'
+                                            : 'Full F16 · Audio Inpaint/Continue (macOS+Win)'}
+                                        </span>
+                                        <span className="text-[11.5px] text-ink-muted">
+                                          {isZh
+                                            ? '内置 SAME 编码器 · 支持风格改造、局部重绘与向后续写'
+                                            : 'Built-in SAME encoder · supports Style A2A, Inpaint & Continue'}
+                                        </span>
+                                      </div>
+                                      <div className="divide-y divide-border-subtle">
+                                        {(
+                                          [
+                                            { id: 'stable_audio_medium_f16' as AddonId, gib: '5.56 GiB', maxDur: 380 },
+                                            { id: 'stable_audio_small_music_f16' as AddonId, gib: '2.25 GiB', maxDur: 120 },
+                                            { id: 'stable_audio_small_sfx_f16' as AddonId, gib: '2.25 GiB', maxDur: 120 },
+                                          ] as const
+                                        ).map(({ id: f16Id, gib, maxDur }) => {
+                                          const addon =
+                                            addonById(f16Id) || FALLBACK_ADDONS.find((f) => f.id === f16Id)
+                                          if (!addon) return null
+                                          const meta = ADDON_UI_META[f16Id]
+                                          const inst = getAddonInstall(addonsStatus, addon, f16Id)
+                                          const isRunningDl = ACTIVE_INSTALL_STATES.has(inst?.state || '')
+                                          const isQueuedDl = inst?.state === 'queued'
+                                          const isThisDownloading = isRunningDl || isQueuedDl
+                                          const isThisError = inst?.state === 'error' && Boolean(inst.error)
+                                          const isBusy = Boolean(addonBusyIds[f16Id])
+                                          const isLoaded = Boolean(addon.loaded)
+                                          const partialMb =
+                                            !addon.installed &&
+                                            typeof addon.partial_mb === 'number' &&
+                                            addon.partial_mb > 0.5
+                                              ? addon.partial_mb
+                                              : 0
+                                          const hasPartial = partialMb > 0
+                                          const sizeLabel =
+                                            addon.installed && addon.size_mb && addon.size_mb > 0
+                                              ? formatCompactSizeMb(addon.size_mb)
+                                              : gib
+                                          return (
+                                            <div key={f16Id} className="relative model-child py-2.5">
+                                              <div className={MODEL_ROW_GRID}>
+                                                <div className="flex items-start gap-2 min-w-0 pl-12">
+                                                  {renderLicenseLeading(
+                                                    addon.license_tier || 'community_commercial',
+                                                    addon.license_label_zh,
+                                                    addon.license_label_en,
+                                                    addon.license_note,
+                                                  )}
+                                                  <div className="min-w-0 flex-1">
+                                                    <div className="flex items-center gap-1.5 min-w-0">
+                                                      <span
+                                                        className={`text-[13px] font-medium truncate leading-5 ${
+                                                          addon.installed ? 'text-ink-primary' : 'text-ink-secondary'
+                                                        }`}
+                                                      >
+                                                        {meta ? (isZh ? meta.titleZh : meta.titleEn) : addon.label_zh}
+                                                      </span>
+                                                      <span className="shrink-0 text-[10.5px] font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)]">
+                                                        F16
+                                                      </span>
+                                                    </div>
+                                                    <div className="text-[12.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                                      {isZh
+                                                        ? `全精度 F16 · 音频重绘/续写 (macOS+Win) · ≤ ${maxDur}s`
+                                                        : `Full F16 · Audio Inpaint/Continue (macOS+Win) · ≤ ${maxDur}s`}
+                                                    </div>
+                                                  </div>
+                                                </div>
+
+                                                <div className="flex items-center">
+                                                  {renderStatusReadout(
+                                                    isRunningDl
+                                                      ? 'bg-amber-400 animate-pulse'
+                                                      : isQueuedDl
+                                                        ? 'bg-amber-400/70'
+                                                        : isLoaded
+                                                          ? 'bg-emerald-400'
+                                                          : addon.installed
+                                                            ? 'bg-slate-400/60 dark:bg-white/35'
+                                                            : 'bg-amber-400/85',
+                                                    isRunningDl
+                                                      ? `${Math.round(inst?.percent ?? 0)}%`
+                                                      : isQueuedDl
+                                                        ? isZh ? '排队中' : 'Queued'
+                                                        : isLoaded
+                                                          ? isZh ? '运行中' : 'Active'
+                                                          : addon.installed
+                                                            ? isZh ? '已就绪' : 'Ready'
+                                                            : hasPartial
+                                                              ? isZh ? '已暂停' : 'Paused'
+                                                              : isZh ? '未下载' : 'Missing',
+                                                    isRunningDl
+                                                      ? undefined
+                                                      : hasPartial
+                                                        ? formatCompactSizeMb(partialMb)
+                                                        : sizeLabel,
+                                                    isLoaded
+                                                      ? 'text-emerald-400/90'
+                                                      : isRunningDl || (!addon.installed && !hasPartial)
+                                                        ? 'text-amber-400/90'
+                                                        : 'text-ink-muted',
+                                                  )}
+                                                </div>
+
+                                                <div className="flex items-center md:justify-end gap-1.5">
+                                                  {isThisDownloading ? (
+                                                    <>
+                                                      <button
+                                                        type="button"
+                                                        disabled={isBusy}
+                                                        onClick={() => handleAddonCancel(f16Id)}
+                                                        className={MODEL_BTN_NEUTRAL}
+                                                      >
+                                                        {isBusy ? (
+                                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                                        ) : (
+                                                          <Pause className="w-3 h-3" />
+                                                        )}
+                                                        <span>{isQueuedDl ? (isZh ? '取消' : 'Cancel') : isZh ? '暂停' : 'Pause'}</span>
+                                                      </button>
+                                                      <span className="w-7 shrink-0" aria-hidden="true" />
+                                                    </>
+                                                  ) : !addon.installed ? (
+                                                    <>
+                                                      <button
+                                                        type="button"
+                                                        disabled={isBusy}
+                                                        onClick={() => handleAddonInstall(f16Id)}
+                                                        className={MODEL_BTN_DOWNLOAD}
+                                                      >
+                                                        {isBusy ? (
+                                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                                        ) : hasPartial ? (
+                                                          <Play className="w-3 h-3" />
+                                                        ) : (
+                                                          <Download className="w-3 h-3" />
+                                                        )}
+                                                        <span>{hasPartial ? (isZh ? '继续' : 'Resume') : isZh ? '下载' : 'Download'}</span>
+                                                      </button>
+                                                      {hasPartial ? (
+                                                        <button
+                                                          type="button"
+                                                          disabled={isBusy}
+                                                          onClick={() => handleAddonDelete(f16Id)}
+                                                          title={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                                          aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                                          className={MODEL_GHOST_TRASH_CLS}
+                                                        >
+                                                          <Trash2 className="w-3.5 h-3.5" />
+                                                        </button>
+                                                      ) : (
+                                                        <span className="w-7 shrink-0" aria-hidden="true" />
+                                                      )}
+                                                    </>
+                                                  ) : (
+                                                    <>
+                                                      <span className="inline-flex items-center gap-1 px-2 text-[12px] font-medium text-emerald-500 dark:text-emerald-400 whitespace-nowrap">
+                                                        <Check className="w-3 h-3" />
+                                                        <span>{isZh ? '已安装' : 'Installed'}</span>
+                                                      </span>
+                                                      <button
+                                                        type="button"
+                                                        disabled={isBusy}
+                                                        onClick={() => handleAddonDelete(f16Id)}
+                                                        title={isZh ? '删除该模型缓存' : 'Delete cache'}
+                                                        aria-label={isZh ? '删除缓存' : 'Delete cache'}
+                                                        className={MODEL_GHOST_TRASH_CLS}
+                                                      >
+                                                        {isBusy ? (
+                                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                        ) : (
+                                                          <Trash2 className="w-3.5 h-3.5" />
+                                                        )}
+                                                      </button>
+                                                    </>
+                                                  )}
+                                                </div>
+                                              </div>
+                                              {isThisDownloading && (
+                                                <div className="pl-12 pr-5">
+                                                  <LiveProgressBar
+                                                    progress={inst}
+                                                    fallbackLabel={
+                                                      isQueuedDl
+                                                        ? isZh ? `排队等待下载 ${meta?.titleZh}…` : `Queued: ${meta?.titleEn}…`
+                                                        : isZh ? `正在下载 ${meta?.titleZh}…` : `Downloading ${meta?.titleEn}…`
+                                                    }
+                                                    isZh={isZh}
+                                                  />
+                                                </div>
+                                              )}
+                                              {isThisError && (
+                                                <div className="ml-12 mr-5 mt-2 flex items-center justify-between gap-2 text-[12px] text-rose-500 dark:text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
+                                                  <span className="truncate">{inst?.error}</span>
+                                                  <button
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => handleAddonInstall(f16Id)}
+                                                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[12px] font-medium cursor-pointer"
+                                                  >
+                                                    <RotateCcw className="w-3 h-3" />
+                                                    <span>{isZh ? '重试' : 'Retry'}</span>
+                                                  </button>
+                                                </div>
+                                              )}
+                                            </div>
+                                          )
+                                        })}
+                                      </div>
+                                    </div>
                                   </div>
                                 </motion.div>
                               )}

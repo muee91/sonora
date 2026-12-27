@@ -43,6 +43,7 @@ import { revealInFolderLabel } from '../lib/platform'
 import { COPY, fmt, txt } from '../lib/copy'
 import { HISTORY_LIMITS } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
+import { buildYingMusicLyricSegmentsJson } from '../lib/speechCapabilities'
 import {
   deriveSongTitle,
   estimateLyricTimings,
@@ -623,6 +624,14 @@ export function SongLyricFixView({
       )
     }
     try {
+      const effectiveLinesForAlign = isMultiLine
+        ? origLines.map((orig, idx) => (idx === selectedLineIdx ? currentEditLine.trim() : orig))
+        : editedLines
+      const lyricSegmentsJson = buildYingMusicLyricSegmentsJson(effectiveLinesForAlign, timings, {
+        windowStart: rangeStart,
+        windowEnd: rangeEnd,
+        relativeToWindow: false,
+      })
       const res = await apiPost<{
         ok: boolean
         audio_url: string
@@ -649,6 +658,7 @@ export function SongLyricFixView({
           reference_line_start_sec: pickReferenceLine?.start,
           reference_line_end_sec: pickReferenceLine?.end,
           reference_line_text: pickReferenceLine?.text || '',
+          ...(lyricSegmentsJson ? { lyric_segments_json: lyricSegmentsJson } : {}),
         },
         { signal: ctrl.signal },
       )

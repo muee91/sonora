@@ -3,7 +3,13 @@ import { PillButton, SlidingTabs } from '../beui'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
 } from '../motion/dropdown-menu'
-import { capabilities, type SongEngineId } from '@/lib/songEngines'
+import {
+  capabilities,
+  SONG_ENGINE_FAMILY_LABELS,
+  SONG_ENGINE_FAMILY_ORDER,
+  songEngineFamily,
+  type SongEngineId,
+} from '@/lib/songEngines'
 import { COPY, txt } from '@/lib/copy'
 
 interface Props {
@@ -41,14 +47,11 @@ export function SongEnginePicker({
         </PillButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        {(['ACE-Step', 'ACE Music', 'YuE2'] as const).map(family => {
-          const options = songEngineOptions.filter(({value}) => {
-            const caps = capabilities(value)
-            return family === (caps.step ? 'ACE-Step' : caps.flash ? 'ACE Music' : 'YuE2')
-          })
+        {SONG_ENGINE_FAMILY_ORDER.map(family => {
+          const options = songEngineOptions.filter(({value}) => songEngineFamily(value) === family)
           if (!options.length) return null
           return <div key={family}>
-            <div className="px-3 py-1 text-[11px] text-ink-muted">{family}</div>
+            <div className="px-3 py-1 text-[11px] text-ink-muted">{SONG_ENGINE_FAMILY_LABELS[family]}</div>
             {options.map(({value, label, disabled}) => (
               <DropdownMenuItem key={value} disabled={disabled} onSelect={() => void handleSwitchSongEngine(value)}>
                 <span className="w-3">{value === effectiveSongModel ? '✓' : ''}</span>

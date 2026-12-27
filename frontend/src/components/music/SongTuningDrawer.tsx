@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { PillButton, SlidingTabs, playUiSound } from '@/components/beui'
+import { LoraPopoverRow, PillButton, SlidingTabs, playUiSound } from '@/components/beui'
 import {
   AdaptiveStepper,
   AdaptiveStepperDecrement,
@@ -40,11 +40,15 @@ export function SongTuningPanel({
   const [editing, edit] = useState<{time:number; action:'rename'|'copy'; name:string}>()
   const [confirmDelete, setConfirmDelete] = useState<number>()
   const {
-    setTuneOpen, isZh, yue, nativeStep, flash, isNative, isAceStep, hasCustomTuning,
+    setTuneOpen, isZh, yue, isYue2Gguf, isHeartMula, isMulaCover, isAceMusic, nativeStep, flash, isNative, isAceStep, hasCustomTuning,
     soundEnabled, setBpm, setKeyscale, setTimesignature, setNegativePrompt, setRefVoiceId,
     setEnableThinking, setLmTemperature, setLmGuidanceScale, setLmTopK, setRetakeSeed,
     setLmTopP, setLmRepetitionPenalty, setSamplerMode, setAceSteps, setAceCfgSteps,
     setAceGuidanceScale, setAceShift, setRetakeVariance, setCoverNoiseStrength,
+    aceTrackName, setAceTrackName, aceCompleteTrackClasses, setAceCompleteTrackClasses,
+    yueCot, setYueCot, yueLyricsGuidance, setYueLyricsGuidance, yueExportSemantic, setYueExportSemantic,
+    yueArLoraPath, setYueArLoraPath, yueArLoraScale, setYueArLoraScale,
+    yueNarLoraPath, setYueNarLoraPath, yueNarLoraScale, setYueNarLoraScale,
     setGenerateScore, setLoopDepth, setAceMusicSampler, setAceMusicSteps, setSeed, arrangement,
     bpm, keyscale, timesignature, onOpenScore, openFlashDraft, composerMode, simpleIdea,
     stylePrompt, instrumental, lyrics, durationSec, seed, setDurationSec, onNotify,
@@ -82,13 +86,21 @@ export function SongTuningPanel({
             </h2>
           </div>
           <div className="text-[12px] text-[var(--ink-muted)] mt-1 leading-relaxed">
-            {yue ? (isZh ? '参考乐谱 · 整曲生成' : 'Reference score · whole song') : nativeStep ? `LM ${flash.recipe?.lm} · ${flash.recipe?.dit}` : isNative ? (isZh?'编曲计划、流式试听与乐谱':'Plan, live preview and score') : isAceStep
-              ? isZh
-                ? 'BPM、调性、拍号、负向词、音色参考与种子'
-                : 'BPM, key, time sig, negative prompt, ref & seed'
-              : isZh
-                ? 'ABC 先谱曲、思考循环深度、采样器与步数'
-                : 'ABC score, loop depth, sampler & steps'}
+            {yue
+              ? (isZh ? '参考乐谱 · 整曲生成' : 'Reference score · whole song')
+              : isYue2Gguf
+                ? (isZh ? 'YuE2 GGUF · CoT 提示、歌词引导、语义导出与 AR/NAR LoRA' : 'YuE2 GGUF · CoT, lyrics guidance, semantic export & AR/NAR LoRA')
+                : isHeartMula
+                  ? (isZh ? 'HeartMuLa 3B · 轻量写歌（种子与结构微调）' : 'HeartMuLa 3B · Compact song generation')
+                  : isMulaCover
+                    ? (isZh ? 'MuLaCover · 旋律参考改编与重编' : 'MuLaCover · Reference melody cover')
+                    : nativeStep ? `LM ${flash.recipe?.lm} · ${flash.recipe?.dit}` : isNative ? (isZh?'编曲计划、流式试听与乐谱':'Plan, live preview and score') : isAceStep
+                      ? isZh
+                        ? 'BPM、调性、拍号、负向词、音轨定向、音色参考与种子'
+                        : 'BPM, key, time sig, negative prompt, track steering, ref & seed'
+                      : isZh
+                        ? 'ABC 先谱曲、思考循环深度、采样器与步数'
+                        : 'ABC score, loop depth, sampler & steps'}
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -126,11 +138,21 @@ export function SongTuningPanel({
                   setAceShift(3.0)
                   setRetakeVariance(0.0)
                   setCoverNoiseStrength(0.0)
+                  setAceTrackName('')
+                  setAceCompleteTrackClasses([])
                   setLoraPath('')
                   setLoraScale(1.0)
                   setLoraStatus(null)
                   flash.setStepBatch(1)
-                } else {
+                } else if (isYue2Gguf) {
+                  setYueCot('full')
+                  setYueLyricsGuidance(1.0)
+                  setYueExportSemantic(false)
+                  setYueArLoraPath('')
+                  setYueArLoraScale(1.0)
+                  setYueNarLoraPath('')
+                  setYueNarLoraScale(1.0)
+                } else if (isAceMusic) {
                   setGenerateScore(false)
                   setLoopDepth(2)
                   setAceMusicSampler('ab3')
@@ -535,6 +557,69 @@ export function SongTuningPanel({
                     />
                   )}
                 </div>
+
+                {/* ACE-Step 1.5 Track Steering (track_name & complete_track_classes) */}
+                <details className="pt-2 border-t border-[var(--border-subtle)] group">
+                  <summary className="list-none cursor-pointer flex items-center justify-between text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors [&::-webkit-details-marker]:hidden">
+                    <span>{isZh ? '音轨定向与补全（高级）' : 'Track Steering & Complete (Advanced)'}</span>
+                    <span className="text-[10.5px] text-[var(--ink-muted)] font-mono-tabular">
+                      {aceTrackName.trim() || aceCompleteTrackClasses.length > 0
+                        ? [aceTrackName.trim(), aceCompleteTrackClasses.length ? `+${aceCompleteTrackClasses.length}` : ''].filter(Boolean).join(' ')
+                        : isZh ? '默认全轨' : 'Full mix'}
+                    </span>
+                  </summary>
+                  <div className="mt-2 space-y-2.5">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-[var(--ink-muted)]">
+                        {isZh ? '定向生成音轨 (track_name)' : 'Target Track (track_name)'}
+                      </label>
+                      <Select value={aceTrackName} onValueChange={setAceTrackName}>
+                        <SelectTrigger
+                          aria-label={isZh ? '定向生成音轨' : 'Target Track'}
+                          className="h-8 px-2.5 rounded-[6px] bg-[var(--surface-card)] border-[var(--border-default)] text-[11.5px]"
+                        >
+                          <SelectValue placeholder={isZh ? '自动（完整混音）' : 'Auto (full mix)'} />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="">{isZh ? '自动（完整混音）' : 'Auto (full mix)'}</SelectItem>
+                          {(['vocals', 'drums', 'bass', 'guitar', 'piano', 'strings', 'synth', 'brass'] as const).map((t) => (
+                            <SelectItem key={t} value={t}>{t}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] text-[var(--ink-muted)]">
+                        {isZh ? '补全伴奏乐器类 (complete_track_classes)' : 'Complete Track Classes'}
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {(['vocals', 'drums', 'bass', 'guitar', 'piano', 'strings', 'synth', 'brass'] as const).map((cls) => {
+                          const selected = aceCompleteTrackClasses.includes(cls)
+                          return (
+                            <button
+                              key={cls}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => {
+                                playUiSound('tick', soundEnabled)
+                                setAceCompleteTrackClasses((prev) =>
+                                  prev.includes(cls) ? prev.filter((x) => x !== cls) : [...prev, cls],
+                                )
+                              }}
+                              className={`h-6 px-2 rounded-[5px] font-mono-tabular text-[11px] border transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                                  : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                              }`}
+                            >
+                              {cls}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </details>
                 {/* Collapsed optional LoRA adapter mounting (ACE-Step 1.5) */}
                 <div className="pt-2 border-t border-[var(--border-subtle)]">
                   <button
@@ -667,6 +752,100 @@ export function SongTuningPanel({
                 </div>
               </div>
             </>
+          ) : isYue2Gguf ? (
+            <div className="space-y-3 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3">
+              <div className="space-y-1.5">
+                <span className="block text-[11.5px] font-medium text-[var(--ink-primary)]">
+                  {isZh ? '乐谱规划路由 (cot)' : 'Symbolic Planning Route (cot)'}
+                </span>
+                <SlidingTabs<'full' | 'melody' | 'off'>
+                  layoutId="yue2-gguf-cot"
+                  ariaLabel={isZh ? 'YuE2 乐谱规划路由' : 'YuE2 CoT route'}
+                  size="xs"
+                  soundEnabled={soundEnabled}
+                  value={yueCot}
+                  onChange={setYueCot}
+                  className="w-full grid grid-cols-3"
+                  options={[
+                    { value: 'full', label: isZh ? '旋律+和弦' : 'Full' },
+                    { value: 'melody', label: isZh ? '仅旋律' : 'Melody' },
+                    { value: 'off', label: isZh ? '无谱直出' : 'Off' },
+                  ]}
+                />
+              </div>
+
+              <InlineSlider
+                label={isZh ? '歌词遵循度 (Lyrics Guidance)' : 'Lyrics Guidance Scale'}
+                min={0.0}
+                max={20.0}
+                step={0.1}
+                value={yueLyricsGuidance}
+                onValueChange={setYueLyricsGuidance}
+                format={(v) => (Math.abs(v - 1.0) < 0.01 ? (isZh ? '默认 1.0' : 'Default 1.0') : v.toFixed(1))}
+                showTicks={false}
+              />
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                    {isZh ? '导出语义编码 (export_semantic)' : 'Export Semantic Tokens'}
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    {isZh ? '保留一阶段语义编码用于二次续写或精修' : 'Save stage-1 semantic tokens for reuse'}
+                  </div>
+                </div>
+                <Switch
+                  size="sm"
+                  checked={yueExportSemantic}
+                  ariaLabel={isZh ? '导出语义编码' : 'Export semantic tokens'}
+                  onCheckedChange={(v) => {
+                    playUiSound('switch', soundEnabled)
+                    setYueExportSemantic(v)
+                  }}
+                />
+              </div>
+
+              <div className="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
+                <LoraPopoverRow
+                  compact
+                  family="yue2"
+                  labelZh="YuE2 AR 阶段 LoRA (ar_lora_path)"
+                  labelEn="YuE2 Stage-1 AR LoRA"
+                  loraPath={yueArLoraPath}
+                  loraScale={yueArLoraScale}
+                  onChange={({ loraPath: p, loraScale: s }) => {
+                    setYueArLoraPath(p)
+                    setYueArLoraScale(s)
+                  }}
+                  isZh={isZh}
+                  soundEnabled={soundEnabled}
+                />
+                <LoraPopoverRow
+                  compact
+                  family="yue2"
+                  labelZh="YuE2 NAR 阶段 LoRA (nar_lora_path)"
+                  labelEn="YuE2 Stage-2 NAR LoRA"
+                  loraPath={yueNarLoraPath}
+                  loraScale={yueNarLoraScale}
+                  onChange={({ loraPath: p, loraScale: s }) => {
+                    setYueNarLoraPath(p)
+                    setYueNarLoraScale(s)
+                  }}
+                  isZh={isZh}
+                  soundEnabled={soundEnabled}
+                />
+              </div>
+            </div>
+          ) : isHeartMula || isMulaCover ? (
+            <div className="rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--ink-muted)] leading-relaxed">
+              {isMulaCover
+                ? isZh
+                  ? 'MuLaCover · 支持参考原曲旋律与和弦进行换风/换乐器重编（最长 300s），可在下方锁定随机种子。'
+                  : 'MuLaCover · Re-arranges source melody & chords with new styles/lyrics (up to 300s).'
+                : isZh
+                  ? 'HeartMuLa 3B · 轻量 48kHz 立体声写歌模型（最长 300s），可在下方锁定随机种子复现结果。'
+                  : 'HeartMuLa 3B · Compact 48kHz stereo vocal song model (up to 300s).'}
+            </div>
           ) : (
             <div className="space-y-3 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3">
               <div className="flex items-start justify-between gap-3">

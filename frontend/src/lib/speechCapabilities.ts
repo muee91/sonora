@@ -34,6 +34,8 @@ export interface SpeechCapabilitySpec {
   supportsUltimateClone: boolean
   supportsPreferBf16: boolean
   supportsCastArena: boolean
+  supportsLora: boolean
+  loraFamily: 'fish_audio' | 'voxcpm2' | 'cosyvoice3' | null
   inlineTags: readonly string[]
   inlinePronunciationHint?: string
   addonId: AddonId | null
@@ -93,6 +95,8 @@ export const SPEECH_CAPABILITIES: Record<
     supportsUltimateClone: false,
     supportsPreferBf16: false,
     supportsCastArena: true,
+    supportsLora: false,
+    loraFamily: null,
     inlineTags: ['[轻笑]', '[笑]', '[叹气]', '[吸气]', '[咳嗽]', '[清嗓子]'],
     addonId: null,
     settingsTarget: 'breeze',
@@ -127,6 +131,8 @@ export const SPEECH_CAPABILITIES: Record<
     supportsUltimateClone: false,
     supportsPreferBf16: false,
     supportsCastArena: false,
+    supportsLora: true,
+    loraFamily: 'cosyvoice3',
     inlineTags: ['[laughter]', '<sigh>', '<breath>', '<gasp>'],
     addonId: 'cosyvoice3_vc',
     settingsTarget: 'cosyvoice3',
@@ -161,6 +167,8 @@ export const SPEECH_CAPABILITIES: Record<
     supportsUltimateClone: false,
     supportsPreferBf16: true,
     supportsCastArena: false,
+    supportsLora: true,
+    loraFamily: 'fish_audio',
     inlineTags: FISH_S2_INLINE_TAGS.map((t) => t.tag),
     addonId: 'fish_s2_pro',
     settingsTarget: 'fish_s2_pro',
@@ -195,6 +203,8 @@ export const SPEECH_CAPABILITIES: Record<
     supportsUltimateClone: false,
     supportsPreferBf16: false,
     supportsCastArena: false,
+    supportsLora: false,
+    loraFamily: null,
     inlineTags: ['<重|chong2>', '<行|hang2>'],
     inlinePronunciationHint: '<文字|发音>',
     addonId: 'indextts25',
@@ -230,6 +240,8 @@ export const SPEECH_CAPABILITIES: Record<
     supportsUltimateClone: true,
     supportsPreferBf16: false,
     supportsCastArena: false,
+    supportsLora: true,
+    loraFamily: 'voxcpm2',
     inlineTags: ['，', '……'],
     addonId: 'voxcpm2',
     settingsTarget: 'voxcpm2',
@@ -264,6 +276,8 @@ export const SPEECH_CAPABILITIES: Record<
     supportsUltimateClone: false,
     supportsPreferBf16: false,
     supportsCastArena: true,
+    supportsLora: false,
+    loraFamily: null,
     inlineTags: ['<chuckle>', '<sigh>', '<whispers>', '<short pause>'],
     addonId: null,
     settingsTarget: 'api',
@@ -387,6 +401,8 @@ export interface SpeechTtsRequestInput {
   preferBf16?: boolean
   durationScale?: number | null
   emotion?: IndexTtsEmotionOptions
+  loraPath?: string | null
+  loraScale?: number | null
 }
 
 /**
@@ -426,6 +442,14 @@ export function buildSpeechTtsPayload(input: SpeechTtsRequestInput): Record<stri
   }
   if (caps.supportsPreferBf16 && input.preferBf16) {
     payload.prefer_bf16 = true
+  }
+  if (caps.supportsLora && input.loraPath && input.loraPath.trim()) {
+    payload.lora_path = input.loraPath.trim()
+    const scale =
+      typeof input.loraScale === 'number' && Number.isFinite(input.loraScale)
+        ? Math.max(0.1, Math.min(2.0, Number(input.loraScale.toFixed(2))))
+        : 1.0
+    payload.lora_scale = scale
   }
   if (caps.supportsDurationScale && typeof input.durationScale === 'number' && input.durationScale > 0) {
     payload.duration_scale = Number(input.durationScale.toFixed(2))
@@ -558,4 +582,102 @@ export function buildSfxGeneratePayload(input: SfxGeneratePayloadInput): {
   }
 
   return { payload }
+}
+
+export type PrecleanDenoiseEngine =
+  | 'voice_isolator'
+  | 'mossformer2_se_48k'
+  | 'mossformer2_sr_48k'
+
+export function isMossFormer2SeReady(backend: BackendHealth): boolean {
+  return Boolean(
+    backend.mossformer2_se_48k_ready ||
+      backend.addons?.addons?.some((a) => a.id === 'mossformer2_se_48k' && a.ready),
+  )
+}
+
+export function isMossFormer2SrReady(backend: BackendHealth): boolean {
+  return Boolean(
+    backend.mossformer2_sr_48k_ready ||
+      backend.addons?.addons?.some((a) => a.id === 'mossformer2_sr_48k' && a.ready),
+  )
+}
+
+export function resolvePrecleanDenoiseEngine(
+  selected: PrecleanDenoiseEngine,
+  mossSeReady: boolean,
+  mossSrReady: boolean,
+): PrecleanDenoiseEngine {
+  if (selected === 'mossformer2_se_48k' && mossSeReady) return 'mossformer2_se_48k'
+  if (selected === 'mossformer2_sr_48k' && mossSrReady) return 'mossformer2_sr_48k'
+  return 'voice_isolator'
+}
+
+export const STABLE_AUDIO_F16_ADDON_IDS = [
+  'stable_audio_medium_f16',
+  'stable_audio_small_music_f16',
+  'stable_audio_small_sfx_f16',
+] as const
+
+export function isStableAudioF16Ready(backend: BackendHealth): boolean {
+  if (backend.sfx?.f16_ready || backend.sfx?.audio_conditioning_ready) return true
+  return Boolean(
+    backend.addons?.addons?.some(
+      (a) =>
+        (STABLE_AUDIO_F16_ADDON_IDS as readonly string[]).includes(a.id) &&
+        Boolean(a.ready || a.installed),
+    ),
+  )
+}
+
+export interface YingMusicLyricSegment {
+  start_sec: number
+  end_sec: number
+  text: string
+  line: number
+}
+
+/**
+ * Serialize aligned lyric line timings into YingMusic-Singer+ TranscriptAlignment JSON.
+ * Filters empty lines or invalid intervals, optionally clipping to a sub-window.
+ */
+export function buildYingMusicLyricSegmentsJson(
+  lines: readonly string[],
+  timings: readonly { start: number; end: number }[],
+  opts?: {
+    windowStart?: number
+    windowEnd?: number
+    relativeToWindow?: boolean
+  },
+): string {
+  const count = Math.min(lines.length, timings.length)
+  if (count <= 0) return ''
+  const hasWindow =
+    typeof opts?.windowStart === 'number' &&
+    typeof opts?.windowEnd === 'number' &&
+    Number.isFinite(opts.windowStart) &&
+    Number.isFinite(opts.windowEnd) &&
+    opts.windowEnd > opts.windowStart
+  const wStart = hasWindow ? opts!.windowStart! : 0
+  const wEnd = hasWindow ? opts!.windowEnd! : Number.POSITIVE_INFINITY
+  const shift = hasWindow && opts?.relativeToWindow ? wStart : 0
+
+  const segments: YingMusicLyricSegment[] = []
+  for (let i = 0; i < count; i += 1) {
+    const text = (lines[i] || '').trim()
+    const t = timings[i]
+    if (!text || !t) continue
+    if (!Number.isFinite(t.start) || !Number.isFinite(t.end) || t.end <= t.start) continue
+    if (hasWindow && (t.end <= wStart || t.start >= wEnd)) continue
+    const clippedStart = Math.max(hasWindow ? wStart : 0, t.start) - shift
+    const clippedEnd = Math.min(wEnd, t.end) - shift
+    if (clippedEnd <= clippedStart + 0.02) continue
+    segments.push({
+      start_sec: Number(clippedStart.toFixed(3)),
+      end_sec: Number(clippedEnd.toFixed(3)),
+      text,
+      line: i,
+    })
+  }
+  return segments.length > 0 ? JSON.stringify(segments) : ''
 }

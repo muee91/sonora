@@ -1827,6 +1827,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                                       : `Timbre ref ${formatTimecode(refWin.start)}–${formatTimecode(refWin.end)}${refWin.vocalSec > 0 ? ` (${refWin.vocalSec.toFixed(0)}s vocal)` : ''}`
                                     : '',
                                   sourceSongItem?.modelId === 'ace_music' ||
+                                  sourceSongItem?.modelId === 'ace_music_f16' ||
                                   sourceSongItem?.modelId === 'ace_music_q4'
                                     ? isZh
                                       ? '原曲来自 ACE Music，续写由 ACE-Step 1.5 完成'

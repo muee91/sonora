@@ -21,6 +21,7 @@ import {
   Play,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Subtitles,
@@ -43,6 +44,7 @@ import {
 import {
   BEUI_SPRING_TACTILE,
   ConcentricCard,
+  LoraPopoverRow,
   PillButton,
   SlidingTabs,
   WaveformPlayer,
@@ -104,6 +106,15 @@ export function AdrView({
 
   const [monitorMode, setMonitorMode] = useState<AdrMonitorMode>('patched')
   const [denoiseEngine, setDenoiseEngine] = useState<'voice_isolator' | 'mossformer2_se_48k' | 'mossformer2_sr_48k'>('voice_isolator')
+  const [asrLoraOpen, setAsrLoraOpen] = useState(false)
+  const [asrLoraPath, setAsrLoraPath] = useState('')
+  const [asrLoraScale, setAsrLoraScale] = useState(1.0)
+  const qwenAsrReady = Boolean(
+    backend.qwen3_asr_ready ||
+      backend.addons?.addons?.some(
+        (a) => (a.id === 'qwen3_asr' || a.id === 'qwen3_asr_1_7b') && a.ready,
+      ),
+  )
   const [durationScale, setDurationScale] = useState<number>(1.0)
   const [isImporting, setIsImporting] = useState(false)
   const [isDenoising, setIsDenoising] = useState(false)
@@ -435,6 +446,10 @@ export function AdrView({
       }
       fd.append('language', adrLang)
       fd.append('asr_engine', state.asrEngine)
+      if (qwenAsrReady && asrLoraPath.trim()) {
+        fd.append('lora_path', asrLoraPath.trim())
+        fd.append('lora_scale', String(asrLoraScale))
+      }
 
       const res = await apiPostForm<{
         ok: boolean
@@ -1305,6 +1320,29 @@ export function AdrView({
               />
             </div>
 
+            {qwenAsrReady && (
+              <button
+                type="button"
+                aria-expanded={asrLoraOpen}
+                onClick={() => {
+                  playUiSound('tap', soundEnabled)
+                  setAsrLoraOpen((v) => !v)
+                }}
+                className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] text-[12px] font-medium border transition-colors cursor-pointer ${
+                  asrLoraOpen || Boolean(asrLoraPath.trim())
+                    ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                    : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>
+                  {asrLoraPath.trim()
+                    ? `ASR LoRA · ${asrLoraScale.toFixed(2)}×`
+                    : isZh ? 'ASR LoRA' : 'ASR LoRA'}
+                </span>
+              </button>
+            )}
+
             {adrSession && (
               <div className="inline-flex items-center gap-1.5 flex-wrap">
                 {(mossSeReady || mossSrReady) && (
@@ -1372,6 +1410,25 @@ export function AdrView({
         </div>
 
         {/* Master Waveform Deck (when session loaded) OR Welcoming Dropzone */}
+        {qwenAsrReady && asrLoraOpen && (
+          <div className="max-w-md">
+            <LoraPopoverRow
+              compact
+              family="qwen3_asr"
+              labelZh="Qwen3-ASR 识别 LoRA 适配器"
+              labelEn="Qwen3-ASR LoRA Adapter"
+              loraPath={asrLoraPath}
+              loraScale={asrLoraScale}
+              onChange={({ loraPath: nextPath, loraScale: nextScale }) => {
+                setAsrLoraPath(nextPath)
+                setAsrLoraScale(nextScale)
+              }}
+              isZh={isZh}
+              soundEnabled={soundEnabled}
+            />
+          </div>
+        )}
+
         {adrSession ? (
           <ConcentricCard
             level="recessed"

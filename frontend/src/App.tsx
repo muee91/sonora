@@ -2981,6 +2981,16 @@ export function App() {
             tightRhythm: speechTightRhythm(state.breeze.tightRhythm),
             polyphoneFixes: isPureBreezeSnap ? getEffectivePolyphoneMap(state.breeze) : null,
             speed: isCosySnap ? cosySpeed : null,
+            emotion:
+              snapCaps.supportsDisentangledEmotion && seg.emotionText?.trim()
+                ? {
+                    mode: 'text',
+                    emotionText: seg.emotionText.trim(),
+                    emotionAlpha: seg.emotionAlpha ?? 0.8,
+                  }
+                : undefined,
+            loraPath: snapCaps.supportsLora ? state.breeze.loraPath || null : null,
+            loraScale: snapCaps.supportsLora ? state.breeze.loraScale ?? 1.0 : null,
           }),
           { signal: ctrl.signal },
         )

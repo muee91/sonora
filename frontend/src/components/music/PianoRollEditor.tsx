@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PillButton } from '../beui/PillButton'
-import { Pause, Play, Trash2, Volume2, VolumeX } from 'lucide-react'
+import { InlineSlider } from '../motion/range-slider-inline'
+import { ChevronDown, Pause, Play, SlidersHorizontal, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { registerAudioShutdownHook } from '../../lib/audio-shutdown'
 import { STORAGE_KEY } from '../../lib/storage'
 import {
@@ -12,6 +13,164 @@ import {
 } from '../../lib/abcPianoRoll'
 
 import type { BeatGridData } from '../../types'
+
+export interface MagentaRt2Tuning {
+  drums: -1 | 0 | 1
+  noteGuidanceScale: number
+  drumGuidanceScale: number
+  guidanceScale: number
+}
+
+export const DEFAULT_MAGENTA_RT2_TUNING: MagentaRt2Tuning = {
+  drums: -1,
+  noteGuidanceScale: 1.0,
+  drumGuidanceScale: 1.0,
+  guidanceScale: 3.0,
+}
+
+export function isMagentaRt2TuningCustomized(t: MagentaRt2Tuning): boolean {
+  return (
+    t.drums !== -1 ||
+    Math.abs(t.noteGuidanceScale - 1.0) > 0.01 ||
+    Math.abs(t.drumGuidanceScale - 1.0) > 0.01 ||
+    Math.abs(t.guidanceScale - 3.0) > 0.01
+  )
+}
+
+export function MagentaRt2TuningPopover({
+  tuning,
+  onChange,
+  isZh,
+  disabled = false,
+}: {
+  tuning: MagentaRt2Tuning
+  onChange: (next: MagentaRt2Tuning) => void
+  isZh: boolean
+  disabled?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const customized = isMagentaRt2TuningCustomized(tuning)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (ev: MouseEvent) => {
+      if (!containerRef.current?.contains(ev.target as Node | null)) setOpen(false)
+    }
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div ref={containerRef} className="relative inline-block shrink-0">
+      <button
+        type="button"
+        disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer disabled:opacity-40 ${
+          open || customized
+            ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+            : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+        }`}
+      >
+        <SlidersHorizontal className="w-3 h-3" />
+        <span>{isZh ? 'RT2 微调' : 'RT2 Tune'}</span>
+        <ChevronDown className={`w-3 h-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label={isZh ? 'Magenta RT2 配器微调' : 'Magenta RT2 Orchestrate Tuning'}
+          className="absolute right-0 top-full mt-1.5 z-40 w-[290px] rounded-xl bg-[var(--popover)] border border-[var(--border-default)] p-3 shadow-xl space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
+              {isZh ? 'Magenta RT2 配器微调' : 'Magenta RT2 Tuning'}
+            </span>
+            {customized && (
+              <button
+                type="button"
+                onClick={() => onChange({ ...DEFAULT_MAGENTA_RT2_TUNING })}
+                className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                {isZh ? '重置' : 'Reset'}
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <span className="block text-[11px] text-[var(--ink-muted)]">
+              {isZh ? '鼓组控制 (drums)' : 'Drums (-1 / 0 / 1)'}
+            </span>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { v: -1 as const, zh: '-1 自动', en: '-1 Auto' },
+                  { v: 0 as const, zh: '0 无鼓', en: '0 No Drums' },
+                  { v: 1 as const, zh: '+1 加鼓', en: '+1 Drums' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.v}
+                  type="button"
+                  onClick={() => onChange({ ...tuning, drums: opt.v })}
+                  className={`h-7 rounded-[6px] font-mono-tabular text-[11px] font-medium border transition-colors cursor-pointer ${
+                    tuning.drums === opt.v
+                      ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                      : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {isZh ? opt.zh : opt.en}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <InlineSlider
+            label={isZh ? '音符遵循度 (Note CFG)' : 'Note Guidance'}
+            min={-1.0}
+            max={7.0}
+            step={0.1}
+            value={tuning.noteGuidanceScale}
+            onValueChange={(v) => onChange({ ...tuning, noteGuidanceScale: Number(v.toFixed(1)) })}
+            format={(v) => v.toFixed(1)}
+            showTicks={false}
+          />
+          <InlineSlider
+            label={isZh ? '鼓组引导度 (Drum CFG)' : 'Drum Guidance'}
+            min={-1.0}
+            max={7.0}
+            step={0.1}
+            value={tuning.drumGuidanceScale}
+            onValueChange={(v) => onChange({ ...tuning, drumGuidanceScale: Number(v.toFixed(1)) })}
+            format={(v) => v.toFixed(1)}
+            showTicks={false}
+          />
+          <InlineSlider
+            label={isZh ? '全局风格引导 (Guidance)' : 'Guidance Scale'}
+            min={-1.0}
+            max={7.0}
+            step={0.1}
+            value={tuning.guidanceScale}
+            onValueChange={(v) => onChange({ ...tuning, guidanceScale: Number(v.toFixed(1)) })}
+            format={(v) => v.toFixed(1)}
+            showTicks={false}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
 
 export interface PianoRollEditorProps {
   layers: { notes: PianoRollNote[] }[]
