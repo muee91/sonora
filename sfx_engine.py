@@ -934,6 +934,7 @@ class SfxEngineManager:
             })
 
         active_model_ready = active_snap is not None
+        gguf_fallback_ready = False
         if apple_si:
             health = self._probe_worker_health()
             running = health is not None
@@ -949,6 +950,16 @@ class SfxEngineManager:
                 mem_mb = round(max(mem_mb, peak_gb * 1024), 1)
             loaded_mid = (health.get("model_id") or "") if health else ""
             backend_name = "mlx-metal"
+            if not env_ready and self.addon_manager is not None:
+                from breeze_engine import AUDIOCPP_VERSION, find_audiocpp_binary, is_binary_at_least, probe_binary_version
+                _bin = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
+                _bin_ok = bool(_bin is not None and is_binary_at_least(probe_binary_version(_bin), AUDIOCPP_VERSION))
+                _gguf_snap, _, _ = self._scan_gguf_model(active_mid, prefer_f16=True)
+                if _bin_ok and _gguf_snap is not None:
+                    gguf_fallback_ready = True
+                    backend_name = "audiocpp-gguf"
+                    if not active_model_ready:
+                        active_model_ready = True
         else:
             ast = self.addon_manager.get_status() if self.addon_manager is not None else {}
             loaded_addon_mid = str(ast.get("loaded_model_id") or "")
@@ -961,8 +972,9 @@ class SfxEngineManager:
         ac_caps = self.audio_conditioning_capabilities(active_mid)
         res = {
             "supported": True,
-            "ready": bool(env_ready and active_model_ready),
+            "ready": bool((env_ready and active_model_ready) or gguf_fallback_ready),
             "env_ready": env_ready,
+            "gguf_fallback_ready": gguf_fallback_ready,
             "model_ready": active_model_ready,
             "active_model_id": active_mid,
             "active_model_ready": active_model_ready,
@@ -1115,7 +1127,15 @@ class SfxEngineManager:
         prefer_f16: bool = True,
     ) -> dict:
         audio_conditioned = audio_path is not None or bool((audio_input_kind or "").strip())
-        if audio_conditioned or not is_apple_silicon():
+        apple_si = is_apple_silicon()
+        macos_gguf_fallback = (
+            apple_si
+            and not audio_conditioned
+            and not check_sfx_env_ready(self.base_dir, models_dir=self.models_root)
+            and self.addon_manager is not None
+            and self._scan_gguf_model(self.get_active_model_id(), prefer_f16=prefer_f16)[0] is not None
+        )
+        if audio_conditioned or not apple_si or macos_gguf_fallback:
             if self.addon_manager is None:
                 raise RuntimeError("Stable Audio 3 GGUF 引擎尚未连接 audio.cpp 管理器。")
             active_mid = self.get_active_model_id()

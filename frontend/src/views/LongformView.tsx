@@ -1050,7 +1050,7 @@ export function LongformView({
                   aria-label={isZh ? '删除当前剧本' : 'Delete Project'}
                   title={isZh ? '删除当前剧本' : 'Delete Project'}
                   onClick={onDeleteProject}
-                  className="w-7 h-7 rounded-full hover:bg-rose-500/10 border border-transparent hover:border-rose-400/25 flex items-center justify-center text-[#8c93a4] hover:text-rose-400 cursor-pointer transition-colors shrink-0"
+                  className="w-7 h-7 rounded-full hover:bg-rose-500/10 border border-transparent hover:border-rose-400/25 flex items-center justify-center text-[var(--ink-muted)] hover:text-rose-400 cursor-pointer transition-colors shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -1967,7 +1967,7 @@ export function LongformView({
                                 ),
                               })
                             }
-                            className="w-full px-2.5 py-1.5 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12px] text-[#d5dae6] focus:outline-none focus:border-amber-400/40 resize-none"
+                            className="w-full px-2.5 py-1.5 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)] focus:outline-none focus:border-amber-400/40 resize-none"
                           />
                         </div>
                       )}

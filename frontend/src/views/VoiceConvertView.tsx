@@ -897,7 +897,7 @@ export function VoiceConvertView({
               <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
                 {isZh ? '换声微调' : 'Voice Swap Tuning'}
               </div>
-              <div className="text-[12px] text-[#7f8798]">
+              <div className="text-[12px] text-[var(--ink-muted)]">
                 {isZh ? 'Flow 步数档位、源音频预清理与随机种子' : 'Flow step presets, source pre-clean & seed'}
               </div>
             </div>
@@ -1162,7 +1162,7 @@ export function VoiceConvertView({
                     className={`h-7 px-2.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer truncate ${
                       active
                         ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
-                        : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[#e5e8f0]'
+                        : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
                     {isZh ? p.labelZh : p.labelEn}
@@ -1281,7 +1281,7 @@ export function VoiceConvertView({
                 value={seed}
                 onChange={(e) => setSeed(e.target.value)}
                 placeholder={isZh ? '留空随机抽卡' : 'Random each run'}
-                className="flex-1 h-8 px-3.5 rounded-full bg-[var(--surface-card)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-primary)] placeholder:text-[#5b6273] focus:outline-none focus:border-amber-400/45"
+                className="flex-1 h-8 px-3.5 rounded-full bg-[var(--surface-card)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-amber-400/45"
               />
               <button
                 type="button"
@@ -1290,7 +1290,7 @@ export function VoiceConvertView({
                   playUiSound('tick', soundEnabled)
                   setSeed(String(Math.floor(10000 + Math.random() * 89999)))
                 }}
-                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[#b4bac8] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer"
+                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer"
               >
                 <Dices className="w-3.5 h-3.5" />
               </button>

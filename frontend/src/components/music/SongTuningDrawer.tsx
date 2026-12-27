@@ -485,7 +485,7 @@ export function SongTuningPanel({
                             {preset}
                           </button>
                         ))}
-                        <span className="text-[10.5px] text-[#7f8798] ml-1">
+                        <span className="text-[10.5px] text-[var(--ink-muted)] ml-1">
                           {isZh ? '非蒸馏 · 越稳越慢' : 'CFG · steadier, slower'}
                         </span>
                       </div>
@@ -850,10 +850,10 @@ export function SongTuningPanel({
             <div className="space-y-3 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-[#f4f5f8]">
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
                     {isZh ? '内部 ABC 乐谱规划（可选）' : 'Internal ABC Score Planning'}
                   </div>
-                  <div className="text-[10.5px] text-[#7f8798] leading-snug">
+                  <div className="text-[10.5px] text-[var(--ink-muted)] leading-snug">
                     {isZh
                       ? '生成前先内部规划曲式与和弦（谱面回传取决于 GGUF 引擎版本，可在 Flash MLX 编曲微调中填写 ABC）'
                       : 'Plans chords internally before synthesis (ABC output depends on the GGUF runtime. Enter ABC in Flash MLX tuning)'}
@@ -871,7 +871,7 @@ export function SongTuningPanel({
               </div>
 
               <div className={`flex flex-col gap-1.5 ${styleExpanded ? 'lg:flex-1 lg:min-h-0' : ''}`}>
-                <div className="text-[11px] text-[#8d95a7]">
+                <div className="text-[11px] text-[var(--ink-muted)]">
                   {isZh ? '思考循环深度 (Loop Depth)' : 'Loop Depth'}
                 </div>
                 <SlidingTabs<'1' | '2' | '3'>
@@ -891,7 +891,7 @@ export function SongTuningPanel({
               </div>
 
               <div className={`flex flex-col gap-1.5 ${styleExpanded ? 'lg:flex-1 lg:min-h-0' : ''}`}>
-                <div className="text-[11px] text-[#8d95a7]">
+                <div className="text-[11px] text-[var(--ink-muted)]">
                   {isZh ? '采样器 (Sampler)' : 'Sampler'}
                 </div>
                 <SlidingTabs<'ab3' | 'euler'>

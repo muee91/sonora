@@ -1287,7 +1287,7 @@ export function ImmersiveMusicPlayer({
                       alt=""
                       className="relative w-[36%] h-[36%] rounded-full object-cover ring-2 ring-white/20 shadow-inner"
                     />
-                    <span className="absolute w-3 h-3 rounded-full bg-[#090b10] ring-1 ring-white/25" />
+                    <span className="absolute w-3 h-3 rounded-full bg-zinc-950 ring-1 ring-white/25" />
                   </div>
                 </div>
                 <img
@@ -1353,7 +1353,7 @@ export function ImmersiveMusicPlayer({
                   }}
                 >
                   <div className="absolute inset-2 rounded-full border border-amber-950/15" />
-                  <div className="w-[22%] h-[22%] rounded-full bg-[#090b10] shadow-[inset_0_1px_3px_rgba(0,0,0,0.9)] ring-1 ring-white/20" />
+                  <div className="w-[22%] h-[22%] rounded-full bg-zinc-950 shadow-[inset_0_1px_3px_rgba(0,0,0,0.9)] ring-1 ring-white/20" />
                 </div>
               </div>
             </div>

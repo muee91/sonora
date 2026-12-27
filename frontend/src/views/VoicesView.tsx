@@ -1075,7 +1075,7 @@ export function VoicesView({
                   ? '输入任意试听句后点下方声优实时合成试听（留空则直接播放样音）…'
                   : 'Type a custom audition line to synthesize on click (leave empty for instant sample)…'
               }
-              className="w-full bg-transparent text-[13.5px] text-[var(--ink-primary)] placeholder:text-[#5d6577] focus:outline-none"
+              className="w-full bg-transparent text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
             />
           </div>
           {engine === 'cosyvoice3-tts' && (
@@ -1206,7 +1206,7 @@ export function VoicesView({
           <div className="mx-auto flex items-center justify-center text-[var(--mod-voices)] opacity-75 mb-3">
             <AudioLines className="w-7 h-7" />
           </div>
-          <p className="text-[14px] font-medium text-[#d6dbe6]">
+          <p className="text-[14px] font-medium text-[var(--ink-secondary)]">
             {category === 'mine'
               ? isZh
                 ? '还没有保存的个人声优'
@@ -1215,7 +1215,7 @@ export function VoicesView({
                 ? '当前筛选条件下暂无可用声优'
                 : 'No voices match the current filter'}
           </p>
-          <p className="text-[12.5px] text-[#757d90] mt-1">
+          <p className="text-[12.5px] text-[var(--ink-muted)] mt-1">
             {category === 'mine'
               ? isZh
                 ? `在「${txt(COPY.nav.studio, true)} → ${txt(COPY.studioModes.quick, true)}」中完成克隆或文字造音后点击保存，或对内置声优进行微调即可出现在这里。`
@@ -1339,7 +1339,7 @@ export function VoicesView({
                                       if (e.key === 'Escape') setEditingId(null)
                                     }}
                                     placeholder={isZh ? '角色分组(可选)' : 'Group (opt)'}
-                                    className="w-full h-6.5 px-2.5 rounded-full bg-[var(--surface-recessed)] border border-white/[0.1] text-[12px] text-[#cfd5e2] focus:outline-none"
+                                    className="w-full h-6.5 px-2.5 rounded-full bg-[var(--surface-recessed)] border border-white/[0.1] text-[12px] text-[var(--ink-secondary)] focus:outline-none"
                                   />
                                   <input
                                     type="text"
@@ -1351,7 +1351,7 @@ export function VoicesView({
                                       if (e.key === 'Escape') setEditingId(null)
                                     }}
                                     placeholder={isZh ? '情绪标签(可选)' : 'Mood (opt)'}
-                                    className="w-full h-6.5 px-2.5 rounded-full bg-[var(--surface-recessed)] border border-white/[0.1] text-[12px] text-[#cfd5e2] focus:outline-none"
+                                    className="w-full h-6.5 px-2.5 rounded-full bg-[var(--surface-recessed)] border border-white/[0.1] text-[12px] text-[var(--ink-secondary)] focus:outline-none"
                                   />
                                 </div>
                               </div>
@@ -1499,7 +1499,7 @@ export function VoicesView({
 
                       {/* Concise 1-line Description (only when non-empty) */}
                       {voice.desc && (
-                        <p className="text-[13.5px] leading-relaxed text-[#9ca3b5] line-clamp-1">
+                        <p className="text-[13.5px] leading-relaxed text-[var(--ink-secondary)] line-clamp-1">
                           {voice.desc}
                         </p>
                       )}
@@ -1657,7 +1657,7 @@ export function VoicesView({
                     type="button"
                     disabled={remixSaving || remixPreviewing}
                     onClick={closeRemixModal}
-                    className="w-8 h-8 rounded-lg bg-[var(--surface-recessed)] hover:bg-white/[0.1] border border-[var(--border-subtle)] flex items-center justify-center text-[#9ca3b5] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    className="w-8 h-8 rounded-lg bg-[var(--surface-recessed)] hover:bg-white/[0.1] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--ink-secondary)] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                     aria-label={txt(COPY.a11y.closeDialog, isZh)}
                   >
                     <X className="w-4 h-4" />
@@ -1689,7 +1689,7 @@ export function VoicesView({
                         markRemixDirty()
                       }}
                       placeholder={isZh ? '例如：略带气声、更贴近话筒' : 'e.g. slightly airy, close mic'}
-                      className="w-full h-9 px-3 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)] placeholder:text-[#586073] focus:outline-none focus:border-amber-400/45"
+                      className="w-full h-9 px-3 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-amber-400/45"
                     />
                   </div>
                 </div>
@@ -1807,7 +1807,7 @@ export function VoicesView({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="text-[12px] font-medium text-[#d6dbe6]">
+                      <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
                         {isZh ? 'A/B 真实听感对比' : 'A/B Live Audition'}
                       </span>
                       {remixPreviewAudio && (
@@ -1935,7 +1935,7 @@ export function VoicesView({
 
                 {/* Modal Footer */}
                 <div className="flex items-center justify-between gap-3 pt-1">
-                  <span className="text-[12px] text-[#767f94]">
+                  <span className="text-[12px] text-[var(--ink-muted)]">
                     {remixPreviewAudio
                       ? isZh
                         ? '已听过微调预览，可直接保存为新音色'

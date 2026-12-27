@@ -207,7 +207,7 @@ export function WaveformPlayer({
           isActive && isPlaying
             ? // Inline cards stay neutral while the floating dock owns the single solid amber play/pause control
               'bg-transparent text-ink-secondary border-border-strong hover:bg-surface-hover hover:text-ink-primary'
-            : 'bg-[#1c202c] text-[#f4f5f8] border-white/[0.11] hover:bg-[#252a39] hover:border-white/[0.18]'
+            : 'bg-[var(--surface-inner)] text-[var(--ink-primary)] border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]'
         }`}
       >
         {isActive && isPlaying ? (

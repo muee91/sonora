@@ -320,7 +320,7 @@ export function ExportModal({
                 </div>
               </div>
               {srtPreview ? (
-                <pre className="max-h-36 overflow-y-auto font-mono-tabular text-[11px] text-[#aeb4c3] whitespace-pre-wrap leading-relaxed">
+                <pre className="max-h-36 overflow-y-auto font-mono-tabular text-[11px] text-[var(--ink-secondary)] whitespace-pre-wrap leading-relaxed">
                   {srtPreview}
                 </pre>
               ) : (

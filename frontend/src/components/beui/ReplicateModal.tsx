@@ -446,7 +446,7 @@ export function ReplicateModal({
                     ariaLabel={isZh ? '上传前自动标准人声降噪' : 'Auto-denoise before replication'}
                     onCheckedChange={setDenoise}
                   />
-                  <span className="text-[12.5px] text-[#b4bac8]">
+                  <span className="text-[12.5px] text-[var(--ink-secondary)]">
                     {isZh ? '上传前自动标准人声降噪' : 'Auto-denoise before replication'}
                   </span>
                 </div>

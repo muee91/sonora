@@ -1377,7 +1377,7 @@ export function VocalCoverView({
                     </PillButton>
                   </div>
                   {activeTarget.desc && (
-                    <p className="text-[12px] text-[#858d9f] truncate px-1">{activeTarget.desc}</p>
+                    <p className="text-[12px] text-[var(--ink-muted)] truncate px-1">{activeTarget.desc}</p>
                   )}
                 </div>
               )}
@@ -2534,7 +2534,7 @@ export function VocalCoverView({
                                   )}
                                 </div>
                                 {isLyricItem && item.lyrics && (
-                                  <p className="text-[12px] text-[#858d9f] truncate mt-1.5">
+                                  <p className="text-[12px] text-[var(--ink-muted)] truncate mt-1.5">
                                     “{item.lyrics.replace(/\n+/g, ' / ').slice(0, 64)}”
                                   </p>
                                 )}

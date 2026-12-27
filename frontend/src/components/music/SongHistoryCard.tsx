@@ -405,7 +405,7 @@ export function SongHistoryCard({ item, actions }: {
           {item.stylePrompt && (
             <p
               title={item.stylePrompt}
-              className="text-[11px] text-[#7c8497] mt-1 line-clamp-1"
+              className="text-[11px] text-[var(--ink-muted)] mt-1 line-clamp-1"
             >
               {isZh ? '提示词：' : 'Prompt: '}
               {item.stylePrompt}
@@ -426,7 +426,7 @@ export function SongHistoryCard({ item, actions }: {
               onSeek={(t) => onSeek(t)}
             />
           ) : (
-            <p className="mt-1.5 text-[12px] text-[#9ea5b6] line-clamp-2 leading-relaxed">
+            <p className="mt-1.5 text-[12px] text-[var(--ink-secondary)] line-clamp-2 leading-relaxed">
               {previewLyrics ||
                 (item.modelId === 'imported'
                   ? isZh

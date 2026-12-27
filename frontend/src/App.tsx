@@ -10,7 +10,7 @@ import {
   speechRequestSeed,
   speechTightRhythm,
 } from './lib/speechCapabilities'
-import { AgentChat } from './components/agent/AgentChat'
+const AgentChat = lazy(() => import('./components/agent/AgentChat').then((m) => ({ default: m.AgentChat })))
 import type { AgentRunResult } from './lib/sonoraAgent'
 import { removeProject, restoreProject } from './lib/projectRemoval'
 import { shortcut, ignoredKey, overlayOpen } from './lib/shortcuts'
@@ -43,7 +43,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { MediaLibrary } from './components/beui/MediaLibrary'
+const MediaLibrary = lazy(() => import('./components/beui/MediaLibrary').then((m) => ({ default: m.MediaLibrary })))
 import { useMediaLibrary } from './lib/useMediaLibrary'
 import { useTaskJournal } from './lib/taskJournal'
 import { mediaKey, queueStep, type LibraryTab, type Task, type TaskResult } from './lib/mediaLibrary'
@@ -57,21 +57,16 @@ import {
   BEUI_SPRING_SHEET,
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
-  CommandPalette,
   ConfirmDialog,
-  ExportModal,
   FloatingAudioDock,
   type ExternalTransportState,
-  ImmersiveMusicPlayer,
-  NewProjectModal,
   PillButton,
-  ReplicateModal,
   SlidingTabs,
   playUiSound,
 } from './components/beui'
 import { BrandMark } from './components/BrandMark'
 import { LaunchTransition } from './components/LaunchTransition'
-import { OnboardingModal } from './components/OnboardingModal'
+const OnboardingModal = lazy(() => import('./components/OnboardingModal').then((m) => ({ default: m.OnboardingModal })))
 import {
   apiGet,
   apiPost,
@@ -166,7 +161,12 @@ import type {
   UpdateInfo,
   WorkspaceTab,
 } from './types'
-import { SheetMusicDrawer } from './components/music/SheetMusicDrawer'
+const SheetMusicDrawer = lazy(() => import('./components/music/SheetMusicDrawer').then((m) => ({ default: m.SheetMusicDrawer })))
+const ImmersiveMusicPlayer = lazy(() => import('./components/beui/ImmersiveMusicPlayer').then((m) => ({ default: m.ImmersiveMusicPlayer })))
+const CommandPalette = lazy(() => import('./components/beui/CommandPalette').then((m) => ({ default: m.CommandPalette })))
+const ReplicateModal = lazy(() => import('./components/beui/ReplicateModal').then((m) => ({ default: m.ReplicateModal })))
+const ExportModal = lazy(() => import('./components/beui/ExportModal').then((m) => ({ default: m.ExportModal })))
+const NewProjectModal = lazy(() => import('./components/beui/NewProjectModal').then((m) => ({ default: m.NewProjectModal })))
 import { useFlashStatus } from './components/music/useFlash'
 // Route-level code splitting: each workspace view is loaded on first activation so the cold-start
 // bundle no longer ships all 10 views (abcjs, editors, settings, etc.) up front.
@@ -3988,8 +3988,8 @@ export function App() {
                         onClick={it.onSelect}
                         className={`w-full h-9 rounded-xl px-2 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
                           it.active
-                            ? 'bg-white/[0.07] text-[#f8f9fb]'
-                            : 'text-[#8c93a4] hover:text-[#dfe3ec] hover:bg-white/[0.04]'
+                            ? 'bg-white/[0.07] text-[var(--ink-primary)]'
+                            : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-white/[0.04]'
                         }`}
                       >
                         {thumb}
@@ -4233,7 +4233,7 @@ export function App() {
                     ? '收起为仅图标栏'
                     : 'Collapse to Icons'
               }
-              className="w-8 h-8 rounded-full flex items-center justify-center text-[#8c93a4] hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer shrink-0"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer shrink-0"
             >
               {effectiveCompact ? (
                 <PanelLeftOpen className="w-4 h-4" />
@@ -4797,6 +4797,7 @@ export function App() {
                   : 'hidden'
               }
             >
+              <Suspense fallback={null}>
               <AgentChat
                 profile="song"
                 variant="panel"
@@ -4807,6 +4808,7 @@ export function App() {
                 onResult={handleSongAgentResult}
                 onClose={() => setSongAgentOpen(false)}
               />
+              </Suspense>
             </aside>
           )}
           {voiceAgentEverOpened && (
@@ -4820,6 +4822,7 @@ export function App() {
                   : 'hidden'
               }
             >
+              <Suspense fallback={null}>
               <AgentChat
                 profile="voice"
                 variant="panel"
@@ -4836,6 +4839,7 @@ export function App() {
                 onResult={handleVoiceAgentResult}
                 onClose={() => setVoiceAgentOpen(false)}
               />
+              </Suspense>
             </aside>
           )}
           </div>
@@ -4851,6 +4855,7 @@ export function App() {
                 transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                 className="absolute inset-0 z-30 bg-surface-canvas will-change-transform"
               >
+                <Suspense fallback={null}>
                 <ImmersiveMusicPlayer
                   key="view-immersive-player"
                   player={player}
@@ -4983,10 +4988,13 @@ export function App() {
                   }}
                   onClose={() => setPlayerViewOpen(false)}
                 />
+                </Suspense>
               </motion.div>
             )}
           </AnimatePresence>
 
+          {scoreDrawerTarget && (
+          <Suspense fallback={null}>
           <SheetMusicDrawer
             open={Boolean(scoreDrawerTarget)}
             onOpenChange={(open) => {
@@ -5048,6 +5056,8 @@ export function App() {
             }}
             onNotify={onNotify}
           />
+          </Suspense>
+          )}
         </main>
 
         {/* FULL-WIDTH ALIGNED FLOATING CAPSULE AUDIO DOCK (PIXEL-FLUSH WITH WORKSPACE CARDS) */}
@@ -5078,6 +5088,8 @@ export function App() {
       </div>
 
       {/* ⌘K COMMAND PALETTE */}
+      {(paletteOpen || shortcutHelp) && (
+      <Suspense fallback={null}>
       <CommandPalette
         open={paletteOpen}
         showHelp={shortcutHelp}
@@ -5116,6 +5128,8 @@ export function App() {
         onToggleSound={() => setState((prev) => ({ ...prev, uiSound: !prev.uiSound }))}
         onSelectTheme={(theme) => handleSelectTheme(theme)}
       />
+      </Suspense>
+      )}
 
       {/* REUSABLE PRODUCTION MODALS */}
       <ConfirmDialog
@@ -5126,6 +5140,8 @@ export function App() {
         onResolve={resolveConfirm}
       />
 
+      {replicateOpen && (
+      <Suspense fallback={null}>
       <ReplicateModal
         open={replicateOpen}
         onClose={() => setReplicateOpen(false)}
@@ -5142,7 +5158,11 @@ export function App() {
         }}
         onNotify={onNotify}
       />
+      </Suspense>
+      )}
 
+      {exportOpen && (
+      <Suspense fallback={null}>
       <ExportModal
         open={exportOpen}
         onClose={() => setExportOpen(false)}
@@ -5155,7 +5175,11 @@ export function App() {
         soundEnabled={soundEnabled}
         onNotify={onNotify}
       />
+      </Suspense>
+      )}
 
+      {newProjOpen && (
+      <Suspense fallback={null}>
       <NewProjectModal
         open={newProjOpen}
         onClose={() => setNewProjOpen(false)}
@@ -5179,6 +5203,8 @@ export function App() {
           onNotify(isZh ? `已创建剧本「${proj.nameZh}」` : `Created "${proj.nameEn}"`, 'success')
         }}
       />
+      </Suspense>
+      )}
 
       {/* Persistent live region: screen readers announce toast text even though the visual toast
           mounts/unmounts under AnimatePresence. Kept in the DOM at all times. */}
@@ -5270,6 +5296,8 @@ export function App() {
       />
 
 
+      {stateHydrated && (!state.onboardingCompleted || onboardingForceOpen) && (
+      <Suspense fallback={null}>
       <OnboardingModal
         open={stateHydrated && (!state.onboardingCompleted || onboardingForceOpen)}
         locale={state.lang}
@@ -5280,6 +5308,8 @@ export function App() {
         onOpenEnginesSettings={(target) => handleOpenSettings(target ?? 'engines')}
         onFinish={() => setOnboardingForceOpen(false)}
       />
+      </Suspense>
+      )}
     </div>
     </SoundProvider>
   )

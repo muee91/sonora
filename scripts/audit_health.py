@@ -153,10 +153,14 @@ def check_static_invariants(repo_root: Path) -> list[CheckResult]:
 
     # 5. FFmpeg alimiter must always disable auto-level (level=false or level=0)
     lim_issues = []
-    for rel in ("server.py", "audiocpp_addons.py"):
-        p = repo_root / rel
+    scan_paths = [repo_root / "server.py", repo_root / "audiocpp_addons.py"]
+    routes_dir = repo_root / "routes"
+    if routes_dir.is_dir():
+        scan_paths.extend(sorted(routes_dir.glob("*.py")))
+    for p in scan_paths:
         if not p.is_file():
             continue
+        rel = p.relative_to(repo_root).as_posix()
         for lineno, line in enumerate(_read_text(p).splitlines(), 1):
             if "alimiter=" in line and "level=false" not in line and "level=0" not in line:
                 lim_issues.append(f"{rel}:{lineno}")

@@ -169,7 +169,7 @@ export function WaveformRangeSelector({
           const sec = secFromClientX(e.clientX)
           onPlayAt(sec)
         }}
-        className="relative flex-1 h-9 px-2 rounded-xl bg-black/5 dark:bg-[#07080c] border border-border-default dark:border-white/[0.08] overflow-hidden select-none touch-none cursor-pointer"
+        className="relative flex-1 h-9 px-2 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-default)] overflow-hidden select-none touch-none cursor-pointer"
       >
         <div className="relative w-full h-full">
           <div className="absolute inset-0 flex items-center gap-[2px] pointer-events-none">

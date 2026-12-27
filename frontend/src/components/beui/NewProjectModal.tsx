@@ -398,7 +398,7 @@ export function NewProjectModal({
 
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5 px-1">
-                  <label className="text-[11.5px] text-[#8d95a7]">
+                  <label className="text-[11.5px] text-[var(--ink-muted)]">
                     {isZh ? '批量粘贴或导入台词（支持 .txt / .srt / .csv）' : 'Paste or import script (.txt / .srt / .csv)'}
                   </label>
                   <input

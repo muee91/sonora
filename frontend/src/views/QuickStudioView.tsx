@@ -2014,7 +2014,7 @@ export function QuickStudioView({
                         placeholder={
                           isZh ? '给克隆声优命名并永久存至声优库' : 'Name this cloned voice to save'
                         }
-                        className="flex-1 h-9 px-4 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--ink-primary)] placeholder:text-[#5f6779] focus:outline-none focus:border-amber-400/45"
+                        className="flex-1 h-9 px-4 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-amber-400/45"
                       />
                       <PillButton
                         size="sm"
@@ -3346,12 +3346,12 @@ export function QuickStudioView({
                           <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
                             {isZh ? recipe.title : recipe.titleEn}
                           </span>
-                          <span className="inline-flex items-center gap-1 font-mono-tabular text-[12px] px-2 py-0.5 rounded-lg bg-[var(--surface-inner)] text-[#a5acc0]">
+                          <span className="inline-flex items-center gap-1 font-mono-tabular text-[12px] px-2 py-0.5 rounded-lg bg-[var(--surface-inner)] text-[var(--ink-secondary)]">
                             {isApplied && <Check className="w-3 h-3 text-ink-secondary" />}
                             {isZh ? recipe.tag : recipe.tagEn}
                           </span>
                         </div>
-                        <p className="text-[13.5px] text-[#8890a4] line-clamp-2 leading-relaxed">
+                        <p className="text-[13.5px] text-[var(--ink-muted)] line-clamp-2 leading-relaxed">
                           {isZh ? recipe.text : recipe.textEn}
                         </p>
                       </motion.button>

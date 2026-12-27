@@ -1331,7 +1331,7 @@ export function SfxView({
                   playUiSound('tick', soundEnabled)
                   updateSfx({ seed: String(Math.floor(10000 + Math.random() * 89999)) })
                 }}
-                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[#b4bac8] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer"
+                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer"
               >
                 <Dices className="w-3.5 h-3.5" />
               </button>
@@ -1759,7 +1759,7 @@ export function SfxView({
 
               {/* Prompt Textarea — breathes smoothly to fill available vertical height */}
               <div className="lg:grow shrink-0 flex flex-col gap-1.5">
-                <label htmlFor="sfx-prompt-input" className="text-[12px] font-medium text-[#a1a7b5] shrink-0">
+                <label htmlFor="sfx-prompt-input" className="text-[12px] font-medium text-[var(--ink-secondary)] shrink-0">
                   {trackType === 'music'
                     ? isZh
                       ? '氛围垫乐描述（视频/口播衬底 · 可短片段/循环）'
@@ -2545,7 +2545,7 @@ export function SfxView({
                             >
                               <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0 space-y-0.5">
-                                  <p className="text-[13.5px] leading-relaxed text-[#eef0f5] font-medium">
+                                  <p className="text-[13.5px] leading-relaxed text-[var(--ink-primary)] font-medium">
                                     {take.prompt}
                                   </p>
                                 </div>
@@ -2721,7 +2721,7 @@ export function SfxView({
                                     type="button"
                                     onClick={() => handleDeleteTake(take.id)}
                                     aria-label={txt(COPY.a11y.deleteTake, isZh)}
-                                    className="ml-auto w-7 h-7 rounded-full flex items-center justify-center text-[#7f8799] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors shrink-0"
+                                    className="ml-auto w-7 h-7 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors shrink-0"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>

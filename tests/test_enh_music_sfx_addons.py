@@ -695,6 +695,41 @@ class SfxEngineEnhancementsTests(unittest.TestCase):
         self.assertEqual(res["backend"], "audiocpp_server")
         self.assertTrue(out_wav.is_file())
 
+    def test_macos_text_to_sfx_falls_back_to_audiocpp_gguf_without_mlx_venv(self):
+        addon_mgr = audiocpp_addons.AudioCppAddonManager(
+            self.root, self.root / "work_addon_fb", models_dir=self.root / "models"
+        )
+        f16_file = addon_mgr.addon_file_paths("stable_audio_medium_f16")[0]
+        f16_file.parent.mkdir(parents=True, exist_ok=True)
+        f16_file.write_bytes(b"f16-gguf")
+        sfx_mgr = sfx_engine.SfxEngineManager(
+            self.root, self.root / "work_sfx_fb", addon_manager=addon_mgr, models_dir=self.root / "models"
+        )
+        out_wav = self.root / "fallback_out.wav"
+        out_bytes = _make_wav_bytes(sr=44100, channels=2)
+        fake_bin = self.root / "audiocpp_server"
+        fake_bin.write_bytes(b"bin")
+        fake_bin.chmod(0o755)
+
+        with (
+            patch.object(sfx_engine, "is_apple_silicon", return_value=True),
+            patch.object(sfx_engine, "check_sfx_env_ready", return_value=False),
+            patch.object(sfx_mgr, "_probe_worker_health", return_value=None),
+            patch("breeze_engine.find_audiocpp_binary", return_value=fake_bin),
+            patch("breeze_engine.probe_binary_version", return_value="v0.9.9-97ec890"),
+            patch("breeze_engine.is_binary_at_least", return_value=True),
+            patch.object(addon_mgr, "generate_stable_audio_gguf", return_value=(out_bytes, 44100)) as m_gguf,
+        ):
+            st = sfx_mgr.get_status(force=True)
+            self.assertTrue(st["ready"])
+            self.assertTrue(st["gguf_fallback_ready"])
+            self.assertEqual(st["backend"], "audiocpp-gguf")
+            res = sfx_mgr.generate(prompt="distant thunder", out_path=out_wav, duration=6.0)
+        m_gguf.assert_called_once()
+        self.assertEqual(m_gguf.call_args.kwargs["gguf_path"], f16_file)
+        self.assertEqual(res["backend"], "audiocpp_server")
+        self.assertTrue(out_wav.is_file())
+
 
 class BeatTrackerTests(unittest.TestCase):
     def setUp(self):

@@ -352,7 +352,7 @@ export function CommandPalette({
         icon: soundEnabled ? (
           <Volume2 className="w-4 h-4 text-amber-400" />
         ) : (
-          <VolumeX className="w-4 h-4 text-[#7c8497]" />
+          <VolumeX className="w-4 h-4 text-[var(--ink-muted)]" />
         ),
         run: onToggleSound,
       },

@@ -1697,7 +1697,7 @@ export function AdrView({
                         <span className="font-mono-tabular text-[12px] font-semibold px-1.5 py-0.5 rounded-md bg-[var(--surface-inner)] text-[var(--ink-secondary)]">
                           #{String(idx + 1).padStart(2, '0')}
                         </span>
-                        <span className="font-mono-tabular text-[12px] text-[#d5d9e3]">
+                        <span className="font-mono-tabular text-[12px] text-[var(--ink-secondary)]">
                           {formatTimecode(seg.start)} – {formatTimecode(seg.end)}
                         </span>
                         <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
@@ -1937,7 +1937,7 @@ export function AdrView({
                       />
                       {seg.text.trim() !== seg.orig_text.trim() && (
                         <p className="text-[12px] text-[var(--ink-muted)] px-1">
-                          <span className="text-[#5c657a]">{isZh ? '原句：' : 'Original: '}</span>
+                          <span className="text-[var(--ink-muted)]">{isZh ? '原句：' : 'Original: '}</span>
                           <span className="line-through opacity-75">{seg.orig_text}</span>
                         </p>
                       )}

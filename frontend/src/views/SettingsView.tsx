@@ -3465,7 +3465,7 @@ export function SettingsView({
                               <div className="rounded-2xl bg-[var(--surface-recessed)]/85 border border-[var(--border-subtle)] p-2.5 space-y-2">
                                 <div className="flex items-center gap-2">
                                   <div className="relative flex-1 min-w-0">
-                                    <Search className="w-3.5 h-3.5 text-[#666f82] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                    <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                                     <input
                                       type="text"
                                       value={modelSearch}
@@ -3837,7 +3837,7 @@ export function SettingsView({
                                             className={`h-7 px-2.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer ${
                                               active
                                                 ? 'bg-amber-500/18 border-amber-400/45 text-amber-200'
-                                                : 'bg-white/[0.03] border-[var(--border-subtle)] text-[#b4bac9] hover:text-[var(--ink-primary)] hover:border-white/[0.18]'
+                                                : 'bg-white/[0.03] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-white/[0.18]'
                                             }`}
                                           >
                                             {isZh ? preset.labelZh : preset.labelEn}
