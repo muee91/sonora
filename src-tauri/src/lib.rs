@@ -518,7 +518,7 @@ fn build_sidecar_command(
     #[cfg(not(debug_assertions))]
     let force_dev_python = false;
 
-    let mut cmd = if !force_dev_python {
+    let (mut cmd, using_dev_python) = if !force_dev_python {
         let exe_sibling = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|dir| dir.join(sidecar_name)))
@@ -527,12 +527,12 @@ fn build_sidecar_command(
         if let Some(bin_path) = exe_sibling {
             let mut c = Command::new(bin_path);
             c.current_dir(data_dir);
-            c
+            (c, false)
         } else {
             #[cfg(debug_assertions)]
             {
                 if let Some(root) = find_dev_project_root() {
-                    build_python_dev_command(&root)
+                    (build_python_dev_command(&root), true)
                 } else {
                     return Err(format!(
                         "未找到后端可执行文件 ({sidecar_name}) 或源码 server.py，请重新安装 Sonora。"
@@ -550,7 +550,7 @@ fn build_sidecar_command(
         #[cfg(debug_assertions)]
         {
             if let Some(root) = find_dev_project_root() {
-                build_python_dev_command(&root)
+                (build_python_dev_command(&root), true)
             } else {
                 return Err("SONORA_USE_DEV_PYTHON=1 已设置，但未找到 server.py。".to_string());
             }
@@ -563,10 +563,36 @@ fn build_sidecar_command(
 
     cmd.env("HOST", "127.0.0.1")
         .env("PORT", port.to_string())
-        .env("SONORA_DATA_DIR", data_dir)
         .env("SONORA_LAUNCHER_PID", std::process::id().to_string())
         .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null());
+
+    if !using_dev_python {
+        cmd.env("SONORA_DATA_DIR", data_dir);
+    }
+
+    #[cfg(unix)]
+    {
+        let current_path = std::env::var("PATH").unwrap_or_default();
+        let mut parts: Vec<String> = Vec::new();
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            if !current_path.split(':').any(|p| p == dir) {
+                parts.push(dir.to_string());
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let local_bin = format!("{home}/.local/bin");
+            if !current_path.split(':').any(|p| p == local_bin) {
+                parts.push(local_bin);
+            }
+        }
+        if !parts.is_empty() {
+            if !current_path.is_empty() {
+                parts.push(current_path);
+            }
+            cmd.env("PATH", parts.join(":"));
+        }
+    }
 
     if let Some(ffmpeg) = ffmpeg_bin {
         cmd.env("SONORA_FFMPEG_BIN", ffmpeg);
