@@ -6220,3 +6220,65 @@ class BatchFourHardeningTests(unittest.TestCase):
         self.assertEqual(r2.json()["octaves"], -1)
         self.assertIn('"C"C,2 E,2 G,2 C2', r2.json()["abc"])
 
+    def test_direct_script_main_boot_loads_all_modular_routes(self):
+        import socket
+        import subprocess
+        import sys
+        import time
+        import urllib.request
+
+        server_py = server.Path(__file__).resolve().parent.parent / "server.py"
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+
+        with tempfile.TemporaryDirectory() as td:
+            env = {
+                **os.environ,
+                "HOST": "127.0.0.1",
+                "PORT": str(port),
+                "SONORA_DATA_DIR": td,
+            }
+            proc = subprocess.Popen(
+                [sys.executable, str(server_py)],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            base = f"http://127.0.0.1:{port}"
+            try:
+                ready = False
+                deadline = time.monotonic() + 15.0
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        out, err = proc.communicate(timeout=2)
+                        self.fail(f"server.py exited early ({proc.returncode}):\nSTDOUT:\n{out}\nSTDERR:\n{err}")
+                    try:
+                        with opener.open(f"{base}/api/health", timeout=1.0) as resp:
+                            if resp.status == 200:
+                                ready = True
+                                break
+                    except Exception:
+                        time.sleep(0.15)
+                self.assertTrue(ready, "server.py did not become ready within 15s")
+                for path in (
+                    "/api/health",
+                    "/api/local/sfx/status",
+                    "/api/voices/library",
+                    "/api/storage/paths",
+                    "/api/system/profile",
+                ):
+                    with opener.open(f"{base}{path}", timeout=3.0) as resp:
+                        self.assertEqual(resp.status, 200, f"GET {path} returned {resp.status}")
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+
+

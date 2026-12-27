@@ -13496,7 +13496,13 @@ app.include_router(agent_router(agent_store, agent_runtime, agent_backend))
 # Modular domain routers (voices, adr, sfx, storage)
 # Registered here after all globals/helpers exist and re-exported onto server
 # so existing tests calling server.api_* or patching server.* stay intact.
+# When executed directly (`python server.py` / PyInstaller __main__), register
+# this module as `server` first so `routes/*` `import server as _s` binds here
+# instead of re-executing server.py and triggering a circular import.
 # ---------------------------------------------------------------------------
+if __name__ == "__main__":
+    sys.modules.setdefault("server", sys.modules[__name__])
+
 from routes import (  # noqa: E402
     adr as _routes_adr,
     sfx as _routes_sfx,
