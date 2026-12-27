@@ -1,7 +1,7 @@
 import { modelGate, ModelAction, ModelNotice, addonInstall } from '../components/beui/ModelGate'
 import { probeDuration } from '../lib/audioMetadata'
 import { formatWaitPhase } from '../lib/waitPhase'
-import { submitKey, overlayOpen } from '@/lib/shortcuts'
+import { useSubmitShortcut } from '@/lib/useSubmitShortcut'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -31,11 +31,13 @@ import {
   BEUI_SPRING_TACTILE,
   ConcentricCard,
   PillButton,
-  ShortScrollArea,
   SlidingTabs,
+  StudioOutputPane,
+  StudioWorkbenchShell,
   WaveformPlayer,
   WaveformRangeSelector,
   playUiSound,
+  useAudioExport,
 } from '../components/beui'
 import { InlineSlider } from '@/components/motion/range-slider-inline'
 import { RulerSlider } from '@/components/motion/range-slider-ruler'
@@ -50,9 +52,9 @@ import {
 import { StatusIcon } from '@/components/motion/status-icon'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
-import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { apiPost, apiPostForm } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
-import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
+import { modEnterShortcutLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { buildYingMusicLyricSegmentsJson } from '../lib/speechCapabilities'
 import { COPY, txt } from '../lib/copy'
@@ -991,18 +993,11 @@ export function VocalCoverView({
   ])
 
   // Wire Cmd/Ctrl+Enter shortcut for VocalCoverView (guarded against open dialogs & Agent chat inputs)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (submitKey(e)) {
-        if (overlayOpen()) return
-        if ((e.target as HTMLElement | null)?.closest?.('[data-agent-chat]')) return
-        e.preventDefault()
-        void handleStartCover()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleStartCover])
+  useSubmitShortcut(true, () => {
+    void handleStartCover()
+  })
+
+  const { exportAudio } = useAudioExport({ isZh, soundEnabled, onNotify })
 
   const coverHistory = state.coverHistory
 
@@ -1065,43 +1060,19 @@ export function VocalCoverView({
   }
 
   const handleDownloadItem = async (item: CoverHistoryItem, stem: CoverStemView) => {
-    try {
-      playUiSound('tap', soundEnabled)
-      const info = getStemInfo(item, stem)
-      const base = item.sourceTitle ? `${item.targetVoiceName} - ${item.sourceTitle}` : item.targetVoiceName
-      const title = `${base} - ${info.label}`
-      const safeStem = safeFileStem(title, `sonora_${item.id}_${info.suffix}`)
-      const res = await exportSongWithMetadata({
+    const info = getStemInfo(item, stem)
+    const base = item.sourceTitle ? `${item.targetVoiceName} - ${item.sourceTitle}` : item.targetVoiceName
+    const title = `${base} - ${info.label}`
+    await exportAudio(
+      {
         audioUrl: info.url,
         format: 'wav',
         title,
         artist: item.targetVoiceName,
-        fallbackStem: safeStem,
-      })
-      onNotify(
-        res.savedPath
-          ? isZh
-            ? `已保存至 ${res.filename || `${safeStem}.wav`}`
-            : `Saved ${res.filename || `${safeStem}.wav`}`
-          : isZh
-            ? `已导出 ${res.filename || `${safeStem}.wav`}`
-            : `Exported ${res.filename || `${safeStem}.wav`}`,
-        'success',
-        res.savedPath
-          ? {
-              label: revealInFolderLabel(isZh),
-              onClick: () => {
-                revealExportedPath(res.savedPath).catch((err) =>
-                  onNotify(formatDesktopError(err, isZh), 'error'),
-                )
-              },
-            }
-          : undefined,
-      )
-    } catch (err) {
-      const msg = formatDesktopError(err, isZh)
-      onNotify(isZh ? `下载失败：${msg}` : `Download failed: ${msg}`, 'error')
-    }
+        fallbackStem: `sonora_${item.id}_${info.suffix}`,
+      },
+      { errorPrefixZh: '下载失败', errorPrefixEn: 'Download failed' },
+    )
   }
 
   const handleDeleteItem = (id: string) => {
@@ -1261,13 +1232,12 @@ export function VocalCoverView({
   )
 
   return (
-    <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
-      <div className="max-w-[1360px] mx-auto flex flex-col gap-4 lg:h-full lg:min-h-0">
-        {backend.checked && backend.ok && !activeModeReady && <ModelNotice gate={gate} />}
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
-          {/* ==================== LEFT COLUMN: FLUSH FULL-HEIGHT COVER COMPOSER ==================== */}
-          <div className="lg:col-span-7 flex flex-col gap-2.5 xl:gap-3.5 lg:h-full lg:min-h-0 lg:overflow-hidden pr-0.5">
+    <StudioWorkbenchShell
+      ratio="7:5"
+      notice={backend.checked && backend.ok && !activeModeReady ? <ModelNotice gate={gate} /> : undefined}
+      leftClassName="gap-2.5 xl:gap-3.5 lg:overflow-hidden pr-0.5"
+      left={
+        <>
             {/* CARD 1: TARGET SINGING VOICE */}
             <ConcentricCard level="outer" padding="none" className="shrink-0 p-3 xl:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2 xl:mb-3">
@@ -2375,15 +2345,9 @@ export function VocalCoverView({
                 </div>
               </div>
             </ConcentricCard>
-          </div>
-
-          {/* ==================== RIGHT COLUMN: FLUSH FULL-HEIGHT COVER OUTPUT ==================== */}
-          <div className="lg:col-span-5 lg:h-full lg:min-h-0 lg:flex lg:flex-col">
-            <ConcentricCard
-              level="outer"
-              padding="none"
-              className="lg:flex-1 lg:min-h-0 flex flex-col overflow-hidden"
-            >
+        </>
+      }
+      right={
               <AnimatePresence mode="wait" initial={false}>
                 {agentOpen ? (
                   <motion.div
@@ -2422,31 +2386,15 @@ export function VocalCoverView({
                     transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
                   >
-              {/* Fixed Non-Scrolling Header */}
-              <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--border-subtle)]">
-                <div className="flex items-center gap-2.5">
-                  <h3 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
-                    {isZh ? '翻唱试听' : 'Cover Takes'}
-                  </h3>
-                  <span className="font-mono-tabular text-[12px] text-ink-muted">
-                    {coverHistory.length}
-                  </span>
-                </div>
-                {coverHistory.length > 0 && (
-                  <PillButton
-                    variant="ghost"
-                    size="xs"
-                    soundEnabled={soundEnabled}
-                    onClick={handleClearHistory}
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>{isZh ? '清空' : 'Clear'}</span>
-                  </PillButton>
-                )}
-              </div>
-
-              {/* Inner Scrollable Card Body */}
-              <ShortScrollArea className="flex-1 min-h-0" gutterClassName="pr-3.5" contentClassName="px-4 py-4 space-y-3 flex flex-col min-h-full">
+              <StudioOutputPane
+                title={isZh ? '翻唱试听' : 'Cover Takes'}
+                titleAs="h3"
+                count={coverHistory.length}
+                onClear={coverHistory.length > 0 ? handleClearHistory : undefined}
+                clearLabel={isZh ? '清空' : 'Clear'}
+                soundEnabled={soundEnabled}
+                scrollContentClassName="px-4 py-4 space-y-3 flex flex-col min-h-full"
+              >
                 {coverHistory.length === 0 ? (
                   <ConcentricCard level="recessed" padding="lg" className="flex-1 flex flex-col items-center justify-center text-center py-12 space-y-2.5">
                     <div className="mx-auto flex items-center justify-center text-[var(--mod-cover)] opacity-80">
@@ -2657,14 +2605,11 @@ export function VocalCoverView({
                     })}
                   </AnimatePresence>
                 )}
-              </ShortScrollArea>
+              </StudioOutputPane>
                   </motion.div>
                 )}
               </AnimatePresence>
-            </ConcentricCard>
-          </div>
-        </div>
-      </div>
-    </div>
+      }
+    />
   )
 }

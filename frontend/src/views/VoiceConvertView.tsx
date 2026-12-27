@@ -1,7 +1,7 @@
 import { modelGate, ModelAction, ModelNotice, addonInstall } from '../components/beui/ModelGate'
 import { probeDuration } from '../lib/audioMetadata'
 import { formatWaitPhase } from '../lib/waitPhase'
-import { submitKey, overlayOpen } from '@/lib/shortcuts'
+import { useSubmitShortcut } from '@/lib/useSubmitShortcut'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -11,7 +11,6 @@ import {
   BookmarkPlus,
   ChevronDown,
   Dices,
-  Download,
   Loader2,
   Mic,
   Minus,
@@ -38,11 +37,13 @@ import { TextShimmer } from '@/components/motion/text-shimmer'
 import { AgentChat } from '@/components/agent/AgentChat'
 import type { AgentLlmFields, AgentRunResult } from '@/lib/sonoraAgent'
 import {
+  AudioExportMenu,
   BEUI_SPRING_SNAPPY,
   ConcentricCard,
   LoraPopoverRow,
   PillButton,
-  ShortScrollArea,
+  StudioOutputPane,
+  StudioWorkbenchShell,
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
@@ -52,10 +53,10 @@ import {
   resolvePrecleanDenoiseEngine,
   type PrecleanDenoiseEngine,
 } from '../lib/speechCapabilities'
-import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { apiPost, apiPostForm } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
 import { useFocusTrap } from '../lib/hooks/use-focus-trap'
-import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
+import { modEnterShortcutLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL, HISTORY_LIMITS } from '../lib/storage'
@@ -799,19 +800,9 @@ export function VoiceConvertView({
   )
 
   // Global ⌘↵ trigger when on Voice Convert view (guarded against open modals/popovers and AgentChat)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (submitKey(e)) {
-        if (overlayOpen()) return
-        const target = e.target as HTMLElement | null
-        if (target?.closest?.('[data-agent-chat]')) return
-        e.preventDefault()
-        handleConvert()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [handleConvert])
+  useSubmitShortcut(true, () => {
+    void handleConvert()
+  })
 
   const handleSaveAsVoice = (item: VcHistoryItem) => {
     if (item.isSaved) return
@@ -1302,14 +1293,13 @@ export function VoiceConvertView({
   )
 
   return (
-    <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
-      <div className="max-w-[1360px] mx-auto flex flex-col gap-4 lg:h-full lg:min-h-0">
-        {backend.checked && backend.ok && !vcReady && <ModelNotice gate={gate} />}
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
-          {/* ==================== LEFT COLUMN: FLUSH FULL-HEIGHT VC COMPOSER ==================== */}
-          <div className="lg:col-span-7 flex flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto subtle-scroll pr-0.5">
-
+    <>
+      <StudioWorkbenchShell
+        ratio="7:5"
+        notice={backend.checked && backend.ok && !vcReady ? <ModelNotice gate={gate} /> : undefined}
+        leftClassName="gap-4 lg:overflow-y-auto subtle-scroll pr-0.5"
+        left={
+          <>
           {/* CARD 1: TARGET VOICE */}
           <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
@@ -1832,15 +1822,9 @@ export function VoiceConvertView({
               )}
             </div>
           </ConcentricCard>
-        </div>
-
-        {/* ==================== RIGHT COLUMN: FULL-HEIGHT VC OUTPUT CARD ==================== */}
-        <div className="lg:col-span-5 lg:h-full lg:min-h-0 flex flex-col">
-          <ConcentricCard
-            level="outer"
-            padding="none"
-            className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
-          >
+          </>
+        }
+        right={
             <AnimatePresence mode="wait" initial={false}>
               {agentOpen ? (
                 <motion.div
@@ -1880,31 +1864,13 @@ export function VoiceConvertView({
                   transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                   className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
                 >
-            <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--border-subtle)]">
-              <div className="flex items-center gap-2.5">
-                <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
-                  {isZh ? '换声试听' : 'Swapped Takes'}
-                </h2>
-                {state.vcHistory.length > 0 && (
-                  <span className="font-mono-tabular text-[12px] text-ink-muted">
-                    {state.vcHistory.length}
-                  </span>
-                )}
-              </div>
-              {state.vcHistory.length > 0 && (
-                <PillButton
-                  variant="ghost"
-                  size="xs"
-                  soundEnabled={soundEnabled}
-                  onClick={handleClearHistory}
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>{isZh ? '清空' : 'Clear'}</span>
-                </PillButton>
-              )}
-            </div>
-
-            <ShortScrollArea className="flex-1 min-h-0" gutterClassName="pr-3.5" contentClassName="px-4 py-4 space-y-3">
+            <StudioOutputPane
+              title={isZh ? '换声试听' : 'Swapped Takes'}
+              count={state.vcHistory.length > 0 ? state.vcHistory.length : undefined}
+              onClear={state.vcHistory.length > 0 ? handleClearHistory : undefined}
+              clearLabel={isZh ? '清空' : 'Clear'}
+              soundEnabled={soundEnabled}
+            >
               {state.vcHistory.length === 0 ? (
                 <div className="py-12 px-5 rounded-2xl bg-[var(--surface-recessed)] border border-dashed border-[var(--border-subtle)] text-center">
                   <ArrowLeftRight className="w-7 h-7 text-amber-400/60 mx-auto mb-2.5" />
@@ -2126,53 +2092,20 @@ export function VoiceConvertView({
                                 </>
                               )}
                             </PillButton>
-                            <PillButton
-                              size="xs"
-                              variant="ghost"
-                              soundEnabled={soundEnabled}
-                              onClick={() => {
-                                const title = item.sourceName
+                            <AudioExportMenu
+                              audioUrl={item.audioUrl}
+                              title={
+                                item.sourceName
                                   ? `${item.sourceName} - ${item.targetVoiceName}`
                                   : `${item.targetVoiceName} - ${isZh ? '换声' : 'Swapped'}`
-                                const safeStem = safeFileStem(title, `sonora_vc_${item.id}`)
-                                playUiSound('tap', soundEnabled)
-                                exportSongWithMetadata({
-                                  audioUrl: item.audioUrl,
-                                  format: 'wav',
-                                  title,
-                                  artist: item.targetVoiceName,
-                                  fallbackStem: safeStem,
-                                })
-                                  .then((res) =>
-                                    onNotify(
-                                      res.savedPath
-                                        ? isZh
-                                          ? `已保存至 ${res.filename || `${safeStem}.wav`}`
-                                          : `Saved ${res.filename || `${safeStem}.wav`}`
-                                        : isZh
-                                          ? `已导出 ${res.filename || `${safeStem}.wav`}`
-                                          : `Exported ${res.filename || `${safeStem}.wav`}`,
-                                      'success',
-                                      res.savedPath
-                                        ? {
-                                            label: revealInFolderLabel(isZh),
-                                            onClick: () => {
-                                              revealExportedPath(res.savedPath).catch((err) =>
-                                                onNotify(formatDesktopError(err, isZh), 'error'),
-                                              )
-                                            },
-                                          }
-                                        : undefined,
-                                    ),
-                                  )
-                                  .catch((err) =>
-                                    onNotify(formatDesktopError(err, isZh), 'error'),
-                                  )
-                              }}
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>WAV</span>
-                            </PillButton>
+                              }
+                              artist={item.targetVoiceName}
+                              fallbackStem={`sonora_vc_${item.id}`}
+                              isZh={isZh}
+                              soundEnabled={soundEnabled}
+                              onNotify={onNotify}
+                              triggerVariant="ghost"
+                            />
                           </div>
 
                           <div className="flex items-center gap-2">
@@ -2202,16 +2135,14 @@ export function VoiceConvertView({
                   })}
                 </AnimatePresence>
               )}
-            </ShortScrollArea>
+            </StudioOutputPane>
                 </motion.div>
               )}
             </AnimatePresence>
-          </ConcentricCard>
-        </div>
-        </div>
-      </div>
+        }
+      />
 
       {typeof document !== 'undefined' ? createPortal(vcTunePopover, document.body) : vcTunePopover}
-    </div>
+    </>
   )
 }

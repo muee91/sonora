@@ -15,7 +15,6 @@ import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
   Download,
-  FolderOpen,
   Loader2,
   Mic,
   Play,
@@ -35,7 +34,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import {
@@ -47,6 +45,7 @@ import {
 } from '@/components/motion/select'
 import { Switch } from '@/components/motion/switch'
 import {
+  AudioExportMenu,
   BEUI_SPRING_SHEET,
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
@@ -60,9 +59,8 @@ import {
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
-import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { apiPost, apiPostForm } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
-import { revealInFolderLabel } from '../lib/platform'
 import { useFocusTrap } from '../lib/hooks/use-focus-trap'
 import { COPY, fmt, txt } from '../lib/copy'
 import {
@@ -1222,81 +1220,17 @@ export function LongformView({
                 />
               </div>
               <div className="flex items-center gap-1 shrink-0">
-                <DropdownMenu sound={soundEnabled}>
-                  <DropdownMenuTrigger>
-                    <PillButton
-                      size="xs"
-                      variant="secondary"
-                      soundEnabled={soundEnabled}
-                      aria-label={isZh ? '导出对戏成品' : 'Export dialogue master'}
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>{txt(COPY.actions.export, isZh)}</span>
-                    </PillButton>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
-                    {(
-                      [
-                        { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
-                        { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
-                        { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
-                      ]
-                    ).map((opt) => (
-                      <DropdownMenuItem
-                        key={opt.fmt}
-                        onSelect={() => {
-                          playUiSound('tap', soundEnabled)
-                          const title = `${isZh ? project.nameZh : project.nameEn} - Fish S2`
-                          void exportSongWithMetadata({
-                            audioUrl: dialogueMaster.audioUrl,
-                            format: opt.fmt,
-                            title,
-                            fallbackStem: safeFileStem(title, `dialogue_${project.id}`),
-                          })
-                            .then((res) => {
-                              playUiSound('success', soundEnabled)
-                              onNotify(
-                                res.savedPath
-                                  ? isZh
-                                    ? `已导出 ${opt.fmt.toUpperCase()}：${res.savedPath}`
-                                    : `Exported ${opt.fmt.toUpperCase()}: ${res.savedPath}`
-                                  : isZh
-                                    ? `已导出 ${opt.fmt.toUpperCase()}`
-                                    : `Exported ${opt.fmt.toUpperCase()}`,
-                                'success',
-                                res.savedPath
-                                  ? {
-                                      label: revealInFolderLabel(isZh),
-                                      onClick: () => {
-                                        void revealExportedPath(res.savedPath).catch((err) =>
-                                          onNotify(formatDesktopError(err, isZh), 'error'),
-                                        )
-                                      },
-                                    }
-                                  : undefined,
-                              )
-                            })
-                            .catch((err) => onNotify(formatDesktopError(err, isZh), 'error'))
-                        }}
-                      >
-                        <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
-                        <span>{opt.label}</span>
-                      </DropdownMenuItem>
-                    ))}
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        playUiSound('tap', soundEnabled)
-                        void revealExportedPath(dialogueMaster.audioUrl).catch((err) =>
-                          onNotify(formatDesktopError(err, isZh), 'error'),
-                        )
-                      }}
-                    >
-                      <FolderOpen className="w-3.5 h-3.5 mr-2 text-ink-muted" />
-                      <span>{revealInFolderLabel(isZh)}</span>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <AudioExportMenu
+                  audioUrl={dialogueMaster.audioUrl}
+                  title={`${isZh ? project.nameZh : project.nameEn} - Fish S2`}
+                  fallbackStem={`dialogue_${project.id}`}
+                  isZh={isZh}
+                  soundEnabled={soundEnabled}
+                  onNotify={onNotify}
+                  triggerVariant="secondary"
+                  ariaLabel={isZh ? '导出对戏成品' : 'Export dialogue master'}
+                  successMode="path"
+                />
                 <button
                   type="button"
                   aria-label={isZh ? '移除对戏成品条' : 'Dismiss dialogue master'}

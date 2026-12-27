@@ -1,4 +1,21 @@
 export { ConcentricCard, type ConcentricCardProps } from './ConcentricCard'
+export { StudioWorkbenchShell, type StudioWorkbenchShellProps } from './StudioWorkbenchShell'
+export {
+  StudioOutputHeader,
+  StudioOutputPane,
+  type StudioOutputHeaderProps,
+  type StudioOutputPaneProps,
+} from './StudioOutputPane'
+export {
+  AudioExportMenu,
+  useAudioExport,
+  type AudioExportFormat,
+  type AudioExportMenuProps,
+  type AudioExportNotify,
+  type AudioExportNotifyAction,
+  type AudioExportRequest,
+  type UseAudioExportOptions,
+} from './AudioExportMenu'
 export { ShortScrollArea, type ShortScrollAreaProps } from './ShortScrollArea'
 export { SlidingTabs, type SlidingTabOption, type SlidingTabsProps } from './SlidingTabs'
 export { PillButton, type PillButtonProps } from './PillButton'

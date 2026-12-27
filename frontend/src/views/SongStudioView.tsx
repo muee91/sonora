@@ -12,6 +12,7 @@ import {
   ShortScrollArea,
   SlidingTabs,
   SongMetaEditorDrawer,
+  StudioWorkbenchShell,
   WaveformRangeSelector,
   playUiSound,
 } from '@/components/beui'
@@ -568,13 +569,14 @@ export function SongStudioView(props: SongStudioViewProps) {
   })
 
   return (
-    <div className="h-full overflow-y-auto xl:overflow-hidden px-6 sm:px-8 pt-6 pb-dock">
-      <div className="max-w-[1320px] mx-auto flex flex-col gap-5 xl:h-full xl:min-h-0">
-        {backend.checked && !songReady && <ModelNotice gate={gate} />}
-
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-7 items-start xl:items-stretch xl:flex-1 xl:min-h-0">
-          {/* ==================== LEFT COLUMN: COMPOSER ==================== */}
-          <div className="xl:col-span-7 flex flex-col xl:h-full xl:min-h-0 xl:overflow-y-auto subtle-scroll pr-0.5 gap-3.5">
+    <>
+      <StudioWorkbenchShell
+        ratio="7:5"
+        rightVariant="divider"
+        notice={backend.checked && !songReady ? <ModelNotice gate={gate} /> : undefined}
+        leftClassName="lg:overflow-y-auto subtle-scroll pr-0.5 gap-3.5"
+        left={
+          <>
             {/* Shared fixed composer header — never unmounts or jumps on mode switch */}
             <div className="shrink-0 flex items-end justify-between gap-4">
               <div className="min-w-0">
@@ -1096,7 +1098,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
                 transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                className="flex flex-col xl:flex-1 xl:min-h-0 gap-3"
+                className="flex flex-col lg:flex-1 lg:min-h-0 gap-3"
               >
             {/* ZONE 1: QUIET TITLE & UTILITY BAR (Custom Mode) */}
             {!lyricsExpanded && !styleExpanded && (
@@ -2248,7 +2250,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                 </div>
               )}
 
-              <div className="lg:flex-1 lg:min-h-[84px] xl:min-h-[104px] 2xl:min-h-[156px] flex flex-col rounded-[9px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] focus-within:border-[var(--ring)] transition-colors p-3">
+              <div className="lg:flex-1 lg:min-h-[104px] 2xl:min-h-[156px] flex flex-col rounded-[9px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] focus-within:border-[var(--ring)] transition-colors p-3">
                 {supportsInstrumental && instrumental ? (
                   <div className="flex-1 flex flex-col items-center justify-center text-center py-6 text-[var(--ink-muted)] space-y-1.5">
                     <Music2 className="w-6 h-6 text-[var(--mod-song)] opacity-70" />
@@ -2269,7 +2271,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                       value={lyrics}
                       onChange={(e) => setLyrics(e.target.value)}
                       placeholder={isZh ? DEFAULT_LYRICS_ZH : DEFAULT_LYRICS_EN}
-                      className="w-full xl:flex-1 xl:min-h-[84px] 2xl:min-h-[132px] bg-transparent text-[14px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none resize-none"
+                      className="w-full lg:flex-1 lg:min-h-[84px] 2xl:min-h-[132px] bg-transparent text-[14px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none resize-none"
                     />
                   )}
                 </div>
@@ -2635,10 +2637,9 @@ export function SongStudioView(props: SongStudioViewProps) {
                 )}
               </div>
             </div>
-          </div>
-
-          {/* ==================== RIGHT COLUMN: ALTERNATING LIST / INSPECTOR ==================== */}
-          <div className="xl:col-span-5 xl:h-full xl:min-h-0 flex flex-col xl:border-l xl:border-[var(--border-subtle)] xl:pl-7">
+          </>
+        }
+        right={
             <AnimatePresence mode="wait" initial={false}>
               {rightPanel === 'prompts' ? (
                 <motion.div
@@ -2684,7 +2685,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: 12 }}
                   transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                  className="xl:h-full xl:min-h-0 flex flex-col overflow-hidden"
+                  className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
                 >
                   <AgentChat
                     profile="song"
@@ -2714,7 +2715,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                   />
                 </motion.div>
               ) : (
-                <div className="xl:h-full xl:min-h-0 flex flex-col overflow-hidden">
+                <div className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden">
                   {canShowDraftTab ? (
                     <div className="shrink-0 flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-subtle)]">
                       <SlidingTabs<'draft' | 'history'>
@@ -3047,9 +3048,8 @@ export function SongStudioView(props: SongStudioViewProps) {
                 </div>
               )}
             </AnimatePresence>
-          </div>
-        </div>
-      </div>
+        }
+      />
 
 
       <SongMetaEditorDrawer
@@ -3112,6 +3112,6 @@ export function SongStudioView(props: SongStudioViewProps) {
           )
         }}
       />
-    </div>
+    </>
   )
 }

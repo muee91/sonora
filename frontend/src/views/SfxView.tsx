@@ -9,7 +9,6 @@ import {
   AlertTriangle,
   ChevronDown,
   Dices,
-  Download,
   Pause,
   Play,
   Repeat,
@@ -24,23 +23,20 @@ import {
   Wand2,
   X,
 } from 'lucide-react'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/motion/dropdown-menu'
 import { InlineSlider } from '@/components/motion/range-slider-inline'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import {
+  AudioExportMenu,
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
   ConcentricCard,
   PillButton,
   ShortScrollArea,
   SlidingTabs,
+  StudioOutputHeader,
+  StudioWorkbenchShell,
   WaveformPlayer,
   WaveformRangeSelector,
   playUiSound,
@@ -51,11 +47,12 @@ import {
   resolveSfxAutoTranslate,
   type SfxAudioGuideMode,
 } from '../lib/speechCapabilities'
-import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { apiPost, apiPostForm, safeFileStem } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
 import { useFocusTrap } from '../lib/hooks/use-focus-trap'
-import { overlayOpen, submitKey } from '@/lib/shortcuts'
-import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
+import { useSubmitShortcut } from '@/lib/useSubmitShortcut'
+import { submitKey } from '@/lib/shortcuts'
+import { modEnterShortcutLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import { useAgentSession } from '@/hooks/useAgentSession'
 import { AgentChat } from '@/components/agent/AgentChat'
@@ -1078,45 +1075,10 @@ export function SfxView({
     onNotify(isZh ? '已回填描述与生成参数到左侧控制台' : 'Restored prompt & settings into composer')
   }
 
-  const handleExportTake = async (take: SfxHistoryItem, format: 'wav' | 'mp3' | 'flac') => {
-    try {
-      playUiSound('tap', soundEnabled)
-      const prefix = take.trackType || 'sfx'
-      const snippet = safeFileStem((take.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 20), prefix)
-      const title = take.seed != null ? `${snippet}_${take.seed}` : `${snippet}_${take.id}`
-      const res = await exportSongWithMetadata({
-        audioUrl: take.audioUrl,
-        format,
-        title,
-        fallbackStem: title,
-      })
-      playUiSound('success', soundEnabled)
-      onNotify(
-        res.savedPath
-          ? isZh
-            ? `已保存至 ${res.filename || `${title}.${format}`}`
-            : `Saved ${res.filename || `${title}.${format}`}`
-          : isZh
-            ? `已导出 ${res.filename || `${title}.${format}`}`
-            : `Exported ${res.filename || `${title}.${format}`}`,
-        'success',
-        res.savedPath
-          ? {
-              label: revealInFolderLabel(isZh),
-              onClick: () => {
-                revealExportedPath(res.savedPath).catch((err) =>
-                  onNotify(formatDesktopError(err, isZh), 'error'),
-                )
-              },
-            }
-          : undefined,
-      )
-    } catch (err) {
-      onNotify(
-        isZh ? `导出失败：${formatDesktopError(err, isZh)}` : `Export failed: ${formatDesktopError(err, isZh)}`,
-        'error',
-      )
-    }
+  const sfxTakeExportTitle = (take: SfxHistoryItem) => {
+    const prefix = take.trackType || 'sfx'
+    const snippet = safeFileStem((take.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 20), prefix)
+    return take.seed != null ? `${snippet}_${take.seed}` : `${snippet}_${take.id}`
   }
 
   const handleDeleteTake = (id: string) => {
@@ -1502,46 +1464,34 @@ export function SfxView({
     submitSfxComposer()
   }
 
-  useEffect(() => {
-    if (!isActiveView) return
-    const onKey = (e: KeyboardEvent) => {
-      if (submitKey(e)) {
-        if (overlayOpen()) return
-        if ((e.target as HTMLElement | null)?.closest?.('[data-agent-chat]')) return
-        e.preventDefault()
-        triggerPrimaryActionRef.current()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [isActiveView])
+  useSubmitShortcut(isActiveView, () => triggerPrimaryActionRef.current())
 
   return (
-    <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
-      <div className="max-w-[1360px] mx-auto flex flex-col gap-4 lg:h-full lg:min-h-0">
-        {backend.checked && backend.ok && (accompanying ? !rtReady : !activeModelReady) && (
-          <ModelNotice gate={gate}>
-            {!accompanying && installedFallback && (
-              <PillButton
-                variant="secondary"
-                size="xs"
-                disabled={switchingFallback}
-                soundEnabled={soundEnabled}
-                onClick={handleSwitchToFallback}
-              >
-                <span>
-                  {isZh
-                    ? `先用已装的 ${fallbackModelDisplayLabel(installedFallback, true)}`
-                    : `Use installed ${fallbackModelDisplayLabel(installedFallback, false)}`}
-                </span>
-              </PillButton>
-            )}
-          </ModelNotice>
-        )}
-
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(380px,5fr)_minmax(0,7fr)] gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
-          {/* Left Column — Flush Full-Height Composer (zero dead void below, zero scrollbar) */}
-          <div className="lg:h-full lg:min-h-0 lg:flex lg:flex-col min-w-0">
+    <>
+      <StudioWorkbenchShell
+        ratio="5:7"
+        notice={
+          backend.checked && backend.ok && (accompanying ? !rtReady : !activeModelReady) ? (
+            <ModelNotice gate={gate}>
+              {!accompanying && installedFallback && (
+                <PillButton
+                  variant="secondary"
+                  size="xs"
+                  disabled={switchingFallback}
+                  soundEnabled={soundEnabled}
+                  onClick={handleSwitchToFallback}
+                >
+                  <span>
+                    {isZh
+                      ? `先用已装的 ${fallbackModelDisplayLabel(installedFallback, true)}`
+                      : `Use installed ${fallbackModelDisplayLabel(installedFallback, false)}`}
+                  </span>
+                </PillButton>
+              )}
+            </ModelNotice>
+          ) : undefined
+        }
+        left={
             <ConcentricCard
               level="outer"
               padding="md"
@@ -2343,51 +2293,33 @@ export function SfxView({
               </div>
 
             </ConcentricCard>
-          </div>
-
-          {/* Right Column — Full-Height Output Panel with Fixed Header + Inset Subtle Scroll */}
-          <div className="lg:h-full lg:min-h-0 lg:flex lg:flex-col min-w-0">
-            <ConcentricCard
-              level="outer"
-              padding="none"
-              className="lg:flex-1 lg:min-h-0 flex flex-col overflow-hidden"
-            >
+        }
+        right={
+          <>
               {/* Fixed Non-Scrolling Header */}
-              <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--border-subtle)]">
-                <div className="flex items-center gap-2.5">
-                  <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
-                    {trackType === 'music'
+              <StudioOutputHeader
+                title={
+                  trackType === 'music'
+                    ? isZh
+                      ? '配乐试听'
+                      : 'BGM Takes'
+                    : trackType === 'instrument'
                       ? isZh
-                        ? '配乐试听'
-                        : 'BGM Takes'
-                      : trackType === 'instrument'
-                        ? isZh
-                          ? '乐器 Loop 试听'
-                          : 'Instrument Loops'
-                        : isZh
-                          ? '音效试听'
-                          : 'SFX Takes'}
-                  </h2>
-                  {filteredTakes.length > 0 && (
-                    <span className="font-mono-tabular text-[12px] text-ink-muted">
-                      {filteredTakes.length}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1">
-                  {sfxRightPanel === 'takes' && filteredTakes.length > 0 && (
-                    <PillButton
-                      variant="ghost"
-                      size="xs"
-                      soundEnabled={soundEnabled}
-                      onClick={handleClearAllTakes}
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>{isZh ? '清空' : 'Clear'}</span>
-                    </PillButton>
-                  )}
-                </div>
-              </div>
+                        ? '乐器 Loop 试听'
+                        : 'Instrument Loops'
+                      : isZh
+                        ? '音效试听'
+                        : 'SFX Takes'
+                }
+                count={filteredTakes.length > 0 ? filteredTakes.length : undefined}
+                onClear={
+                  sfxRightPanel === 'takes' && filteredTakes.length > 0
+                    ? handleClearAllTakes
+                    : undefined
+                }
+                clearLabel={isZh ? '清空' : 'Clear'}
+                soundEnabled={soundEnabled}
+              />
 
               <div className={sfxRightPanel === 'agent' ? 'flex-1 min-h-0 flex flex-col overflow-hidden' : 'hidden'}>
                 <AgentChat
@@ -2492,36 +2424,18 @@ export function SfxView({
                                   onClick={(e) => e.stopPropagation()}
                                   className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
                                 >
-                                  <DropdownMenu sound={soundEnabled}>
-                                    <DropdownMenuTrigger>
-                                      <button
-                                        type="button"
-                                        aria-label={`${txt(COPY.actions.export, isZh)} ${take.prompt.slice(0, 16)}`}
-                                        title={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Quick Export WAV / MP3 / FLAC'}
-                                        onClick={(e) => e.stopPropagation()}
-                                        className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-300 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
-                                      >
-                                        <Download className="w-3.5 h-3.5" />
-                                      </button>
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
-                                      {(
-                                        [
-                                          { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
-                                          { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
-                                          { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
-                                        ]
-                                      ).map((opt) => (
-                                        <DropdownMenuItem
-                                          key={opt.fmt}
-                                          onSelect={() => void handleExportTake(take, opt.fmt)}
-                                        >
-                                          <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
-                                          <span>{opt.label}</span>
-                                        </DropdownMenuItem>
-                                      ))}
-                                    </DropdownMenuContent>
-                                  </DropdownMenu>
+                                  <AudioExportMenu
+                                    audioUrl={take.audioUrl}
+                                    title={sfxTakeExportTitle(take)}
+                                    fallbackStem={sfxTakeExportTitle(take)}
+                                    isZh={isZh}
+                                    soundEnabled={soundEnabled}
+                                    onNotify={onNotify}
+                                    triggerVariant="icon"
+                                    stopPropagation
+                                    ariaLabel={`${txt(COPY.actions.export, isZh)} ${take.prompt.slice(0, 16)}`}
+                                    titleTooltip={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Quick Export WAV / MP3 / FLAC'}
+                                  />
                                 </div>
                               </div>
                             </motion.div>
@@ -2683,38 +2597,17 @@ export function SfxView({
                                       <span>{isZh ? '复用' : 'Reuse'}</span>
                                     </PillButton>
                                     </>}
-                                    <DropdownMenu sound={soundEnabled}>
-                                      <DropdownMenuTrigger>
-                                        <PillButton
-                                          variant="secondary"
-                                          size="xs"
-                                          soundEnabled={soundEnabled}
-                                          aria-label={`${txt(COPY.actions.export, isZh)} ${take.prompt.slice(0, 16)}`}
-                                          title={isZh ? '导出 WAV / MP3 / FLAC' : 'Export WAV / MP3 / FLAC'}
-                                          className="px-2 text-[12px] whitespace-nowrap"
-                                        >
-                                          <Download className="w-3 h-3 opacity-75" />
-                                          <span>{txt(COPY.actions.export, isZh)}</span>
-                                        </PillButton>
-                                      </DropdownMenuTrigger>
-                                      <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
-                                        {(
-                                          [
-                                            { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
-                                            { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
-                                            { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
-                                          ]
-                                        ).map((opt) => (
-                                          <DropdownMenuItem
-                                            key={opt.fmt}
-                                            onSelect={() => void handleExportTake(take, opt.fmt)}
-                                          >
-                                            <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
-                                            <span>{opt.label}</span>
-                                          </DropdownMenuItem>
-                                        ))}
-                                      </DropdownMenuContent>
-                                    </DropdownMenu>
+                                    <AudioExportMenu
+                                      audioUrl={take.audioUrl}
+                                      title={sfxTakeExportTitle(take)}
+                                      fallbackStem={sfxTakeExportTitle(take)}
+                                      isZh={isZh}
+                                      soundEnabled={soundEnabled}
+                                      onNotify={onNotify}
+                                      triggerVariant="secondary"
+                                      ariaLabel={`${txt(COPY.actions.export, isZh)} ${take.prompt.slice(0, 16)}`}
+                                      triggerClassName="px-2 text-[12px] whitespace-nowrap"
+                                    />
                                   </div>
 
                                   <button
@@ -2802,12 +2695,11 @@ export function SfxView({
                   </div>
                 </div>}
               </ShortScrollArea>
-            </ConcentricCard>
-          </div>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {typeof document !== 'undefined' ? createPortal(sfxParamsPopover, document.body) : sfxParamsPopover}
-    </div>
+    </>
   )
 }

@@ -14,7 +14,8 @@ import {
   type PrecleanDenoiseEngine,
 } from '../lib/speechCapabilities'
 import { SpeechStreamUnavailableError, streamSpeechTts } from '../lib/speechStream'
-import { submitKey, overlayOpen } from '@/lib/shortcuts'
+import { overlayOpen } from '@/lib/shortcuts'
+import { useSubmitShortcut } from '@/lib/useSubmitShortcut'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -23,8 +24,6 @@ import {
   BookmarkCheck,
   BookmarkPlus,
   Check,
-  Download,
-  FolderOpen,
   Heart,
   Loader2,
   Mic,
@@ -42,6 +41,7 @@ import {
   Zap,
 } from 'lucide-react'
 import {
+  AudioExportMenu,
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
   BreezeTunePanel,
@@ -49,9 +49,10 @@ import {
   ConcentricCard,
   PillButton,
   SlidingTabs,
+  StudioOutputPane,
+  StudioWorkbenchShell,
   StylePresetPanel,
   StylePresetPicker,
-  ShortScrollArea,
   VocalCuePanel,
   VocalCuePicker,
   WaveformPlayer,
@@ -81,20 +82,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/motion/select'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/motion/dropdown-menu'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
-import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
+import { apiPost, apiPostForm } from '../lib/api'
 import { formatWaitPhase } from '../lib/waitPhase'
 import { COPY, fmt, txt } from '../lib/copy'
 import { formatDesktopError } from '../lib/errors'
-import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
+import { modEnterShortcutLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
 import {
   CASTING_POOL,
@@ -891,47 +885,13 @@ export function QuickStudioView({
     }
   }
 
-  const handleExportTake = async (take: QuickTake, format: 'mp3' | 'wav' | 'flac') => {
-    try {
-      const textSnippet = (take.text || '').replace(/\s+/g, ' ').trim().slice(0, 12)
-      const readableTitle = take.voiceName
-        ? textSnippet
-          ? `${take.voiceName} - ${textSnippet}`
-          : take.voiceName
-        : textSnippet || take.id
-      const res = await exportSongWithMetadata({
-        audioUrl: take.audioUrl,
-        format,
-        title: readableTitle,
-        fallbackStem: safeFileStem(readableTitle, take.id),
-      })
-      playUiSound('success', soundEnabled)
-      onNotify(
-        res.savedPath
-          ? fmt(txt(COPY.quick.exported, isZh), { format: format.toUpperCase(), path: res.savedPath })
-          : isZh
-            ? `已导出 ${format.toUpperCase()}`
-            : `Exported ${format.toUpperCase()}`,
-        'success',
-        res.savedPath
-          ? {
-              label: revealInFolderLabel(isZh),
-              onClick: () => {
-                revealExportedPath(res.savedPath).catch((err) =>
-                  onNotify(formatDesktopError(err, isZh), 'error'),
-                )
-              },
-            }
-          : undefined,
-      )
-    } catch (err) {
-      onNotify(
-        fmt(txt(COPY.quick.exportFailed, isZh), {
-          msg: formatDesktopError(err, isZh),
-        }),
-        'error',
-      )
-    }
+  const quickTakeExportTitle = (take: QuickTake) => {
+    const textSnippet = (take.text || '').replace(/\s+/g, ' ').trim().slice(0, 12)
+    return take.voiceName
+      ? textSnippet
+        ? `${take.voiceName} - ${textSnippet}`
+        : take.voiceName
+      : textSnippet || take.id
   }
 
   const handleGenerate = async () => {
@@ -1248,23 +1208,10 @@ export function QuickStudioView({
     }
   }
 
-  const handleGenerateRef = useRef<() => void>(() => {})
-  handleGenerateRef.current = () => { void handleGenerate() }
-
   // Active-view window ⌘↵ shortcut (works in persona/style/clone inputs & after chip clicks, guarded against modals & AgentChat)
-  useEffect(() => {
-    if (!isActiveView) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !submitKey(e)) return
-      if (overlayOpen()) return
-      const target = e.target as HTMLElement | null
-      if (target?.closest?.('[data-agent-chat]')) return
-      e.preventDefault()
-      handleGenerateRef.current()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [isActiveView])
+  useSubmitShortcut(isActiveView, () => {
+    void handleGenerate()
+  })
 
   // 4-Way Cast Arena -> POST /api/voices/cast-arena
   const handleRunCastArena = async () => {
@@ -1543,10 +1490,11 @@ export function QuickStudioView({
       emotionMode === 'vector')
 
   return (
-    <div className="h-full overflow-y-auto lg:overflow-hidden px-5 sm:px-7 pt-5 pb-dock">
-      <div className="max-w-[1360px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:h-full lg:min-h-0">
-        {/* ==================== LEFT COLUMN: FLUSH FULL-HEIGHT COMPOSER ==================== */}
-        <div className="lg:col-span-7 flex flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto subtle-scroll pr-0.5">
+    <StudioWorkbenchShell
+      ratio="7:5"
+      leftClassName="gap-4 lg:overflow-y-auto subtle-scroll pr-0.5"
+      left={
+        <>
           {/* STEP 01: VOICE SOURCE */}
           <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5 [@media(max-height:700px)]:py-3">
             <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
@@ -2718,16 +2666,10 @@ export function QuickStudioView({
               </div>
             </div>
           </ConcentricCard>
-        </div>
-
-        {/* ==================== RIGHT COLUMN: SINGLE FULL-HEIGHT OUTPUT CARD ==================== */}
-        <div className="lg:col-span-5 lg:h-full lg:min-h-0 flex flex-col">
-          <ConcentricCard
-            level="outer"
-            padding="none"
-            className="lg:h-full lg:min-h-0 flex flex-col overflow-hidden"
-          >
-            <AnimatePresence mode="wait" initial={false}>
+        </>
+      }
+      right={
+        <AnimatePresence mode="wait" initial={false}>
               {effectiveRightPanel === 'agent' ? (
                 <motion.div
                   key="panel-agent"
@@ -3018,35 +2960,18 @@ export function QuickStudioView({
                   transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                   className="lg:h-full lg:min-h-0 flex flex-col"
                 >
-            {/* Fixed Non-Scrolling Card Header */}
-            <div className="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--border-subtle)]">
-              <div className="flex items-center gap-2.5">
-                <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
-                  {isZh ? '生成与试听' : 'Takes & Audition'}
-                </h2>
-                {state.quickHistory.length > 0 && (
-                  <span className="font-mono-tabular text-[12px] text-ink-muted">
-                    {state.quickHistory.length}{isZh ? ' 条' : state.quickHistory.length === 1 ? ' take' : ' takes'}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1">
-                {state.quickHistory.length > 0 && (
-                  <PillButton
-                    variant="ghost"
-                    size="xs"
-                    soundEnabled={soundEnabled}
-                    onClick={handleClearHistory}
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>{isZh ? '清空' : 'Clear'}</span>
-                  </PillButton>
-                )}
-              </div>
-            </div>
-
-            {/* Inset Scrollable Body */}
-            <ShortScrollArea className="flex-1 min-h-0" gutterClassName="pr-3.5" contentClassName="px-4 py-4 pb-24 space-y-3">
+            <StudioOutputPane
+              title={isZh ? '生成与试听' : 'Takes & Audition'}
+              count={
+                state.quickHistory.length > 0
+                  ? `${state.quickHistory.length}${isZh ? ' 条' : state.quickHistory.length === 1 ? ' take' : ' takes'}`
+                  : undefined
+              }
+              onClear={state.quickHistory.length > 0 ? handleClearHistory : undefined}
+              clearLabel={isZh ? '清空' : 'Clear'}
+              soundEnabled={soundEnabled}
+              scrollContentClassName="px-4 py-4 pb-24 space-y-3"
+            >
               {state.quickHistory.length === 0 ? (
                 <div className="py-7 px-4 rounded-2xl bg-[var(--surface-recessed)] border border-dashed border-[var(--border-subtle)] text-center">
                   <AudioLines className="w-7 h-7 text-[var(--mod-voice)] opacity-75 mx-auto mb-2.5" />
@@ -3132,51 +3057,19 @@ export function QuickStudioView({
                               onClick={(e) => e.stopPropagation()}
                               className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
                             >
-                              <DropdownMenu sound={soundEnabled}>
-                                <DropdownMenuTrigger>
-                                  <button
-                                    type="button"
-                                    aria-label={`${txt(COPY.actions.export, isZh)} ${take.voiceName}`}
-                                    title={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Quick Export WAV / MP3 / FLAC'}
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-300 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
-                                  >
-                                    <Download className="w-3.5 h-3.5" />
-                                  </button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
-                                  {(
-                                    [
-                                      { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
-                                      { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
-                                      { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
-                                    ]
-                                  ).map((opt) => (
-                                    <DropdownMenuItem
-                                      key={opt.fmt}
-                                      onSelect={() => {
-                                        playUiSound('tap', soundEnabled)
-                                        void handleExportTake(take, opt.fmt)
-                                      }}
-                                    >
-                                      <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
-                                      <span>{opt.label}</span>
-                                    </DropdownMenuItem>
-                                  ))}
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuItem
-                                    onSelect={() => {
-                                      playUiSound('tap', soundEnabled)
-                                      void revealExportedPath(take.audioUrl).catch((err) =>
-                                        onNotify(formatDesktopError(err, isZh), 'error'),
-                                      )
-                                    }}
-                                  >
-                                    <FolderOpen className="w-3.5 h-3.5 mr-2 text-ink-muted" />
-                                    <span>{revealInFolderLabel(isZh)}</span>
-                                  </DropdownMenuItem>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
+                              <AudioExportMenu
+                                audioUrl={take.audioUrl}
+                                title={quickTakeExportTitle(take)}
+                                fallbackStem={take.id}
+                                isZh={isZh}
+                                soundEnabled={soundEnabled}
+                                onNotify={onNotify}
+                                triggerVariant="icon"
+                                stopPropagation
+                                ariaLabel={`${txt(COPY.actions.export, isZh)} ${take.voiceName}`}
+                                titleTooltip={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Quick Export WAV / MP3 / FLAC'}
+                                successMode="path"
+                              />
                             </div>
                           </motion.div>
                         )
@@ -3348,53 +3241,18 @@ export function QuickStudioView({
                               )}
                             </div>
 
-                            <DropdownMenu sound={soundEnabled}>
-                              <DropdownMenuTrigger>
-                                <PillButton
-                                  size="xs"
-                                  variant="ghost"
-                                  soundEnabled={soundEnabled}
-                                  aria-label={`${txt(COPY.actions.export, isZh)} ${take.voiceName}`}
-                                  title={isZh ? '导出 WAV / MP3 / FLAC' : 'Export WAV / MP3 / FLAC'}
-                                  className="px-2 text-[12px] gap-1 whitespace-nowrap shrink-0"
-                                >
-                                  <Download className="w-3 h-3 shrink-0" />
-                                  <span>{txt(COPY.actions.export, isZh)}</span>
-                                </PillButton>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
-                                {(
-                                  [
-                                    { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
-                                    { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
-                                    { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
-                                  ]
-                                ).map((opt) => (
-                                  <DropdownMenuItem
-                                    key={opt.fmt}
-                                    onSelect={() => {
-                                      playUiSound('tap', soundEnabled)
-                                      void handleExportTake(take, opt.fmt)
-                                    }}
-                                  >
-                                    <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
-                                    <span>{opt.label}</span>
-                                  </DropdownMenuItem>
-                                ))}
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  onSelect={() => {
-                                    playUiSound('tap', soundEnabled)
-                                    void revealExportedPath(take.audioUrl).catch((err) =>
-                                      onNotify(formatDesktopError(err, isZh), 'error'),
-                                    )
-                                  }}
-                                >
-                                  <FolderOpen className="w-3.5 h-3.5 mr-2 text-ink-muted" />
-                                  <span>{revealInFolderLabel(isZh)}</span>
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
+                            <AudioExportMenu
+                              audioUrl={take.audioUrl}
+                              title={quickTakeExportTitle(take)}
+                              fallbackStem={take.id}
+                              isZh={isZh}
+                              soundEnabled={soundEnabled}
+                              onNotify={onNotify}
+                              triggerVariant="ghost"
+                              ariaLabel={`${txt(COPY.actions.export, isZh)} ${take.voiceName}`}
+                              triggerClassName="px-2 text-[12px] gap-1 whitespace-nowrap shrink-0"
+                              successMode="path"
+                            />
                           </div>
                         </motion.div>
                       )
@@ -3448,13 +3306,11 @@ export function QuickStudioView({
                   })}
                 </div>
               </div>
-            </ShortScrollArea>
+            </StudioOutputPane>
                 </motion.div>
               )}
             </AnimatePresence>
-          </ConcentricCard>
-        </div>
-      </div>
-    </div>
+      }
+    />
   )
 }
