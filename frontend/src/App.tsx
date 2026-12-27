@@ -23,6 +23,7 @@ import {
   ListChecks,
   ArrowLeft,
   AudioLines,
+  ChevronDown,
   Download,
   FolderOpen,
   Monitor,
@@ -4081,98 +4082,6 @@ export function App() {
                 </span>
               )}
             </button>
-
-            {!effectiveCompact && (
-              <MorphPopover>
-                <MorphPopoverTrigger>
-                  <button
-                    type="button"
-                    title={txt(COPY.a11y.switchEngine, isZh)}
-                    className="relative z-10 inline-flex items-center px-2 py-0.5 rounded-[5px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] font-mono-tabular text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer shrink-0"
-                  >
-                    <span>{engineShortLabel}</span>
-                  </button>
-                </MorphPopoverTrigger>
-                <MorphPopoverContent
-                  side="top"
-                  align="end"
-                  className="w-64 p-2 rounded-2xl bg-surface-card border border-border-strong shadow-2xl z-50"
-                >
-                  <div className="px-2 py-1 text-[12px] font-semibold uppercase tracking-wider text-ink-muted">
-                    {isZh ? '全局语音引擎' : 'Global Voice Engine'}
-                  </div>
-                  <div className="space-y-1 mt-1">
-                    {(
-                      [
-                        {
-                          id: 'breeze-tts-2' as const,
-                          label: 'Breeze-TTS-2',
-                          sub: isZh ? '24k 流式 · 造音克隆 · 非商用' : '24k Stream · Design/Clone · NC',
-                          ready: isSpeechEngineReady('breeze-tts-2', backend),
-                        },
-                        {
-                          id: 'voxcpm2' as const,
-                          label: 'VoxCPM2',
-                          sub: isZh ? '48k 棚录流式 · Apache-2.0' : '48k Studio Stream · Apache-2.0',
-                          ready: isSpeechEngineReady('voxcpm2', backend),
-                        },
-                        {
-                          id: 'fish-s2-pro' as const,
-                          label: 'Fish Audio S2 Pro',
-                          sub: isZh ? '44.1k 流式 · 表演标签' : '44.1k Stream · Acting Tags',
-                          ready: isSpeechEngineReady('fish-s2-pro', backend),
-                        },
-                        {
-                          id: 'indextts-2.5' as const,
-                          label: 'IndexTTS-2.5',
-                          sub: isZh ? '22k · 三路情感解耦 · ADR' : '22k · Disentangled Emotion',
-                          ready: isSpeechEngineReady('indextts-2.5', backend),
-                        },
-                        {
-                          id: 'cosyvoice3-tts' as const,
-                          label: 'CosyVoice3',
-                          sub: isZh ? '本地可商用 · Apache-2.0' : 'Local · Apache-2.0',
-                          ready: isSpeechEngineReady('cosyvoice3-tts', backend),
-                        },
-                        {
-                          id: defaultCloudTtsModel,
-                          label: 'Gemini 3.8 Flash',
-                          sub: isZh ? '云端引擎 · 需 Key' : 'Cloud · API Key',
-                          ready: isSpeechEngineReady(defaultCloudTtsModel, backend),
-                        },
-                      ] as const
-                    )
-                      .slice()
-                      .sort((a, b) => Number(b.ready) - Number(a.ready))
-                      .map((eng) => {
-                      const active = state.model === eng.id || (isGeminiTtsModel(String(eng.id)) && isGeminiTtsModel(state.model))
-                      return (
-                        <button
-                          key={eng.id}
-                          type="button"
-                          onClick={() => handleSwitchVoiceEngine(eng.id as EngineId)}
-                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-status-amber-bg border border-status-amber-border text-ink-primary'
-                              : 'hover:bg-surface-hover border border-transparent text-ink-secondary'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[12.5px] font-medium truncate">{eng.label}</div>
-                            <div className="text-[12px] text-ink-muted truncate">{eng.sub}</div>
-                          </div>
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
-                              eng.ready ? 'bg-emerald-400' : 'bg-amber-400'
-                            }`}
-                          />
-                        </button>
-                      )
-                    })}
-                  </div>
-                </MorphPopoverContent>
-              </MorphPopover>
-            )}
           </div>
         </div>
       </motion.aside>
@@ -4429,6 +4338,106 @@ export function App() {
 
           {!isImmersive && (
           <div className="flex items-center gap-2 shrink-0 ml-auto">
+            {((state.activeTab === 'studio' && state.studioMode !== 'vc') ||
+              state.activeTab === 'voices') && (
+              <MorphPopover>
+                <MorphPopoverTrigger>
+                  <button
+                    type="button"
+                    data-testid="topbar-voice-engine-switcher"
+                    aria-label={txt(COPY.a11y.switchEngine, isZh)}
+                    title={txt(COPY.a11y.switchEngine, isZh)}
+                    className="no-drag inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[12px] font-medium text-[var(--ink-primary)] transition-colors cursor-pointer shrink-0"
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        engineReady ? 'bg-emerald-400' : 'bg-amber-400'
+                      }`}
+                    />
+                    <span className="font-mono-tabular whitespace-nowrap">{engineShortLabel}</span>
+                    <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" aria-hidden="true" />
+                  </button>
+                </MorphPopoverTrigger>
+                <MorphPopoverContent
+                  side="bottom"
+                  align="end"
+                  className="w-64 p-2 rounded-2xl bg-surface-card border border-border-strong shadow-2xl z-50"
+                >
+                  <div className="px-2 py-1 text-[12px] font-semibold uppercase tracking-wider text-ink-muted">
+                    {isZh ? '全局语音引擎' : 'Global Voice Engine'}
+                  </div>
+                  <div className="space-y-1 mt-1">
+                    {(
+                      [
+                        {
+                          id: 'breeze-tts-2' as const,
+                          label: 'Breeze-TTS-2',
+                          sub: isZh ? '24k 流式 · 造音克隆 · 非商用' : '24k Stream · Design/Clone · NC',
+                          ready: isSpeechEngineReady('breeze-tts-2', backend),
+                        },
+                        {
+                          id: 'voxcpm2' as const,
+                          label: 'VoxCPM2',
+                          sub: isZh ? '48k 棚录流式 · Apache-2.0' : '48k Studio Stream · Apache-2.0',
+                          ready: isSpeechEngineReady('voxcpm2', backend),
+                        },
+                        {
+                          id: 'fish-s2-pro' as const,
+                          label: 'Fish Audio S2 Pro',
+                          sub: isZh ? '44.1k 流式 · 表演标签' : '44.1k Stream · Acting Tags',
+                          ready: isSpeechEngineReady('fish-s2-pro', backend),
+                        },
+                        {
+                          id: 'indextts-2.5' as const,
+                          label: 'IndexTTS-2.5',
+                          sub: isZh ? '22k · 三路情感解耦 · ADR' : '22k · Disentangled Emotion',
+                          ready: isSpeechEngineReady('indextts-2.5', backend),
+                        },
+                        {
+                          id: 'cosyvoice3-tts' as const,
+                          label: 'CosyVoice3',
+                          sub: isZh ? '本地可商用 · Apache-2.0' : 'Local · Apache-2.0',
+                          ready: isSpeechEngineReady('cosyvoice3-tts', backend),
+                        },
+                        {
+                          id: defaultCloudTtsModel,
+                          label: 'Gemini 3.8 Flash',
+                          sub: isZh ? '云端引擎 · 需 Key' : 'Cloud · API Key',
+                          ready: isSpeechEngineReady(defaultCloudTtsModel, backend),
+                        },
+                      ] as const
+                    )
+                      .slice()
+                      .sort((a, b) => Number(b.ready) - Number(a.ready))
+                      .map((eng) => {
+                      const active = state.model === eng.id || (isGeminiTtsModel(String(eng.id)) && isGeminiTtsModel(state.model))
+                      return (
+                        <button
+                          key={eng.id}
+                          type="button"
+                          onClick={() => handleSwitchVoiceEngine(eng.id as EngineId)}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-status-amber-bg border border-status-amber-border text-ink-primary'
+                              : 'hover:bg-surface-hover border border-transparent text-ink-secondary'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-medium truncate">{eng.label}</div>
+                            <div className="text-[12px] text-ink-muted truncate">{eng.sub}</div>
+                          </div>
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              eng.ready ? 'bg-emerald-400' : 'bg-amber-400'
+                            }`}
+                          />
+                        </button>
+                      )
+                    })}
+                  </div>
+                </MorphPopoverContent>
+              </MorphPopover>
+            )}
             {(state.activeTab === 'studio' ||
               state.activeTab === 'voices' ||
               state.activeTab === 'sfx' ||

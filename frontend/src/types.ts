@@ -615,6 +615,18 @@ export interface QuickTake {
   guidanceScale?: number | null
   seed?: number | null
   isSaved?: boolean
+  persona?: string
+  gender?: 'male' | 'female' | 'neutral'
+  lang?: string
+  source?: 'preset' | 'clone' | 'design'
+  cosySpeed?: number
+  ultimateClone?: boolean
+  preferBf16?: boolean
+  emotionMode?: 'none' | 'text' | 'audio' | 'vector'
+  emotionText?: string
+  emotionAudioUrl?: string
+  emotionAlpha?: number
+  emotionVector?: number[]
 }
 
 export interface SfxHistoryItem {

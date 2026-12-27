@@ -8,6 +8,7 @@ import {
   isSpeechEngineReady,
   resolvePrecleanDenoiseEngine,
   resolveSpeechCapabilities,
+  speechEngineShortLabel,
   speechTightRhythm,
   type IndexTtsEmotionMode,
   type PrecleanDenoiseEngine,
@@ -281,6 +282,7 @@ export function QuickStudioView({
   const [cloneUploading, setCloneUploading] = useState(false)
   const [cloneRefAudio, setCloneRefAudio] = useState<string>('')
   const [cloneOrigAudio, setCloneOrigAudio] = useState<string>('')
+  const [cloneCleanAudio, setCloneCleanAudio] = useState<string>('')
   const [cloneRefDur, setCloneRefDur] = useState<number>(0)
   const [cloneRefLabel, setCloneRefLabel] = useState<string>('')
   const [cloneRefText, setCloneRefText] = useState<string>('')
@@ -343,10 +345,10 @@ export function QuickStudioView({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isActiveView, rightPanel])
   useEffect(() => {
-    if (rightPanel === 'tune' && !caps.supportsGuidanceScale) setRightPanel('takes')
+    if (rightPanel === 'tune' && !caps.supportsGuidanceScale && !caps.supportsLora) setRightPanel('takes')
     if (rightPanel === 'presets' && (!caps.supportsInstructions || quickMode === 'design')) setRightPanel('takes')
     if (rightPanel === 'emotion' && !caps.supportsDisentangledEmotion) setRightPanel('takes')
-  }, [rightPanel, caps.supportsGuidanceScale, caps.supportsInstructions, caps.supportsDisentangledEmotion, quickMode])
+  }, [rightPanel, caps.supportsGuidanceScale, caps.supportsLora, caps.supportsInstructions, caps.supportsDisentangledEmotion, quickMode])
 
   // Synthesis state with real AbortController + elapsed timer
   const [isSynthesizing, setIsSynthesizing] = useState(false)
@@ -615,19 +617,15 @@ export function QuickStudioView({
   }
 
   // Real upload reference audio -> POST /api/local/breeze/upload-ref
+  // Always keep a true normalized raw reference on upload so Denoise / A/B Raw never double-denoises.
   const uploadCloneReference = async (fileOrBlob: Blob, filename: string) => {
     setCloneUploading(true)
     try {
-      const effectiveDenoise = resolvePrecleanDenoiseEngine(
-        clonePrecleanEngine,
-        mossSeReady,
-        mossSrReady,
-      )
       const fd = new FormData()
       fd.append('source_audio', fileOrBlob, filename)
       fd.append('language_code', state.lang === 'en' ? 'en-US' : 'zh-CN')
       fd.append('asr_engine', state.asrEngine || 'auto')
-      fd.append('denoise_engine', effectiveDenoise)
+      fd.append('preclean', 'false')
       const res = await apiPostForm<{
         ok: boolean
         ref_audio: string
@@ -640,6 +638,7 @@ export function QuickStudioView({
 
       setCloneRefAudio(res.ref_audio)
       setCloneOrigAudio(res.ref_audio)
+      setCloneCleanAudio('')
       setCloneRefDur(res.duration || 0)
       setCloneRefLabel(`${filename} (${(res.duration || 0).toFixed(1)}s)`)
       setCloneRefText(res.ref_text || '')
@@ -722,8 +721,13 @@ export function QuickStudioView({
     if (cloneDenoised) {
       setCloneRefAudio(cloneOrigAudio)
       setCloneDenoised(false)
-      setCloneDenoiseEngine('')
-      onNotify(isZh ? '已切回原始参考音' : 'Switched back to raw reference')
+      onNotify(isZh ? '已切回真实原始参考音' : 'Switched back to raw reference')
+      return
+    }
+    if (cloneCleanAudio) {
+      setCloneRefAudio(cloneCleanAudio)
+      setCloneDenoised(true)
+      onNotify(isZh ? '已切回降噪后参考音' : 'Switched to denoised reference')
       return
     }
     setCloneDenoising(true)
@@ -748,6 +752,7 @@ export function QuickStudioView({
         re_transcribe: true,
         asr_engine: state.asrEngine || 'auto',
       })
+      setCloneCleanAudio(res.clean_audio)
       setCloneRefAudio(res.clean_audio)
       setCloneDenoised(true)
       setCloneDenoiseEngine(res.engine || effectiveDenoise || 'ffmpeg')
@@ -952,7 +957,6 @@ export function QuickStudioView({
     const controller = new AbortController()
     synthAbortRef.current = controller
     activeSynthModelRef.current = quickMode === 'design' ? state.model : (quickMode === 'clone' ? cloneEngineModel : state.model)
-    setRightPanel('takes')
     const job = { kind:'quick' as const, jobId:crypto.randomUUID() }
     onTaskResult?.({...job,status:'running'})
     setIsSynthesizing(true)
@@ -1002,33 +1006,18 @@ export function QuickStudioView({
           createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           refAudio: res.ref_audio || res.preview_url,
           refText: res.ref_text || cleanText,
-          isSaved: Boolean(res.local),
+          isSaved: false,
+          source: 'design',
+          persona: res.persona || designPersona.trim(),
+          gender: (gender as 'male' | 'female') || 'male',
+          lang: langCode || 'zh-CN',
         }
 
-        if (res.local) {
-          const savedLocal: LocalVoice = {
-            id: res.voice_id,
-            name: res.display_name,
-            lang: langCode || 'zh-CN',
-            gender: (gender as 'male' | 'female') || 'male',
-            refAudio: res.ref_audio || res.preview_url,
-            refText: res.ref_text || cleanText,
-            previewAudio: res.preview_url,
-            dur: res.duration || 4,
-            persona: res.persona || designPersona.trim(),
-            desc: designPersona.trim().slice(0, 48),
-            source: 'design',
-          }
-          setState((prev) => ({
-            ...prev,
-            localBreezeVoices: [savedLocal, ...prev.localBreezeVoices].slice(0, HISTORY_LIMITS.voices),
-            quickHistory: [newTake, ...prev.quickHistory].slice(0, HISTORY_LIMITS.quick),
-          }))
-        } else {
-          setState((prev) => ({
-            ...prev,
-            quickHistory: [newTake, ...prev.quickHistory].slice(0, HISTORY_LIMITS.quick),
-          }))
+        setState((prev) => ({
+          ...prev,
+          quickHistory: [newTake, ...prev.quickHistory].slice(0, HISTORY_LIMITS.quick),
+        }))
+        if (!res.local) {
           refreshCloudVoices(true)
         }
 
@@ -1042,7 +1031,12 @@ export function QuickStudioView({
           source: 'quick',
         })
         onTaskResult?.({...job,status:'done'})
-        onNotify(isZh ? '文字造音完成，已载入播放' : 'Voice design complete', 'success')
+        onNotify(
+          isZh
+            ? '文字造音试听就绪，满意可点击右侧「存为声优」保存'
+            : 'Voice design ready — click "Save Voice" on the take to keep it',
+          'success',
+        )
         return
       }
 
@@ -1186,6 +1180,19 @@ export function QuickStudioView({
         refText: effectiveRefText || cleanText,
         guidanceScale: effectiveCaps.supportsGuidanceScale ? state.breeze.guidanceScale : null,
         seed: effectiveCaps.supportsSeed && Number.isFinite(parsedSeed) ? parsedSeed : null,
+        source: quickMode === 'clone' ? 'clone' : 'preset',
+        ...(effectiveCaps.supportsSpeed ? { cosySpeed } : {}),
+        ...(effectiveCaps.supportsUltimateClone ? { ultimateClone } : {}),
+        ...(effectiveCaps.supportsPreferBf16 ? { preferBf16 } : {}),
+        ...(effectiveCaps.supportsDisentangledEmotion
+          ? {
+              emotionMode,
+              emotionText,
+              emotionAudioUrl,
+              emotionAlpha,
+              emotionVector: [...emotionVector],
+            }
+          : {}),
       }
 
       setState((prev) => ({
@@ -1360,39 +1367,95 @@ export function QuickStudioView({
 
   const handleReuseTake = (take: QuickTake) => {
     playUiSound('switch', soundEnabled)
+    const targetModel = take.model ? String(take.model) : String(state.model)
+    const targetCaps = resolveSpeechCapabilities(targetModel)
+    const switchedEngine = targetModel !== state.model
+
     setScriptText(take.text)
     setStylePrompt(take.style || '')
-    if (isBreeze) {
-      setState((prev) => ({
-        ...prev,
-        breeze: {
-          ...prev.breeze,
-          guidanceScale: take.guidanceScale !== undefined ? take.guidanceScale : null,
-          seed: take.seed != null ? String(take.seed) : '',
-        },
-      }))
+    setState((prev) => ({
+      ...prev,
+      ...(switchedEngine ? { model: targetModel as typeof prev.model } : {}),
+      ...(targetCaps.isLocal
+        ? {
+            breeze: {
+              ...prev.breeze,
+              ...(targetCaps.supportsGuidanceScale
+                ? { guidanceScale: take.guidanceScale !== undefined ? take.guidanceScale : null }
+                : {}),
+              ...(targetCaps.supportsSeed
+                ? { seed: take.seed != null ? String(take.seed) : '' }
+                : {}),
+            },
+          }
+        : {}),
+    }))
+
+    if (take.cosySpeed != null && Number.isFinite(take.cosySpeed)) {
+      setCosySpeed(take.cosySpeed)
     }
+    if (take.ultimateClone !== undefined) {
+      setUltimateClone(take.ultimateClone)
+    }
+    if (take.preferBf16 !== undefined) {
+      setPreferBf16(take.preferBf16)
+    }
+    if (take.emotionMode) {
+      setEmotionMode(take.emotionMode)
+      setEmotionText(take.emotionText || '')
+      setEmotionAudioUrl(take.emotionAudioUrl || '')
+      if (take.emotionAlpha != null) setEmotionAlpha(take.emotionAlpha)
+      if (Array.isArray(take.emotionVector) && take.emotionVector.length === 8) {
+        setEmotionVector([...take.emotionVector])
+      }
+    }
+
+    // Match voice against the target take's engine catalog (not stale state.model)
+    const targetVoicePool = targetCaps.isLocal
+      ? [
+          ...state.localBreezeVoices
+            .filter((lv) => !targetCaps.requiresSpeakerRef || Boolean(lv.refAudio))
+            .map((lv) => ({ id: lv.id, name: lv.name, refAudio: lv.refAudio })),
+          ...CASTING_POOL.filter((p) => p.isLocalPreset).map((p) => ({
+            id: p.id,
+            name: isZh ? p.nameZh : p.nameEn,
+            refAudio: p.audio || undefined,
+          })),
+        ]
+      : cloudVoices.map((cv) => ({
+          id: cv.voice_id || cv.id,
+          name: cv.display_name || cv.name || cv.voice_id || cv.id,
+          refAudio: undefined as string | undefined,
+        }))
+
     const matchedVoice =
-      voiceOptions.find((v) => v.id === take.voiceId) ||
+      targetVoicePool.find((v) => v.id === take.voiceId) ||
       (take.refAudio
-        ? voiceOptions.find(
+        ? targetVoicePool.find(
             (v) => v.refAudio && normalizeAudioUrl(v.refAudio) === normalizeAudioUrl(take.refAudio!),
           )
         : undefined) ||
-      voiceOptions.find((v) => v.name === take.voiceName)
+      targetVoicePool.find((v) => v.name === take.voiceName)
+
+    const engineHint = switchedEngine
+      ? isZh
+        ? `（已切回 ${speechEngineShortLabel(targetModel)}）`
+        : ` (switched to ${speechEngineShortLabel(targetModel)})`
+      : ''
 
     if (matchedVoice) {
       setQuickMode('preset')
       setSelectedVoiceId(matchedVoice.id)
       onNotify(
         isZh
-          ? `已复用声优「${matchedVoice.name}」、台词与参数`
-          : `Reused voice "${matchedVoice.name}", script & params`,
+          ? `已复用声优「${matchedVoice.name}」、台词与参数${engineHint}`
+          : `Reused voice "${matchedVoice.name}", script & params${engineHint}`,
       )
-    } else if (isBreeze && take.refAudio) {
+    } else if (targetCaps.isLocal && take.refAudio) {
       setQuickMode('clone')
       setCloneRefAudio(take.refAudio)
       setCloneOrigAudio(take.refAudio)
+      setCloneCleanAudio('')
       setCloneRefText(take.refText || '')
       setCloneRefLabel(take.voiceName || (isZh ? '历史克隆声源' : 'Reused Clone Ref'))
       setCloneSaveName(take.voiceName || '')
@@ -1401,31 +1464,34 @@ export function QuickStudioView({
       setCloneDenoiseEngine('')
       onNotify(
         isZh
-          ? `已复用克隆声源「${take.voiceName}」、台词与参数`
-          : `Reused clone source "${take.voiceName}", script & params`,
+          ? `已复用克隆声源「${take.voiceName}」、台词与参数${engineHint}`
+          : `Reused clone source "${take.voiceName}", script & params${engineHint}`,
       )
     } else {
       onNotify(
         isZh
-          ? `已复用台词与参数（原声优「${take.voiceName}」不在当前引擎列表中，未切换声优）`
-          : `Reused script & params ("${take.voiceName}" is not in current engine voice list)`,
+          ? `已复用台词与参数${engineHint}（原声优「${take.voiceName}」不在列表中）`
+          : `Reused script & params${engineHint} ("${take.voiceName}" is not in voice list)`,
       )
     }
   }
 
   const handleSaveTakeToVoices = (take: QuickTake) => {
     if (take.isSaved) return
+    const isDesignTake = take.source === 'design'
     const created: LocalVoice = {
-      id: `breeze_take_${Date.now()}`,
-      name: `${take.voiceName} · ${isZh ? '收藏' : 'Saved'}`,
-      lang: state.lang === 'en' ? 'en-US' : 'zh-CN',
-      refAudio: take.audioUrl,
-      origRefAudio: take.audioUrl,
-      refText: take.text,
+      id: isDesignTake ? take.voiceId || `breeze_design_${Date.now()}` : `breeze_take_${Date.now()}`,
+      name: isDesignTake ? take.voiceName : `${take.voiceName} · ${isZh ? '收藏' : 'Saved'}`,
+      lang: take.lang || (state.lang === 'en' ? 'en-US' : 'zh-CN'),
+      gender: take.gender,
+      refAudio: take.refAudio || take.audioUrl,
+      origRefAudio: take.refAudio || take.audioUrl,
+      refText: take.refText || take.text,
       previewAudio: take.audioUrl,
       dur: take.duration,
-      desc: take.style || take.text.slice(0, 42),
-      source: 'saved_take',
+      persona: take.persona,
+      desc: take.persona ? take.persona.slice(0, 48) : take.style || take.text.slice(0, 42),
+      source: isDesignTake ? 'design' : 'saved_take',
     }
     setState((prev) => ({
       ...prev,
@@ -1439,8 +1505,8 @@ export function QuickStudioView({
           ? '已保存至声优库「我的声优」'
           : 'Saved to My Voices'
         : isZh
-          ? '已保存到「我的声优」（本地 Breeze 克隆，切回 Breeze 可用）'
-          : 'Saved to My Voices (Local Breeze clone)',
+          ? '已保存到「我的声优」（本地音色，切回任意本地语音引擎可用）'
+          : 'Saved to My Voices (available with local speech engines)',
       'success',
     )
   }
@@ -1561,17 +1627,17 @@ export function QuickStudioView({
                               )}
                               <ComboboxGroup>
                                 <ComboboxLabel>
-                                  {isCosyVoice3
-                                    ? isZh
-                                      ? '内置参考音色预设 (01–09)'
-                                      : 'Built-in Reference Presets (01–09)'
-                                    : isPureBreeze
+                                  {isBreeze
+                                    ? isPureBreeze
                                       ? isZh
                                         ? 'Breeze 内置中文预设 (01–09)'
                                         : 'Breeze Local Presets'
                                       : isZh
-                                        ? 'Gemini 官方云端音色'
-                                        : 'Gemini Cloud Voices'}
+                                        ? '内置参考音色预设 (01–09)'
+                                        : 'Built-in Reference Presets (01–09)'
+                                    : isZh
+                                      ? 'Gemini 官方云端音色'
+                                      : 'Gemini Cloud Voices'}
                                 </ComboboxLabel>
                                 {presetGroup.map((v) => (
                                   <ComboboxItem
@@ -1703,7 +1769,6 @@ export function QuickStudioView({
                         )
                         return
                       }
-                      if (!ensureCloneConsent()) return
                       uploadCloneReference(file, file.name)
                     }}
                     data-testid="clone-dropzone"
@@ -1812,7 +1877,7 @@ export function QuickStudioView({
                         hidden
                         onChange={(e) => {
                           const file = e.target.files?.[0]
-                          if (file && ensureCloneConsent()) uploadCloneReference(file, file.name)
+                          if (file) uploadCloneReference(file, file.name)
                           e.target.value = ''
                         }}
                       />
@@ -1880,22 +1945,25 @@ export function QuickStudioView({
                             )}
                             <span>{cloneDenoised ? (isZh ? '对比原音' : 'A/B Raw') : isZh ? '降噪' : 'Denoise'}</span>
                           </PillButton>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCloneDenoiseStrength((s) => (s === 'standard' ? 'strong' : 'standard'))
-                            }
-                            className="h-7 px-2 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-secondary)] hover:text-white cursor-pointer"
-                            title={isZh ? '切换标准 / 强力降噪' : 'Toggle denoise strength'}
-                          >
-                            {cloneDenoiseStrength === 'strong'
-                              ? isZh
-                                ? '强力'
-                                : 'Strong'
-                              : isZh
-                                ? '标准'
-                                : 'Std'}
-                          </button>
+                          {!hasMossEnhancer && !backend.voice_isolator_ready && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCloneCleanAudio('')
+                                setCloneDenoiseStrength((s) => (s === 'standard' ? 'strong' : 'standard'))
+                              }}
+                              className="h-7 px-2 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-secondary)] hover:text-white cursor-pointer"
+                              title={isZh ? '切换标准 / 强力降噪' : 'Toggle denoise strength'}
+                            >
+                              {cloneDenoiseStrength === 'strong'
+                                ? isZh
+                                  ? '强力'
+                                  : 'Strong'
+                                : isZh
+                                  ? '标准'
+                                  : 'Std'}
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -1942,6 +2010,7 @@ export function QuickStudioView({
                               aria-checked={clonePrecleanEngine === opt.id}
                               onClick={() => {
                                 playUiSound('switch', soundEnabled)
+                                setCloneCleanAudio('')
                                 setClonePrecleanEngine(opt.id)
                               }}
                               className={`h-6.5 px-2.5 rounded-[6px] text-[11px] font-medium border transition-colors cursor-pointer ${
@@ -2028,56 +2097,68 @@ export function QuickStudioView({
                     </div>
                   )}
 
-                  {cloneConsentConfirmed ? (
-                    <div className="flex items-center justify-between gap-2 px-2 text-[12px] text-ink-muted">
-                      <span className="truncate">
-                        {isCosyVoice3
+                  {(() => {
+                    const licenseNote =
+                      cloneEngineModel === 'cosyvoice3-tts'
+                        ? isZh
+                          ? 'CosyVoice3（Apache-2.0 可商用），音频仅存本机'
+                          : 'CosyVoice3 (Apache-2.0 commercial), audio stays local'
+                        : cloneEngineModel === 'voxcpm2'
                           ? isZh
-                            ? '已确认授权 · CosyVoice3 为 Apache-2.0 协议，音频仅存本机'
-                            : 'Authorized · CosyVoice3 (Apache-2.0), audio stays local'
-                          : isZh
-                            ? '已确认授权 · Breeze-TTS-2 权重仅限非商业用途'
-                            : 'Authorized · Breeze-TTS-2 weights are non-commercial'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playUiSound('tick', soundEnabled)
-                          setState((prev) => ({ ...prev, cloneConsentAcked: false }))
-                        }}
-                        className="shrink-0 text-ink-muted/75 hover:text-ink-primary transition-colors cursor-pointer"
-                      >
-                        {isZh ? '查看声明' : 'Review'}
-                      </button>
-                    </div>
-                  ) : (
-                    <div
-                      className={`flex items-start gap-2 px-3 py-1.5 rounded-xl border transition-colors ${
-                        cloneConsentPulse
-                          ? 'bg-status-amber-bg border-status-amber-border ring-1 ring-amber-400/40'
-                          : 'bg-surface-recessed border-border-subtle hover:border-border-strong'
-                      }`}
-                    >
-                      <Checkbox
-                        checked={false}
-                        onCheckedChange={(checked) => {
-                          if (!checked) return
-                          playUiSound('tick', soundEnabled)
-                          setState((prev) => ({ ...prev, cloneConsentAcked: true }))
-                        }}
-                        label={
-                          isCosyVoice3
+                            ? 'VoxCPM2（Apache-2.0 可商用），音频仅存本机'
+                            : 'VoxCPM2 (Apache-2.0 commercial), audio stays local'
+                          : cloneEngineModel === 'fish-s2-pro'
                             ? isZh
-                              ? '首次确认：参考人声为本人或已获授权（CosyVoice3 Apache-2.0，音频仅存本机，勾选后不再重复提醒）。'
-                              : 'First-time notice: reference voice is yours or authorized (CosyVoice3 Apache-2.0; won’t prompt again).'
-                            : isZh
-                              ? '首次确认：参考人声为本人或已获授权，且知晓 Breeze-TTS-2 仅限非商（勾选后不再重复提醒）。'
-                              : 'First-time notice: reference voice is yours or authorized, and Breeze-TTS-2 is non-commercial (won’t prompt again).'
-                        }
-                        className="w-full"
-                      />
-                    </div>
-                  )}
+                              ? 'Fish Audio S2 Pro（研究/非商协议），音频仅存本机'
+                              : 'Fish Audio S2 Pro (research/NC license), audio stays local'
+                            : cloneEngineModel === 'indextts-2.5'
+                              ? isZh
+                                ? 'IndexTTS-2.5（Bilibili 开源协议），音频仅存本机'
+                                : 'IndexTTS-2.5 (Bilibili license), audio stays local'
+                              : isZh
+                                ? 'Breeze-TTS-2 权重仅限非商业用途'
+                                : 'Breeze-TTS-2 weights are non-commercial'
+                    return cloneConsentConfirmed ? (
+                      <div className="flex items-center justify-between gap-2 px-2 text-[12px] text-ink-muted">
+                        <span className="truncate">
+                          {isZh ? `已确认授权 · ${licenseNote}` : `Authorized · ${licenseNote}`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playUiSound('tick', soundEnabled)
+                            setState((prev) => ({ ...prev, cloneConsentAcked: false }))
+                          }}
+                          className="shrink-0 text-ink-muted/75 hover:text-ink-primary transition-colors cursor-pointer"
+                        >
+                          {isZh ? '查看声明' : 'Review'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        className={`flex items-start gap-2 px-3 py-1.5 rounded-xl border transition-colors ${
+                          cloneConsentPulse
+                            ? 'bg-status-amber-bg border-status-amber-border ring-1 ring-amber-400/40'
+                            : 'bg-surface-recessed border-border-subtle hover:border-border-strong'
+                        }`}
+                      >
+                        <Checkbox
+                          checked={false}
+                          onCheckedChange={(checked) => {
+                            if (!checked) return
+                            playUiSound('tick', soundEnabled)
+                            setState((prev) => ({ ...prev, cloneConsentAcked: true }))
+                          }}
+                          label={
+                            isZh
+                              ? `首次确认：参考人声为本人或已获授权（${licenseNote}，勾选后不再重复提醒）。`
+                              : `First-time notice: reference voice is yours or authorized (${licenseNote}; won’t prompt again).`
+                          }
+                          className="w-full"
+                        />
+                      </div>
+                    )
+                  })()}
                 </div>
               )}
 
@@ -2231,7 +2312,9 @@ export function QuickStudioView({
           >
             <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 mb-3">
               <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
-                {isZh ? '台词与语气' : 'Script & Delivery'}
+                {quickMode === 'design'
+                  ? isZh ? '试听样句' : 'Audition Sample Text'
+                  : isZh ? '台词与语气' : 'Script & Delivery'}
               </h2>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -2388,9 +2471,13 @@ export function QuickStudioView({
                 value={scriptText}
                 onChange={(e) => setScriptText(e.target.value)}
                 placeholder={
-                  isZh
-                    ? `输入要合成的台词… 支持 ${modEnterShortcutLabel()} 立即生成`
-                    : `Type your script… Press ${modEnterShortcutLabel()} to synthesize`
+                  quickMode === 'design'
+                    ? isZh
+                      ? '输入 1–2 句短台词用于试听造出的音色（建议 15–40 字）…'
+                      : 'Enter 1–2 short sentences to audition the designed voice…'
+                    : isZh
+                      ? `输入要合成的台词… 支持 ${modEnterShortcutLabel()} 立即生成`
+                      : `Type your script… Press ${modEnterShortcutLabel()} to synthesize`
                 }
                 className="w-full lg:flex-1 lg:min-h-[64px] bg-transparent text-[15px] leading-relaxed text-ink-primary placeholder:text-ink-muted focus:outline-none resize-none"
               />
@@ -2515,6 +2602,13 @@ export function QuickStudioView({
             <div className="shrink-0 mt-4 pt-3.5 [@media(max-height:700px)]:mt-2 [@media(max-height:700px)]:pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
               <div className="space-y-1.5 min-w-0 flex-1">
                 {backend.checked && !speechEngineReady && <ModelNotice gate={gate} />}
+                {scriptText.trim().length > 80 && quickMode === 'design' && (
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    {isZh
+                      ? '造音试听建议 15–40 字短句，生成更快且音色更稳定'
+                      : '15–40 char audition lines produce faster, cleaner voice designs'}
+                  </div>
+                )}
                 {scriptText.trim().length > 300 && quickMode !== 'design' && (
                   <div className="flex flex-wrap items-center gap-2 text-[12px] text-amber-300">
                     <span>
@@ -3115,12 +3209,8 @@ export function QuickStudioView({
                               </div>
                               <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap mt-1 font-mono-tabular text-[12px] text-ink-muted">
                                 {[
-                                  take.model === 'cosyvoice3-tts'
-                                    ? 'CosyVoice3'
-                                    : take.model === 'breeze-tts-2'
-                                      ? 'Breeze'
-                                      : 'Gemini 3.8',
-                                  take.model === 'breeze-tts-2'
+                                  speechEngineShortLabel(take.model),
+                                  resolveSpeechCapabilities(take.model).supportsGuidanceScale
                                     ? take.guidanceScale == null
                                       ? isZh
                                         ? '自动语气'
@@ -3129,7 +3219,6 @@ export function QuickStudioView({
                                         ? `表现力 ${take.guidanceScale.toFixed(1)}`
                                         : `Expr. ${take.guidanceScale.toFixed(1)}`
                                     : '',
-                                  take.model === 'cosyvoice3-tts' ? '' : '',
                                   Number.isFinite(take.duration)
                                     ? `${take.duration.toFixed(take.duration < 10 ? 1 : 0)}s`
                                     : '',
