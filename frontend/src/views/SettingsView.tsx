@@ -4422,7 +4422,7 @@ export function SettingsView({
                     <div
                       key={`family-${familyKey}`}
                       data-settings-target={familyKey === 'song' && !nativeUnsupported ? 'song-compat' : familyKey}
-                      className={`transition-all ${
+                      className={`model-card transition-all ${
                         (familyKey !== 'song' || nativeUnsupported) && highlightedTarget === familyKey
                           ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
                           : ''
@@ -4634,7 +4634,7 @@ export function SettingsView({
                             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
                             className="overflow-hidden beui-disclosure model-family"
                           >
-                            <div className="divide-y divide-border-subtle">
+                            <div className="space-y-1">
                               {familyKey === 'song' && (
                                 <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs text-ink-muted">
                                   <span>{isZh ? '启用后仅将所选 GGUF 加入歌曲工坊，已下载文件会保留。' : 'Only the enabled GGUF appears alongside native engines. Downloads are kept.'}</span>
@@ -4717,7 +4717,7 @@ export function SettingsView({
                                         ? id
                                         : undefined
                                     }
-                                    className={`relative model-child py-2.5 ${
+                                    className={`relative model-child ${
                                       highlightedTarget === id ? 'bg-amber-500/[0.08]' : ''
                                     }`}
                                   >
@@ -4965,12 +4965,11 @@ export function SettingsView({
                     <div hidden={group !== 'models'} className="space-y-7">
                     <section className="space-y-3">
                       <h2 className="font-display text-sm font-semibold text-ink-secondary">{isZh ? '核心模型' : 'Core models'}</h2>
-                      <ConcentricCard level="outer" padding="none">
-                        <div className="divide-y divide-white/[0.06]">
+                      <div className="space-y-2.5">
                           {/* Breeze-TTS-2 */}
                           <div
                             data-settings-target="breeze"
-                            className={`px-5 py-4 transition-colors ${
+                            className={`model-card px-5 py-4 transition-colors ${
                               highlightedTarget === 'breeze'
                                 ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
                                 : ''
@@ -5118,8 +5117,8 @@ export function SettingsView({
                           </div>
 
                           {!nativeUnsupported && (
-                            <div data-settings-target="song" className={highlightedTarget === 'song'
-                              ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]' : ''}>
+                            <div data-settings-target="song" className={`model-card transition-all ${highlightedTarget === 'song'
+                              ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]' : ''}`}>
                               <button type="button" aria-expanded={expandedFamilies.nativeSong}
                                 onClick={() => toggleFamily('nativeSong')}
                                 className={`${MODEL_ROW_GRID} w-full px-5 py-4 text-left cursor-pointer hover:bg-white/[0.018] transition-colors`}>
@@ -5150,7 +5149,7 @@ export function SettingsView({
                           {/* Stable Audio 3 (Expandable) */}
                           <div
                             data-settings-target="sfx"
-                            className={`transition-all ${
+                            className={`model-card transition-all ${
                               highlightedTarget === 'sfx'
                                 ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
                                 : ''
@@ -5330,7 +5329,7 @@ export function SettingsView({
                                     }`}
                                   >
                                     {(sfxStatus?.legacy_mlx_cache_mb ?? 0) >= 10 && (
-                                      <div className="mx-5 mt-3 mb-1 px-3 py-2 rounded-[8px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] flex flex-wrap items-center justify-between gap-2">
+                                      <div className="mx-1.5 mt-1 mb-2 px-3 py-2 rounded-[8px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] flex flex-wrap items-center justify-between gap-2">
                                         <span className="text-[11.5px] text-[var(--status-amber-ink)]">
                                           {isZh
                                             ? `检测到旧版残缺 MLX 缓存（${((sfxStatus?.legacy_mlx_cache_mb || 0) / 1024).toFixed(2)} GB），现已全平台统一至 audio.cpp GGUF，可安全清理释放空间。`
@@ -5364,7 +5363,7 @@ export function SettingsView({
                                       </div>
                                     )}
 
-                                    <div className="divide-y divide-border-subtle">
+                                    <div className="space-y-1">
                                       {sfxModels.map((m) => {
                                         const isActive = m.id === activeSfxModelId
                                         const f16Cfg = SFX_PRECISION_META[m.id]
@@ -5418,7 +5417,7 @@ export function SettingsView({
                                         )
 
                                         return (
-                                          <div key={m.id} className="relative model-child py-2.5">
+                                          <div key={m.id} className="relative model-child">
                                             <div className={MODEL_ROW_GRID}>
                                               <div className="flex items-start gap-2 min-w-0 pl-12">
                                                 {showChildLicense &&
@@ -5707,8 +5706,7 @@ export function SettingsView({
                               )}
                             </AnimatePresence>
                           </div>
-                        </div>
-                      </ConcentricCard>
+                      </div>
                     </section>
 
                     {/* Section 2: 增强能力包 */}
@@ -5750,8 +5748,7 @@ export function SettingsView({
                         )}
                       </div>
 
-                      <ConcentricCard level="outer" padding="none">
-                        <div className="divide-y divide-white/[0.06]">
+                      <div className="space-y-2.5">
                           {/* Qwen3-ASR + 对齐 */}
                           {renderAddonFamilyRow<AsrModelId>({
                             familyKey: 'asr',
@@ -5886,7 +5883,7 @@ export function SettingsView({
                                       ? addon.id
                                       : undefined
                                 }
-                                className={`px-5 py-4 transition-colors ${
+                                className={`model-card px-5 py-4 transition-colors ${
                                   (addon.id === 'cosyvoice3_vc' && highlightedTarget === 'cosyvoice3')
                                   || ((addon.id === 'sheetsage2' || addon.id.startsWith('magenta_rt')) && highlightedTarget === addon.id)
                                     ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
@@ -6157,7 +6154,7 @@ export function SettingsView({
                             return (
                               <div
                                 data-settings-target="beats"
-                                className={`px-5 py-3 transition-colors ${
+                                className={`model-card px-5 py-3.5 transition-colors ${
                                   highlightedTarget === 'beats'
                                     ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
                                     : ''
@@ -6259,7 +6256,7 @@ export function SettingsView({
                             const sizeLabel = formatCompactSizeMb(sizeGb * 1024)
 
                             return (
-                              <div className="px-5 py-3">
+                              <div className="model-card px-5 py-3.5">
                                 <div className={MODEL_ROW_GRID}>
                                   <div className="flex items-center gap-3 min-w-0">
                                     <div className="w-5 flex items-center justify-center text-[var(--mod-voices)] shrink-0">
@@ -6489,8 +6486,7 @@ export function SettingsView({
                               </div>
                             )
                           })()}
-                        </div>
-                      </ConcentricCard>
+                      </div>
                     </section>
                     </div>
                   </>

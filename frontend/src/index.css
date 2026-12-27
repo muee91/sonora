@@ -1153,15 +1153,47 @@ html[data-theme='light'] [class*='text-amber-500/'] {
   border: 1px solid var(--border-strong);
   border-radius: 14px;
 }
-/* Flatten nested model family sections inside the outer Models card (hairlines, no box-in-box) */
-.model-family {
-  margin: 0 20px 8px;
-  background: transparent;
-  border: 0;
-  border-top: 1px solid var(--border-subtle);
-  border-radius: 0;
+/* Standalone frosted-glass capsule card for each top-level model family. */
+.model-card {
+  border-radius: 14px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--card-glass-shadow);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  overflow: hidden;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
 }
-.model-child, .song-family { padding-inline: 0; }
+/* Soft recessed rounded well for expanded model family children (no row hairlines). */
+.model-family {
+  margin: 0 10px 10px;
+  padding: 6px 4px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+}
+.model-child {
+  padding: 9px 6px;
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+.model-child:hover {
+  background: var(--surface-hover);
+}
+.song-family {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.song-model-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+}
+.song-model-groups .model-family {
+  margin-bottom: 0;
+}
 .model-library-row, .song-model-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 152px 214px;
@@ -1169,21 +1201,30 @@ html[data-theme='light'] [class*='text-amber-500/'] {
   gap: 16px;
 }
 .model-family-title {
-  padding: 12px 0 6px 52px;
+  padding: 6px 6px 2px 58px;
   color: var(--ink-muted);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
 }
-.native-management { margin-inline: 20px; border-top: 1px solid var(--border-subtle); }
+.native-management {
+  margin: 0 10px;
+  padding: 4px 10px 2px;
+  border-top: 0;
+}
 .native-management > .flex { padding-inline: 52px 0; }
 .song-model-row > :first-child { padding-left: 52px; }
 .song-family > div > .space-y-3 { padding-left: 52px; }
 .song-model-row {
-  padding-block: 16px;
+  padding: 11px 6px;
+  border-radius: 8px;
   font-size: 13px;
   line-height: 1.5;
   color: var(--ink-secondary);
+  transition: background-color 0.15s ease;
+}
+.song-model-row:hover {
+  background: var(--surface-hover);
 }
 .song-model-row > [role="status"] {
   display: flex;

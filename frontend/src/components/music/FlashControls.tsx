@@ -647,7 +647,7 @@ export function FlashSettings({ zh, sound, status: s }: {
   )
   return (
     <>
-    <section aria-labelledby="model-family-ACE" className="beui-disclosure model-family song-family divide-y divide-border-subtle">
+    <section aria-labelledby="model-family-ACE" className="beui-disclosure model-family song-family">
       <h3 id="model-family-ACE" className="model-family-title">{zh ? 'ACE 系列' : 'ACE family'}</h3>
       {!step && !yue2 && engineRow}
       {(step || yue2) && s.installed && (
@@ -672,7 +672,7 @@ export function FlashSettings({ zh, sound, status: s }: {
     <StepSettings key={(s.modelsPath ?? "") + ":" + (s.storageTask?.stage ?? '')} task={s.stepTask} download={s.download} speed={s.speed} zh={zh} sound={sound} installing={!!s.installing} busy={s.busy} running={s.running}/>
     </section>
     {s.yuePlan && (
-      <section aria-labelledby="model-family-YuE" className="beui-disclosure model-family song-family divide-y divide-border-subtle">
+      <section aria-labelledby="model-family-YuE" className="beui-disclosure model-family song-family">
         <h3 id="model-family-YuE" className="model-family-title">{zh ? 'YuE 系列' : 'YuE family'}</h3>
       <div className="song-model-row">
         <div className="min-w-0">
