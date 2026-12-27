@@ -1524,10 +1524,7 @@ export function QuickStudioView({
                     <div className="p-3 rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] space-y-2">
                       <div className="flex items-center gap-2.5">
                         <div
-                          className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-bold text-[#08090d]"
-                          style={{
-                            background: `linear-gradient(145deg, ${activeVoice.accent}, ${activeVoice.accent}cc)`,
-                          }}
+                          className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center font-mono-tabular text-[12px] font-semibold bg-[var(--surface-inner)] border border-[var(--border-default)] text-[var(--ink-primary)]"
                         >
                           {activeVoice.code}
                         </div>
@@ -2284,7 +2281,7 @@ export function QuickStudioView({
                   }}
                   className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
                     state.breeze.tightRhythm
-                      ? 'bg-[var(--status-emerald-bg)] text-[var(--status-emerald-ink)] border-[var(--status-emerald-border)]'
+                      ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)]'
                       : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                   }`}
                 >
@@ -2320,7 +2317,7 @@ export function QuickStudioView({
                     }}
                     className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-[6px] font-mono-tabular text-[12px] font-medium border transition-colors cursor-pointer ${
                       preferBf16
-                        ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
+                        ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)]'
                         : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
@@ -2342,7 +2339,7 @@ export function QuickStudioView({
                     }}
                     className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
                       ultimateClone
-                        ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
+                        ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)]'
                         : 'bg-transparent text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
@@ -2360,12 +2357,22 @@ export function QuickStudioView({
                       setRightPanel((p) => (p === 'emotion' ? 'takes' : 'emotion'))
                     }}
                     className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
-                      rightPanel === 'emotion' || emotionActive
-                        ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
-                        : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+                      rightPanel === 'emotion'
+                        ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)]'
+                        : emotionActive
+                          ? 'bg-[var(--surface-inner)] text-[var(--ink-primary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                          : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
-                    <Heart className="w-3 h-3 shrink-0 text-[var(--mod-voice)]" />
+                    {rightPanel !== 'emotion' && emotionActive && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-[var(--signal-accent)] shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <Heart
+                      className={`w-3 h-3 shrink-0 ${rightPanel === 'emotion' ? 'text-current' : 'text-[var(--ink-muted)]'}`}
+                    />
                     <span>
                       {emotionActive
                         ? isZh
@@ -2558,7 +2565,7 @@ export function QuickStudioView({
                   </div>
                 )}
                 {scriptText.trim().length > 300 && quickMode !== 'design' && (
-                  <div className="flex flex-wrap items-center gap-2 text-[12px] text-amber-300">
+                  <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--status-amber-ink)]">
                     <span>
                       {fmt(txt(COPY.quick.longScriptWarning, isZh), {
                         count: scriptText.trim().length,
@@ -2574,7 +2581,7 @@ export function QuickStudioView({
                           setState((prev) => ({ ...prev, activeTab: 'studio', studioMode: 'longform' }))
                         }
                       }}
-                      className="underline underline-offset-2 hover:text-amber-200 cursor-pointer"
+                      className="underline underline-offset-2 hover:opacity-85 cursor-pointer"
                     >
                       {onMoveToLongform
                         ? isZh
@@ -3084,7 +3091,7 @@ export function QuickStudioView({
                           transition={BEUI_SPRING_SNAPPY}
                           className={`p-4 rounded-2xl border transition-colors ${
                             isThisActive
-                              ? 'bg-[var(--surface-inner)] border-[var(--border-default)]'
+                              ? 'bg-[var(--surface-inner)] border-[var(--control-active-border)]'
                               : 'bg-[var(--surface-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                           }`}
                         >
@@ -3217,7 +3224,7 @@ export function QuickStudioView({
                                 className="px-2 text-[12px] gap-1 whitespace-nowrap shrink-0"
                                 onClick={() => handleReuseTake(take)}
                               >
-                                <RefreshCw className="w-3 h-3 text-amber-400 shrink-0" />
+                                <RefreshCw className="w-3 h-3 opacity-75 shrink-0" />
                                 <span>{isZh ? '复用' : 'Reuse'}</span>
                               </PillButton>
                               {onSendToVoiceConvert && (
@@ -3235,7 +3242,7 @@ export function QuickStudioView({
                                     })
                                   }
                                 >
-                                  <AudioLines className="w-3 h-3 text-[var(--mod-vc)] shrink-0" />
+                                  <AudioLines className="w-3 h-3 opacity-75 shrink-0" />
                                   <span>{isZh ? '变声' : 'Convert'}</span>
                                 </PillButton>
                               )}

@@ -120,8 +120,8 @@ export function WaveformPlayer({
   const liveProgress =
     isActive && duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0
   const progress = scrubRatio !== null ? scrubRatio : liveProgress
-  const activeColor = accent === 'emerald' ? 'bg-emerald-400' : 'bg-amber-400'
-  const activeGlow = accent === 'emerald' ? 'bg-emerald-400/50' : 'bg-amber-400/50'
+  const activeColor = accent === 'emerald' ? 'bg-emerald-400' : 'bg-[var(--signal-accent)]'
+  const activeGlow = accent === 'emerald' ? 'bg-emerald-400/50' : 'bg-[var(--signal-accent)]/45'
   const heightCls = compact ? 'h-7' : 'h-10'
 
   const ratioFromClientX = (clientX: number): number => {

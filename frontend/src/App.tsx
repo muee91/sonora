@@ -4476,8 +4476,8 @@ export function App() {
                   onClick={handleToggle}
                   className={`no-drag inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] border text-[12px] font-medium transition-colors cursor-pointer shrink-0 ${
                     activeOpen
-                      ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
-                      : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-amber-300 hover:text-amber-200 hover:border-amber-400/35'
+                      ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
+                      : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
@@ -4532,7 +4532,7 @@ export function App() {
                       }
                     }}
                     className={`relative w-7 h-7 rounded-[6px] inline-flex items-center justify-center transition-colors cursor-pointer ${
-                      active ? 'text-[var(--signal-accent)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                      active ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
                     {active && (

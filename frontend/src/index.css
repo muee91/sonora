@@ -52,6 +52,9 @@
   --color-status-rose-bg: var(--status-rose-bg);
   --color-status-rose-border: var(--status-rose-border);
   --color-status-rose-ink: var(--status-rose-ink);
+  --color-control-active-bg: var(--control-active-bg);
+  --color-control-active-border: var(--control-active-border);
+  --color-control-active-ink: var(--control-active-ink);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -112,48 +115,51 @@
 
 @layer base {
   :root {
-    /* A · Swiss Obsidian (Precision Dark — Linear / Logic Pro / Ableton) */
-    --bg-canvas: #0b0c0e;
-    --bg-sidebar: #0e1013;
-    --bg-surface: #131519;
-    --bg-elevated: #1a1d22;
-    --bg-recessed: #0f1114;
-    --border-hairline: rgba(255, 255, 255, 0.06);
-    --border-strong: rgba(255, 255, 255, 0.14);
-    /* Signal amber reserved for primary CTA, playhead, live recording & active indicator (<=10% area) */
-    --signal-accent: #e59328;
-    --signal-accent-soft: #f0a848;
-    --tab-indicator: #e59328;
-    --accent-amber: #e59328;
-    --accent-amber-soft: #f0a848;
+    /* A · Warm Graphite Obsidian (Precision Dark — Single neutral family + single calibrated Sonora amber) */
+    --bg-canvas: #0c0c0e;
+    --bg-sidebar: #101013;
+    --bg-surface: #151519;
+    --bg-elevated: #1f1f24;
+    --bg-recessed: #111114;
+    --border-hairline: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.17);
+    /* Signal amber reserved for primary CTA, playhead, live recording & active indicator */
+    --signal-accent: #e89b32;
+    --signal-accent-soft: #f0ac4a;
+    --tab-indicator: #e89b32;
+    --accent-amber: #e89b32;
+    --accent-amber-soft: #f0ac4a;
     --accent-emerald: #10b981;
-    --text-primary: #f2f3f5;
-    --text-secondary: #a8aeba;
-    --text-muted: #828997;
+    --text-primary: #f3f2ef;
+    --text-secondary: #aeaea8;
+    --text-muted: #7f7f7a;
     --view-pb: 20px;
-    /* Semantic surface & ink tokens (Dark Obsidian) */
-    --surface-canvas: #0b0c0e;
-    --surface-sidebar: #0e1013;
-    --surface-card: #131519;
-    --surface-elevated: #171a20;
-    --surface-inner: #1a1d22;
-    --surface-recessed: #0f1114;
+    /* Semantic surface & ink tokens (Warm Graphite Obsidian) */
+    --surface-canvas: #0c0c0e;
+    --surface-sidebar: #101013;
+    --surface-card: #151519;
+    --surface-elevated: #1b1b20;
+    --surface-inner: #1f1f24;
+    --surface-recessed: #111114;
     --surface-hover: rgba(255, 255, 255, 0.055);
-    --seg-active-bg: #313744;
-    --seg-active-border: rgba(255, 255, 255, 0.22);
-    --seg-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.09);
-    --ink-primary: #f2f3f5;
-    --ink-secondary: #b1b7c3;
-    --ink-muted: #858c9a;
-    --border-subtle: rgba(255, 255, 255, 0.06);
-    --border-strong: rgba(255, 255, 255, 0.14);
-    --border-default: rgba(255, 255, 255, 0.095);
+    --seg-active-bg: #29292f;
+    --seg-active-border: rgba(255, 255, 255, 0.14);
+    --seg-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --ink-primary: #f3f2ef;
+    --ink-secondary: #aeaea8;
+    --ink-muted: #7f7f7a;
+    --border-subtle: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.17);
+    --border-default: rgba(255, 255, 255, 0.11);
     --status-emerald-bg: rgba(16, 185, 129, 0.11);
     --status-emerald-border: rgba(52, 211, 153, 0.28);
     --status-emerald-ink: #6ee7b7;
-    --status-amber-bg: rgba(232, 108, 44, 0.12);
-    --status-amber-border: rgba(240, 138, 82, 0.30);
-    --status-amber-ink: #f5b38c;
+    --status-amber-bg: rgba(232, 155, 50, 0.12);
+    --status-amber-border: rgba(232, 155, 50, 0.34);
+    --status-amber-ink: #f3be6b;
+    --control-active-bg: rgba(232, 155, 50, 0.12);
+    --control-active-border: rgba(232, 155, 50, 0.34);
+    --control-active-ink: #f3be6b;
     --status-sky-bg: rgba(14, 165, 233, 0.11);
     --status-sky-border: rgba(56, 189, 248, 0.28);
     --status-sky-ink: #7dd3fc;
@@ -167,27 +173,27 @@
     --mod-cover: #a88cd9;
     --mod-vc: #dc828c;
     --mod-voices: #d4a46a;
-    /* shadcn & beUI semantic bridge (Dark Obsidian — Refined Amber primary CTA) */
-    --background: #0b0c0e;
-    --foreground: #f2f3f5;
-    --card: #131519;
-    --card-foreground: #f2f3f5;
-    --popover: #16181d;
-    --popover-foreground: #f2f3f5;
-    --primary: #e59328;
-    --primary-hover: #f0a33c;
-    --primary-foreground: #0b0c0e;
-    --secondary: #1a1d22;
-    --secondary-foreground: #e5e8ed;
-    --muted: #171a1f;
-    --muted-foreground: #8c93a1;
+    /* shadcn & beUI semantic bridge (Warm Graphite Obsidian — Unified Sonora Amber) */
+    --background: #0c0c0e;
+    --foreground: #f3f2ef;
+    --card: #151519;
+    --card-foreground: #f3f2ef;
+    --popover: #1b1b20;
+    --popover-foreground: #f3f2ef;
+    --primary: #e89b32;
+    --primary-hover: #f0ac4a;
+    --primary-foreground: #141008;
+    --secondary: #1f1f24;
+    --secondary-foreground: #e8e7e2;
+    --muted: #18181d;
+    --muted-foreground: #7f7f7a;
     --accent: rgba(255, 255, 255, 0.06);
-    --accent-foreground: #f2f3f5;
+    --accent-foreground: #f3f2ef;
     --destructive: #f43f5e;
     --destructive-foreground: #fff1f2;
-    --border: rgba(255, 255, 255, 0.075);
-    --input: rgba(255, 255, 255, 0.10);
-    --ring: rgba(229, 147, 40, 0.65);
+    --border: rgba(255, 255, 255, 0.11);
+    --input: rgba(255, 255, 255, 0.11);
+    --ring: rgba(232, 155, 50, 0.55);
   }
 
   body.has-audio-dock {
@@ -388,7 +394,7 @@ input[type='range'].beui-slider::-webkit-slider-thumb {
   border-radius: 9999px;
   background: var(--signal-accent);
   border: 2px solid var(--surface-canvas);
-  box-shadow: 0 0 0 1px rgba(232, 108, 44, 0.35), 0 2px 8px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 1px rgba(232, 155, 50, 0.35), 0 2px 8px rgba(0, 0, 0, 0.45);
   margin-top: -5.5px;
   transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -409,7 +415,7 @@ input[type='range'].beui-slider::-moz-range-thumb {
   border-radius: 9999px;
   background: var(--signal-accent);
   border: 2px solid var(--surface-canvas);
-  box-shadow: 0 0 0 1px rgba(232, 108, 44, 0.35), 0 2px 8px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 1px rgba(232, 155, 50, 0.35), 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
 /* Slim, refined dock volume control (zero oversized knob noise) */
@@ -536,11 +542,11 @@ html[data-theme='light'] {
   --bg-recessed: #eae6de;
   --border-hairline: rgba(28, 27, 25, 0.085);
   --border-strong: rgba(28, 27, 25, 0.17);
-  --signal-accent: #d97706;
-  --signal-accent-soft: #e59328;
-  --tab-indicator: #d97706;
-  --accent-amber: #d97706;
-  --accent-amber-soft: #e59328;
+  --signal-accent: #d47e12;
+  --signal-accent-soft: #e89b32;
+  --tab-indicator: #d47e12;
+  --accent-amber: #d47e12;
+  --accent-amber-soft: #e89b32;
   --accent-emerald: #2d7a58;
   --text-primary: #1c1b19;
   --text-secondary: #555049;
@@ -565,9 +571,12 @@ html[data-theme='light'] {
   --status-emerald-bg: #edf4ef;
   --status-emerald-border: rgba(45, 122, 88, 0.28);
   --status-emerald-ink: #256447;
-  --status-amber-bg: #fdf3e1;
-  --status-amber-border: rgba(217, 119, 6, 0.30);
-  --status-amber-ink: #92400e;
+  --status-amber-bg: rgba(212, 126, 18, 0.10);
+  --status-amber-border: rgba(212, 126, 18, 0.32);
+  --status-amber-ink: #9a5406;
+  --control-active-bg: rgba(212, 126, 18, 0.10);
+  --control-active-border: rgba(212, 126, 18, 0.32);
+  --control-active-ink: #9a5406;
   --status-sky-bg: #eef3f7;
   --status-sky-border: rgba(31, 108, 159, 0.26);
   --status-sky-ink: #1f5c87;
@@ -588,9 +597,9 @@ html[data-theme='light'] {
   --card-foreground: #1c1b19;
   --popover: rgba(250, 248, 244, 0.98);
   --popover-foreground: #1c1b19;
-  --primary: #e59328;
-  --primary-hover: #f0a33c;
-  --primary-foreground: #181208;
+  --primary: #d47e12;
+  --primary-hover: #c2710d;
+  --primary-foreground: #ffffff;
   --secondary: #eae6de;
   --secondary-foreground: #2e2b27;
   --muted: #eae6de;
@@ -601,7 +610,7 @@ html[data-theme='light'] {
   --destructive-foreground: #faf8f4;
   --border: rgba(28, 27, 25, 0.09);
   --input: rgba(28, 27, 25, 0.14);
-  --ring: rgba(217, 119, 6, 0.55);
+  --ring: rgba(212, 126, 18, 0.50);
 }
 
 html[data-theme='light'],
@@ -987,17 +996,17 @@ html.theme-transitioning::view-transition-new(root) {
   z-index: 2;
 }
 
-/* Dark-theme placeholder floor: lift every dark input/textarea placeholder to #8a93a6 (≥5.7:1). */
+/* Dark-theme placeholder floor: warm neutral graphite ink (matches Warm Graphite Obsidian). */
 html:not([data-theme='light']) input::placeholder,
 html:not([data-theme='light']) textarea::placeholder {
-  color: #8a93a6 !important;
+  color: #8c8c88 !important;
   opacity: 1;
 }
 
-/* Light-theme amber-500 text (icon/line accent) -> Braun burnt sienna. */
+/* Light-theme amber-500 text (icon/line accent) -> harmonized deep Sonora amber. */
 html[data-theme='light'] [class~='text-amber-500'],
 html[data-theme='light'] [class*='text-amber-500/'] {
-  color: #c24b22 !important;
+  color: #b8680a !important;
 }
 
 /* 60/120fps GPU-driven lyric sweep (no React tick jitter, pauses seamlessly via animation-play-state) */

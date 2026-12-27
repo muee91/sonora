@@ -1709,15 +1709,23 @@ export function VoiceConvertView({
                     setTuneOpen((v) => !v)
                   }}
                   className={`inline-flex items-center gap-1.5 h-10 px-3 rounded-[8px] text-[12.5px] font-medium border transition-colors cursor-pointer ${
-                    tuneOpen || hasCustomVcTune
-                      ? 'bg-[var(--surface-hover)] text-[var(--ink-primary)] border-[var(--border-strong)]'
-                      : 'bg-[var(--surface-recessed)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
+                    tuneOpen
+                      ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)]'
+                      : hasCustomVcTune
+                        ? 'bg-[var(--surface-inner)] text-[var(--ink-primary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                        : 'bg-[var(--surface-recessed)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
+                  {!tuneOpen && hasCustomVcTune && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-[var(--signal-accent)] shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
                   <SlidersHorizontal className="w-3.5 h-3.5 opacity-80" />
                   <span>{isZh ? '换声微调' : 'Tuning'}</span>
                   {numInferenceSteps > 10 && (
-                    <span className="font-mono-tabular text-[12px] text-amber-300">
+                    <span className="font-mono-tabular text-[12px] text-[var(--control-active-ink)]">
                       {numInferenceSteps}{isZh ? '步' : 'st'}
                     </span>
                   )}
@@ -1904,7 +1912,7 @@ export function VoiceConvertView({
                         transition={BEUI_SPRING_SNAPPY}
                         className={`p-4 rounded-2xl border transition-colors ${
                           isThisActive
-                            ? 'bg-[var(--surface-inner)] border-amber-400/35 ring-1 ring-amber-400/15'
+                            ? 'bg-[var(--surface-inner)] border-[var(--control-active-border)]'
                             : 'bg-[var(--surface-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                         }`}
                       >

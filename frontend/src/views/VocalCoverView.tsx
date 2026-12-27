@@ -1436,16 +1436,21 @@ export function VocalCoverView({
                       setTuningOpen((v) => !v)
                     }}
                     className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[6px] border text-[12px] font-medium transition-colors cursor-pointer shrink-0 ${
-                      tuningOpen || isTuningCustomized
-                        ? 'bg-status-amber-bg border-status-amber-border text-status-amber-ink'
-                        : 'bg-transparent border-[var(--border-default)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                      tuningOpen
+                        ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
+                        : isTuningCustomized
+                          ? 'bg-[var(--surface-inner)] border-[var(--border-default)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                          : 'bg-transparent border-[var(--border-default)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                     }`}
                   >
+                    {!tuningOpen && isTuningCustomized && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-[var(--signal-accent)] shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
                     <SlidersHorizontal className="w-3 h-3" />
                     <span>{isZh ? '翻唱微调' : 'Tuning'}</span>
-                    {isTuningCustomized && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                    )}
                     <ChevronDown
                       className={`w-3 h-3 transition-transform duration-200 ${tuningOpen ? 'rotate-180' : ''}`}
                     />

@@ -337,13 +337,13 @@ export function VocalCuePicker({
           compact
             ? `h-7 px-2.5 rounded-[6px] border text-[11.5px] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                 active
-                  ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                  ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
                   : 'bg-[var(--surface-inner)] border-[var(--border-default)] hover:border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
               }`
             : `h-6.5 px-2.5 rounded-[6px] border text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                 active
-                  ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)] ring-1 ring-[var(--ring)]'
-                  : 'bg-[var(--status-amber-bg)] hover:opacity-90 border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                  ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
+                  : 'bg-[var(--surface-inner)] hover:bg-[var(--surface-hover)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
               }`
         }
       >
@@ -735,17 +735,17 @@ export function StylePresetPicker({
           compact
             ? `h-7 px-2.5 rounded-[6px] border text-[11.5px] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                 active
-                  ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                  ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
                   : 'bg-[var(--surface-inner)] border-[var(--border-default)] hover:border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
               }`
             : `h-9 px-3 rounded-[8px] border text-[12.5px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
                 active
-                  ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                  ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
                   : 'bg-[var(--surface-inner)] hover:bg-[var(--surface-hover)] border-[var(--border-default)] text-[var(--ink-primary)]'
               }`
         }
       >
-        <Wand2 className="w-3.5 h-3.5 text-[var(--mod-voice)]" />
+        <Wand2 className={`w-3.5 h-3.5 ${active ? 'text-current' : 'text-[var(--ink-muted)]'}`} />
         <span>{isZh ? '语气预设' : 'Presets'}</span>
       </button>
 

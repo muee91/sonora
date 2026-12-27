@@ -479,8 +479,7 @@ export function BreezeTunePopover({
         ? '微调 / LoRA'
         : 'Tune / LoRA'
 
-  const isHighlighted =
-    active ||
+  const isCustomized =
     (caps.supportsGuidanceScale && tuning.mode === 'custom') ||
     (caps.supportsSeed && tuning.seed !== null) ||
     hasLora
@@ -499,21 +498,31 @@ export function BreezeTunePopover({
         className={`inline-flex items-center justify-between gap-2 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
           fullWidth ? 'w-full' : ''
         } ${
-          isHighlighted
-            ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
-            : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+          active
+            ? 'bg-[var(--control-active-bg)] text-[var(--control-active-ink)] border-[var(--control-active-border)]'
+            : isCustomized
+              ? 'bg-[var(--surface-inner)] text-[var(--ink-primary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
+              : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
         }`}
       >
         <span className="inline-flex items-center gap-1.5">
-          <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--mod-voice)]" />
+          {!active && isCustomized && (
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-[var(--signal-accent)] shrink-0"
+              aria-hidden="true"
+            />
+          )}
+          <SlidersHorizontal
+            className={`w-3.5 h-3.5 ${active ? 'text-current' : 'text-[var(--ink-muted)]'}`}
+          />
           <span className="font-mono-tabular">{triggerLabel}</span>
           {caps.supportsSeed && tuning.seed !== null && (
-            <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-[4px] bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)]">
+            <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-[4px] bg-[var(--control-active-bg)] text-[var(--control-active-ink)]">
               #{tuning.seed}
             </span>
           )}
           {hasLora && caps.supportsGuidanceScale && (
-            <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-[4px] bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)]">
+            <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-[4px] bg-[var(--control-active-bg)] text-[var(--control-active-ink)]">
               LoRA
             </span>
           )}

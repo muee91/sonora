@@ -2146,12 +2146,14 @@ export function SfxView({
                   }}
                   className={`w-full flex items-center justify-between px-3 py-2 rounded-[8px] text-[12px] font-medium border cursor-pointer transition-colors ${
                     advancedOpen
-                      ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                      ? 'bg-[var(--control-active-bg)] border-[var(--control-active-border)] text-[var(--control-active-ink)]'
                       : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                   }`}
                 >
                   <span className="inline-flex items-center gap-2 whitespace-nowrap shrink-0">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--mod-sfx)] shrink-0" />
+                    <SlidersHorizontal
+                      className={`w-3.5 h-3.5 shrink-0 ${advancedOpen ? 'text-current' : 'text-[var(--ink-muted)]'}`}
+                    />
                     <span>{isZh ? '生成参数' : 'Generation Params'}</span>
                   </span>
                   <span
