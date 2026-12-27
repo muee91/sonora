@@ -47,6 +47,13 @@ import {
   resolveSfxAutoTranslate,
   type SfxAudioGuideMode,
 } from '../lib/speechCapabilities'
+import {
+  durationToSliderPos,
+  estimateClientAutoDuration,
+  formatSfxDuration,
+  getSfxDurationChips,
+  sliderPosToDuration,
+} from '../lib/sfxDuration'
 import { apiPost, apiPostForm, safeFileStem } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
 import { useFocusTrap } from '../lib/hooks/use-focus-trap'
@@ -522,6 +529,8 @@ export function SfxView({
   const filteredTakes = sfxTakes.filter((item) => (item.trackType || 'sfx') === trackType)
 
   const [prompt, setPrompt] = useState('')
+  const [editingDuration, setEditingDuration] = useState(false)
+  const [durationDraft, setDurationDraft] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [popCoords, setPopCoords] = useState<{
     left: number
@@ -625,10 +634,28 @@ export function SfxView({
   const activeModelId = sfxStatus?.active_model_id || 'medium'
   const activeModelInfo = models.find((m) => m.id === activeModelId)
   const maxDuration = Math.max(1, Math.round(activeModelInfo?.max_duration || sfxStatus?.max_duration || 120))
-  const durationChips = [5, 15, 30, 60, 120, 240, 380].filter((d) => d <= maxDuration)
-  const clampedDuration = Math.min(maxDuration, Math.max(1, Number(sfxCfg.duration) || 8))
+  const isAutoDuration = typeof sfxCfg.duration === 'number' && sfxCfg.duration <= 0
+  const autoPreview = useMemo(
+    () => estimateClientAutoDuration(prompt, trackType, maxDuration),
+    [prompt, trackType, maxDuration],
+  )
+  const durationChips = getSfxDurationChips(trackType, maxDuration)
+  const clampedDuration = isAutoDuration
+    ? autoPreview.seconds
+    : Math.min(maxDuration, Math.max(1, Number(sfxCfg.duration) || 8))
   const canLoopCrossfade = trackType === 'instrument' || trackType === 'sfx'
   const showBpmCalculator = trackType === 'instrument' || trackType === 'music'
+
+  const commitDurationDraft = () => {
+    setEditingDuration(false)
+    const raw = durationDraft.trim()
+    if (!raw) return
+    const parsed = parseFloat(raw)
+    if (!Number.isFinite(parsed)) return
+    const next = Math.min(maxDuration, Math.max(1, Math.round(parsed * 10) / 10))
+    setCalcBars(null)
+    updateSfx({ duration: next })
+  }
 
   const applyBpmBars = (nextBpm: number, bars: number) => {
     const safeBpm = Math.max(60, Math.min(180, Math.round(nextBpm) || 120))
@@ -778,7 +805,11 @@ export function SfxView({
     if (rec && !rtReady) return onOpenSettings('magenta_rt3')
     if (rec && (!rec.sourceUrl || uploading)) return recordingInput.current?.click()
     const activePrompt = (override?.prompt ?? prompt).trim()
-    const activeDuration = Math.min(maxDuration, Math.max(1, override?.duration ?? sfxCfg.duration))
+    const sendAuto = isAutoDuration && override?.duration === undefined
+    const activeDuration = sendAuto
+      ? 0
+      : Math.min(maxDuration, Math.max(1, override?.duration ?? clampedDuration))
+    const fallbackDuration = Math.min(maxDuration, Math.max(1, override?.duration ?? clampedDuration))
     const activeType = override?.trackType ?? trackType
     const activeSteps = override?.steps ?? sfxCfg.steps
     const activeCfg = override?.cfgScale ?? sfxCfg.cfgScale
@@ -816,7 +847,7 @@ export function SfxView({
           ? parsedSeed
           : null
     const variant = (seed: number | null) => ({
-      accompaniment: rec, prompt: activePrompt, duration: activeDuration, trackType: activeType,
+      accompaniment: rec, prompt: activePrompt, duration: fallbackDuration, trackType: activeType,
       steps: activeSteps, cfgScale: activeCfg, negativePrompt: activeNegative,
       loopCrossfade: activeLoopCrossfade, seed,
     })
@@ -861,11 +892,11 @@ export function SfxView({
                 enabled: true,
                 mode: guideMode,
                 sourceAudioUrl: guideSourceUrl,
-                sourceDuration: guideSourceDuration || activeDuration,
+                sourceDuration: guideSourceDuration || fallbackDuration,
                 targetDuration:
                   guideMode === 'continue'
-                    ? Math.min(maxDuration, Math.max((guideSourceDuration || 8) + 4, activeDuration))
-                    : activeDuration,
+                    ? Math.min(maxDuration, Math.max((guideSourceDuration || 8) + 4, fallbackDuration))
+                    : fallbackDuration,
                 initNoiseLevel: guideNoiseLevel,
                 inpaintStartSec: guideInpaintStart,
                 inpaintEndSec: guideInpaintEnd,
@@ -944,7 +975,7 @@ export function SfxView({
         accompaniment: rec,
         negativePrompt: rec ? '' : res.negative_prompt || activeNegative,
         audioUrl: normalizeAudioUrl(res.audio_url),
-        duration: res.duration || activeDuration,
+        duration: res.duration || fallbackDuration,
         sampleRate: res.sample_rate || 44100,
         steps: res.steps ?? activeSteps,
         cfgScale: res.cfg_scale ?? activeCfg,
@@ -1888,11 +1919,14 @@ export function SfxView({
                 )}
               </div>
 
-              {/* Duration Slider (1 – up to 380s on Medium) + Quick Chips + BPM×Bars Calculator (Rule #8) */}
+              {/* Duration: Auto + Piecewise Non-Linear Slider + Click-to-Edit Input + Mode-Aware Chips (Rule #7/#8) */}
               <ConcentricCard level="recessed" padding="sm" className="space-y-2 shrink-0">
-                {(canLoopCrossfade || clampedDuration >= 120) && (
-                  <div className="flex items-center justify-between gap-2">
-                    {canLoopCrossfade ? (
+                <div className="flex items-center justify-between gap-2 min-h-[26px]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[12px] font-medium text-[var(--ink-secondary)] shrink-0">
+                      {isZh ? '目标时长' : 'Duration'}
+                    </span>
+                    {canLoopCrossfade && (
                       <button
                         type="button"
                         aria-pressed={Boolean(sfxCfg.loopCrossfade)}
@@ -1901,37 +1935,129 @@ export function SfxView({
                           playUiSound('switch', soundEnabled)
                           updateSfx({ loopCrossfade: !sfxCfg.loopCrossfade })
                         }}
-                        className={`inline-flex items-center gap-1.5 h-6.5 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer select-none ${
+                        className={`inline-flex items-center gap-1 h-6 px-2 rounded-[6px] text-[11.5px] font-medium border transition-colors cursor-pointer select-none shrink-0 ${
                           sfxCfg.loopCrossfade
                             ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
-                            : 'bg-transparent border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                            : 'bg-transparent border-[var(--border-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                         }`}
                       >
                         <Repeat className="w-3 h-3 shrink-0" />
-                        <span>{isZh ? '无缝循环' : 'Seamless Loop'}</span>
+                        <span>{isZh ? '无缝循环' : 'Loop'}</span>
                       </button>
-                    ) : <span />}
-                    {clampedDuration >= 120 && (
-                      <span className="font-mono-tabular text-[12px] text-amber-300/80">
-                        {formatDurationMinutes(clampedDuration)}
-                      </span>
                     )}
                   </div>
-                )}
+
+                  {editingDuration ? (
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      <input
+                        type="number"
+                        autoFocus
+                        min={1}
+                        max={maxDuration}
+                        step={0.5}
+                        aria-label={isZh ? '输入目标时长（秒）' : 'Enter duration in seconds'}
+                        value={durationDraft}
+                        onChange={(e) => setDurationDraft(e.target.value)}
+                        onBlur={commitDurationDraft}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            commitDurationDraft()
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault()
+                            setEditingDuration(false)
+                          }
+                        }}
+                        className="w-[62px] h-6.5 px-1.5 rounded-[6px] bg-[var(--surface-card)] border border-[var(--control-active-border)] font-mono-tabular text-[12px] text-[var(--ink-primary)] text-right focus:outline-none"
+                      />
+                      <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">s</span>
+                    </div>
+                  ) : isAutoDuration ? (
+                    <button
+                      type="button"
+                      title={
+                        isZh
+                          ? '点击改为手动输入秒数（支持在提示词里直接写“3秒”“15秒”）'
+                          : 'Click to set manual seconds (or write duration in your prompt)'
+                      }
+                      onClick={() => {
+                        playUiSound('tick', soundEnabled)
+                        setDurationDraft(String(autoPreview.seconds))
+                        setEditingDuration(true)
+                      }}
+                      className="inline-flex items-center gap-1 h-6.5 px-2 rounded-[6px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] font-mono-tabular text-[11.5px] font-medium text-[var(--status-amber-ink)] hover:opacity-90 cursor-pointer shrink-0"
+                    >
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      <span>
+                        {autoPreview.fromPrompt
+                          ? isZh
+                            ? `自动 · 识别 ${formatSfxDuration(autoPreview.seconds)}`
+                            : `Auto · ${formatSfxDuration(autoPreview.seconds)}`
+                          : isZh
+                            ? `自动 · 约 ${formatSfxDuration(autoPreview.seconds)}`
+                            : `Auto · ~${formatSfxDuration(autoPreview.seconds)}`}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      title={isZh ? '点击直接输入精确秒数' : 'Click to enter exact seconds'}
+                      onClick={() => {
+                        playUiSound('tick', soundEnabled)
+                        setDurationDraft(clampedDuration % 1 === 0 ? clampedDuration.toFixed(0) : clampedDuration.toFixed(1))
+                        setEditingDuration(true)
+                      }}
+                      className="inline-flex items-center gap-1 h-6.5 px-2 rounded-[6px] bg-transparent hover:bg-[var(--surface-hover)] border border-transparent hover:border-[var(--border-subtle)] font-mono-tabular text-[12.5px] font-medium text-[var(--ink-primary)] cursor-text shrink-0 transition-colors"
+                    >
+                      <span>{formatSfxDuration(clampedDuration)}</span>
+                      {clampedDuration >= 120 && (
+                        <span className="text-[11px] text-[var(--ink-muted)]">
+                          ({Math.round(clampedDuration)}s)
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </div>
+
                 <InlineSlider
-                  label={isZh ? '目标时长' : 'Duration'}
-                  min={1}
-                  max={maxDuration}
+                  label=""
+                  aria-label={isZh ? '目标时长' : 'Duration'}
+                  min={0}
+                  max={100}
                   step={0.5}
-                  value={clampedDuration}
-                  onValueChange={(v) => {
+                  value={durationToSliderPos(clampedDuration, maxDuration)}
+                  onValueChange={(pos) => {
                     setCalcBars(null)
-                    updateSfx({ duration: v })
+                    updateSfx({ duration: sliderPosToDuration(pos, maxDuration) })
                   }}
-                  format={(v) => `${v % 1 === 0 ? v.toFixed(0) : v.toFixed(1)}s`}
+                  format={(pos) => formatSfxDuration(sliderPosToDuration(pos, maxDuration))}
+                  formatValueText={(pos) => formatSfxDuration(sliderPosToDuration(pos, maxDuration))}
                   showTicks={false}
                 />
+
                 <div className="flex items-center justify-between gap-1">
+                  <button
+                    type="button"
+                    aria-pressed={isAutoDuration}
+                    title={
+                      isZh
+                        ? '自动识别文案里的秒数，或按声音类型与 LLM 推荐最佳时长'
+                        : 'Auto-detect duration from prompt text or sound acoustics'
+                    }
+                    onClick={() => {
+                      playUiSound('tick', soundEnabled)
+                      setCalcBars(null)
+                      setEditingDuration(false)
+                      updateSfx({ duration: 0 })
+                    }}
+                    className={`flex-1 min-w-0 h-6.5 px-1 rounded-[6px] text-[12px] transition-colors cursor-pointer border whitespace-nowrap ${
+                      isAutoDuration
+                        ? 'bg-[var(--seg-active-bg)] border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)] text-[var(--ink-primary)] font-medium'
+                        : 'bg-transparent border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {isZh ? '自动' : 'Auto'}
+                  </button>
                   {durationChips.map((sec) => (
                     <button
                       key={sec}
@@ -1940,10 +2066,11 @@ export function SfxView({
                       onClick={() => {
                         playUiSound('tick', soundEnabled)
                         setCalcBars(null)
+                        setEditingDuration(false)
                         updateSfx({ duration: sec })
                       }}
-                      className={`flex-1 min-w-0 h-6.5 px-1 rounded-[6px] font-mono-tabular text-[12px] transition-colors cursor-pointer border ${
-                        Math.abs(clampedDuration - sec) < 0.05
+                      className={`flex-1 min-w-0 h-6.5 px-1 rounded-[6px] font-mono-tabular text-[12px] transition-colors cursor-pointer border whitespace-nowrap ${
+                        !isAutoDuration && Math.abs(clampedDuration - sec) < 0.05
                           ? 'bg-[var(--seg-active-bg)] border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)] text-[var(--ink-primary)] font-medium'
                           : 'bg-transparent border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                       }`}

@@ -158,6 +158,66 @@ class SfxPostprocessAndDuckMixTests(unittest.TestCase):
         self.assertEqual(backend.calls[1][1]["voice_url"], "/workspace_audio/takes/latest_voice.wav")
         self.assertEqual(backend.calls[1][1]["bgm_url"], "/workspace_audio/sfx/focused.wav")
 
+    def test_auto_sfx_duration_extraction_and_heuristics(self):
+        self.assertEqual(sfx_routes._extract_prompt_duration_sec("3秒清脆门铃"), 3.0)
+        self.assertEqual(sfx_routes._extract_prompt_duration_sec("12.5s wind whoosh"), 12.5)
+        self.assertEqual(sfx_routes._extract_prompt_duration_sec("1.5 min rain bed"), 90.0)
+        self.assertIsNone(sfx_routes._extract_prompt_duration_sec("雨夜窗檐滴落声"))
+
+        dur, src = sfx_routes._estimate_auto_sfx_duration("18秒海浪声", "sfx", 380.0, llm_hint=9.0)
+        self.assertEqual((dur, src), (18.0, "prompt"))
+
+        dur, src = sfx_routes._estimate_auto_sfx_duration("温柔氛围", "sfx", 380.0, llm_hint=11.5)
+        self.assertEqual((dur, src), (11.5, "llm"))
+
+        dur, src = sfx_routes._estimate_auto_sfx_duration("清脆快门声一下", "sfx", 380.0)
+        self.assertEqual((dur, src), (3.0, "heuristic"))
+
+        dur, src = sfx_routes._estimate_auto_sfx_duration("京都枯山水庭院细雨环境音", "sfx", 380.0)
+        self.assertEqual((dur, src), (15.0, "heuristic"))
+
+        dur, src = sfx_routes._estimate_auto_sfx_duration("90 BPM 钢琴分解和弦", "instrument", 380.0)
+        self.assertEqual((dur, src), (12.0, "heuristic"))
+
+        dur, src = sfx_routes._estimate_auto_sfx_duration("深夜播客温暖配乐", "music", 380.0)
+        self.assertEqual((dur, src), (45.0, "heuristic"))
+
+    def test_api_sfx_generate_resolves_auto_duration(self):
+        fake_mgr = mock.MagicMock()
+        fake_mgr.get_active_model_id.return_value = "medium"
+
+        def _fake_generate(**kwargs):
+            _write_tone_wav(kwargs["out_path"], duration=0.5)
+            return {
+                "ok": True,
+                "sample_rate": 44100,
+                "duration": kwargs["duration"],
+                "elapsed_sec": 0.1,
+                "seed": 42,
+                "steps": 12,
+                "cfg_scale": 2.5,
+                "effective_prompt": kwargs["prompt"],
+                "track_type": kwargs["track_type"],
+                "normalized": True,
+                "lufs_normalized": True,
+            }
+
+        fake_mgr.generate.side_effect = _fake_generate
+        with (
+            mock.patch.object(server, "SFX_DIR", self.sfx_dir),
+            mock.patch.object(server, "sfx_manager", fake_mgr),
+            mock.patch.object(sfx_routes, "_sfx_llm_is_available", return_value=False),
+        ):
+            res = sfx_routes.api_sfx_generate(
+                sfx_routes.SfxGenerateReq(prompt="清脆门铃响一声", duration=0.0, track_type="sfx")
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["auto_duration"])
+        self.assertEqual(res["auto_duration_source"], "heuristic")
+        self.assertEqual(res["resolved_duration"], 3.0)
+        self.assertEqual(fake_mgr.generate.call_args.kwargs["duration"], 3.0)
+
 
 if __name__ == "__main__":
     unittest.main()

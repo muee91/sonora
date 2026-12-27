@@ -12596,6 +12596,7 @@ SFX_PROMPT_SCHEMA = {
     "type": "object",
     "properties": {
         "english_prompt": {"type": "string"},
+        "recommended_duration_sec": {"type": "number"},
     },
     "required": ["english_prompt"],
 }

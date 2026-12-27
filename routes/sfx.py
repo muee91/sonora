@@ -455,7 +455,7 @@ def api_sfx_accompany(req: AccompanimentReq):
 class SfxGenerateReq(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1200)
     negative_prompt: Optional[str] = Field(default=None, max_length=600)
-    duration: float = Field(default=8.0, ge=1.0, le=380.0)
+    duration: float = Field(default=8.0, ge=-1.0, le=380.0)
     steps: int = Field(default=12, ge=4, le=32)
     cfg_scale: float = Field(default=2.5, ge=1.0, le=7.0)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
@@ -492,37 +492,111 @@ def _sfx_llm_is_available(llm_cfg: Optional[dict]) -> bool:
     return bool(_s._resolve_gemini_llm_key(cfg.get("api_key")) or _s.local_llm_manager.is_installed())
 
 
-def _translate_sfx_prompt_if_needed(
+def _extract_prompt_duration_sec(prompt: str) -> Optional[float]:
+    """Parse explicit duration hints like '3秒', '12.5s', '15 sec', '2分钟', '1.5 min'."""
+    text = (prompt or "").strip()
+    if not text:
+        return None
+    m_min = re.search(
+        r"(?<!\d)(\d{1,2}(?:\.\d{1,2})?)\s*(?:分钟|分半?|mins?|minutes?)(?![a-zA-Z])",
+        text,
+        re.IGNORECASE,
+    )
+    if m_min:
+        try:
+            val = float(m_min.group(1)) * 60.0
+            if "半" in m_min.group(0):
+                val += 30.0
+            if math.isfinite(val) and val > 0:
+                return val
+        except ValueError:
+            pass
+    m_sec = re.search(
+        r"(?<!\d)(\d{1,3}(?:\.\d{1,2})?)\s*(?:秒钟|秒|secs?|seconds?|s)(?![a-zA-Z])",
+        text,
+        re.IGNORECASE,
+    )
+    if m_sec:
+        try:
+            val = float(m_sec.group(1))
+            if math.isfinite(val) and val > 0:
+                return val
+        except ValueError:
+            pass
+    return None
+
+
+def _estimate_auto_sfx_duration(
+    prompt: str,
+    track_type: str,
+    max_duration: float,
+    llm_hint: Optional[float] = None,
+) -> Tuple[float, str]:
+    """Resolve an automatic target duration (seconds, source_tag) for Stable Audio 3."""
+    cap = max(1.0, float(max_duration or 120.0))
+    explicit = _extract_prompt_duration_sec(prompt)
+    if explicit is not None:
+        return round(max(1.0, min(cap, explicit)), 2), "prompt"
+
+    if llm_hint is not None:
+        try:
+            hv = float(llm_hint)
+            if math.isfinite(hv) and hv > 0:
+                llm_cap = min(cap, 60.0 if track_type == "sfx" else 90.0)
+                return round(max(1.0, min(llm_cap, hv)), 2), "llm"
+        except (TypeError, ValueError):
+            pass
+
+    low = (prompt or "").lower()
+    if track_type == "instrument":
+        if any(k in low for k in ("one-shot", "oneshot", "pluck", "hit", "stab", "单音", "拨弦一下")):
+            return min(cap, 4.0), "heuristic"
+        return min(cap, 12.0), "heuristic"
+    if track_type == "music":
+        if any(k in low for k in ("jingle", "stinger", "intro", "logo", "片头", "开场", "转场", "短片")):
+            return min(cap, 20.0), "heuristic"
+        if any(k in low for k in ("documentary", "podcast", "overture", "underscore", "纪录片", "播客", "序曲", "铺底", "长")):
+            return min(cap, 45.0), "heuristic"
+        return min(cap, 30.0), "heuristic"
+
+    # SFX acoustic heuristics (short transient vs transition vs sustained ambience).
+    if any(k in low for k in ("click", "beep", "ding", "doorbell", "knock", "shutter", "snap", "button", "tap", "drop", "按键", "点击", "快门", "门铃", "敲门", "关门", "开关", "嘀", "叮", "落针", "一声", "一下")):
+        return min(cap, 3.0), "heuristic"
+    if any(k in low for k in ("whoosh", "riser", "sweep", "swoosh", "transition", "impact", "boom", "thunder", "siren", "car pass", "转场", "掠过", "呼啸", "雷声", "警笛", "撞击", "爆炸", "轰鸣")):
+        return min(cap, 5.0), "heuristic"
+    if any(k in low for k in ("rain", "forest", "ocean", "sea", "wave", "wind", "ambience", "ambient", "cafe", "crowd", "night", "fire", "crackle", "雨", "森林", "海浪", "风声", "环境音", "咖啡馆", "人群", "夜晚", "篝火", "庭院", "持续", "循环")):
+        return min(cap, 15.0), "heuristic"
+    if any(k in low for k in ("footstep", "steps", "typing", "engine", "train", "脚步", "打字", "引擎", "火车", "水流", "溪流")):
+        return min(cap, 8.0), "heuristic"
+    return min(cap, 6.0), "heuristic"
+
+
+def _translate_and_plan_sfx_prompt(
     raw_prompt: str,
     auto_translate: Optional[bool],
     llm_cfg: Optional[dict],
     track_type: str = "sfx",
-) -> Tuple[str, bool, str]:
-    """Translate CJK audio prompts into English when auto_translate is True or None (auto when LLM ready)."""
+    estimate_duration: bool = False,
+) -> Tuple[str, bool, str, Optional[float]]:
+    """Translate CJK audio prompts to English and optionally estimate recommended duration in one LLM call."""
     cleaned = raw_prompt.strip()
     has_cjk = bool(re.search(r"[\u4e00-\u9fff]", cleaned))
-    if not has_cjk or auto_translate is False:
-        return cleaned, False, ""
+    need_translate = has_cjk and auto_translate is not False
+    if not need_translate and not estimate_duration:
+        return cleaned, False, "", None
 
     explicit_true = auto_translate is True
     cfg = llm_cfg or {}
     provider = str(cfg.get("provider") or "gemini").strip()
     has_key = bool(_s._resolve_gemini_llm_key(cfg.get("api_key")))
     has_local_llm = _s.local_llm_manager.is_installed()
-    if auto_translate is None and not _sfx_llm_is_available(cfg):
-        return cleaned, False, ""
-    if provider == "local_llm" and not has_local_llm:
-        return (
-            cleaned,
-            False,
-            "尚未下载内置离线 Qwen3.5-4B，已直接使用中文原文生成" if explicit_true else "",
-        )
-    if provider == "gemini" and not has_key and not has_local_llm:
-        return (
-            cleaned,
-            False,
-            "未配置翻译模型，已直接使用中文原文生成" if explicit_true else "",
-        )
+    if not _sfx_llm_is_available(cfg):
+        if need_translate and explicit_true:
+            if provider == "local_llm" and not has_local_llm:
+                return cleaned, False, "尚未下载内置离线 Qwen3.5-4B，已直接使用中文原文生成", None
+            if provider == "gemini" and not has_key and not has_local_llm:
+                return cleaned, False, "未配置翻译模型，已直接使用中文原文生成", None
+        return cleaned, False, "", None
 
     role_hint = {
         "music": "background music / BGM prompt engineer for Stable Audio 3. Describe genre, instrumentation, tempo/BPM, mood, and mix.",
@@ -531,23 +605,51 @@ def _translate_sfx_prompt_if_needed(
         track_type,
         "Foley and sound design prompt engineer for Stable Audio 3. Specify material, action, space/reverb, and texture without unwanted music or speech.",
     )
-    sys_prompt = (
-        f"You are an expert {role_hint} "
-        "Translate the user's description into a concise, vivid English prompt (10-30 words). "
-        'Return ONLY JSON matching {"english_prompt": "..."}.'
-    )
+    if estimate_duration:
+        sys_prompt = (
+            f"You are an expert {role_hint} "
+            "Translate the description into a concise English prompt (10-30 words; if already English, keep/refine it lightly) "
+            "and recommend an ideal duration in seconds (recommended_duration_sec): transient one-shot SFX 2-4s, transitions 4-6s, "
+            "continuous ambience 12-20s, solo instrument loops 8-16s, BGM underscore 20-45s. "
+            'Return ONLY JSON matching {"english_prompt": "...", "recommended_duration_sec": 8}.'
+        )
+    else:
+        sys_prompt = (
+            f"You are an expert {role_hint} "
+            "Translate the user's description into a concise, vivid English prompt (10-30 words). "
+            'Return ONLY JSON matching {"english_prompt": "..."}.'
+        )
     try:
         out = _s.call_llm_json(cleaned, sys_prompt, cfg, json_schema=_s.SFX_PROMPT_SCHEMA)
         en = str(out.get("english_prompt") or "").strip()
-        if en:
-            return en, True, ""
+        raw_dur = out.get("recommended_duration_sec")
+        dur_hint: Optional[float] = None
+        if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool):
+            if math.isfinite(float(raw_dur)) and float(raw_dur) > 0:
+                dur_hint = float(raw_dur)
+        if en and need_translate:
+            return en, True, "", dur_hint
+        return cleaned, False, "", dur_hint
     except Exception as exc:
         return (
             cleaned,
             False,
-            f"自动译为英文失败，已使用原文生成（{str(exc)[:80]}）",
+            f"自动译为英文失败，已使用原文生成（{str(exc)[:80]}）" if need_translate else "",
+            None,
         )
-    return cleaned, False, ""
+
+
+def _translate_sfx_prompt_if_needed(
+    raw_prompt: str,
+    auto_translate: Optional[bool],
+    llm_cfg: Optional[dict],
+    track_type: str = "sfx",
+) -> Tuple[str, bool, str]:
+    """Translate CJK audio prompts into English when auto_translate is True or None (auto when LLM ready)."""
+    en, translated, note, _ = _translate_and_plan_sfx_prompt(
+        raw_prompt, auto_translate, llm_cfg, track_type=track_type, estimate_duration=False
+    )
+    return en, translated, note
 
 
 def _validate_inpaint_mask_bounds(start_raw: str, end_raw: str) -> Tuple[str, str, List[Tuple[float, float]]]:
@@ -796,9 +898,30 @@ def api_sfx_generate(req: SfxGenerateReq):
                 req.inpaint_mask_start_sec, req.inpaint_mask_end_sec
             )
 
-    effective_prompt, translated, translation_note = _translate_sfx_prompt_if_needed(
-        req.prompt, req.auto_translate, req.llm, track_type=req.track_type
+    is_auto_duration = float(req.duration) <= 0.0
+    effective_prompt, translated, translation_note, llm_dur_hint = _translate_and_plan_sfx_prompt(
+        req.prompt,
+        req.auto_translate,
+        req.llm,
+        track_type=req.track_type,
+        estimate_duration=is_auto_duration,
     )
+    active_mid = str(_s.sfx_manager.get_active_model_id() or "medium")
+    max_dur = 380.0 if "medium" in active_mid.lower() else 120.0
+    auto_duration_source = ""
+    if is_auto_duration:
+        if audio_kind == "inpaint_audio" and src_audio_path is not None and src_audio_path.is_file():
+            src_dur = _s.probe_duration(src_audio_path) or 8.0
+            span_end = max((ev for _, ev in mask_spans), default=0.0)
+            target_duration = round(max(1.0, min(max_dur, max(src_dur, span_end))), 2)
+            auto_duration_source = "source_audio"
+        else:
+            target_duration, auto_duration_source = _estimate_auto_sfx_duration(
+                req.prompt, req.track_type, max_dur, llm_hint=llm_dur_hint
+            )
+    else:
+        target_duration = round(max(1.0, min(max_dur, float(req.duration))), 2)
+
     uid = uuid.uuid4().hex[:8]
     fname = f"sfx_{uid}.wav"
     _s.SFX_DIR.mkdir(parents=True, exist_ok=True)
@@ -819,7 +942,7 @@ def api_sfx_generate(req: SfxGenerateReq):
                     _s.addon_manager.generate_stable_audio_gguf,
                     gguf_path=gguf_path,
                     prompt=eff_track_prompt,
-                    duration_sec=req.duration,
+                    duration_sec=target_duration,
                     negative_prompt=(req.negative_prompt or "").strip(),
                     steps=req.steps,
                     cfg_scale=req.cfg_scale,
@@ -829,7 +952,7 @@ def api_sfx_generate(req: SfxGenerateReq):
                     init_noise_level=req.init_noise_level,
                     inpaint_mask_start_sec=mask_start_str if audio_kind == "inpaint_audio" else None,
                     inpaint_mask_end_sec=mask_end_str if audio_kind == "inpaint_audio" else None,
-                    timeout=480 if req.duration > 60.0 else 240,
+                    timeout=480 if target_duration > 60.0 else 240,
                 )
         except HTTPException:
             raise
@@ -852,7 +975,7 @@ def api_sfx_generate(req: SfxGenerateReq):
         res = {
             "ok": True,
             "sample_rate": int(sr or 44100),
-            "duration": _s.probe_duration(out_wav) or req.duration,
+            "duration": _s.probe_duration(out_wav) or target_duration,
             "elapsed_sec": round(time.monotonic() - t0, 2),
             "peak_db": 0.0,
             "seed": req.seed or 0,
@@ -868,7 +991,7 @@ def api_sfx_generate(req: SfxGenerateReq):
             res = _s.sfx_manager.generate(
                 prompt=effective_prompt,
                 out_path=out_wav,
-                duration=req.duration,
+                duration=target_duration,
                 steps=req.steps,
                 cfg_scale=req.cfg_scale,
                 negative_prompt=req.negative_prompt,
@@ -891,13 +1014,15 @@ def api_sfx_generate(req: SfxGenerateReq):
     did_crossfade = False
     if req.loop_crossfade and out_wav.is_file():
         did_crossfade = _s._apply_loop_crossfade_wav(out_wav, fade_ms=200)
-    dur = _s.probe_duration(out_wav) or float(res.get("duration") or req.duration)
-    active_mid = _s.sfx_manager.get_active_model_id()
+    dur = _s.probe_duration(out_wav) or float(res.get("duration") or target_duration)
     out_payload: Dict[str, Any] = {
         "ok": True,
         "id": f"sfx_{uid}",
         "audio_url": f"/workspace_audio/sfx/{fname}",
         "duration": round(dur, 3),
+        "auto_duration": is_auto_duration,
+        "auto_duration_source": auto_duration_source,
+        "resolved_duration": round(target_duration, 2),
         "sample_rate": int(res.get("sample_rate") or 44100),
         "elapsed_sec": float(res.get("elapsed_sec") or 0.0),
         "gain_db": sfx_gain_db,
@@ -938,10 +1063,13 @@ __all__ = [
     "SfxModelReq",
     "SfxRollReq",
     "_crossfade_inpaint_unmasked_pcm",
+    "_estimate_auto_sfx_duration",
+    "_extract_prompt_duration_sec",
     "_render_accompaniment",
     "_resolve_stable_audio_gguf_path",
     "_roll_frames",
     "_sfx_llm_is_available",
+    "_translate_and_plan_sfx_prompt",
     "_translate_sfx_prompt_if_needed",
     "_validate_inpaint_mask_bounds",
     "api_sfx_accompany",

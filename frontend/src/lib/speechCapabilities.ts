@@ -570,7 +570,8 @@ export function buildSfxGeneratePayload(input: SfxGeneratePayloadInput): {
       }
     } else if (g.mode === 'continue') {
       const srcDur = Math.max(0.5, Number(g.sourceDuration) || 0)
-      const targetDur = Math.max(srcDur + 1, Number(g.targetDuration) || input.duration)
+      const requested = input.duration > 0 ? input.duration : srcDur + 8
+      const targetDur = Math.max(srcDur + 1, Number(requested) || srcDur + 8)
       if (!(targetDur > srcDur)) {
         return { payload, error: 'invalid_continue_duration' }
       }
