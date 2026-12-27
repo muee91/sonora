@@ -5237,6 +5237,26 @@ class AudioCppAddonManager:
 
     run_lyric_cover_yingmusic = singing_lyric_cover_yingmusic
 
+    def warmup_stable_audio_gguf(self, gguf_path: Path, timeout: int = 180) -> None:
+        """Warm up Stable Audio 3 GGUF inside audiocpp_server without synthesizing audio."""
+        resolved = str(Path(gguf_path).resolve())
+        with self._infer_lock:
+            load_payload = {
+                "id": "addon-stable-audio",
+                "family": "stable_audio",
+                "path": resolved,
+                "task": "gen",
+                "mode": "offline",
+                "session_options": {
+                    "stable_audio.weight_type": "native",
+                    "stable_audio.mem_saver": should_use_mem_saver(
+                        "stable_audio", self._resolved_backend_name()
+                    ),
+                },
+            }
+            self._ensure_server_running_for_model(load_payload, heavy=True, timeout=timeout)
+            self._loaded_stable_audio_path = resolved
+
     def generate_stable_audio_gguf(
         self,
         *,

@@ -2208,17 +2208,17 @@ export function SfxView({
                       >
                         <div className="min-w-0 flex-1 text-[11.5px] text-[var(--status-amber-ink)] leading-snug">
                           {isZh
-                            ? '音频引导（风格改造 / 重绘 / 续写）需要安装 Stable Audio 3 F16 GGUF（内置 SAME 编码器）。'
-                            : 'Audio-Guided (init_audio / inpaint_audio) requires a Stable Audio 3 F16 GGUF model.'}
+                            ? '安装任意统一版 Stable Audio 3 GGUF（Q8 或 F16）即可同时支持文生音与音频引导/重绘/续写，无需重复下载两份权重。'
+                            : 'Install any unified Stable Audio 3 GGUF (Q8 or F16) for both text-to-audio and audio-guided Style/Inpaint/Continue.'}
                         </div>
                         <PillButton
                           size="xs"
                           variant="primary"
                           soundEnabled={soundEnabled}
-                          onClick={() => onOpenSettings('stable_audio_f16')}
+                          onClick={() => onOpenSettings('sfx')}
                         >
                           <Settings className="w-3 h-3" />
-                          <span>{isZh ? '去设置下载 F16 模型' : 'Download F16 in Settings'}</span>
+                          <span>{isZh ? '去设置下载 GGUF' : 'Download GGUF'}</span>
                         </PillButton>
                       </div>
                     )}

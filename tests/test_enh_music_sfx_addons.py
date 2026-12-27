@@ -722,7 +722,6 @@ class SfxEngineEnhancementsTests(unittest.TestCase):
         ):
             st = sfx_mgr.get_status(force=True)
             self.assertTrue(st["ready"])
-            self.assertTrue(st["gguf_fallback_ready"])
             self.assertEqual(st["backend"], "audiocpp-gguf")
             res = sfx_mgr.generate(prompt="distant thunder", out_path=out_wav, duration=6.0)
         m_gguf.assert_called_once()

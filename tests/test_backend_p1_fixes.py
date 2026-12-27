@@ -565,10 +565,10 @@ class ReleaseAuditP0P1RegressionTests(unittest.TestCase):
             mgr = sfx_engine.SfxEngineManager(Path(td), Path(td) / "work")
             with (
                 patch.object(sfx_engine, "is_apple_silicon", return_value=True),
-                patch.object(mgr, "_find_uv_binary", return_value=None),
+                patch("breeze_engine.find_audiocpp_binary", return_value=None),
             ):
                 mgr._install_worker("medium")
-            self.assertIn("GGUF", mgr._install_state["error"])
+            self.assertIn("audiocpp_server", mgr._install_state["error"])
 
     def test_server_upload_limits_update_field_and_migration_lock(self):
         self.assertEqual(server.MAX_UPLOAD_AUDIO_BYTES, 300 * 1024 * 1024)

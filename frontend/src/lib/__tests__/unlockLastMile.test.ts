@@ -257,13 +257,13 @@ describe('Unlock 2: Stable Audio 3 F16 download cards & SfxView quick link', () 
     })
 
     const ctaBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('去设置下载 F16 模型'),
+      b.textContent?.includes('去设置下载 GGUF'),
     )
     expect(ctaBtn).toBeTruthy()
     await act(async () => {
       ctaBtn!.click()
     })
-    expect(onOpenSettings).toHaveBeenCalledWith('stable_audio_f16')
+    expect(onOpenSettings).toHaveBeenCalledWith('sfx')
   })
 
   it('renders Stable Audio 3 F16 download cards in SettingsView when focused on stable_audio_f16', async () => {
@@ -290,7 +290,7 @@ describe('Unlock 2: Stable Audio 3 F16 download cards & SfxView quick link', () 
 
     const f16Section = container.querySelector('[data-settings-target="stable_audio_f16"]')
     expect(f16Section).toBeTruthy()
-    expect(f16Section!.textContent).toContain('全精度 F16 · 音频重绘/续写 (macOS+Win)')
+    expect(f16Section!.textContent).toContain('可选全精度 F16 · 无量化最高音质')
     expect(f16Section!.textContent).toContain('Stable Audio 3 Medium · F16')
     expect(f16Section!.textContent).toContain('5.56 GiB')
     expect(f16Section!.textContent).toContain('Stable Audio 3 Small-Music · F16')

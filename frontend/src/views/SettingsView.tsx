@@ -5408,25 +5408,59 @@ export function SettingsView({
                                       )
                                     })}
 
-                                    {/* Stable Audio 3 Native F16 GGUF Cards (audio.cpp SAME encoder: init_audio / inpaint_audio / continue) */}
+                                    {/* Optional Full-Precision F16 GGUF Cards (Q8 standard already includes full SAME encoder) */}
                                     <div
                                       data-settings-target="stable_audio_f16"
-                                      className={`transition-all ${
+                                      className={`transition-colors ${
                                         highlightedTarget === 'stable_audio_f16'
                                           ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
                                           : ''
                                       }`}
                                     >
+                                      {(sfxStatus?.legacy_mlx_cache_mb ?? 0) >= 10 && (
+                                        <div className="mx-5 mt-3 mb-1 px-3 py-2 rounded-[8px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] flex flex-wrap items-center justify-between gap-2">
+                                          <span className="text-[11.5px] text-[var(--status-amber-ink)]">
+                                            {isZh
+                                              ? `检测到旧版残缺 MLX 缓存（${((sfxStatus?.legacy_mlx_cache_mb || 0) / 1024).toFixed(2)} GB），现已全平台统一至 audio.cpp GGUF，可安全清理释放空间。`
+                                              : `Legacy MLX cache detected (${((sfxStatus?.legacy_mlx_cache_mb || 0) / 1024).toFixed(2)} GB). SFX is now unified on audio.cpp GGUF — safe to remove.`}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            disabled={sfxBusy}
+                                            onClick={async () => {
+                                              setSfxBusy(true)
+                                              try {
+                                                const res = await apiDelete<{ ok: boolean; freed_mb?: number; sfx?: SfxStatus }>('/api/local/sfx/legacy-mlx')
+                                                if (res?.sfx) setSfxLive(res.sfx)
+                                                await refreshHealth()
+                                                const freedGb = ((res?.freed_mb || 0) / 1024).toFixed(2)
+                                                onNotify(
+                                                  isZh ? `已清理旧版 MLX 缓存，释放 ${freedGb} GB` : `Removed legacy MLX cache (${freedGb} GB freed)`,
+                                                  'success',
+                                                )
+                                              } catch (err) {
+                                                onNotify(formatDesktopError(err, isZh), 'error')
+                                              } finally {
+                                                setSfxBusy(false)
+                                              }
+                                            }}
+                                            className={MODEL_BTN_NEUTRAL}
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                            <span>{isZh ? '清理旧缓存' : 'Clean Legacy'}</span>
+                                          </button>
+                                        </div>
+                                      )}
                                       <div className="px-5 pt-3 pb-1.5 pl-12 flex flex-wrap items-center justify-between gap-2">
                                         <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold px-2 py-0.5 rounded-[6px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)]">
                                           {isZh
-                                            ? '全精度 F16 · 音频重绘/续写 (macOS+Win)'
-                                            : 'Full F16 · Audio Inpaint/Continue (macOS+Win)'}
+                                            ? '可选全精度 F16 · 无量化最高音质'
+                                            : 'Optional Full F16 · Unquantized Quality'}
                                         </span>
                                         <span className="text-[11.5px] text-ink-muted">
                                           {isZh
-                                            ? '内置 SAME 编码器 · 支持风格改造、局部重绘与向后续写'
-                                            : 'Built-in SAME encoder · supports Style A2A, Inpaint & Continue'}
+                                            ? '上方 Q8 标准版已内置完整 SAME 编码器，F16 仅为可选无量化高精版'
+                                            : 'Standard Q8 above already includes full SAME encoder; F16 is optional max precision'}
                                         </span>
                                       </div>
                                       <div className="divide-y divide-border-subtle">
@@ -5484,8 +5518,8 @@ export function SettingsView({
                                                     </div>
                                                     <div className="text-[12.5px] text-ink-muted truncate leading-4 mt-0.5">
                                                       {isZh
-                                                        ? `全精度 F16 · 音频重绘/续写 (macOS+Win) · ≤ ${maxDur}s`
-                                                        : `Full F16 · Audio Inpaint/Continue (macOS+Win) · ≤ ${maxDur}s`}
+                                                        ? `可选全精度 F16 · 无量化最高音质 · ≤ ${maxDur}s`
+                                                        : `Optional full F16 · unquantized quality · ≤ ${maxDur}s`}
                                                     </div>
                                                   </div>
                                                 </div>

@@ -179,6 +179,7 @@ export interface BreezeStatus {
   model_loaded?: boolean
   f16_ready?: boolean
   audio_conditioning_ready?: boolean
+  legacy_mlx_cache_mb?: number
   memory_mb?: number
   external_url?: string
   port?: number
@@ -234,6 +235,7 @@ export interface SfxStatus {
   model_loaded?: boolean
   f16_ready?: boolean
   audio_conditioning_ready?: boolean
+  legacy_mlx_cache_mb?: number
   memory_mb?: number
   port?: number
   backend?: string

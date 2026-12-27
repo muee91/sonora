@@ -882,18 +882,20 @@ class ServerUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td_path = server.Path(td)
             fake_hf = td_path / "hf"
-            # Populate a valid small-sfx snapshot in fake HF cache
-            sfx_snap = fake_hf / "hub" / "models--mlx-community--stable-audio-3-small-sfx" / "snapshots" / "rev1"
-            (sfx_snap / "t5gemma-b-b-ul2").mkdir(parents=True, exist_ok=True)
-            (sfx_snap / "model.safetensors").write_bytes(b"0" * 1024)
-            (sfx_snap / "t5gemma-b-b-ul2" / "model.safetensors").write_bytes(b"0" * 1024)
+            # Populate a valid small-sfx unified GGUF weight file
+            gguf_small = td_path / "models" / "sfx" / "gguf" / "stable-audio-3-small-sfx-q8_0.gguf"
+            gguf_small.parent.mkdir(parents=True, exist_ok=True)
+            gguf_small.write_bytes(b"0" * 1024)
+            fake_bin = td_path / "audiocpp_server"
+            fake_bin.write_bytes(b"bin")
 
-            mgr = sfx_engine.SfxEngineManager(td_path, td_path / "work")
+            mgr = sfx_engine.SfxEngineManager(td_path, td_path / "work", models_dir=td_path / "models")
             with (
                 patch.dict(os.environ, {"HF_HOME": str(fake_hf)}),
                 patch.object(sfx_engine, "is_apple_silicon", return_value=True),
-                patch.object(sfx_engine, "check_sfx_env_ready", return_value=True),
-                patch.object(mgr, "_probe_worker_health", return_value=None),
+                patch("breeze_engine.find_audiocpp_binary", return_value=fake_bin),
+                patch("breeze_engine.probe_binary_version", return_value="v0.9.9-97ec890"),
+                patch("breeze_engine.is_binary_at_least", return_value=True),
                 patch.object(server, "sfx_manager", mgr),
             ):
                 # Default active model is medium (not installed), while small-sfx IS installed
@@ -1410,20 +1412,15 @@ class ServerUnitTests(unittest.TestCase):
                 bmgr._stop_all_before_binary_swap()
             self.assertEqual(hook_called, [True])
 
-            # SFX max_duration contract (SA3 Medium 380s, Small-SFX/Music 120s on both MLX & Windows audio.cpp GGUF)
+            # SFX max_duration contract (unified audio.cpp GGUF on both macOS & Windows: Medium 380s, Small 120s)
             sfx_mgr = sfx_engine.SfxEngineManager(td_path, td_path / "swork")
-            with (
-                patch.object(sfx_mgr, "_probe_worker_health", return_value=None),
-                patch.object(sfx_engine, "is_apple_silicon", return_value=True),
-            ):
-                sst_mlx = sfx_mgr.get_status(force=True)
-            self.assertEqual(sst_mlx["max_duration"], 380)
-            by_id_mlx = {m["id"]: m["max_duration"] for m in sst_mlx["models"]}
-            self.assertEqual(by_id_mlx, {"medium": 380, "small-sfx": 120, "small-music": 120})
-            with (
-                patch.object(sfx_mgr, "_probe_worker_health", return_value=None),
-                patch.object(sfx_engine, "is_apple_silicon", return_value=False),
-            ):
+            with patch.object(sfx_engine, "is_apple_silicon", return_value=True):
+                sst_mac = sfx_mgr.get_status(force=True)
+            self.assertEqual(sst_mac["backend"], "audiocpp-gguf")
+            self.assertEqual(sst_mac["max_duration"], 380)
+            by_id_mac = {m["id"]: m["max_duration"] for m in sst_mac["models"]}
+            self.assertEqual(by_id_mac, {"medium": 380, "small-sfx": 120, "small-music": 120})
+            with patch.object(sfx_engine, "is_apple_silicon", return_value=False):
                 sst_gguf = sfx_mgr.get_status(force=True)
             self.assertEqual(sst_gguf["backend"], "audiocpp-gguf")
             self.assertEqual(sst_gguf["max_duration"], 380)

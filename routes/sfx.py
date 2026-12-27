@@ -841,14 +841,13 @@ def api_sfx_cancel():
         was_busy = True
         res = _s.addon_manager.cancel_active_task()
         addon_cancelled = bool(res.get("cancelled", True)) if isinstance(res, dict) else True
-    if _s._sfx_is_apple_silicon():
-        try:
-            if _s.sfx_manager.is_busy():
-                was_busy = True
-                _s.sfx_manager.unload(fast=True, force=True)
-                mlx_cancelled = True
-        except Exception:
-            pass
+    try:
+        if _s.sfx_manager.is_busy():
+            was_busy = True
+            _s.sfx_manager.unload(fast=True, force=True)
+            mlx_cancelled = True
+    except Exception:
+        pass
     try:
         if getattr(_s.sfx_manager, "is_installing", lambda: False)():
             was_busy = True
@@ -862,6 +861,12 @@ def api_sfx_cancel():
         "cancelled": bool(addon_cancelled or mlx_cancelled),
         "was_busy": bool(was_busy),
     }
+
+
+@router.delete("/api/local/sfx/legacy-mlx")
+def api_sfx_cleanup_legacy_mlx():
+    res = _s.sfx_manager.cleanup_legacy_mlx()
+    return {**res, "sfx": _s.sfx_manager.get_status(force=True)}
 
 
 @router.delete("/api/local/sfx/model/{model_id}")
@@ -1075,6 +1080,7 @@ __all__ = [
     "api_sfx_accompany",
     "api_sfx_cancel",
     "api_sfx_cancel_accompaniment",
+    "api_sfx_cleanup_legacy_mlx",
     "api_sfx_delete_model",
     "api_sfx_duck_mix",
     "api_sfx_generate",
