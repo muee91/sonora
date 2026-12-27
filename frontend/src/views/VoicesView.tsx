@@ -1,5 +1,14 @@
 import { useMemo, useRef, useState } from 'react'
-import { buildSpeechTtsPayload, isSpeechEngineReady, resolveSpeechCapabilities, speechTightRhythm } from '../lib/speechCapabilities'
+import {
+  buildSpeechTtsPayload,
+  isMossFormer2SeReady,
+  isMossFormer2SrReady,
+  isSpeechEngineReady,
+  resolvePrecleanDenoiseEngine,
+  resolveSpeechCapabilities,
+  speechTightRhythm,
+  type PrecleanDenoiseEngine,
+} from '../lib/speechCapabilities'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
@@ -165,6 +174,64 @@ export function VoicesView({
   )
   const [remixCompare, setRemixCompare] = useState<'original' | 'remixed'>('original')
   const [cosySpeed, setCosySpeed] = useState<number>(1.0)
+  const mossSeReady = isMossFormer2SeReady(backend)
+  const mossSrReady = isMossFormer2SrReady(backend)
+  const hasMossEnhancer = mossSeReady || mossSrReady
+  const [precleanEngine, setPrecleanEngine] = useState<PrecleanDenoiseEngine>('voice_isolator')
+  const [cleaningVoiceId, setCleaningVoiceId] = useState<string | null>(null)
+
+  const handlePrecleanSavedVoice = async (voice: UnifiedVoiceCard) => {
+    if (cleaningVoiceId || voice.kind !== 'local_saved') return
+    const rawLocal = state.localBreezeVoices.find((lv) => lv.id === voice.id)
+    const srcAudio = rawLocal?.origRefAudio || rawLocal?.refAudio
+    if (!rawLocal || !srcAudio) return
+    const effEngine = resolvePrecleanDenoiseEngine(precleanEngine, mossSeReady, mossSrReady)
+    setCleaningVoiceId(voice.id)
+    playUiSound('spark', soundEnabled)
+    try {
+      const res = await apiPost<{
+        ok: boolean
+        clean_audio: string
+        engine?: string
+        duration?: number
+      }>('/api/audio/denoise', {
+        audio_url: srcAudio,
+        engine: effEngine,
+        denoise_engine: effEngine,
+        strength: 'standard',
+        re_transcribe: false,
+      })
+      const nextUrl = normalizeAudioUrl(res.clean_audio)
+      setState((prev) => ({
+        ...prev,
+        localBreezeVoices: prev.localBreezeVoices.map((lv) =>
+          lv.id === voice.id
+            ? {
+                ...lv,
+                origRefAudio: lv.origRefAudio || lv.refAudio,
+                refAudio: nextUrl,
+                previewAudio: nextUrl,
+                denoised: true,
+                dur: res.duration || lv.dur,
+              }
+            : lv,
+        ),
+      }))
+      playUiSound('success', soundEnabled)
+      onNotify(
+        effEngine === 'mossformer2_se_48k'
+          ? isZh ? `已用 MossFormer2 48K 棚录去混响清理「${voice.name}」` : `Cleaned "${voice.name}" with MossFormer2 48K`
+          : effEngine === 'mossformer2_sr_48k'
+            ? isZh ? `已用 48kHz 超分修复「${voice.name}」` : `Enhanced "${voice.name}" with 48kHz Super-Res`
+            : isZh ? `已用 Voice Isolator 清理「${voice.name}」` : `Cleaned "${voice.name}" with Voice Isolator`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setCleaningVoiceId(null)
+    }
+  }
 
   const isCompatible = (compat: UnifiedVoiceCard['compatibility'], refAudio?: string): boolean => {
     const engineCaps = resolveSpeechCapabilities(engine)
@@ -1052,6 +1119,63 @@ export function VoicesView({
         </div>
       </ConcentricCard>
 
+      {/* Compact MossFormer2 48K Pre-Clean Engine Pill when installed and viewing My Voices */}
+      {category === 'mine' && hasMossEnhancer && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <span className="text-[12px] text-[var(--ink-muted)]">
+            {isZh ? '克隆参考音预清理引擎（点击声优菜单「清理参考音」应用）' : 'Clone Reference Pre-Clean Engine (apply via voice card menu)'}
+          </span>
+          <div
+            role="radiogroup"
+            aria-label={isZh ? '声优参考音预清理引擎' : 'Voice reference pre-clean engine'}
+            className="inline-flex flex-wrap items-center gap-1"
+          >
+            {(
+              [
+                {
+                  id: 'voice_isolator' as PrecleanDenoiseEngine,
+                  zh: '保留混响降噪 Voice Isolator',
+                  en: 'Voice Isolator',
+                  ready: true,
+                },
+                {
+                  id: 'mossformer2_se_48k' as PrecleanDenoiseEngine,
+                  zh: '棚录去混响 MossFormer2 48K',
+                  en: 'MossFormer2 48K',
+                  ready: mossSeReady,
+                },
+                {
+                  id: 'mossformer2_sr_48k' as PrecleanDenoiseEngine,
+                  zh: '48kHz 超分修复',
+                  en: '48kHz Super-Res',
+                  ready: mossSrReady,
+                },
+              ] as const
+            )
+              .filter((opt) => opt.ready)
+              .map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={precleanEngine === opt.id}
+                  onClick={() => {
+                    playUiSound('switch', soundEnabled)
+                    setPrecleanEngine(opt.id)
+                  }}
+                  className={`h-7 px-2.5 rounded-[7px] text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                    precleanEngine === opt.id
+                      ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                      : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {isZh ? opt.zh : opt.en}
+                </button>
+              ))}
+          </div>
+        </div>
+      )}
+
       {/* Cloud hint banner if on Gemini without key */}
       {isGeminiTtsModel(engine) && !backend.has_gemini_key && (
         <ConcentricCard level="inner" accent="amber" padding="sm">
@@ -1338,6 +1462,19 @@ export function VoicesView({
                                 </button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end" className="w-44 bg-surface-card border border-border-strong">
+                                {voice.kind === 'local_saved' && voice.refAudio && (
+                                  <DropdownMenuItem
+                                    disabled={cleaningVoiceId === voice.id}
+                                    onSelect={() => void handlePrecleanSavedVoice(voice)}
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5 mr-2 text-emerald-400" />
+                                    <span>
+                                      {cleaningVoiceId === voice.id
+                                        ? isZh ? '清理中…' : 'Cleaning…'
+                                        : isZh ? '清理参考音' : 'Pre-Clean Ref'}
+                                    </span>
+                                  </DropdownMenuItem>
+                                )}
                                 {voice.kind === 'local_saved' && (
                                   <DropdownMenuItem onSelect={() => openShareModal(voice)}>
                                     <Share2 className="w-3.5 h-3.5 mr-2 text-amber-400" />

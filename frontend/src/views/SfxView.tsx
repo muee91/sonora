@@ -47,6 +47,7 @@ import {
 } from '../components/beui'
 import {
   buildSfxGeneratePayload,
+  isStableAudioF16Ready,
   resolveSfxAutoTranslate,
   type SfxAudioGuideMode,
 } from '../lib/speechCapabilities'
@@ -495,6 +496,17 @@ export function SfxView({
   }
   const accompanying = trackType === 'music' && backing
   const rtReady = Boolean(backend.addons?.addons?.find(a => a.id === 'magenta_rt3')?.installed)
+  const stableAudioF16Ready = isStableAudioF16Ready(backend)
+  const [rt3TuneOpen, setRt3TuneOpen] = useState(false)
+  const [rt3GuidanceScale, setRt3GuidanceScale] = useState(1.4)
+  const [rt3AudioGuidanceScale, setRt3AudioGuidanceScale] = useState(0.6)
+  const [rt3RoleGuidanceScale, setRt3RoleGuidanceScale] = useState(3.6)
+  const [rt3StyleRvqLevels, setRt3StyleRvqLevels] = useState(6)
+  const rt3TuneCustomized =
+    Math.abs(rt3GuidanceScale - 1.4) > 0.01 ||
+    Math.abs(rt3AudioGuidanceScale - 0.6) > 0.01 ||
+    Math.abs(rt3RoleGuidanceScale - 3.6) > 0.01 ||
+    rt3StyleRvqLevels !== 6
   const importRecording = async (file: File) => {
     setUploading(true)
     try {
@@ -913,7 +925,17 @@ export function SfxView({
       }>(
         rec ? '/api/sfx/accompany' : '/api/sfx/generate',
         rec
-          ? { job, source_url: rec.sourceUrl, role: rec.role, style: rec.style, seed: seedVal }
+          ? {
+              job,
+              source_url: rec.sourceUrl,
+              role: rec.role,
+              style: rec.style,
+              seed: seedVal,
+              guidance_scale: rt3GuidanceScale,
+              audio_guidance_scale: rt3AudioGuidanceScale,
+              role_guidance_scale: rt3RoleGuidanceScale,
+              style_rvq_levels: rt3StyleRvqLevels,
+            }
           : guidedReq.payload,
         { signal: ctrl.signal },
       )
@@ -1570,6 +1592,98 @@ export function SfxView({
                     aria-label={isZh ? '伴奏风格' : 'Backing style'} placeholder={isZh ? '风格（可选），如 disco funk' : 'Optional style, e.g. disco funk'}
                     className="w-full rounded-2xl bg-transparent border border-current/15 px-3 py-2 text-sm resize-none"
                     onChange={e => setRecording({ ...recording, style: e.target.value })} />
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      aria-expanded={rt3TuneOpen}
+                      onClick={() => {
+                        playUiSound('switch', soundEnabled)
+                        setRt3TuneOpen((v) => !v)
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-[8px] text-[12px] font-medium border cursor-pointer transition-colors ${
+                        rt3TuneOpen || rt3TuneCustomized
+                          ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                          : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--mod-sfx)] shrink-0" />
+                        <span>{isZh ? 'Magenta RT3 伴奏微调' : 'Magenta RT3 Tuning'}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[11.5px]">
+                        <span>
+                          {`CFG ${rt3GuidanceScale.toFixed(1)} · RVQ ${rt3StyleRvqLevels}`}
+                        </span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-200 ${rt3TuneOpen ? 'rotate-180' : ''}`}
+                        />
+                      </span>
+                    </button>
+                    {rt3TuneOpen && (
+                      <div className="rounded-[10px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11.5px] font-medium text-[var(--ink-primary)]">
+                            {isZh ? '条件引导权重' : 'Guidance Weights'}
+                          </span>
+                          {rt3TuneCustomized && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                playUiSound('tap', soundEnabled)
+                                setRt3GuidanceScale(1.4)
+                                setRt3AudioGuidanceScale(0.6)
+                                setRt3RoleGuidanceScale(3.6)
+                                setRt3StyleRvqLevels(6)
+                              }}
+                              className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                            >
+                              {isZh ? '重置' : 'Reset'}
+                            </button>
+                          )}
+                        </div>
+                        <InlineSlider
+                          label={isZh ? '全局风格引导 (Guidance)' : 'Guidance Scale'}
+                          min={-1.0}
+                          max={4.0}
+                          step={0.2}
+                          value={rt3GuidanceScale}
+                          onValueChange={setRt3GuidanceScale}
+                          format={(v) => v.toFixed(1)}
+                          showTicks={false}
+                        />
+                        <InlineSlider
+                          label={isZh ? '原音频跟随度 (Audio CFG)' : 'Audio Guidance'}
+                          min={0.0}
+                          max={2.0}
+                          step={0.1}
+                          value={rt3AudioGuidanceScale}
+                          onValueChange={setRt3AudioGuidanceScale}
+                          format={(v) => v.toFixed(1)}
+                          showTicks={false}
+                        />
+                        <InlineSlider
+                          label={isZh ? '乐器角色强度 (Role CFG)' : 'Role Guidance'}
+                          min={-1.0}
+                          max={4.0}
+                          step={0.2}
+                          value={rt3RoleGuidanceScale}
+                          onValueChange={setRt3RoleGuidanceScale}
+                          format={(v) => v.toFixed(1)}
+                          showTicks={false}
+                        />
+                        <InlineSlider
+                          label={isZh ? '风格细节层级 (Style RVQ)' : 'Style RVQ Levels'}
+                          min={0}
+                          max={12}
+                          step={1}
+                          value={rt3StyleRvqLevels}
+                          onValueChange={setRt3StyleRvqLevels}
+                          format={(v) => String(Math.round(v))}
+                          showTicks={false}
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : <>
               {/* Quick-switch pills ONLY when >=2 Stable Audio models are installed */}
@@ -1899,6 +2013,27 @@ export function SfxView({
 
                 {guideOpen && (
                   <div className="rounded-[10px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 space-y-2.5">
+                    {!stableAudioF16Ready && (
+                      <div
+                        data-testid="sfx-f16-download-cta"
+                        className="rounded-[8px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1 text-[11.5px] text-[var(--status-amber-ink)] leading-snug">
+                          {isZh
+                            ? '音频引导（风格改造 / 重绘 / 续写）需要安装 Stable Audio 3 F16 GGUF（内置 SAME 编码器）。'
+                            : 'Audio-Guided (init_audio / inpaint_audio) requires a Stable Audio 3 F16 GGUF model.'}
+                        </div>
+                        <PillButton
+                          size="xs"
+                          variant="primary"
+                          soundEnabled={soundEnabled}
+                          onClick={() => onOpenSettings('stable_audio_f16')}
+                        >
+                          <Settings className="w-3 h-3" />
+                          <span>{isZh ? '去设置下载 F16 模型' : 'Download F16 in Settings'}</span>
+                        </PillButton>
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <SlidingTabs<SfxAudioGuideMode>
                         layoutId="sfx-audio-guide-mode"

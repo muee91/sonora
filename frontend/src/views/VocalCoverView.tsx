@@ -54,10 +54,11 @@ import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeF
 import { formatDesktopError } from '../lib/errors'
 import { modEnterShortcutLabel, revealInFolderLabel } from '../lib/platform'
 import { normalizeAudioUrl } from '../lib/audio'
+import { buildYingMusicLyricSegmentsJson } from '../lib/speechCapabilities'
 import { COPY, txt } from '../lib/copy'
 import { CASTING_POOL, HISTORY_LIMITS } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
-import type { CoverHistoryItem, SharedViewProps } from '../types'
+import type { CoverHistoryItem, LyricTimingLine, SharedViewProps } from '../types'
 
 interface TargetVoiceOption {
   id: string
@@ -88,7 +89,7 @@ const VEVO2_ROUTES: Array<{ id: Vevo2RouteOption; zh: string; en: string; needsS
   { id: 'style_preserved_svc', zh: '保留原唱风格翻唱', en: 'Style-Preserved SVC' },
   { id: 'style_converted_svc', zh: '目标风格迁移翻唱', en: 'Style-Converted SVC' },
   { id: 'singing_style_conversion', zh: '参考唱腔风格迁移', en: 'Singing Style Conversion', needsStyleRef: true },
-  { id: 'humming_to_singing', zh: '哼唱转人声演唱', en: 'Humming to Singing' },
+  { id: 'humming_to_singing', zh: '哼唱转完整演唱', en: 'Humming to Singing' },
   { id: 'instrument_to_singing', zh: '乐器旋律转演唱', en: 'Instrument to Singing' },
 ]
 
@@ -178,6 +179,31 @@ export function VocalCoverView({
   const [vevo2StyleUrl, setVevo2StyleUrl] = useState('')
   const [vevo2StyleUploading, setVevo2StyleUploading] = useState(false)
   const vevo2StyleInputRef = useRef<HTMLInputElement>(null)
+  const [vevo2ProsodyFile, setVevo2ProsodyFile] = useState<File | null>(null)
+  const [vevo2ProsodyUrl, setVevo2ProsodyUrl] = useState('')
+  const [vevo2ProsodyUploading, setVevo2ProsodyUploading] = useState(false)
+  const vevo2ProsodyInputRef = useRef<HTMLInputElement>(null)
+  const [alignedTimings, setAlignedTimings] = useState<LyricTimingLine[]>([])
+
+  const handleUploadVevo2ProsodyRef = async (file: File) => {
+    setVevo2ProsodyUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('source_audio', file)
+      const res = await apiPostForm<{ audio_url: string }>('/api/music/song/upload-source', fd)
+      setVevo2ProsodyFile(file)
+      setVevo2ProsodyUrl(normalizeAudioUrl(res.audio_url))
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh ? `已载入韵律参考音「${file.name}」` : `Loaded prosody ref "${file.name}"`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setVevo2ProsodyUploading(false)
+    }
+  }
 
   const handleUploadVevo2StyleRef = async (file: File) => {
     setVevo2StyleUploading(true)
@@ -419,6 +445,10 @@ export function VocalCoverView({
     setSourcePreviewUrl(normalized)
     setSourceTitle(incomingSong.title || (isZh ? 'AI 创作歌曲' : 'AI Song'))
     setSourceDuration(knownDur)
+    const matchedSong = state.songHistory.find(
+      (s) => normalizeAudioUrl(s.audioUrl) === normalized && Array.isArray(s.lyricTimings) && s.lyricTimings.length > 0,
+    )
+    setAlignedTimings(matchedSong?.lyricTimings ?? [])
     setTrimStartSec(0)
     setTrimEndSec(knownDur)
     setTrimEnabled(knownDur >= 40)
@@ -765,6 +795,9 @@ export function VocalCoverView({
           if (vevo2StyleUrl) {
             fd.append('style_ref_url', vevo2StyleUrl)
           }
+          if (vevo2ProsodyUrl) {
+            fd.append('prosody_ref_url', vevo2ProsodyUrl)
+          }
         } else if (svcEngine === 'seed_vc') {
           fd.append('engine', 'seed_vc')
         }
@@ -772,6 +805,40 @@ export function VocalCoverView({
         fd.append('lyrics', lyrics.trim())
         fd.append('reference_text', referenceText.trim())
         fd.append('lyric_alignment', lyricAlignment)
+        const activeTimings =
+          alignedTimings.length > 0
+            ? alignedTimings
+            : state.songHistory.find(
+                (s) =>
+                  sourceRemoteUrl &&
+                  normalizeAudioUrl(s.audioUrl) === normalizeAudioUrl(sourceRemoteUrl) &&
+                  Array.isArray(s.lyricTimings) &&
+                  s.lyricTimings.length > 0,
+              )?.lyricTimings ?? []
+        if (activeTimings.length > 0) {
+          const cleanLyricLines = lyrics
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => l && !/^\[[^\]]+\]$/.test(l))
+          const windowTrimmed =
+            trimEnabled &&
+            sourceDuration > 0 &&
+            (trimStartSec > 0.25 || (trimEndSec > 0 && trimEndSec < sourceDuration - 0.25))
+          const lyricSegmentsJson = buildYingMusicLyricSegmentsJson(
+            cleanLyricLines,
+            activeTimings,
+            windowTrimmed
+              ? {
+                  windowStart: Math.max(0, trimStartSec),
+                  windowEnd: Math.min(sourceDuration, trimEndSec || sourceDuration),
+                  relativeToWindow: true,
+                }
+              : undefined,
+          )
+          if (lyricSegmentsJson) {
+            fd.append('lyric_segments_json', lyricSegmentsJson)
+          }
+        }
       }
 
       const res = await apiPostForm<{
@@ -893,6 +960,9 @@ export function VocalCoverView({
     svcEngine,
     vevo2Route,
     vevo2StyleUrl,
+    vevo2ProsodyUrl,
+    alignedTimings,
+    state.songHistory,
     hasSource,
     sourceFile,
     sourceRemoteUrl,
@@ -1476,6 +1546,51 @@ export function VocalCoverView({
                             onClick={() => {
                               setVevo2StyleFile(null)
                               setVevo2StyleUrl('')
+                            }}
+                          >
+                            {isZh ? '清除' : 'Clear'}
+                          </PillButton>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]/60">
+                      <input
+                        ref={vevo2ProsodyInputRef}
+                        type="file"
+                        accept="audio/*,.wav,.mp3,.m4a,.flac"
+                        hidden
+                        onChange={(e) => {
+                          const f = e.target.files?.[0]
+                          e.target.value = ''
+                          if (f) void handleUploadVevo2ProsodyRef(f)
+                        }}
+                      />
+                      <span className="text-[11.5px] text-[var(--ink-muted)] truncate min-w-0 flex-1">
+                        {vevo2ProsodyFile
+                          ? `${isZh ? '韵律参考' : 'Prosody ref'}: ${vevo2ProsodyFile.name}`
+                          : isZh
+                            ? '韵律参考音（prosody_ref · 可选）'
+                            : 'Optional prosody reference audio'}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <PillButton
+                          size="xs"
+                          variant="secondary"
+                          disabled={vevo2ProsodyUploading || converting}
+                          soundEnabled={soundEnabled}
+                          onClick={() => vevo2ProsodyInputRef.current?.click()}
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>{vevo2ProsodyUploading ? '…' : isZh ? '上传韵律音' : 'Prosody Ref'}</span>
+                        </PillButton>
+                        {vevo2ProsodyUrl && (
+                          <PillButton
+                            size="xs"
+                            variant="ghost"
+                            soundEnabled={soundEnabled}
+                            onClick={() => {
+                              setVevo2ProsodyFile(null)
+                              setVevo2ProsodyUrl('')
                             }}
                           >
                             {isZh ? '清除' : 'Clear'}

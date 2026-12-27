@@ -3,10 +3,14 @@ import {
   buildSpeechTtsPayload,
   FISH_S2_INLINE_TAGS,
   INDEXTTS_EMOTION_AXES,
+  isMossFormer2SeReady,
+  isMossFormer2SrReady,
   isSpeechEngineReady,
+  resolvePrecleanDenoiseEngine,
   resolveSpeechCapabilities,
   speechTightRhythm,
   type IndexTtsEmotionMode,
+  type PrecleanDenoiseEngine,
 } from '../lib/speechCapabilities'
 import { SpeechStreamUnavailableError, streamSpeechTts } from '../lib/speechStream'
 import { submitKey, overlayOpen } from '@/lib/shortcuts'
@@ -210,6 +214,11 @@ export function QuickStudioView({
   const fishBf16Installed = Boolean(
     backend.addons?.addons?.some((a) => a.id === 'fish_s2_pro_bf16' && a.ready),
   )
+  const mossSeReady = isMossFormer2SeReady(backend)
+  const mossSrReady = isMossFormer2SrReady(backend)
+  const hasMossEnhancer = mossSeReady || mossSrReady
+  const [clonePrecleanEngine, setClonePrecleanEngine] =
+    useState<PrecleanDenoiseEngine>('voice_isolator')
   const gateModel = quickMode === 'clone' ? cloneEngineModel : state.model
   const gate =
     gateModel === 'cosyvoice3-tts'
@@ -486,7 +495,7 @@ export function QuickStudioView({
     }
   }, [activeVoice, selectedVoiceId, setSelectedVoiceId])
 
-  // BreezeTuning adapter for BreezeTunePopover (shared with VoxCPM2 guidance_scale)
+  // BreezeTuning adapter for BreezeTunePopover (shared with VoxCPM2, Fish S2, CosyVoice3 LoRA)
   const tuning: BreezeTuning = useMemo(() => {
     const rawSeed = String(state.breeze.seed || '').trim()
     return {
@@ -495,6 +504,8 @@ export function QuickStudioView({
       seed: rawSeed === '' ? null : Number(rawSeed),
       polyphoneFixEnabled: state.breeze.polyphoneFixEnabled,
       polyphoneRules: state.breeze.polyphoneRules,
+      loraPath: state.breeze.loraPath || '',
+      loraScale: state.breeze.loraScale ?? 1.0,
     }
   }, [state.breeze, caps.defaultGuidanceClone])
 
@@ -512,6 +523,8 @@ export function QuickStudioView({
         ...(next.polyphoneRules !== undefined
           ? { polyphoneRules: next.polyphoneRules }
           : {}),
+        ...(next.loraPath !== undefined ? { loraPath: next.loraPath } : {}),
+        ...(next.loraScale !== undefined ? { loraScale: next.loraScale } : {}),
       },
     }))
   }
@@ -605,10 +618,16 @@ export function QuickStudioView({
   const uploadCloneReference = async (fileOrBlob: Blob, filename: string) => {
     setCloneUploading(true)
     try {
+      const effectiveDenoise = resolvePrecleanDenoiseEngine(
+        clonePrecleanEngine,
+        mossSeReady,
+        mossSrReady,
+      )
       const fd = new FormData()
       fd.append('source_audio', fileOrBlob, filename)
       fd.append('language_code', state.lang === 'en' ? 'en-US' : 'zh-CN')
       fd.append('asr_engine', state.asrEngine || 'auto')
+      fd.append('denoise_engine', effectiveDenoise)
       const res = await apiPostForm<{
         ok: boolean
         ref_audio: string
@@ -709,6 +728,11 @@ export function QuickStudioView({
     }
     setCloneDenoising(true)
     try {
+      const effectiveDenoise = resolvePrecleanDenoiseEngine(
+        clonePrecleanEngine,
+        mossSeReady,
+        mossSrReady,
+      )
       const res = await apiPost<{
         ok: boolean
         clean_audio: string
@@ -718,17 +742,29 @@ export function QuickStudioView({
       }>('/api/audio/denoise', {
         audio_url: cloneOrigAudio,
         strength: cloneDenoiseStrength,
+        engine: effectiveDenoise,
+        denoise_engine: effectiveDenoise,
         language_code: state.lang === 'en' ? 'en-US' : 'zh-CN',
         re_transcribe: true,
         asr_engine: state.asrEngine || 'auto',
       })
       setCloneRefAudio(res.clean_audio)
       setCloneDenoised(true)
-      setCloneDenoiseEngine(res.engine || 'ffmpeg')
+      setCloneDenoiseEngine(res.engine || effectiveDenoise || 'ffmpeg')
       if (res.ref_text) setCloneRefText(res.ref_text)
       playUiSound('success', soundEnabled)
       if (res.asr_warning) onNotify(res.asr_warning, 'warning')
-      else if (res.engine === 'voice_isolator') {
+      else if (res.engine === 'mossformer2_se_48k' || effectiveDenoise === 'mossformer2_se_48k') {
+        onNotify(
+          isZh ? 'MossFormer2 48K 棚录降噪+去混响完成' : 'MossFormer2 48K denoise + dereverb complete',
+          'success',
+        )
+      } else if (res.engine === 'mossformer2_sr_48k' || effectiveDenoise === 'mossformer2_sr_48k') {
+        onNotify(
+          isZh ? 'MossFormer2 48kHz 超分修复完成' : 'MossFormer2 48kHz super-resolution complete',
+          'success',
+        )
+      } else if (res.engine === 'voice_isolator') {
         onNotify(
           isZh
             ? '已开启棚录人声隔离（去除背景音）'
@@ -1073,6 +1109,8 @@ export function QuickStudioView({
               emotionAlpha,
             }
           : undefined,
+        loraPath: effectiveCaps.supportsLora ? state.breeze.loraPath || null : null,
+        loraScale: effectiveCaps.supportsLora ? state.breeze.loraScale ?? 1.0 : null,
       })
 
       setStreamBufferedSec(0)
@@ -1705,13 +1743,21 @@ export function QuickStudioView({
                         <div className="text-[12px] text-[var(--ink-muted)]">
                           {cloneRefAudio
                             ? cloneDenoised
-                              ? cloneDenoiseEngine === 'voice_isolator'
+                              ? cloneDenoiseEngine === 'mossformer2_se_48k'
                                 ? isZh
-                                  ? '已开启棚录人声隔离（去除背景音）'
-                                  : 'Studio vocal isolation active'
-                                : isZh
-                                  ? `已开启${cloneDenoiseStrength === 'strong' ? '深度人声' : '标准人声'}降噪`
-                                  : `Denoised (${cloneDenoiseStrength === 'strong' ? 'Deep' : 'Standard'})`
+                                  ? '已开启棚录去混响 (MossFormer2 48K)'
+                                  : 'MossFormer2 48K dereverb active'
+                                : cloneDenoiseEngine === 'mossformer2_sr_48k'
+                                  ? isZh
+                                    ? '已开启 48kHz 超分修复 (MossFormer2 SR)'
+                                    : 'MossFormer2 48kHz super-res active'
+                                  : cloneDenoiseEngine === 'voice_isolator'
+                                    ? isZh
+                                      ? '已开启保留混响降噪 (Voice Isolator)'
+                                      : 'Voice Isolator active'
+                                    : isZh
+                                      ? `已开启${cloneDenoiseStrength === 'strong' ? '深度人声' : '标准人声'}降噪`
+                                      : `Denoised (${cloneDenoiseStrength === 'strong' ? 'Deep' : 'Standard'})`
                               : isZh
                                 ? '人声参考音已就绪'
                                 : 'Reference vocal ready'
@@ -1854,6 +1900,62 @@ export function QuickStudioView({
                       )}
                     </div>
                   </div>
+
+                  {hasMossEnhancer && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                      <span className="text-[11.5px] text-[var(--ink-muted)] shrink-0">
+                        {isZh ? '参考音预清理引擎' : 'Ref Pre-Clean Engine'}
+                      </span>
+                      <div
+                        role="radiogroup"
+                        aria-label={isZh ? '参考音预清理引擎' : 'Reference pre-clean engine'}
+                        className="inline-flex flex-wrap items-center gap-1"
+                      >
+                        {(
+                          [
+                            {
+                              id: 'voice_isolator' as PrecleanDenoiseEngine,
+                              zh: '保留混响降噪 Voice Isolator',
+                              en: 'Voice Isolator',
+                              ready: true,
+                            },
+                            {
+                              id: 'mossformer2_se_48k' as PrecleanDenoiseEngine,
+                              zh: '棚录去混响 MossFormer2 48K',
+                              en: 'MossFormer2 48K',
+                              ready: mossSeReady,
+                            },
+                            {
+                              id: 'mossformer2_sr_48k' as PrecleanDenoiseEngine,
+                              zh: '48kHz 超分修复',
+                              en: '48kHz Super-Res',
+                              ready: mossSrReady,
+                            },
+                          ] as const
+                        )
+                          .filter((opt) => opt.ready)
+                          .map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={clonePrecleanEngine === opt.id}
+                              onClick={() => {
+                                playUiSound('switch', soundEnabled)
+                                setClonePrecleanEngine(opt.id)
+                              }}
+                              className={`h-6.5 px-2.5 rounded-[6px] text-[11px] font-medium border transition-colors cursor-pointer ${
+                                clonePrecleanEngine === opt.id
+                                  ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                                  : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                              }`}
+                            >
+                              {isZh ? opt.zh : opt.en}
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Reference Transcript */}
                   <div>
@@ -2158,7 +2260,7 @@ export function QuickStudioView({
                   <Zap className="w-3 h-3 shrink-0" />
                   <span>{isZh ? '紧凑节奏' : 'Tight Pacing'}</span>
                 </button>
-                {caps.supportsGuidanceScale && (
+                {(caps.supportsGuidanceScale || caps.supportsLora) && (
                   <BreezeTunePopover
                     engine={state.model}
                     tuning={tuning}

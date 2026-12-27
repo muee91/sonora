@@ -51,9 +51,9 @@ it('separates native readiness from the audio.cpp catalog and preserves picker o
   expect(readyEngines([
     { id: 'ace_music', ready: true }, { id: 'ace_step', ready: true },
     { id: 'ace_step_q8', ready: false }, { id: 'yue2', ready: true },
-    { id: 'step_native', ready: true },
+    { id: 'step_native', ready: true }, { id: 'unknown_addon', ready: true },
   ], { flash_native: true, step_native: false, yue2_native: false }))
-    .toEqual(['ace_step', 'ace_music', 'flash_native'])
+    .toEqual(['ace_step', 'ace_music', 'yue2', 'flash_native'])
 })
 
 it('preserves cover when the native edit adapter is unavailable', () => {

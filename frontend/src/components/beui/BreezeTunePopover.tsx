@@ -16,6 +16,7 @@ import {
   STUDIO_DRAWER_SUBTITLE_CLS,
   STUDIO_DRAWER_TITLE_CLS,
 } from './drawer-styles'
+import { LoraPopoverRow } from './LoraSelector'
 import { playUiSound } from './uiSound'
 
 export interface BreezeTunePopoverProps {
@@ -124,17 +125,25 @@ export function BreezeTunePanel({
               </button>
             )}
             <h2 className={STUDIO_DRAWER_TITLE_CLS}>
-              {isZh ? '语气表现力与复现微调' : 'Delivery & Seed Fine-Tuning'}
+              {caps.supportsGuidanceScale
+                ? isZh ? '语气表现力与复现微调' : 'Delivery & Seed Fine-Tuning'
+                : isZh ? '模型微调与 LoRA' : 'Model & LoRA Tuning'}
             </h2>
           </div>
           <p className={STUDIO_DRAWER_SUBTITLE_CLS}>
-            {isZh ? '调节语气贴合程度（CFG）与固定复现编号（Seed）' : 'Control expression strength (CFG) & repeatable seed'}
+            {caps.supportsGuidanceScale
+              ? isZh ? '调节语气贴合程度（CFG）与固定复现编号（Seed）' : 'Control expression strength (CFG) & repeatable seed'
+              : caps.supportsSeed
+                ? isZh ? '调节随机种子（Seed）与本地 LoRA 适配器' : 'Configure reproducible seed & local LoRA adapter'
+                : isZh ? '挂载本地 LoRA 适配器并调节强度' : 'Mount a local LoRA adapter and adjust its scale'}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {caps.supportsGuidanceScale && (
           <span className="whitespace-nowrap font-mono-tabular text-[11px] px-2 py-0.5 rounded-[5px] bg-[var(--surface-inner)] text-[var(--ink-secondary)] border border-[var(--border-subtle)]">
             {tuning.mode === 'auto' ? (isZh ? '自动' : 'AUTO') : `CFG ${tuning.cfg.toFixed(1)}`}
           </span>
+          )}
           <button
             type="button"
             aria-label={inline ? (isZh ? '返回生成与试听' : 'Close panel') : isZh ? '关闭' : 'Close'}
@@ -150,6 +159,8 @@ export function BreezeTunePanel({
       </div>
 
       <div className={STUDIO_DRAWER_BODY_CLS}>
+        {caps.supportsGuidanceScale && (
+        <>
         <section className="space-y-2.5">
           <div className="studio-section-label">
             {isZh ? '快捷档位' : 'Presets'}
@@ -222,8 +233,11 @@ export function BreezeTunePanel({
             <span className="absolute right-0">{cfgMax.toFixed(1)}</span>
           </div>
         </section>
+        </>
+        )}
 
-        <section className={`space-y-2.5 ${STUDIO_DRAWER_SECTION_DIVIDER_CLS}`}>
+        {caps.supportsSeed && (
+        <section className={`space-y-2.5 ${caps.supportsGuidanceScale ? STUDIO_DRAWER_SECTION_DIVIDER_CLS : ''}`}>
           <div className="flex items-center justify-between text-[12px]">
             <span className="studio-section-label" title={isZh ? '填同一数字可复现完全一致的语气发挥' : 'Same number reproduces the same delivery'}>
               {isZh ? '随机编号 (Seed · 复现发挥)' : 'Random Seed (Reproducible)'}
@@ -268,6 +282,26 @@ export function BreezeTunePanel({
             </button>
           </div>
         </section>
+        )}
+
+        {caps.supportsLora && caps.loraFamily && (
+        <section className={caps.supportsGuidanceScale || caps.supportsSeed ? STUDIO_DRAWER_SECTION_DIVIDER_CLS : ''}>
+          <LoraPopoverRow
+            family={caps.loraFamily}
+            loraPath={tuning.loraPath || ''}
+            loraScale={tuning.loraScale ?? 1.0}
+            onChange={({ loraPath, loraScale }) =>
+              onChange({
+                ...tuning,
+                loraPath,
+                loraScale,
+              })
+            }
+            isZh={isZh}
+            soundEnabled={soundEnabled}
+          />
+        </section>
+        )}
 
         {caps.supportsPolyphoneFixes && (
         <section className={`space-y-3 ${STUDIO_DRAWER_SECTION_DIVIDER_CLS}`}>
@@ -425,16 +459,31 @@ export function BreezeTunePopover({
 }: BreezeTunePopoverProps) {
   const [open, setOpen] = useState(false)
   const isZh = locale === 'zh'
+  const caps = resolveSpeechCapabilities(engine)
   const active = onRequestPanel ? panelActive : open
+  const hasLora = Boolean(caps.supportsLora && tuning.loraPath?.trim())
 
-  const triggerLabel =
-    tuning.mode === 'auto'
+  const triggerLabel = caps.supportsGuidanceScale
+    ? tuning.mode === 'auto'
       ? isZh
         ? '语气微调 · 自动'
         : 'Delivery Tune · Auto'
       : isZh
         ? `语气微调 · 表现力 ${tuning.cfg.toFixed(1)}`
         : `Tune · CFG ${tuning.cfg.toFixed(1)}`
+    : hasLora
+      ? isZh
+        ? `LoRA · ${(tuning.loraScale ?? 1.0).toFixed(2)}×`
+        : `LoRA · ${(tuning.loraScale ?? 1.0).toFixed(2)}×`
+      : isZh
+        ? '微调 / LoRA'
+        : 'Tune / LoRA'
+
+  const isHighlighted =
+    active ||
+    (caps.supportsGuidanceScale && tuning.mode === 'custom') ||
+    (caps.supportsSeed && tuning.seed !== null) ||
+    hasLora
 
   return (
     <div className={`relative ${fullWidth ? 'w-full' : 'inline-block'}`}>
@@ -450,7 +499,7 @@ export function BreezeTunePopover({
         className={`inline-flex items-center justify-between gap-2 h-8 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
           fullWidth ? 'w-full' : ''
         } ${
-          active || tuning.mode === 'custom' || tuning.seed !== null
+          isHighlighted
             ? 'bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)] border-[var(--status-amber-border)]'
             : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
         }`}
@@ -458,9 +507,14 @@ export function BreezeTunePopover({
         <span className="inline-flex items-center gap-1.5">
           <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--mod-voice)]" />
           <span className="font-mono-tabular">{triggerLabel}</span>
-          {tuning.seed !== null && (
+          {caps.supportsSeed && tuning.seed !== null && (
             <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-[4px] bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)]">
               #{tuning.seed}
+            </span>
+          )}
+          {hasLora && caps.supportsGuidanceScale && (
+            <span className="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded-[4px] bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)]">
+              LoRA
             </span>
           )}
         </span>

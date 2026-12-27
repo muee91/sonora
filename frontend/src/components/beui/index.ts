@@ -35,6 +35,13 @@ export {
 export { SongCardLyricTicker, type SongCardLyricTickerProps } from './SongCardLyricTicker'
 export { LyricPosterModal, type LyricPosterModalProps } from './LyricPosterModal'
 export { CoverGalleryPicker, type CoverGalleryPickerProps } from './CoverGalleryPicker'
+export {
+  LoraPopoverRow,
+  fetchLocalLoras,
+  type LocalLoraItem,
+  type LoraFamily,
+  type LoraPopoverRowProps,
+} from './LoraSelector'
 export { playUiSound, type UiSoundKind } from './uiSound'
 export {
   BEUI_SPRING_SNAPPY,

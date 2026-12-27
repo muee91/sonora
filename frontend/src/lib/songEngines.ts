@@ -19,6 +19,28 @@ export const SONG_ENGINE_FULL_LABELS = labels(0)
 export const SONG_ENGINE_TAB_LABELS = labels(1)
 export const SONG_ENGINE_COMPACT_LABELS = labels(2)
 
+export type SongEngineFamily = 'ace_step' | 'ace_music' | 'yue2' | 'heartmula' | 'mulacover'
+
+export const SONG_ENGINE_FAMILY_ORDER: readonly SongEngineFamily[] = [
+  'ace_step',
+  'ace_music',
+  'yue2',
+  'heartmula',
+  'mulacover',
+]
+
+export const SONG_ENGINE_FAMILY_LABELS: Record<SongEngineFamily, string> = {
+  ace_step: 'ACE-Step',
+  ace_music: 'ACE Music',
+  yue2: 'YuE2',
+  heartmula: 'HeartMuLa',
+  mulacover: 'MuLaCover',
+}
+
+export function songEngineFamily(id: SongEngineId): SongEngineFamily {
+  return registry[id].family as SongEngineFamily
+}
+
 export function capabilities(id: SongEngineId) {
   const { family, runtime, maxDuration } = registry[id]
   const native = runtime === 'native'

@@ -3,8 +3,13 @@ import {
   buildSpeechTtsPayload,
   isSpeechEngineReady,
   resolveSpeechCapabilities,
+  speechEngineDisplayName,
+  speechEngineSettingsTarget,
   speechRequestSeed,
+  speechTightRhythm,
 } from '../lib/speechCapabilities'
+import { SpeechStreamUnavailableError, streamSpeechTts } from '../lib/speechStream'
+import { normalizeAudioUrl } from '../lib/audio'
 import { type TextareaHTMLAttributes, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -45,6 +50,7 @@ import {
   BEUI_SPRING_TACTILE,
   BreezeTunePopover,
   ConcentricCard,
+  LoraPopoverRow,
   PillButton,
   SlidingTabs,
   StylePresetPicker,
@@ -161,14 +167,35 @@ export function LongformView({
   const caps = resolveSpeechCapabilities(state.model)
   const isCosyVoice3 = state.model === 'cosyvoice3-tts'
   const isPureBreeze = state.model === 'breeze-tts-2'
+  const isFishS2 = state.model === 'fish-s2-pro'
+  const isIndexTts = state.model === 'indextts-2.5'
+  const isVoxCpm = state.model === 'voxcpm2'
   const isBreeze = caps.isLocal
   const speechEngineReady = isSpeechEngineReady(state.model, backend)
+  const fishBf16Installed = Boolean(
+    backend.addons?.addons?.some((a) => a.id === 'fish_s2_pro_bf16' && a.ready),
+  )
+  const [preferBf16, setPreferBf16] = useState(false)
+  const [ultimateClone, setUltimateClone] = useState(false)
   const [localCosySpeed, setLocalCosySpeed] = useState<number>(1.0)
   const cosySpeed = cosySpeedProp ?? localCosySpeed
   const setCosySpeed = setCosySpeedProp ?? setLocalCosySpeed
   const soundEnabled = state.uiSound
 
   const [renderingSegIds, setRenderingSegIds] = useState<Set<string>>(() => new Set())
+  const [streamingSegSec, setStreamingSegSec] = useState<Record<string, number>>({})
+  const [singlePassBusy, setSinglePassBusy] = useState(false)
+  const [singlePassResult, setSinglePassResult] = useState<{
+    audioUrl: string
+    duration: number
+    singlePass: boolean
+  } | null>(null)
+  const singlePassAbortRef = useRef<AbortController | null>(null)
+  const distinctDialogueSpeakers = useMemo(() => {
+    const usedRoles = new Set(project.segments.filter((s) => s.text.trim()).map((s) => s.roleId))
+    return Math.max(project.cast.length, usedRoles.size)
+  }, [project.cast.length, project.segments])
+  const canFishSinglePass = isFishS2 && project.cast.length >= 2 && distinctDialogueSpeakers >= 2
   const [masteringPresetKey, setMasteringPresetKey] = useState<string>('clean_video')
   const [batchPasteOpen, setBatchPasteOpen] = useState(false)
   const [batchPasteText, setBatchPasteText] = useState('')
@@ -231,7 +258,10 @@ export function LongformView({
   }
 
   useEffect(() => {
-    return () => cleanupActMic(true)
+    return () => {
+      cleanupActMic(true)
+      singlePassAbortRef.current?.abort()
+    }
   }, [])
 
   const resolveRoleTargetRefAudio = (role?: ProjectRole): string => {
@@ -391,7 +421,7 @@ export function LongformView({
     }[] = []
     if (isBreeze) {
       state.localBreezeVoices.forEach((lv) => {
-        if (isCosyVoice3 && !lv.refAudio) return
+        if (caps.requiresSpeakerRef && !lv.refAudio) return
         list.push({
           id: lv.id,
           label: `${lv.name} (${isZh ? '我的声优' : 'My Voice'})`,
@@ -425,7 +455,7 @@ export function LongformView({
       })
     }
     return list
-  }, [isBreeze, isCosyVoice3, state.localBreezeVoices, cloudVoices, isZh])
+  }, [isBreeze, caps.requiresSpeakerRef, state.localBreezeVoices, cloudVoices, isZh])
 
   const totalDuration = useMemo(() => {
     return project.segments.reduce((acc, seg) => {
@@ -438,12 +468,14 @@ export function LongformView({
     const rawSeed = String(state.breeze.seed || '').trim()
     return {
       mode: state.breeze.guidanceScale == null ? 'auto' : 'custom',
-      cfg: state.breeze.guidanceScale ?? 1.3,
+      cfg: state.breeze.guidanceScale ?? caps.defaultGuidanceClone,
       seed: rawSeed === '' ? null : Number(rawSeed),
       polyphoneFixEnabled: state.breeze.polyphoneFixEnabled,
       polyphoneRules: state.breeze.polyphoneRules,
+      loraPath: state.breeze.loraPath || '',
+      loraScale: state.breeze.loraScale ?? 1.0,
     }
-  }, [state.breeze])
+  }, [state.breeze, caps.defaultGuidanceClone])
 
   const handleTuningChange = (next: BreezeTuning) => {
     setState((prev) => ({
@@ -459,6 +491,8 @@ export function LongformView({
         ...(next.polyphoneRules !== undefined
           ? { polyphoneRules: next.polyphoneRules }
           : {}),
+        ...(next.loraPath !== undefined ? { loraPath: next.loraPath } : {}),
+        ...(next.loraScale !== undefined ? { loraScale: next.loraScale } : {}),
       },
     }))
   }
@@ -479,9 +513,9 @@ export function LongformView({
 
   const handleRenderSegment = async (seg: ProjectSegment) => {
     if (renderingSegIds.has(seg.id)) return
-    const engineName = isCosyVoice3 ? 'CosyVoice3' : isPureBreeze ? 'Breeze-TTS-2' : isZh ? 'Gemini 云端' : 'Gemini Cloud'
+    const engineName = speechEngineDisplayName(state.model, isZh)
     if (backend.checked && !speechEngineReady) {
-      const target = isCosyVoice3 ? 'cosyvoice3' : isPureBreeze ? 'breeze' : 'api'
+      const target = speechEngineSettingsTarget(state.model)
       onNotify(
         isZh
           ? `当前语音引擎（${engineName}）尚未就绪`
@@ -515,36 +549,84 @@ export function LongformView({
     playUiSound('spark', soundEnabled)
 
     try {
-      const res = await apiPost<{
-        ok: boolean
+      const payload = buildSpeechTtsPayload({
+        model: state.model,
+        voiceId: role?.voiceId || voiceChoice.id,
+        text: seg.text.trim(),
+        style: seg.style.trim(),
+        voicePersona: role?.persona || voiceChoice?.persona || '',
+        refAudio: role?.refAudio || voiceChoice?.refAudio || null,
+        refText: role?.refText ?? voiceChoice?.refText ?? '',
+        language: role?.lang || project.lang || 'zh-CN',
+        guidanceScale: caps.supportsGuidanceScale ? state.breeze.guidanceScale : null,
+        seed: parsedSeed,
+        speed: isCosyVoice3 ? cosySpeed : null,
+        tightRhythm: state.breeze.tightRhythm,
+        polyphoneFixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
+        ultimateClone: isVoxCpm && Boolean(role?.refAudio || voiceChoice?.refAudio) && ultimateClone,
+        preferBf16: isFishS2 && fishBf16Installed && preferBf16,
+        emotion:
+          isIndexTts && seg.emotionText?.trim()
+            ? {
+                mode: 'text',
+                emotionText: seg.emotionText.trim(),
+                emotionAlpha: seg.emotionAlpha ?? 0.8,
+              }
+            : undefined,
+        loraPath: caps.supportsLora ? state.breeze.loraPath || null : null,
+        loraScale: caps.supportsLora ? state.breeze.loraScale ?? 1.0 : null,
+      })
+
+      let res: {
         audio_url: string
         duration: number
         asr_warning?: string
-      }>(
-        '/api/tts/synthesize',
-        buildSpeechTtsPayload({
-          model: state.model,
-          voiceId: role?.voiceId || voiceChoice.id,
-          text: seg.text.trim(),
-          style: seg.style.trim(),
-          voicePersona: role?.persona || voiceChoice?.persona || '',
-          refAudio: role?.refAudio || voiceChoice?.refAudio || null,
-          refText: role?.refText ?? voiceChoice?.refText ?? '',
-          language: role?.lang || project.lang || 'zh-CN',
-          guidanceScale: caps.supportsGuidanceScale ? state.breeze.guidanceScale : null,
-          seed: parsedSeed,
-          speed: isCosyVoice3 ? cosySpeed : null,
-          tightRhythm: state.breeze.tightRhythm,
-          polyphoneFixes: isPureBreeze ? getEffectivePolyphoneMap(state.breeze) : null,
-        }),
-      )
+      }
+      let streamedSeconds = 0
+      let playedSeconds = 0
+
+      if (caps.streaming) {
+        try {
+          const streamRes = await streamSpeechTts(
+            payload,
+            {
+              onChunk: ({ bufferedSeconds }) => {
+                setStreamingSegSec((prev) => ({ ...prev, [seg.id]: bufferedSeconds }))
+              },
+            },
+            { defaultSampleRate: caps.sampleRate },
+          )
+          res = streamRes
+          streamedSeconds = streamRes.streamedSeconds
+          playedSeconds = streamRes.playedSeconds
+        } catch (streamErr) {
+          if (streamErr instanceof SpeechStreamUnavailableError) {
+            res = await apiPost<{
+              ok: boolean
+              audio_url: string
+              duration: number
+              asr_warning?: string
+            }>('/api/tts/synthesize', payload)
+          } else {
+            throw streamErr
+          }
+        }
+      } else {
+        res = await apiPost<{
+          ok: boolean
+          audio_url: string
+          duration: number
+          asr_warning?: string
+        }>('/api/tts/synthesize', payload)
+      }
 
       if (res.asr_warning) onNotify(res.asr_warning, 'warning')
 
+      const finalDur = res.duration || streamedSeconds || 3
       const { takes: nextTakes, selectedTake: nextSel } = appendSegmentTake(
         seg.takes,
         {
-          dur: res.duration || 3,
+          dur: finalDur,
           audio: res.audio_url,
           seed: speechRequestSeed(state.model, parsedSeed),
           synthText: seg.text.trim(),
@@ -562,14 +644,25 @@ export function LongformView({
       onTaskResult?.({...job,status:'done'})
       const latestTake = nextTakes[nextSel]
       playUiSound('success', soundEnabled)
-      onPlayTrack({
-        id: `${seg.id}-${nextSel}`,
-        url: latestTake.audio,
-        title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${latestTake.label}`,
-        subtitle: seg.text,
-        duration: latestTake.dur,
-        source: 'longform',
-      })
+      const finishedLivePlayback =
+        streamedSeconds > 0 && playedSeconds >= Math.max(0.25, finalDur - 0.35)
+      if (!finishedLivePlayback && latestTake.audio) {
+        const handoffSeek =
+          streamedSeconds > 0 && playedSeconds > 0.25 && playedSeconds < finalDur - 0.35
+            ? playedSeconds
+            : undefined
+        onPlayTrack(
+          {
+            id: `${seg.id}-${nextSel}`,
+            url: latestTake.audio,
+            title: `${role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.title} · ${latestTake.label}`,
+            subtitle: seg.text,
+            duration: latestTake.dur,
+            source: 'longform',
+          },
+          handoffSeek,
+        )
+      }
     } catch (err) {
       const isAbort = (err as Error)?.name === 'AbortError'
       onTaskResult?.({
@@ -584,6 +677,152 @@ export function LongformView({
         next.delete(seg.id)
         return next
       })
+      setStreamingSegSec((prev) => {
+        if (!(seg.id in prev)) return prev
+        const next = { ...prev }
+        delete next[seg.id]
+        return next
+      })
+    }
+  }
+
+  const handleFishSinglePassDialogue = async () => {
+    if (singlePassBusy || !isFishS2) return
+    if (backend.checked && !speechEngineReady) {
+      onNotify(
+        isZh ? 'Fish Audio S2 Pro 尚未就绪' : 'Fish Audio S2 Pro is not ready',
+        'warning',
+        { label: isZh ? '去设置' : 'Settings', onClick: () => onOpenSettings('fish_s2_pro') },
+      )
+      return
+    }
+    const validSegments = project.segments.filter((s) => s.text.trim())
+    if (validSegments.length < 2) {
+      onNotify(
+        isZh ? '一段式对戏至少需要 2 句非空台词' : 'Single-pass dialogue needs at least 2 non-empty lines',
+        'warning',
+      )
+      return
+    }
+    const parsedSeed =
+      state.breeze.seed.trim() === '' ? null : Number(state.breeze.seed.trim())
+    const ctrl = new AbortController()
+    singlePassAbortRef.current = ctrl
+    setSinglePassBusy(true)
+    playUiSound('spark', soundEnabled)
+    const job = {
+      kind: 'batch' as const,
+      jobId: crypto.randomUUID(),
+      projectId: project.id,
+      detail: `${isZh ? project.nameZh : project.nameEn} · Fish S2`,
+    }
+    onTaskResult?.({ ...job, status: 'running' })
+    try {
+      const turns = validSegments.map((seg) => {
+        const role = roleMap.get(seg.roleId) ?? project.cast[0]
+        const voiceChoice = allVoiceChoices.find((v) => v.id === role?.voiceId)
+        return {
+          id: seg.id,
+          speaker: role ? (isZh ? role.roleNameZh : role.roleNameEn) : seg.roleId,
+          voice_id: role?.voiceId || voiceChoice?.id || 'breeze_preset_06',
+          text: seg.text.trim(),
+          style: seg.style.trim(),
+          voice_persona: role?.persona || voiceChoice?.persona || '',
+          ref_audio: role?.refAudio || voiceChoice?.refAudio || null,
+          ref_text: role?.refText ?? voiceChoice?.refText ?? '',
+          language: role?.lang || project.lang || 'zh-CN',
+          seed: speechRequestSeed('fish-s2-pro', parsedSeed),
+          tight_rhythm: speechTightRhythm(state.breeze.tightRhythm),
+          prefer_bf16: fishBf16Installed && preferBf16,
+        }
+      })
+      const res = await apiPost<{
+        ok: boolean
+        master_url: string
+        duration: number
+        single_pass?: boolean
+        segments?: Array<{ id: string; audio_url: string; duration: number }>
+      }>(
+        '/api/tts/dialogue',
+        {
+          model: 'fish-s2-pro',
+          single_pass_dialogue: true,
+          lora_path: (state.breeze.loraPath || '').trim(),
+          lora_scale: state.breeze.loraScale ?? 1.0,
+          turns,
+        },
+        { signal: ctrl.signal },
+      )
+      const masterUrl = normalizeAudioUrl(res.master_url)
+      setSinglePassResult({
+        audioUrl: masterUrl,
+        duration: res.duration || 4,
+        singlePass: Boolean(res.single_pass ?? true),
+      })
+      if (Array.isArray(res.segments) && res.segments.length > 0) {
+        const segById = new Map(res.segments.map((s) => [s.id, s]))
+        setState((prev) => ({
+          ...prev,
+          projects: prev.projects.map((p) =>
+            p.id !== project.id
+              ? p
+              : {
+                  ...p,
+                  segments: p.segments.map((line) => {
+                    const hit = segById.get(line.id)
+                    if (!hit?.audio_url) return line
+                    return {
+                      ...line,
+                      ...appendSegmentTake(
+                        line.takes,
+                        {
+                          dur: hit.duration || 3,
+                          audio: hit.audio_url,
+                          seed: speechRequestSeed('fish-s2-pro', parsedSeed),
+                          synthText: line.text.trim(),
+                          synthStyle: line.style.trim(),
+                          synthRoleId: line.roleId,
+                        },
+                        isZh,
+                        line.selectedTake,
+                      ),
+                    }
+                  }),
+                },
+          ),
+        }))
+      }
+      playUiSound('success', soundEnabled)
+      onTaskResult?.({ ...job, status: 'done' })
+      onPlayTrack({
+        id: `fish-dialogue-${project.id}-${Date.now()}`,
+        url: masterUrl,
+        title: `${isZh ? project.nameZh : project.nameEn} · ${isZh ? '原生一段式对戏 (Fish S2)' : 'Single-Pass Dialogue (Fish S2)'}`,
+        subtitle: `${validSegments.length} ${isZh ? '句对白' : 'turns'}`,
+        duration: res.duration || 4,
+        source: 'longform',
+      })
+      onNotify(
+        res.single_pass === false
+          ? isZh
+            ? '部分角色缺少参考台词，已自动回退逐句拼轨完成'
+            : 'Some speakers lacked ref transcripts — completed via per-turn stitch'
+          : isZh
+            ? `Fish S2 原生一段式对戏生成完成（${(res.duration || 0).toFixed(1)}s）`
+            : `Fish S2 single-pass dialogue ready (${(res.duration || 0).toFixed(1)}s)`,
+        'success',
+      )
+    } catch (err) {
+      const isAbort = (err as Error)?.name === 'AbortError'
+      onTaskResult?.({
+        ...job,
+        status: isAbort ? 'cancelled' : 'failed',
+        detail: isAbort ? undefined : formatDesktopError(err, isZh),
+      })
+      if (!isAbort) onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      singlePassAbortRef.current = null
+      setSinglePassBusy(false)
     }
   }
 
@@ -850,7 +1089,7 @@ export function LongformView({
               <PillButton
                 size="xs"
                 variant="primary"
-                disabled={batchProgress.active}
+                disabled={batchProgress.active || singlePassBusy}
                 soundEnabled={soundEnabled}
                 onClick={onBatchRender}
                 className="px-2.5"
@@ -858,6 +1097,33 @@ export function LongformView({
                 <Zap className="w-3 h-3" />
                 <span>{isZh ? '全部生成' : 'Render All'}</span>
               </PillButton>
+              {canFishSinglePass && (
+                <PillButton
+                  size="xs"
+                  variant="secondary"
+                  disabled={batchProgress.active || singlePassBusy}
+                  soundEnabled={soundEnabled}
+                  data-testid="longform-fish-single-pass-btn"
+                  title={
+                    isZh
+                      ? '使用 Fish S2 Pro 原生多角色标签一次性直出整段对戏（自然抢词、呼应与语境连贯）'
+                      : 'Synthesize multi-speaker dialogue in a single native Fish S2 Pro pass'
+                  }
+                  onClick={() => void handleFishSinglePassDialogue()}
+                  className="px-2.5 border-[var(--status-amber-border)] bg-[var(--status-amber-bg)] text-[var(--status-amber-ink)]"
+                >
+                  {singlePassBusy ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Users className="w-3 h-3" />
+                  )}
+                  <span>
+                    {singlePassBusy
+                      ? isZh ? '对戏生成中…' : 'Generating…'
+                      : isZh ? '原生一段式对戏 (Fish S2)' : 'Single-Pass Dialogue (Fish S2)'}
+                  </span>
+                </PillButton>
+              )}
               <PillButton
                 size="xs"
                 variant="secondary"
@@ -887,6 +1153,76 @@ export function LongformView({
               </button>
             </div>
           </div>
+
+          {singlePassResult && isFishS2 && (
+            <ConcentricCard
+              level="inner"
+              accent="amber"
+              padding="sm"
+              className="flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="w-4 h-4 text-[var(--status-amber-ink)] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
+                    {singlePassResult.singlePass
+                      ? isZh ? '原生一段式对戏成品 (Fish S2)' : 'Fish S2 Single-Pass Dialogue Master'
+                      : isZh ? '多角色对戏拼轨成品 (Fish S2)' : 'Fish S2 Multi-Turn Dialogue Master'}
+                  </div>
+                  <div className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
+                    {singlePassResult.duration.toFixed(1)}s
+                  </div>
+                </div>
+              </div>
+              <div className="flex-1 min-w-[200px] max-w-md">
+                <WaveformPlayer
+                  compact
+                  showTimecode={false}
+                  audioUrl={singlePassResult.audioUrl}
+                  duration={singlePassResult.duration}
+                  isActive={player.track?.url === singlePassResult.audioUrl}
+                  isPlaying={player.track?.url === singlePassResult.audioUrl && player.isPlaying}
+                  currentTime={player.track?.url === singlePassResult.audioUrl ? player.currentTime : 0}
+                  soundEnabled={soundEnabled}
+                  onPlayPause={() =>
+                    player.track?.url === singlePassResult.audioUrl
+                      ? onTogglePlay()
+                      : onPlayTrack({
+                          id: `fish-dialogue-master-${project.id}`,
+                          url: singlePassResult.audioUrl,
+                          title: `${isZh ? project.nameZh : project.nameEn} · Fish S2`,
+                          subtitle: isZh ? '原生一段式对戏' : 'Single-Pass Dialogue',
+                          duration: singlePassResult.duration,
+                          source: 'longform',
+                        })
+                  }
+                  onSeek={(t) =>
+                    player.track?.url === singlePassResult.audioUrl
+                      ? onSeek(t)
+                      : onPlayTrack(
+                          {
+                            id: `fish-dialogue-master-${project.id}`,
+                            url: singlePassResult.audioUrl,
+                            title: `${isZh ? project.nameZh : project.nameEn} · Fish S2`,
+                            subtitle: isZh ? '原生一段式对戏' : 'Single-Pass Dialogue',
+                            duration: singlePassResult.duration,
+                            source: 'longform',
+                          },
+                          t,
+                        )
+                  }
+                />
+              </div>
+              <button
+                type="button"
+                aria-label={isZh ? '收起对戏成品条' : 'Dismiss dialogue master'}
+                onClick={() => setSinglePassResult(null)}
+                className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </ConcentricCard>
+          )}
 
           {batchPasteOpen && (
             <ConcentricCard level="inner" padding="sm" className="space-y-2.5">
@@ -1157,6 +1493,42 @@ export function LongformView({
                     className="w-full min-h-[44px] max-h-[260px] px-3.5 py-2.5 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] focus:border-amber-400/40 text-[14px] leading-relaxed text-[var(--ink-primary)] focus:outline-none resize-none overflow-y-auto mb-2.5"
                   />
 
+                  {isIndexTts && (
+                    <div className="flex flex-wrap items-center gap-2 mb-2.5 px-2.5 py-2 rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)]">
+                      <span className="text-[11.5px] font-medium text-[var(--ink-secondary)] shrink-0">
+                        {isZh ? '情感描述' : 'Emotion'}
+                      </span>
+                      <input
+                        type="text"
+                        aria-label={isZh ? `第 ${index + 1} 句情感描述` : `Line ${index + 1} emotion description`}
+                        value={seg.emotionText || ''}
+                        onChange={(e) => updateSegment(seg.id, { emotionText: e.target.value })}
+                        placeholder={isZh ? 'IndexTTS-2.5 情感文本（如：悲伤哽咽、兴奋急促）' : 'IndexTTS-2.5 emotion text (e.g. tearful, excited)'}
+                        className="flex-1 min-w-[160px] h-7 px-2.5 rounded-lg bg-[var(--surface-card)] border border-[var(--border-default)] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--ring)]"
+                      />
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <span className="text-[11px] text-[var(--ink-muted)]">
+                          {isZh ? '强度' : 'Alpha'}
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          aria-label={isZh ? `第 ${index + 1} 句情感强度` : `Line ${index + 1} emotion alpha`}
+                          value={seg.emotionAlpha ?? 0.8}
+                          onChange={(e) =>
+                            updateSegment(seg.id, { emotionAlpha: Number(e.target.value) })
+                          }
+                          className="w-20 h-1 accent-amber-500 cursor-pointer"
+                        />
+                        <span className="font-mono-tabular text-[11px] text-[var(--ink-secondary)] w-8 text-right">
+                          {Math.round((seg.emotionAlpha ?? 0.8) * 100)}%
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-2">
                     {/* Row A: Takes selector strip (decoupled so waveform NEVER jumps!) */}
                     {seg.takes.length > 0 && (
@@ -1399,7 +1771,11 @@ export function LongformView({
                           )}
                           <span>
                             {isRendering
-                              ? isZh ? '合成中…' : 'Rendering…'
+                              ? streamingSegSec[seg.id] > 0
+                                ? isZh
+                                  ? `流式 ${streamingSegSec[seg.id].toFixed(1)}s`
+                                  : `Live ${streamingSegSec[seg.id].toFixed(1)}s`
+                                : isZh ? '合成中…' : 'Rendering…'
                               : seg.takes.length === 0
                                 ? isZh ? '生成' : 'Generate'
                                 : isZh ? '重生成' : 'Re-take'}
@@ -1650,6 +2026,67 @@ export function LongformView({
                         </Select>
                       </div>
                     )}
+                    {isFishS2 && fishBf16Installed && (
+                      <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-3 py-2.5 flex items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                            {isZh ? 'Fish S2 · BF16 全精度' : 'Fish S2 · BF16 Precision'}
+                          </div>
+                          <div className="text-[11.5px] text-[var(--ink-muted)] truncate">
+                            {isZh ? '更高保真（建议 ≥24 GB 内存）' : 'Full BF16 weights (24 GB+ RAM)'}
+                          </div>
+                        </div>
+                        <Switch
+                          size="sm"
+                          checked={preferBf16}
+                          ariaLabel={isZh ? '启用 Fish S2 BF16' : 'Toggle Fish S2 BF16'}
+                          onCheckedChange={(v) => {
+                            playUiSound('switch', soundEnabled)
+                            setPreferBf16(v)
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {isVoxCpm && (
+                      <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-3 py-2.5 flex items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                            {isZh ? 'VoxCPM2 终极克隆' : 'VoxCPM2 Ultimate Clone'}
+                          </div>
+                          <div className="text-[11.5px] text-[var(--ink-muted)] truncate">
+                            {isZh ? '按参考音与台词原样延续韵律' : 'Preserve reference prosody directly'}
+                          </div>
+                        </div>
+                        <Switch
+                          size="sm"
+                          checked={ultimateClone}
+                          ariaLabel={isZh ? '启用 VoxCPM2 终极克隆' : 'Toggle VoxCPM2 Ultimate Clone'}
+                          onCheckedChange={(v) => {
+                            playUiSound('switch', soundEnabled)
+                            setUltimateClone(v)
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {caps.supportsLora && caps.loraFamily && !caps.supportsGuidanceScale && (
+                      <LoraPopoverRow
+                        compact
+                        family={caps.loraFamily}
+                        loraPath={state.breeze.loraPath || ''}
+                        loraScale={state.breeze.loraScale ?? 1.0}
+                        onChange={({ loraPath, loraScale }) =>
+                          setState((prev) => ({
+                            ...prev,
+                            breeze: { ...prev.breeze, loraPath, loraScale },
+                          }))
+                        }
+                        isZh={isZh}
+                        soundEnabled={soundEnabled}
+                      />
+                    )}
+
                     {caps.supportsGuidanceScale && (
                       <div>
                         <div className="text-[12px] text-[var(--ink-muted)] mb-2">

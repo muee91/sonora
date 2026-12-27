@@ -40,11 +40,18 @@ import type { AgentLlmFields, AgentRunResult } from '@/lib/sonoraAgent'
 import {
   BEUI_SPRING_SNAPPY,
   ConcentricCard,
+  LoraPopoverRow,
   PillButton,
   ShortScrollArea,
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
+import {
+  isMossFormer2SeReady,
+  isMossFormer2SrReady,
+  resolvePrecleanDenoiseEngine,
+  type PrecleanDenoiseEngine,
+} from '../lib/speechCapabilities'
 import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
 import { useFocusTrap } from '../lib/hooks/use-focus-trap'
@@ -55,8 +62,12 @@ import { CASTING_POOL, HISTORY_LIMITS } from '../lib/storage'
 import { useAddonTaskProgress } from '../lib/useAddonTaskProgress'
 import type { LocalVoice, SharedViewProps, VcHistoryItem } from '../types'
 
-const VC_POPOVER_W = 324
-const VC_POPOVER_H = 336
+const VC_POPOVER_W = 356
+const VC_POPOVER_H = 440
+
+type VcEngineId = 'cosyvoice3' | 'seed_vc' | 'vevo2'
+type SeedVcRoute = 'v2_vc' | 'v1_whisper_bigvgan_vc' | 'v1_xlsr_hift_vc'
+type Vevo2VcRoute = 'style_preserved_vc' | 'style_converted_vc' | 'editing'
 
 const VC_STEP_PRESETS = [
   { id: 'fast', steps: 10, labelZh: '极速 10 步', labelEn: 'Fast 10' },
@@ -252,7 +263,24 @@ export function VoiceConvertView({
     }
   }, [speed, numInferenceSteps])
   const [preclean, setPreclean] = useState<boolean>(false)
+  const [denoiseEngine, setDenoiseEngine] = useState<PrecleanDenoiseEngine>('voice_isolator')
   const [seed, setSeed] = useState<string>('')
+  const [loraPath, setLoraPath] = useState<string>('')
+  const [loraScale, setLoraScale] = useState<number>(1.0)
+  // Multi-engine VC state (SeedVC 44.1kHz + Vevo2)
+  const [seedVcRoute, setSeedVcRoute] = useState<SeedVcRoute>('v2_vc')
+  const [voiceAnonymization, setVoiceAnonymization] = useState<boolean>(false)
+  const [intelligibilityGuidance, setIntelligibilityGuidance] = useState<number>(0.7)
+  const [similarityGuidance, setSimilarityGuidance] = useState<number>(0.7)
+  const [autoF0Adjust, setAutoF0Adjust] = useState<boolean>(false)
+  const [semitoneShift, setSemitoneShift] = useState<number>(0)
+  const [vevo2Route, setVevo2Route] = useState<Vevo2VcRoute>('style_preserved_vc')
+  const [vevo2ProsodyName, setVevo2ProsodyName] = useState<string>('')
+  const [vevo2ProsodyUrl, setVevo2ProsodyUrl] = useState<string>('')
+  const [vevo2ProsodyUploading, setVevo2ProsodyUploading] = useState<boolean>(false)
+  const [vevo2TargetText, setVevo2TargetText] = useState<string>('')
+  const [vevo2UseProsodyCode, setVevo2UseProsodyCode] = useState<boolean>(true)
+  const prosodyInputRef = useRef<HTMLInputElement>(null)
   const [tuneOpen, setTuneOpen] = useState(false)
   const [popCoords, setPopCoords] = useState<{
     left: number
@@ -283,10 +311,64 @@ export function VoiceConvertView({
   const cancelProbe = useRef<(() => void) | null>(null)
   const previewUrlRef = useRef<string>('')
 
-  const vcReady = Boolean(
+  const cosyReady = Boolean(
     backend.vc_ready ||
       backend.addons?.addons?.find((a) => a.id === 'cosyvoice3_vc')?.ready,
   )
+  const seedVcReady = Boolean(
+    backend.seed_vc_ready ||
+      backend.addons?.addons?.find((a) => a.id === 'seed_vc')?.ready,
+  )
+  const vevo2Ready = Boolean(
+    backend.vevo2_ready ||
+      backend.addons?.addons?.find((a) => a.id === 'vevo2')?.ready,
+  )
+  const mossSeReady = isMossFormer2SeReady(backend)
+  const mossSrReady = isMossFormer2SrReady(backend)
+  const hasMossEnhancer = mossSeReady || mossSrReady
+
+  const installedVcEngines = useMemo<VcEngineId[]>(() => {
+    const list: VcEngineId[] = []
+    if (cosyReady) list.push('cosyvoice3')
+    if (seedVcReady) list.push('seed_vc')
+    if (vevo2Ready) list.push('vevo2')
+    return list
+  }, [cosyReady, seedVcReady, vevo2Ready])
+
+  const [vcEngine, setVcEngine] = useState<VcEngineId>(() => {
+    if (cosyReady) return 'cosyvoice3'
+    if (seedVcReady) return 'seed_vc'
+    if (vevo2Ready) return 'vevo2'
+    return 'cosyvoice3'
+  })
+  useEffect(() => {
+    if (installedVcEngines.length > 0 && !installedVcEngines.includes(vcEngine)) {
+      setVcEngine(installedVcEngines[0])
+    }
+  }, [installedVcEngines, vcEngine])
+
+  const vcReady = cosyReady || seedVcReady || vevo2Ready
+  const isAnonymizeMode = vcEngine === 'seed_vc' && seedVcRoute === 'v2_vc' && voiceAnonymization
+
+  const handleUploadProsodyRef = async (file: File) => {
+    setVevo2ProsodyUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('source_audio', file)
+      const res = await apiPostForm<{ audio_url: string }>('/api/music/song/upload-source', fd)
+      setVevo2ProsodyName(file.name)
+      setVevo2ProsodyUrl(normalizeAudioUrl(res.audio_url))
+      playUiSound('success', soundEnabled)
+      onNotify(
+        isZh ? `已载入韵律参考音「${file.name}」` : `Loaded prosody ref "${file.name}"`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setVevo2ProsodyUploading(false)
+    }
+  }
 
   const cleanupMicStream = () => {
     if (recTimerRef.current) {
@@ -506,7 +588,7 @@ export function VoiceConvertView({
         onNotify(isZh ? '请先上传原音频或现场念词录制一段人声' : 'Upload or record source audio first', 'warning')
         return
       }
-      if (!useTarget) {
+      if (!useTarget && !isAnonymizeMode) {
         onNotify(isZh ? '请先选择一个目标音色' : 'Select a target voice first', 'warning')
         return
       }
@@ -532,15 +614,42 @@ export function VoiceConvertView({
               : Number.parseInt(seed.trim(), 10)
         const validSeed = parsedSeed != null && Number.isFinite(parsedSeed) && parsedSeed >= 0 ? parsedSeed : null
 
+        const effectiveDenoiseEngine = resolvePrecleanDenoiseEngine(
+          denoiseEngine,
+          mossSeReady,
+          mossSrReady,
+        )
         const fd = new FormData()
         fd.append('source_audio', useBlob, useName || 'source.wav')
-        fd.append('target_voice_audio_url', useTarget.refAudio)
-        fd.append('target_voice_id', useTarget.id)
+        fd.append('engine', vcEngine)
+        if (useTarget && !isAnonymizeMode) {
+          fd.append('target_voice_audio_url', useTarget.refAudio)
+          fd.append('target_voice_id', useTarget.id)
+        }
         fd.append('speed', String(useSpeed))
         fd.append('num_inference_steps', String(useSteps))
         fd.append('preclean', usePreclean ? 'true' : 'false')
+        fd.append('denoise_engine', effectiveDenoiseEngine)
         if (validSeed != null) {
           fd.append('seed', String(validSeed))
+        }
+        if (vcEngine === 'cosyvoice3') {
+          if (loraPath.trim()) {
+            fd.append('lora_path', loraPath.trim())
+            fd.append('lora_scale', String(loraScale))
+          }
+        } else if (vcEngine === 'seed_vc') {
+          fd.append('vc_route', seedVcRoute)
+          fd.append('voice_anonymization', isAnonymizeMode ? 'true' : 'false')
+          fd.append('intelligibility_guidance_scale', String(intelligibilityGuidance))
+          fd.append('similarity_guidance_scale', String(similarityGuidance))
+          fd.append('auto_f0_adjust', autoF0Adjust ? 'true' : 'false')
+          fd.append('semitone_shift', String(semitoneShift))
+        } else if (vcEngine === 'vevo2') {
+          fd.append('vc_route', vevo2Route)
+          fd.append('use_prosody_code', vevo2UseProsodyCode ? 'true' : 'false')
+          if (vevo2ProsodyUrl) fd.append('prosody_ref_url', vevo2ProsodyUrl)
+          if (vevo2TargetText.trim()) fd.append('target_text', vevo2TargetText.trim())
         }
 
         const res = await apiPostForm<{
@@ -566,18 +675,23 @@ export function VoiceConvertView({
         if (!override && resolvedSourceUrl.startsWith('/')) {
           setSourceRemoteUrl(normalizeAudioUrl(resolvedSourceUrl))
         }
+        const resolvedTargetName = isAnonymizeMode
+          ? isZh ? 'SeedVC 匿名变声' : 'SeedVC Anonymized'
+          : useTarget?.name || 'Target'
         const newItem: VcHistoryItem = {
           id: `vc-${Date.now()}`,
           audioUrl: outUrl,
           sourceAudioUrl: resolvedSourceUrl,
-          targetVoiceId: useTarget.id,
-          targetVoiceName: useTarget.name,
+          targetVoiceId: isAnonymizeMode ? 'seed_vc_anonymized' : useTarget?.id || '',
+          targetVoiceName: resolvedTargetName,
           sourceName: useName ? useName.replace(/\.[^.]+$/, '').trim() || undefined : undefined,
           duration: res.duration || useDur || 4,
           speed: res.speed ?? useSpeed,
           steps: res.num_inference_steps ?? useSteps,
           seed: res.seed ?? validSeed ?? undefined,
           preclean: res.preclean ?? usePreclean,
+          engine: vcEngine,
+          vcRoute: vcEngine === 'seed_vc' ? seedVcRoute : vcEngine === 'vevo2' ? vevo2Route : undefined,
           elapsedSec: res.elapsed_sec,
           createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         }
@@ -591,7 +705,7 @@ export function VoiceConvertView({
         onPlayTrack({
           id: `${newItem.id}-converted`,
           url: newItem.audioUrl,
-          title: `${useTarget.name} · ${isZh ? '换声成品' : 'Swapped'}`,
+          title: `${resolvedTargetName} · ${isZh ? '换声成品' : 'Swapped'}`,
           subtitle: useName || (isZh ? '口播换声' : 'Speech Voice Swap'),
           duration: newItem.duration,
           source: 'vc',
@@ -739,7 +853,23 @@ export function VoiceConvertView({
   const myGroup = targetVoices.filter((v) => v.group === 'mine')
   const presetGroup = targetVoices.filter((v) => v.group === 'preset')
   const isSourcePlaying = Boolean(sourcePreviewUrl && player.track?.id === 'vc-source-preview')
-  const hasCustomVcTune = numInferenceSteps !== 10 || preclean || Boolean(seed.trim())
+  const hasCustomVcTune =
+    numInferenceSteps !== 10 ||
+    preclean ||
+    Boolean(seed.trim()) ||
+    (vcEngine === 'cosyvoice3' && Boolean(loraPath.trim())) ||
+    (vcEngine === 'seed_vc' &&
+      (seedVcRoute !== 'v2_vc' ||
+        voiceAnonymization ||
+        Math.abs(intelligibilityGuidance - 0.7) > 0.01 ||
+        Math.abs(similarityGuidance - 0.7) > 0.01 ||
+        autoF0Adjust ||
+        semitoneShift !== 0)) ||
+    (vcEngine === 'vevo2' &&
+      (vevo2Route !== 'style_preserved_vc' ||
+        Boolean(vevo2ProsodyUrl) ||
+        Boolean(vevo2TargetText.trim()) ||
+        !vevo2UseProsodyCode))
 
   const vcTunePopover = (
     <AnimatePresence>
@@ -779,7 +909,21 @@ export function VoiceConvertView({
                     playUiSound('tap', soundEnabled)
                     setNumInferenceSteps(10)
                     setPreclean(false)
+                    setDenoiseEngine('voice_isolator')
                     setSeed('')
+                    setLoraPath('')
+                    setLoraScale(1.0)
+                    setSeedVcRoute('v2_vc')
+                    setVoiceAnonymization(false)
+                    setIntelligibilityGuidance(0.7)
+                    setSimilarityGuidance(0.7)
+                    setAutoF0Adjust(false)
+                    setSemitoneShift(0)
+                    setVevo2Route('style_preserved_vc')
+                    setVevo2ProsodyName('')
+                    setVevo2ProsodyUrl('')
+                    setVevo2TargetText('')
+                    setVevo2UseProsodyCode(true)
                   }}
                   className="text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer transition-colors"
                 >
@@ -802,6 +946,199 @@ export function VoiceConvertView({
             </p>
           )}
 
+          {vcEngine === 'seed_vc' && (
+            <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 space-y-2.5">
+              <div className="space-y-1">
+                <label className="block text-[11.5px] font-medium text-[var(--ink-secondary)]">
+                  {isZh ? 'SeedVC 转换路由' : 'SeedVC Route'}
+                </label>
+                <Select
+                  value={seedVcRoute}
+                  onValueChange={(v) => setSeedVcRoute(v as SeedVcRoute)}
+                  className="w-full"
+                >
+                  <SelectTrigger
+                    aria-label={isZh ? 'SeedVC 转换路由' : 'SeedVC route'}
+                    className="h-8 px-2.5 bg-[var(--surface-card)] border-[var(--border-default)] text-[11.5px] text-[var(--ink-primary)]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="v2_vc">{isZh ? 'V2 标准高保真 (44.1kHz)' : 'V2 Standard (44.1kHz)'}</SelectItem>
+                    <SelectItem value="v1_whisper_bigvgan_vc">{isZh ? 'V1 Whisper · BigVGAN' : 'V1 Whisper · BigVGAN'}</SelectItem>
+                    <SelectItem value="v1_xlsr_hift_vc">{isZh ? 'V1 XLSR · HiFT' : 'V1 XLSR · HiFT'}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {seedVcRoute === 'v2_vc' && (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                      {isZh ? '匿名变声 (免目标音色)' : 'Voice Anonymization'}
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">
+                      {isZh ? '隐藏原说话人身份特征，无需指定目标音色' : 'Anonymize speaker identity without target voice'}
+                    </div>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={voiceAnonymization}
+                    ariaLabel={isZh ? '开启匿名变声' : 'Toggle voice anonymization'}
+                    onCheckedChange={(v) => {
+                      playUiSound('switch', soundEnabled)
+                      setVoiceAnonymization(v)
+                    }}
+                  />
+                </div>
+              )}
+              <InlineSlider
+                label={isZh ? '清晰度引导 (Intelligibility)' : 'Intelligibility CFG'}
+                min={0}
+                max={2}
+                step={0.05}
+                value={intelligibilityGuidance}
+                onValueChange={setIntelligibilityGuidance}
+                format={(v) => v.toFixed(2)}
+                showTicks={false}
+              />
+              <InlineSlider
+                label={isZh ? '相似度引导 (Similarity)' : 'Similarity CFG'}
+                min={0}
+                max={2}
+                step={0.05}
+                value={similarityGuidance}
+                onValueChange={setSimilarityGuidance}
+                format={(v) => v.toFixed(2)}
+                showTicks={false}
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] text-[var(--ink-primary)]">
+                  {isZh ? '自动基频音高对齐 (Auto F0)' : 'Auto F0 Pitch Adjust'}
+                </span>
+                <Switch
+                  size="sm"
+                  checked={autoF0Adjust}
+                  ariaLabel={isZh ? '自动基频音高对齐' : 'Auto F0 adjust'}
+                  onCheckedChange={(v) => {
+                    playUiSound('switch', soundEnabled)
+                    setAutoF0Adjust(v)
+                  }}
+                />
+              </div>
+              <InlineSlider
+                label={isZh ? '半音移调 (Semitone)' : 'Semitone Shift'}
+                min={-12}
+                max={12}
+                step={1}
+                value={semitoneShift}
+                onValueChange={(v) => setSemitoneShift(Math.round(v))}
+                format={(v) => `${v > 0 ? '+' : ''}${Math.round(v)} st`}
+                showTicks={false}
+              />
+            </div>
+          )}
+
+          {vcEngine === 'vevo2' && (
+            <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 space-y-2.5">
+              <div className="space-y-1">
+                <label className="block text-[11.5px] font-medium text-[var(--ink-secondary)]">
+                  {isZh ? 'Vevo2 风格路由' : 'Vevo2 Route'}
+                </label>
+                <Select
+                  value={vevo2Route}
+                  onValueChange={(v) => setVevo2Route(v as Vevo2VcRoute)}
+                  className="w-full"
+                >
+                  <SelectTrigger
+                    aria-label={isZh ? 'Vevo2 换声路由' : 'Vevo2 VC route'}
+                    className="h-8 px-2.5 bg-[var(--surface-card)] border-[var(--border-default)] text-[11.5px] text-[var(--ink-primary)]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="style_preserved_vc">{isZh ? '保留原韵律换声 (style_preserved_vc)' : 'Style-Preserved VC'}</SelectItem>
+                    <SelectItem value="style_converted_vc">{isZh ? '目标风格迁移换声 (style_converted_vc)' : 'Style-Converted VC'}</SelectItem>
+                    <SelectItem value="editing">{isZh ? '语音内容编辑 (s2s editing)' : 'Speech Editing (s2s)'}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] text-[var(--ink-primary)]">
+                  {isZh ? '启用韵律编码 (Prosody Code)' : 'Use Prosody Code'}
+                </span>
+                <Switch
+                  size="sm"
+                  checked={vevo2UseProsodyCode}
+                  ariaLabel={isZh ? '启用韵律编码' : 'Use prosody code'}
+                  onCheckedChange={(v) => {
+                    playUiSound('switch', soundEnabled)
+                    setVevo2UseProsodyCode(v)
+                  }}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <input
+                  ref={prosodyInputRef}
+                  type="file"
+                  accept="audio/*,.wav,.mp3,.m4a,.flac"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    e.target.value = ''
+                    if (f) void handleUploadProsodyRef(f)
+                  }}
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] text-[var(--ink-muted)] truncate flex-1">
+                    {vevo2ProsodyName
+                      ? `${isZh ? '韵律参考' : 'Prosody'}: ${vevo2ProsodyName}`
+                      : isZh ? '韵律参考音 (prosody_ref · 可选)' : 'Prosody ref audio (optional)'}
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <PillButton
+                      size="xs"
+                      variant="secondary"
+                      disabled={vevo2ProsodyUploading}
+                      soundEnabled={soundEnabled}
+                      onClick={() => prosodyInputRef.current?.click()}
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>{vevo2ProsodyUploading ? '…' : isZh ? '上传' : 'Upload'}</span>
+                    </PillButton>
+                    {vevo2ProsodyUrl && (
+                      <PillButton
+                        size="xs"
+                        variant="ghost"
+                        soundEnabled={soundEnabled}
+                        onClick={() => {
+                          setVevo2ProsodyName('')
+                          setVevo2ProsodyUrl('')
+                        }}
+                      >
+                        {isZh ? '清除' : 'Clear'}
+                      </PillButton>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11.5px] text-[var(--ink-muted)]">
+                  {vevo2Route === 'editing'
+                    ? isZh ? '目标编辑文本 (target_text)' : 'Target Edit Text'
+                    : isZh ? '目标文本引导 (可选)' : 'Target Text (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={vevo2TargetText}
+                  onChange={(e) => setVevo2TargetText(e.target.value)}
+                  placeholder={isZh ? '语音编辑时输入修改后的台词…' : 'Enter edited transcript for s2s editing…'}
+                  className="w-full h-8 px-2.5 rounded-lg bg-[var(--surface-card)] border border-[var(--border-default)] text-[11.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--ring)]"
+                />
+              </div>
+            </div>
+          )}
+
+          {vcEngine !== 'vevo2' && (
           <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 space-y-2">
             <div className="flex items-center justify-between text-[12px]">
               <span className="text-[var(--ink-muted)]">
@@ -844,26 +1181,94 @@ export function VoiceConvertView({
               showTicks={false}
             />
           </div>
+          )}
 
-          <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[12px] font-medium text-[var(--ink-primary)]">
-                {isZh ? '源音频预清理（去静音/降噪）' : 'Pre-Clean Source Audio'}
+          <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                  {isZh ? '源音频预清理（去静音/降噪）' : 'Pre-Clean Source Audio'}
+                </div>
+                <div className="text-[12px] text-[var(--ink-muted)]">
+                  {isZh ? '自动降底噪、切首尾静音并等响度对齐' : 'Denoise, trim silence & loudness-match A/B'}
+                </div>
               </div>
-              <div className="text-[12px] text-[var(--ink-muted)]">
-                {isZh ? '自动降底噪、切首尾静音并等响度对齐' : 'Denoise, trim silence & loudness-match A/B'}
-              </div>
+              <Switch
+                size="sm"
+                checked={preclean}
+                ariaLabel={isZh ? '源音频预清理' : 'Pre-Clean Source Audio'}
+                onCheckedChange={(v) => {
+                  playUiSound('switch', soundEnabled)
+                  setPreclean(v)
+                }}
+              />
             </div>
-            <Switch
-              size="sm"
-              checked={preclean}
-              ariaLabel={isZh ? '源音频预清理' : 'Pre-Clean Source Audio'}
-              onCheckedChange={(v) => {
-                playUiSound('switch', soundEnabled)
-                setPreclean(v)
-              }}
-            />
+            {hasMossEnhancer && (
+              <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                <span className="block text-[11px] font-medium text-[var(--ink-muted)]">
+                  {isZh ? '预清理降噪引擎' : 'Pre-Clean Engine'}
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {(
+                    [
+                      {
+                        id: 'voice_isolator' as PrecleanDenoiseEngine,
+                        zh: '保留混响降噪 Voice Isolator',
+                        en: 'Voice Isolator',
+                        ready: true,
+                      },
+                      {
+                        id: 'mossformer2_se_48k' as PrecleanDenoiseEngine,
+                        zh: '棚录去混响 MossFormer2 48K',
+                        en: 'MossFormer2 48K',
+                        ready: mossSeReady,
+                      },
+                      {
+                        id: 'mossformer2_sr_48k' as PrecleanDenoiseEngine,
+                        zh: '48kHz 超分修复',
+                        en: '48kHz Super-Res',
+                        ready: mossSrReady,
+                      },
+                    ] as const
+                  )
+                    .filter((opt) => opt.ready)
+                    .map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          setDenoiseEngine(opt.id)
+                          if (!preclean) setPreclean(true)
+                        }}
+                        className={`h-6.5 px-2 rounded-[6px] text-[11px] font-medium border transition-colors cursor-pointer ${
+                          denoiseEngine === opt.id
+                            ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                            : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {isZh ? opt.zh : opt.en}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
+
+          {vcEngine === 'cosyvoice3' && (
+            <LoraPopoverRow
+              compact
+              family="cosyvoice3"
+              loraPath={loraPath}
+              loraScale={loraScale}
+              onChange={({ loraPath: nextPath, loraScale: nextScale }) => {
+                setLoraPath(nextPath)
+                setLoraScale(nextScale)
+              }}
+              isZh={isZh}
+              soundEnabled={soundEnabled}
+            />
+          )}
 
           <div className="rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-2.5">
             <label className="block text-[12px] text-[var(--ink-muted)] mb-1">
@@ -907,13 +1312,54 @@ export function VoiceConvertView({
 
           {/* CARD 1: TARGET VOICE */}
           <ConcentricCard level="outer" padding="none" className="shrink-0 p-4 sm:p-5">
-            <div className="flex items-center justify-between gap-2.5 mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
               <h2 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
                 {isZh ? '目标音色' : 'Target Voice'}
               </h2>
-              <span className="text-[12px] text-[var(--ink-muted)]">
-                {isZh ? '保留原音频语气、停顿与情绪' : 'Preserves source cadence & emotion'}
-              </span>
+              {installedVcEngines.length > 1 ? (
+                <div
+                  role="radiogroup"
+                  aria-label={isZh ? '换声引擎' : 'Voice Conversion Engine'}
+                  className="inline-flex items-center gap-0.5 rounded-[8px] bg-[var(--surface-recessed)] p-0.5 border border-[var(--border-subtle)]"
+                >
+                  {installedVcEngines.map((eng) => {
+                    const active = vcEngine === eng
+                    const label =
+                      eng === 'seed_vc'
+                        ? 'SeedVC 44.1kHz'
+                        : eng === 'vevo2'
+                          ? isZh ? 'Vevo2 风格换声' : 'Vevo2 Style VC'
+                          : 'CosyVoice3 24kHz'
+                    return (
+                      <button
+                        key={eng}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => {
+                          playUiSound('switch', soundEnabled)
+                          setVcEngine(eng)
+                        }}
+                        className={`h-6.5 px-2.5 rounded-[6px] font-mono-tabular text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--seg-active-bg)] border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)] text-[var(--ink-primary)]'
+                            : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <span className="text-[12px] text-[var(--ink-muted)]">
+                  {vcEngine === 'seed_vc'
+                    ? 'SeedVC 44.1kHz'
+                    : vcEngine === 'vevo2'
+                      ? isZh ? 'Vevo2 风格换声' : 'Vevo2 Style VC'
+                      : isZh ? '保留原音频语气、停顿与情绪' : 'Preserves source cadence & emotion'}
+                </span>
+              )}
             </div>
 
             {activeTarget && (
@@ -1208,9 +1654,10 @@ export function VoiceConvertView({
               />
             </div>
 
-            {/* Uniform h-10 Speed Stepper + Portal 换声微调 + Primary CTA */}
+            {/* Uniform h-10 Speed Stepper (CosyVoice3 only) + Portal 换声微调 + Primary CTA */}
             <div className="shrink-0 pt-3.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 flex-wrap">
+                {vcEngine === 'cosyvoice3' && (
                 <div
                   role="group"
                   aria-label={isZh ? '语速' : 'Speed'}
@@ -1259,6 +1706,7 @@ export function VoiceConvertView({
                     <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
+                )}
 
                 <button
                   ref={tuneBtnRef}
@@ -1337,7 +1785,7 @@ export function VoiceConvertView({
                       size="lg"
                       sound="spark"
                       soundEnabled={soundEnabled}
-                      disabled={!vcReady || !sourceBlob || !activeTarget || recording}
+                      disabled={!vcReady || !sourceBlob || (!activeTarget && !isAnonymizeMode) || recording}
                       title={
                         recording
                           ? isZh

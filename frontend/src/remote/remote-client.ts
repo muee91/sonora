@@ -167,13 +167,26 @@ export interface RemoteLibraryResponse {
   total: number
 }
 
+export type RemoteTtsModelId =
+  | 'breeze-tts-2'
+  | 'cosyvoice3-tts'
+  | 'fish-s2-pro'
+  | 'indextts-2.5'
+  | 'voxcpm2'
+  | 'gemini-3.8-flash-tts'
+  | 'gemini-3.8-flash-lite-tts'
+
 export interface RemoteGenerateTtsInput {
   text: string
   voice_id: string
   style?: string
-  model?: 'breeze-tts-2' | 'cosyvoice3-tts' | 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'
+  model?: RemoteTtsModelId
   language?: string
   speed?: number
+  guidance_scale?: number
+  emotion_text?: string
+  emotion_alpha?: number
+  ultimate_clone?: boolean
 }
 
 export interface RemoteGenerateSfxInput {

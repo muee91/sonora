@@ -25,8 +25,12 @@ export type SettingsFocusTarget =
   | 'soulx_singer_svs'
   | 'vevo2'
   | 'seed_vc'
+  | 'stable_audio_medium_f16'
+  | 'stable_audio_small_music_f16'
+  | 'stable_audio_small_sfx_f16'
   | 'magenta_rt2'
   | 'magenta_rt3'
+  | 'stable_audio_f16'
   | 'sfx'
   | 'song'
   | 'cover'
@@ -45,6 +49,9 @@ export type CoverModelId =
   | 'yingmusic_singer_plus_f32'
   | 'vevo2'
   | 'seed_vc'
+  | 'stable_audio_medium_f16'
+  | 'stable_audio_small_music_f16'
+  | 'stable_audio_small_sfx_f16'
 export type QuickVoiceMode = 'preset' | 'clone' | 'design'
 export type EngineId =
   | 'breeze-tts-2'
@@ -95,6 +102,9 @@ export type AddonId =
   | 'yingmusic_singer_plus_f32'
   | 'vevo2'
   | 'seed_vc'
+  | 'stable_audio_medium_f16'
+  | 'stable_audio_small_music_f16'
+  | 'stable_audio_small_sfx_f16'
 
 export interface AddonModelInfo {
   id: AddonId
@@ -167,6 +177,8 @@ export interface BreezeStatus {
   model_ready?: boolean
   running: boolean
   model_loaded?: boolean
+  f16_ready?: boolean
+  audio_conditioning_ready?: boolean
   memory_mb?: number
   external_url?: string
   port?: number
@@ -220,6 +232,8 @@ export interface SfxStatus {
   max_duration?: number
   running: boolean
   model_loaded?: boolean
+  f16_ready?: boolean
+  audio_conditioning_ready?: boolean
   memory_mb?: number
   port?: number
   backend?: string
@@ -495,6 +509,8 @@ export interface BreezeSettings {
   tightRhythm?: boolean
   polyphoneFixEnabled?: boolean
   polyphoneRules?: Record<string, string>
+  loraPath?: string
+  loraScale?: number
 }
 
 export interface BreezeTuning {
@@ -504,6 +520,8 @@ export interface BreezeTuning {
   tightRhythm?: boolean
   polyphoneFixEnabled?: boolean
   polyphoneRules?: Record<string, string>
+  loraPath?: string
+  loraScale?: number
 }
 
 export interface SfxSettings {
@@ -630,6 +648,8 @@ export interface VcHistoryItem {
   steps?: number
   seed?: number
   preclean?: boolean
+  engine?: string
+  vcRoute?: string
   sourceName?: string
   elapsedSec?: number
   createdAt: string
@@ -803,6 +823,8 @@ export interface ProjectSegment {
   roleId: string
   style: string
   text: string
+  emotionText?: string
+  emotionAlpha?: number
   pauseAfter?: number
   selectedTake: number
   takes: SegmentTake[]

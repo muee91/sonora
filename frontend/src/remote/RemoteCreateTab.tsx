@@ -11,17 +11,23 @@ import {
   type RemoteGenerateTtsInput,
   type RemotePresetsDto,
   type RemoteSfxTrackType,
+  type RemoteTtsModelId,
   type RemoteVoicePresetDto,
 } from './remote-client'
+import { resolveSpeechCapabilities, speechEngineDisplayName } from '../lib/speechCapabilities'
 
 export type RemoteCreateMode = 'tts' | 'sfx' | 'song'
 export type RemotePresetsStatus = 'loading' | 'ready' | 'error'
 
 export interface RemoteCreateDraft {
   mode: RemoteCreateMode
+  ttsModel: string
   ttsText: string
   ttsVoiceId: string
   ttsStyle: string
+  ttsEmotionText: string
+  ttsEmotionAlpha: number
+  ttsUltimateClone: boolean
   sfxPrompt: string
   sfxType: RemoteSfxTrackType
   sfxDuration: number
@@ -35,9 +41,13 @@ export interface RemoteCreateDraft {
 
 export const INITIAL_REMOTE_CREATE_DRAFT: RemoteCreateDraft = {
   mode: 'tts',
+  ttsModel: '',
   ttsText: '',
   ttsVoiceId: 'breeze_preset_06',
   ttsStyle: '',
+  ttsEmotionText: '',
+  ttsEmotionAlpha: 0.8,
+  ttsUltimateClone: false,
   sfxPrompt: '',
   sfxType: 'sfx',
   sfxDuration: 8,
@@ -77,22 +87,29 @@ export function deriveRemoteTtsLanguage(text: string, voiceLang: string | null |
 }
 
 /**
- * Voices selectable on the phone for the installed TTS engines (mirrors remote_generate_tts):
- * cloud voices need a Gemini engine; local voices need Breeze or CosyVoice3. Text-only `design`
- * voices (persona prompt, no reference audio) only synthesize on Breeze, so they are hidden when
- * CosyVoice3 is the only local engine.
+ * Voices selectable on the phone for the installed/selected TTS engines (mirrors remote_generate_tts):
+ * - cloud voices require a Gemini engine;
+ * - local voices require at least one local engine (Breeze, CosyVoice3, Fish S2, IndexTTS-2.5, VoxCPM2);
+ * - text-only `design` voices (no reference audio) require a local engine with `requiresSpeakerRef === false`
+ *   (Breeze, VoxCPM2, or Fish S2 Pro) and are hidden when only CosyVoice3 / IndexTTS-2.5 are available.
  */
 export function filterRemoteVoicesForEngines(
   voices: readonly RemoteVoicePresetDto[],
   engines: readonly string[],
 ): RemoteVoicePresetDto[] {
-  const hasBreeze = engines.includes('breeze-tts-2')
-  const hasCosy = engines.includes('cosyvoice3-tts')
+  const localEngines = engines.filter((eng) => {
+    if (!eng || eng.startsWith('gemini-')) return false
+    return resolveSpeechCapabilities(eng).isLocal
+  })
+  const hasAnyLocal = localEngines.length > 0
+  const hasRefFreeLocal = localEngines.some(
+    (eng) => !resolveSpeechCapabilities(eng).requiresSpeakerRef,
+  )
   const hasCloud = engines.some((eng) => eng.startsWith('gemini-'))
   return voices.filter((v) => {
     if (v.source === 'cloud') return hasCloud
-    if (!hasBreeze && !hasCosy) return false
-    if (v.source === 'design' && !hasBreeze) return false
+    if (!hasAnyLocal) return false
+    if (v.source === 'design' && !hasRefFreeLocal) return false
     return true
   })
 }
@@ -126,9 +143,13 @@ export function RemoteCreateTab({
 }: RemoteCreateTabProps) {
   const {
     mode,
+    ttsModel,
     ttsText,
     ttsVoiceId,
     ttsStyle,
+    ttsEmotionText,
+    ttsEmotionAlpha,
+    ttsUltimateClone,
     sfxPrompt,
     sfxType,
     sfxDuration,
@@ -158,10 +179,24 @@ export function RemoteCreateTab({
   const sfxReady = Boolean(caps?.sfx)
   const songReady = Boolean(caps?.song)
 
-  // Filter voices to those compatible with active TTS engines (mirrors remote_generate_tts model fallback)
+  const installedTtsEngines = useMemo(() => caps?.tts_engines ?? [], [caps?.tts_engines])
+  const effectiveTtsModel = useMemo(() => {
+    if (ttsModel && installedTtsEngines.includes(ttsModel)) return ttsModel
+    return installedTtsEngines[0] || ''
+  }, [ttsModel, installedTtsEngines])
+  const activeTtsCaps = useMemo(
+    () => (effectiveTtsModel ? resolveSpeechCapabilities(effectiveTtsModel) : null),
+    [effectiveTtsModel],
+  )
+
+  // Filter voices to those compatible with the selected (or installed) TTS engines
   const availableVoices = useMemo(
-    () => filterRemoteVoicesForEngines(presets?.voices ?? [], caps?.tts_engines ?? []),
-    [presets?.voices, caps?.tts_engines],
+    () =>
+      filterRemoteVoicesForEngines(
+        presets?.voices ?? [],
+        effectiveTtsModel ? [effectiveTtsModel] : installedTtsEngines,
+      ),
+    [presets?.voices, effectiveTtsModel, installedTtsEngines],
   )
 
   useEffect(() => {
@@ -202,16 +237,27 @@ export function RemoteCreateTab({
     const text = ttsText.trim()
     if (!ttsReady || !text) return
     try {
-      const submitted = await onSubmitTts({
+      const ttsPayload: RemoteGenerateTtsInput = {
         text,
         voice_id: ttsVoiceId,
-        style: ttsStyle.trim(),
+        style: activeTtsCaps?.supportsInstructions === false ? '' : ttsStyle.trim(),
         language: deriveRemoteTtsLanguage(
           text,
           availableVoices.find((v) => v.id === ttsVoiceId)?.lang,
           isZh,
         ),
-      })
+      }
+      if (effectiveTtsModel) {
+        ttsPayload.model = effectiveTtsModel as RemoteTtsModelId
+      }
+      if (activeTtsCaps?.supportsDisentangledEmotion && ttsEmotionText.trim()) {
+        ttsPayload.emotion_text = ttsEmotionText.trim()
+        ttsPayload.emotion_alpha = Math.max(0, Math.min(1, Number(ttsEmotionAlpha.toFixed(2))))
+      }
+      if (activeTtsCaps?.supportsUltimateClone && ttsUltimateClone) {
+        ttsPayload.ultimate_clone = true
+      }
+      const submitted = await onSubmitTts(ttsPayload)
       if (submitted) {
         onDraftChange((prev) => ({ ...prev, ttsText: '', ttsStyle: '' }))
       }
@@ -426,6 +472,28 @@ export function RemoteCreateTab({
                   />
                 </div>
 
+                {installedTtsEngines.length > 1 && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="remote-tts-engine" className="block text-xs font-medium text-[var(--ink-primary)]">
+                      {isZh ? '语音引擎' : 'Speech Engine'}
+                    </label>
+                    <select
+                      id="remote-tts-engine"
+                      data-testid="remote-tts-engine"
+                      disabled={!ttsReady || submitting}
+                      value={effectiveTtsModel}
+                      onChange={(e) => onDraftChange((prev) => ({ ...prev, ttsModel: e.target.value }))}
+                      className="w-full min-h-[44px] rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-strong)] px-3.5 text-base text-[var(--ink-primary)] disabled:opacity-50"
+                    >
+                      {installedTtsEngines.map((eng) => (
+                        <option key={eng} value={eng}>
+                          {speechEngineDisplayName(eng, isZh)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div className="space-y-1.5">
                   <label htmlFor="remote-tts-voice" className="block text-xs font-medium text-[var(--ink-primary)]">
                     {txt(COPY.remote.ttsVoiceLabel, isZh)}
@@ -445,6 +513,57 @@ export function RemoteCreateTab({
                   </select>
                 </div>
 
+                {activeTtsCaps?.supportsDisentangledEmotion && (
+                  <div className="space-y-2 rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3">
+                    <label htmlFor="remote-tts-emotion" className="block text-xs font-medium text-[var(--ink-primary)]">
+                      {isZh ? '情感描述 (IndexTTS-2.5)' : 'Emotion Description (IndexTTS-2.5)'}
+                    </label>
+                    <input
+                      id="remote-tts-emotion"
+                      type="text"
+                      maxLength={200}
+                      disabled={!ttsReady || submitting}
+                      value={ttsEmotionText}
+                      onChange={(e) => onDraftChange((prev) => ({ ...prev, ttsEmotionText: e.target.value }))}
+                      placeholder={isZh ? '例如：悲伤哽咽、兴奋急促（可选）' : 'e.g. tearful, excited (optional)'}
+                      className="w-full min-h-[40px] rounded-xl bg-[var(--surface-card)] border border-[var(--border-default)] px-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
+                    />
+                    <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
+                      <span>{isZh ? '情感强度' : 'Emotion Alpha'}</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        aria-label={isZh ? '情感强度' : 'Emotion Alpha'}
+                        value={ttsEmotionAlpha}
+                        onChange={(e) =>
+                          onDraftChange((prev) => ({ ...prev, ttsEmotionAlpha: Number(e.target.value) }))
+                        }
+                        className="flex-1 accent-amber-500"
+                      />
+                      <span className="font-mono-tabular w-9 text-right">
+                        {Math.round(ttsEmotionAlpha * 100)}%
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {activeTtsCaps?.supportsUltimateClone && (
+                  <label className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer">
+                    <span>{isZh ? 'VoxCPM2 终极克隆（保持原韵律）' : 'VoxCPM2 Ultimate Clone (preserve prosody)'}</span>
+                    <input
+                      type="checkbox"
+                      checked={ttsUltimateClone}
+                      onChange={(e) =>
+                        onDraftChange((prev) => ({ ...prev, ttsUltimateClone: e.target.checked }))
+                      }
+                      className="accent-amber-500 w-4 h-4"
+                    />
+                  </label>
+                )}
+
+                {activeTtsCaps?.supportsInstructions !== false && !(activeTtsCaps?.supportsUltimateClone && ttsUltimateClone) && (
                 <div className="space-y-1.5">
                   <label htmlFor="remote-tts-style" className="block text-xs font-medium text-[var(--ink-primary)]">
                     {txt(COPY.remote.ttsStyleLabel, isZh)}
@@ -460,6 +579,7 @@ export function RemoteCreateTab({
                     className="w-full min-h-[44px] rounded-2xl bg-[var(--surface-recessed)] border border-[var(--border-strong)] px-3.5 text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] disabled:opacity-50"
                   />
                 </div>
+                )}
 
                 {formErrorText && (
                   <div
