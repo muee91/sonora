@@ -15,7 +15,6 @@ import { sanitizeProviderModels } from './llm'
 
 export const STORAGE_KEY = 'sonora_studio_state_v1'
 export const THEME_STORAGE_KEY = 'sonora_theme'
-export const LEGACY_STORAGE_KEYS = ['gvs_v3_state', 'gvs_v2_state', 'gvs_state']
 
 export const HISTORY_LIMITS = {
   songs: 120,
@@ -1209,12 +1208,9 @@ export function normalizeAppState(savedInput: unknown): AppState {
   }
   const validAsr = new Set(['auto', 'qwen3_asr', 'gemini_transcribe', 'openai_transcribe'])
   const rawAsr = String(saved.asrEngine || 'auto')
-  const asrEngine: AppState['asrEngine'] =
-    rawAsr === 'local_whisper'
-      ? 'auto'
-      : validAsr.has(rawAsr)
-        ? (rawAsr as AppState['asrEngine'])
-        : 'auto'
+  const asrEngine: AppState['asrEngine'] = validAsr.has(rawAsr)
+    ? (rawAsr as AppState['asrEngine'])
+    : 'auto'
 
   return {
     ...base,
@@ -1292,29 +1288,10 @@ export function normalizeAppState(savedInput: unknown): AppState {
 export function loadState(): AppState {
   const base = getDefaultState()
   try {
-    let raw = localStorage.getItem(STORAGE_KEY)
-    let migratedFromLegacy = false
-    if (!raw) {
-      for (const legacyKey of LEGACY_STORAGE_KEYS) {
-        const legacyRaw = localStorage.getItem(legacyKey)
-        if (legacyRaw) {
-          raw = legacyRaw
-          migratedFromLegacy = true
-          break
-        }
-      }
-    }
+    const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return base
 
-    const merged = normalizeAppState(JSON.parse(raw))
-    if (migratedFromLegacy) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged))
-      } catch {
-        // ignore quota errors
-      }
-    }
-    return merged
+    return normalizeAppState(JSON.parse(raw))
   } catch {
     return base
   }

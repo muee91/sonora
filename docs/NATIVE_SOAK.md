@@ -1,5 +1,8 @@
 # Sonora macOS 压力测试与交付记录
 
+> [!NOTE]
+> **历史归档快照**：本记录为 `v2.0.1`（2026-12-19）时期的 QA 压测基线；辅助压测脚本已归档至 `scripts/dev/native_soak.swift`。
+
 2026-12-19，Sonora 2.0.1，Apple Silicon，macOS 27.2.1。
 
 ## 原生复现
@@ -7,7 +10,7 @@
 使用独立 HOME、CFFIXED_USER_HOME 和应用标识的中文 QA 包，先完成首次引导。脚本只接受标识以 `com.local.sonora.qa` 开头的进程，依赖 macOS 辅助功能权限。确认后端和 WebKit 内容进程属于本次 QA 启动，再传入 PID。只给主进程 PID 时只采样主进程。
 
 ```sh
-swiftc scripts/native_soak.swift -o /tmp/sonora-native-soak
+swiftc scripts/dev/native_soak.swift -o /tmp/sonora-native-soak
 /tmp/sonora-native-soak "$QA_PID" 120 0.25 "$BACKEND_PID" "$WEB_CONTENT_PID" > /tmp/sonora-soak.csv
 ```
 

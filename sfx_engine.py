@@ -1527,7 +1527,7 @@ class SfxEngineManager:
                                 msg, mid, downloaded_mb=dl_mb, total_mb=tot_mb, speed_mbps=spd, error="",
                                 expected_cancel_ev=cancel,
                             )
-                        breeze_mgr.ensure_binary_v098(progress_cb=_bin_cb)
+                        breeze_mgr.ensure_binary_current(progress_cb=_bin_cb)
                     else:
                         raise RuntimeError(f"请先安装 audiocpp_server {AUDIOCPP_VERSION}。")
                 if cancel.is_set():

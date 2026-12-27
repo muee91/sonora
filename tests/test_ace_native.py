@@ -248,7 +248,7 @@ class OfflineVerification(unittest.TestCase):
     def test_renamed_duplicate_corrupt_and_partial(self):
         import tempfile
         from pathlib import Path
-        from scripts.flash.verify_step import match_files
+        from scripts.dev.flash.verify_step import match_files
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

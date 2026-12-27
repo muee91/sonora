@@ -80,7 +80,7 @@ Sonora 已有钢琴卷帘、试听和音符编辑。多声部谱优先显示人�
 
 ## ACE-Step 1.5 原生组件与调度
 
-在「引擎与设置 → 引擎与模型」安装独立运行时后，选择 0.6B 或 4B 音乐 LM、一款 DiT 和 VAE，下载后选用。回到歌曲工坊选择 Step，名称会显示当前 DiT，例如 Step · XL-SFT。原生 Step 支持 Turbo，无需另装 GGUF Turbo。默认候选 4B + XL SFT，保留原来的工坊引擎选择。原生 Step 接受自动时长或 10 至 600 整秒，沿用流式试听和作品回存，在「编曲微调」可选择 1–4 个版本，依次生成，仅首版流式试听，各版独立回存。版本数与 Flash 分开设置，默认一版。可用 `PYTHONPATH=. .venv/bin/python scripts/flash/check_step.py --batch 2` 在隔离目录验证双版本生成与回存。Flash 专用的 ABC、分段重做、LoRA 不传给 Step。
+在「引擎与设置 → 引擎与模型」安装独立运行时后，选择 0.6B 或 4B 音乐 LM、一款 DiT 和 VAE，下载后选用。回到歌曲工坊选择 Step，名称会显示当前 DiT，例如 Step · XL-SFT。原生 Step 支持 Turbo，无需另装 GGUF Turbo。默认候选 4B + XL SFT，保留原来的工坊引擎选择。原生 Step 接受自动时长或 10 至 600 整秒，沿用流式试听和作品回存，在「编曲微调」可选择 1–4 个版本，依次生成，仅首版流式试听，各版独立回存。版本数与 Flash 分开设置，默认一版。可用 `PYTHONPATH=. .venv/bin/python scripts/dev/flash/check_step.py --batch 2` 在隔离目录验证双版本生成与回存。Flash 专用的 ABC、分段重做、LoRA 不传给 Step。
 
 统一入口沿用 Sonora 的 /api/music/flash 路径和进程，启动与创建会话均检查组件组合。song_dispatch.py 在 audio.cpp 整曲生成线程持有互斥锁，原生进程则在开始、提交与恢复时检查准入，已有会话由服务状态保护。这项互斥只覆盖歌曲生成，其他音频任务仍使用原有空闲释放策略。
 
@@ -90,7 +90,7 @@ scripts/flash/native_models.json 摘自安装脚本固定版本的 acemusic/data
 
 在专业模式选择「换风」，拖入音频或从作品菜单选择风格重编。跟随原曲时长，向上取整到整秒，短于 10 秒按 10 秒处理，超过 600 秒不提交。原生版本由引擎固定噪声强度，不展示 GGUF 专用保真、重绘和续写参数。Sonora 只向本地原生进程传输歌曲目录中的音频，原始路径不会传给模型。批次共享一次临时导入，最后一个版本结束时清理，暂停期间保留。强制退出进程可能留下临时文件。
 
-运行 `PYTHONPATH=. .venv/bin/python scripts/flash/check_step.py --cover` 可使用隔离目录中的 12 秒合成音频检查真实改编、回存和临时副本清理。
+运行 `PYTHONPATH=. .venv/bin/python scripts/dev/flash/check_step.py --cover` 可使用隔离目录中的 12 秒合成音频检查真实改编、回存和临时副本清理。
 
 ## Sonora 内置模型下载
 
@@ -111,7 +111,7 @@ scripts/flash/native_models.json 摘自安装脚本固定版本的 acemusic/data
 - Sonora 的 `scripts/flash/step_edit.py` 仅在固定的 macOS MLX 运行时子进程中扩展 StepPipeline 和参数解析。通过运行时支持的 ACEMUSIC_PYTHON 入口启动，不改上游安装文件。缺少受支持的运行时或适配文件时隐藏原生编辑选项。升级时需复核 `flash_native.step_files` 的环境标识、模块接口以及恢复逻辑。
 - 原生编码器将源音频转为 5 Hz 音乐码。LM 接收提示词、歌词和切点前的音乐码，生成要替换的区间。重绘保留后段音乐码，DiT 从开头解码，直到稳定输出覆盖选区末端，后续直接复制原始 PCM。LM 本身按前文续写，不能保证与后段歌词或旋律无缝衔接。此实现没有使用 GGUF 的扩散掩码，接近结尾的编辑仍需解码前面所有窗口。
 - 在流式 PCM 分包发布前保留选区外的源采样，边界在选区内做最长 80 ms 的余弦淡化。原曲末尾直接续写时用 10 ms 过渡。回存 48 kHz 双声道 24 位 WAV，跳过整曲响度归一化。浮点信号超出可表示范围时会限幅。
-- 独立检查命令为 `PYTHONPATH=. .venv/bin/python scripts/flash/check_step.py --edit repaint` 和 `PYTHONPATH=. .venv/bin/python scripts/flash/check_step.py --edit extend`。4B + XL SFT，seed 431，12 秒合成音频。重绘 4–8 秒，输出 12 秒，含启动 52.62 秒。续写从 10 秒到 16 秒，含启动 88.68 秒。检查原生 PCM 保留区逐样本一致、编辑区变化、输出有限值、WAV 回读误差及临时副本释放。未做音乐盲听、多分钟人声或全部十六种组合实测。
+- 独立检查命令为 `PYTHONPATH=. .venv/bin/python scripts/dev/flash/check_step.py --edit repaint` 和 `PYTHONPATH=. .venv/bin/python scripts/dev/flash/check_step.py --edit extend`。4B + XL SFT，seed 431，12 秒合成音频。重绘 4–8 秒，输出 12 秒，含启动 52.62 秒。续写从 10 秒到 16 秒，含启动 88.68 秒。检查原生 PCM 保留区逐样本一致、编辑区变化、输出有限值、WAV 回读误差及临时副本释放。未做音乐盲听、多分钟人声或全部十六种组合实测。
 
 ### 官方源码对照
 
@@ -134,7 +134,7 @@ scripts/flash/native_models.json 摘自安装脚本固定版本的 acemusic/data
 
 完成的 Step 作品回存时将 WAV 的 SHA-256 留在原生会话目录。下次上传时对实际传输的字节计算摘要，仅在匹配时给临时副本写入来源 ID。子进程再检查会话状态、模型、样本长度和上游检查点。旧作品、外部音频、修改过的 WAV 或缺少检查点的会话走正常编码。清理只针对临时上传 ID。换风保留连续音频编码，重绘和续写命中后跳过源 VAE 和音乐码编码。升级运行时需复核 cover.saved_codes、LiveCodes.finish 与 StepTimeline 的稳定输出位置。
 
-隔离测试可在 `scripts/flash/check_step.py` 上组合 `--reuse` 与 `--cover`、`--edit repaint` 或 `--edit extend`。重绘用原创歌词生成 16 秒合成人声样本，编辑 4–6 秒。初始窗口覆盖 14 秒，其中前 6 秒稳定，因此第 2 个窗口可跳过。保留区与工作区 WAV 的解码结果逐样本相同。接缝前后各 100 ms 的 RMS 只能提示局部电平变化，不能验证咬字、音色或旋律衔接。
+隔离测试可在 `scripts/dev/flash/check_step.py` 上组合 `--reuse` 与 `--cover`、`--edit repaint` 或 `--edit extend`。重绘用原创歌词生成 16 秒合成人声样本，编辑 4–6 秒。初始窗口覆盖 14 秒，其中前 6 秒稳定，因此第 2 个窗口可跳过。保留区与工作区 WAV 的解码结果逐样本相同。接缝前后各 100 ms 的 RMS 只能提示局部电平变化，不能验证咬字、音色或旋律衔接。
 
 4B + XL SFT + ScragVAE 实测，源曲种子 123，重绘种子 431。两次均复用音乐码，源曲生成和服务预热不计入编辑时间。完整解码 59.95 秒，跳过尾段 30.81 秒，单次用时减少约 49%。两份整曲浮点 PCM 的 SHA-256 均为 `d174e1eca8a31971a7c7795a80b2f29b5b96c8e43d75444235aedf352cbbb375`。4 秒处 RMS 从 0.0147 到 0.0236，6 秒处从 0.1094 到 0.1649，两组结果一致。该样本没有测量多分钟歌曲或尾部编辑的加速比。
 
@@ -144,7 +144,7 @@ scripts/flash/native_models.json 摘自安装脚本固定版本的 acemusic/data
 
 在歌曲工坊选 YuE2，打开编曲微调。旋律与和弦、仅旋律两种模式可以附加含 K: 调号与完整小节的 ABC，也可让模型规划。仅旋律模式由上游移除引号内和弦作为条件，作品保留输入原谱。无谱直出不会提交隐藏的谱面。可从作品乐谱选择「用此谱写歌」，或在微调中编辑已有谱。YuE2 的草稿和版本数独立于 Flash 和 Step。速度、调性和拍号写入描述，支持自动或 1–360 整秒，整曲生成后试听。没有直接音频换风、分段重做或独立出谱。生成谱只从本会话匹配的检查点恢复，截断或缺失时仍可保存音频。
 
-离线检查用 `python scripts/flash/verify_step.py --model yue2 ~/.local/share/sonora/flash/models/yue2`。隔离推理用 `PYTHONPATH=. .venv/bin/python scripts/flash/check_yue.py`。
+离线检查用 `python scripts/dev/flash/verify_step.py --model yue2 ~/.local/share/sonora/flash/models/yue2`。隔离推理用 `PYTHONPATH=. .venv/bin/python scripts/dev/flash/check_yue.py`。
 
 ### 其余模型
 
@@ -315,8 +315,8 @@ Sonora 保留 Step 重绘、续写、解码复用及录音混音工作流。本�
 在项目根目录执行下列命令，使用 APFS 隔离副本，输出逐行 JSON。
 
 ```sh
-PYTHONPATH=. .venv/bin/python scripts/flash/benchmark_native.py --seconds 30 30 180 300
-PYTHONPATH=. .venv/bin/python scripts/flash/benchmark_native.py --models flash yue step --seconds 30 30
+PYTHONPATH=. .venv/bin/python scripts/dev/flash/benchmark_native.py --seconds 30 30 180 300
+PYTHONPATH=. .venv/bin/python scripts/dev/flash/benchmark_native.py --models flash yue step --seconds 30 30
 ```
 
 M1 Max 64 GiB，器乐，种子 32，Step Turbo 0.6B 官方 VAE，Flash 8 步，YuE2 关闭谱面规划。Step 独立启动 33.15 秒，以上四次生成依次为 8.47、7.95、66.92、112.44 秒，采样进程树 RSS 峰值 6770、6660、6671、6673 MiB。首轮未收集到 MLX 事件，第二轮已修正会话登记。第二轮 Flash、YuE2、Step 启动或切换至就绪分别为 43.36、2.69、28.52 秒。每模型生成两次 30 秒，耗时依次为 31.00/32.05、35.59/24.56、8.97/8.43 秒。首次音频事件由轮询观测，非扬声器出声时间。RSS 包含子进程，可能重复计算共享页，不代表整机统一内存。样本较少且有后台构建，不能据此推断长期内存泄漏或跨设备排名。

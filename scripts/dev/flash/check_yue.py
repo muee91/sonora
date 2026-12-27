@@ -1,4 +1,4 @@
-"""Run YuE2 in isolation with installed weights. PYTHONPATH=. .venv/bin/python scripts/flash/check_yue.py"""
+"""Run YuE2 in isolation with installed weights. PYTHONPATH=. .venv/bin/python scripts/dev/flash/check_yue.py"""
 
 import socket
 import tempfile
@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 import flash_native as native
 from ace_native import YueRecipe
-from scripts.flash.check_step import probe
+from scripts.dev.flash.check_step import probe
 
 SCORE = 'X:1\nM:4/4\nL:1/4\nQ:1/4=96\nK:C\n"C"CDEF|"G"G2ED|"Am"ABcd|"C"c2G2|'
 

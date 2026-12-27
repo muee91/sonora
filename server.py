@@ -366,17 +366,8 @@ WORKSPACE_TRASH_DIR = RUNTIME_DIR / "workspace_trash"
 WORKSPACE_TRASH_RETENTION_SEC = 7 * 24 * 3600
 _STATE_LOCK = threading.Lock()
 MAX_STUDIO_STATE_BYTES = 20 * 1024 * 1024
-_LEGACY_STATE_KEYS = (
-    "sonora_studio_state_v1",
-    "gvs_v3_state",
-    "gvs_v2_state",
-    "gvs_state",
-)
-_LEGACY_WEBKIT_BUNDLES = (
-    "com.local.gemini-voice-studio",
-    "com.local.sonora",
-)
-DENOISE_MODEL_PATH = MODELS_DIR / "denoise" / "rnnoise.rnnn"
+_LEGACY_STATE_KEYS = ("sonora_studio_state_v1",)
+_LEGACY_WEBKIT_BUNDLES = ("com.local.sonora",)
 
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 (WORK_DIR / "assets").mkdir(exist_ok=True)
@@ -1115,12 +1106,6 @@ def run_ffmpeg(
     except subprocess.CalledProcessError as e:
         tail = (e.stderr or e.stdout or str(e)).strip()[-400:]
         low = tail.lower()
-        if "rnnoise" in low or ".rnnn" in low:
-            logger.warning("ffmpeg rnnoise model error (%s): %s", err_prefix, tail)
-            raise HTTPException(
-                status_code=500,
-                detail="RNNoise 降噪模型文件缺失或无法读取，请改用标准降噪或在模型目录补齐 rnnoise.rnnn。",
-            )
         if any(tok in low for tok in ("invalid data found", "does not contain any stream", "moov atom not found", "no such file or directory", "end of file")):
             logger.warning("ffmpeg failed (%s): %s", err_prefix, tail)
             raise HTTPException(
@@ -1234,15 +1219,9 @@ def measure_wav_lufs(wav_path: Path, target_lufs: float = SPEECH_TARGET_LUFS) ->
     return metrics[0] if metrics is not None else None
 
 
-def build_denoise_filter(strength: str = "standard", use_rnnoise: Optional[bool] = None) -> Tuple[str, str]:
+def build_denoise_filter(strength: str = "standard") -> Tuple[str, str]:
     """Return (ffmpeg_af, human_label) for non-destructive speech denoising."""
     if strength == "strong":
-        rnnoise_ok = DENOISE_MODEL_PATH.is_file() if use_rnnoise is None else bool(use_rnnoise)
-        if rnnoise_ok:
-            return (
-                f"highpass=f=80,adeclick,arnndn=m='rnnoise.rnnn':mix=0.88,afftdn=nr=8:nf=-36:tn=1,loudnorm=I={SPEECH_TARGET_LUFS}:TP=-1.5:LRA=11",
-                "RNNoise 神经降噪",
-            )
         return (
             f"highpass=f=85,adeclick,afftdn=nr=22:nf=-26:tn=1,anlmdn=s=0.0015:p=0.004:r=0.01,loudnorm=I={SPEECH_TARGET_LUFS}:TP=-1.5:LRA=11",
             "强力双阶降噪",
@@ -1256,11 +1235,10 @@ def build_denoise_filter(strength: str = "standard", use_rnnoise: Optional[bool]
 def denoise_wav_file(src: Path, dst: Path, strength: str = "standard") -> str:
     """Denoise and normalize an audio file to 24kHz mono WAV without modifying src."""
     af, label = build_denoise_filter(strength)
-    ff_cwd = str(DENOISE_MODEL_PATH.parent) if (strength == "strong" and DENOISE_MODEL_PATH.is_file()) else str(DATA_DIR)
     run_ffmpeg(
         ["ffmpeg", "-y", "-i", str(src), "-af", af, "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(dst)],
         err_prefix="Audio denoising failed",
-        cwd=ff_cwd,
+        cwd=str(DATA_DIR),
     )
     return label
 
@@ -2901,7 +2879,7 @@ def transcribe_audio(
 ) -> Tuple[List[dict], str]:
     """Unified local-first ASR router: Qwen3-ASR (+ForcedAligner) -> Gemini Transcribe."""
     _ASR_TLS.last_warning = ""
-    eff_engine = "qwen3_asr" if (engine or "").strip() == "local_whisper" else ((engine or "auto").strip() or "auto")
+    eff_engine = (engine or "auto").strip() or "auto"
     has_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
     has_qwen3 = addon_manager.is_any_asr_installed()
 
@@ -4186,7 +4164,7 @@ def _write_state_saved_at(saved_at: float) -> int:
     return ts
 
 
-def _score_recovered_state(state: dict, key_name: str, bundle_name: str) -> Tuple[int, int, int, int]:
+def _score_recovered_state(state: dict, key_name: str, bundle_name: str) -> Tuple[int, int, int]:
     """Rank recovered candidates so real saved voices/history always beat empty defaults."""
     voices = state.get("localBreezeVoices")
     q_hist = state.get("quickHistory")
@@ -4196,14 +4174,7 @@ def _score_recovered_state(state: dict, key_name: str, bundle_name: str) -> Tupl
     q_cnt = len(q_hist) if isinstance(q_hist, list) else 0
     s_cnt = len(s_hist) if isinstance(s_hist, list) else 0
     p_cnt = len(projs) if isinstance(projs, list) else 0
-    key_rank = {
-        "sonora_studio_state_v1": 4,
-        "gvs_v3_state": 3,
-        "gvs_v2_state": 2,
-        "gvs_state": 1,
-    }.get(key_name, 0)
-    bundle_bonus = 1 if bundle_name == "com.local.gemini-voice-studio" else 0
-    return (v_cnt, q_cnt + s_cnt, key_rank, p_cnt + bundle_bonus)
+    return (v_cnt, q_cnt + s_cnt, p_cnt)
 
 
 def _recover_legacy_wkwebview_state(webkit_root: Optional[Path] = None) -> Tuple[Optional[dict], str]:

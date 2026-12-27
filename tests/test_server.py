@@ -522,11 +522,7 @@ class ServerUnitTests(unittest.TestCase):
         self.assertIn("afftdn=", af_std)
         self.assertEqual(lbl_std, "FFT 棚录降噪")
 
-        af_rnn, lbl_rnn = server.build_denoise_filter("strong", use_rnnoise=True)
-        self.assertIn("arnndn=", af_rnn)
-        self.assertEqual(lbl_rnn, "RNNoise 神经降噪")
-
-        af_fb, lbl_fb = server.build_denoise_filter("strong", use_rnnoise=False)
+        af_fb, lbl_fb = server.build_denoise_filter("strong")
         self.assertIn("anlmdn=", af_fb)
         self.assertEqual(lbl_fb, "强力双阶降噪")
 
@@ -1039,7 +1035,7 @@ class ServerUnitTests(unittest.TestCase):
             shutil.rmtree(zip_path.parent, ignore_errors=True)
 
     def test_breeze_30s_ref_and_qwen3_asr_routing(self):
-        # 1. Verify local-first auto ASR routing, legacy local_whisper remap, 503 wrapping, and Chinese 400 error
+        # 1. Verify local-first auto ASR routing, 503 wrapping, and Chinese 400 error
         fake_wav = server.Path("/tmp/fake_asr.wav")
         with (
             patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False),
@@ -1052,11 +1048,6 @@ class ServerUnitTests(unittest.TestCase):
             self.assertEqual(segs[0]["text"], "本地识别")
             m_qwen.assert_called_once()
             m_gem.assert_not_called()
-
-            # Legacy local_whisper remaps cleanly to qwen3_asr
-            segs2, eng2 = server.transcribe_audio(fake_wav, "zh-CN", "local_whisper")
-            self.assertEqual(eng2, "qwen3_asr")
-            self.assertEqual(segs2[0]["text"], "本地识别")
 
         # Explicit qwen3_asr RuntimeError wraps into clean HTTP 503
         with (
@@ -1686,10 +1677,10 @@ class ServerUnitTests(unittest.TestCase):
             state_file = td_path / "studio_state.json"
             webkit_root = td_path / "WebKit"
 
-            # Legacy container with real saved voices (UTF-16LE WebKit ItemTable format)
+            # Populated Sonora WKWebView container (UTF-16LE ItemTable format)
             legacy_db = (
                 webkit_root
-                / "com.local.gemini-voice-studio"
+                / "com.local.sonora"
                 / "WebsiteData"
                 / "Default"
                 / "originA"
@@ -1712,12 +1703,12 @@ class ServerUnitTests(unittest.TestCase):
             }
             conn.execute(
                 "INSERT INTO ItemTable (key, value) VALUES (?, ?)",
-                ("gvs_v3_state", json.dumps(legacy_payload, ensure_ascii=False).encode("utf-16-le")),
+                ("sonora_studio_state_v1", json.dumps(legacy_payload, ensure_ascii=False).encode("utf-16-le")),
             )
             conn.commit()
             conn.close()
 
-            # New empty Sonora container must NOT shadow the legacy container's real voices
+            # Empty Sonora container must NOT shadow the populated container's real voices
             new_db = (
                 webkit_root
                 / "com.local.sonora"
@@ -1752,7 +1743,7 @@ class ServerUnitTests(unittest.TestCase):
                 d1 = r1.json()
                 self.assertTrue(d1["ok"])
                 self.assertTrue(d1["recovered_from_legacy"])
-                self.assertEqual(d1["source"], "wkwebview:com.local.gemini-voice-studio:gvs_v3_state")
+                self.assertEqual(d1["source"], "wkwebview:com.local.sonora:sonora_studio_state_v1")
                 self.assertEqual([v["nameZh"] for v in d1["state"]["localBreezeVoices"]], ["林远", "40岁女性"])
                 self.assertTrue(state_file.is_file())
 
@@ -5797,11 +5788,14 @@ class BatchTwoHardeningTests(unittest.TestCase):
         self.assertFalse(server._is_trusted_github_origin_url("https://github.com.evil.com/muee91/sonora.git", "muee91/sonora"))
         self.assertFalse(server._is_trusted_github_origin_url("https://github.com/evil/muee91/sonora.git", "muee91/sonora"))
 
-    def test_denoise_filter_uses_basename_and_validates_rnnoise_error(self):
-        af, label = server.build_denoise_filter("strong", use_rnnoise=True)
-        self.assertIn("arnndn=m='rnnoise.rnnn'", af)
-        self.assertNotIn("models/denoise/rnnoise.rnnn", af)
-        self.assertIn("RNNoise", label)
+    def test_denoise_filter_strong_uses_dual_stage_without_rnnoise(self):
+        af, label = server.build_denoise_filter("strong")
+        self.assertIn("anlmdn=", af)
+        self.assertIn("afftdn=", af)
+        self.assertIn("loudnorm=I=-14.0", af)
+        self.assertNotIn("arnndn", af)
+        self.assertNotIn("rnnoise", af)
+        self.assertEqual(label, "强力双阶降噪")
 
     def test_openai_compat_url_dns_failure_fails_closed(self):
         from fastapi import HTTPException

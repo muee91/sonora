@@ -206,14 +206,10 @@ def probe_binary_version(binary: Optional[Path]) -> str:
             m = re.search(r"v?(\d+\.\d+\.\d+(?:-mr\d+(?:-[a-z0-9]+)?)?)", combined)
             if m:
                 detected = f"v{m.group(1)}"
-            if detected == "v0.9.8" and (
-                (resolved.parent / "model_specs" / "ace_music.json").is_file() or "d6b1e19f" in combined
-            ):
-                detected = "v0.9.8-mr3-acemusic"
     except Exception:
         pass
     if not detected:
-        # Fallback: infer from parent directory name (e.g. .../audio-cpp/0.9.4/darwin-arm64/audiocpp_server)
+        # Fallback: infer from parent directory name (e.g. .../audio-cpp/0.9.9/darwin-arm64/audiocpp_server)
         for part in reversed(resolved.parts):
             m = re.fullmatch(r"v?(\d+\.\d+\.\d+)", part)
             if m:
@@ -248,30 +244,21 @@ def _is_executable_file(path: Path) -> bool:
 
 
 def find_audiocpp_binary(base_dir: Path, models_dir: Optional[Path] = None) -> Optional[Path]:
-    """Locate audiocpp_server[.exe] binary from managed bin (>= v0.9.8), env, workspace, OmniVoice, or PATH."""
+    """Locate audiocpp_server[.exe] binary from managed bin (>= AUDIOCPP_VERSION), env, workspace, or PATH."""
     models_root = Path(models_dir) if models_dir is not None else (base_dir / "models")
     managed_bin = models_root / "breeze" / "bin" / AUDIOCPP_BIN_NAME
     if _is_executable_file(managed_bin) and is_binary_at_least(probe_binary_version(managed_bin), AUDIOCPP_VERSION):
         return managed_bin
 
     candidates: List[Path] = []
-    for env_key in ("BREEZE_AUDIOCPP_BIN", "OMNIVOICE_AUDIOCPP_BIN"):
-        val = os.environ.get(env_key, "").strip()
-        if val:
-            candidates.append(Path(val))
-    for env_key in ("BREEZE_AUDIOCPP_DIR", "OMNIVOICE_AUDIOCPP_DIR"):
-        val = os.environ.get(env_key, "").strip()
-        if val:
-            candidates.append(Path(val) / AUDIOCPP_BIN_NAME)
+    val = os.environ.get("BREEZE_AUDIOCPP_BIN", "").strip()
+    if val:
+        candidates.append(Path(val))
+    val = os.environ.get("BREEZE_AUDIOCPP_DIR", "").strip()
+    if val:
+        candidates.append(Path(val) / AUDIOCPP_BIN_NAME)
 
     candidates.append(managed_bin)
-    if platform.system() == "Darwin":
-        omni_root = Path.home() / "Library" / "Application Support" / "OmniVoice" / "engines" / "audio-cpp"
-        candidates.append(omni_root / "0.9.8" / "darwin-arm64" / "audiocpp_server")
-        candidates.append(omni_root / "0.9.4" / "darwin-arm64" / "audiocpp_server")
-        if omni_root.is_dir():
-            for p in sorted(omni_root.glob("*/darwin-arm64/audiocpp_server"), reverse=True):
-                candidates.append(p)
 
     which_bin = shutil.which(AUDIOCPP_BIN_NAME)
     if which_bin:
@@ -295,22 +282,21 @@ def find_breeze_model(
         var = "q8_0"
     target_filename = BREEZE_MODEL_VARIANT_SPECS[var]["filename"]
 
-    for env_key in ("BREEZE_MODEL_PATH", "OMNIVOICE_AUDIOCPP_MODEL"):
-        val = os.environ.get(env_key, "").strip()
-        if val:
-            p = Path(val)
-            if p.is_file():
-                low_name = p.name.lower()
-                if variant is None:
-                    return p
-                if var == "bf16" and "bf16" in low_name:
-                    return p
-                if var == "q8_0" and "bf16" not in low_name:
-                    return p
-            if p.is_dir():
-                inner = p / target_filename
-                if inner.is_file():
-                    return inner
+    env_val = os.environ.get("BREEZE_MODEL_PATH", "").strip()
+    if env_val:
+        p = Path(env_val)
+        if p.is_file():
+            low_name = p.name.lower()
+            if variant is None:
+                return p
+            if var == "bf16" and "bf16" in low_name:
+                return p
+            if var == "q8_0" and "bf16" not in low_name:
+                return p
+        if p.is_dir():
+            inner = p / target_filename
+            if inner.is_file():
+                return inner
 
     ws_model = models_root / "breeze" / target_filename
     if ws_model.is_file():
@@ -1580,8 +1566,8 @@ class BreezeTTSManager:
             except Exception:
                 pass
 
-    def ensure_binary_v098(self, progress_cb: Optional[Any] = None) -> Path:
-        """Ensure audiocpp_server >= v0.9.8 is installed locally, upgrading older v0.9.4 cleanly."""
+    def ensure_binary_current(self, progress_cb: Optional[Any] = None) -> Path:
+        """Ensure audiocpp_server >= AUDIOCPP_VERSION is installed locally, upgrading older builds cleanly."""
         with self._infer_lock:
             existing = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             if self._binary_reuse_ok(existing):

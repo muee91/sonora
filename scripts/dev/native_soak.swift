@@ -1,5 +1,5 @@
 // Run only against a disposable Chinese-language macOS QA build.
-// swift scripts/native_soak.swift <pid> <cycles> [delay seconds] [additional PIDs...]
+// swift scripts/dev/native_soak.swift <pid> <cycles> [delay seconds] [additional PIDs...]
 // stdout is CSV. Supply the QA backend and WebContent PIDs to sample those processes too.
 import AppKit
 import ApplicationServices

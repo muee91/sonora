@@ -1,4 +1,4 @@
-"""One-shot integration check. Run from repo root via PYTHONPATH=. .venv/bin/python scripts/flash/check_step.py."""
+"""One-shot integration check. Run from repo root via PYTHONPATH=. .venv/bin/python scripts/dev/flash/check_step.py."""
 
 import argparse
 import hashlib

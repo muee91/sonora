@@ -10,8 +10,7 @@
 | audio.cpp server (`audiocpp_server`) | macOS `v0.9.9-97ec890`；Windows `v0.9.9`（Vulkan / CUDA 12.4 / CPU） | `models/breeze/bin` 或二进制搜索路径 | SHA-256（`breeze_engine.py`） |
 | llama.cpp `llama-server` | `b13171` | `models/llm/bin` | SHA-256（`local_llm_engine.py`） |
 | eSpeak-ng 音素库（`YingMusic-Singer+` 英文支持） | `espeakng-loader==0.2.4`（GPL-3.0-or-later 动态加载库） | 随依赖/sidecar 分发（`espeak-ng-data/phontab`） | PyPI wheel SHA-256 |
-| RNNoise 语音降噪权重 | `rnnoise.rnnn` | `models/denoise/rnnoise.rnnn` | 可选内置降噪模型 |
-| SFX 隔离环境（macOS MLX） | `mlx` / `mlx-audio` / `torch` / `soundfile` / `diffusers` | uv 隔离 venv | 依赖上游包 |
+| SFX 隔离环境（macOS MLX） | `mlx` / `mlx-audio` / `soundfile` | uv 隔离 venv | 依赖上游包 |
 | macOS Native MLX 音乐引擎 | Flash / ACE-Step / YuE2 Native（`scripts/flash/native_models.json`） | `~/.local/share/sonora/flash` | HF revision + 校验 |
 
 ### 内置离线 Local LLM 多档位目录（`local_llm_engine.py`）
