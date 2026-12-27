@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/muee91/sonora/releases">Download (v2.1.0)</a> ·
+  <a href="https://github.com/muee91/sonora/releases">Download (v2.1.1)</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="docs/MODELS.md">Models</a> ·
   <a href="docs/API.md">API</a> ·
@@ -78,8 +78,8 @@
 
 ### Native Installers (Recommended)
 
-* **Windows 10 / 11 (x64)**: Download `Sonora_2.1.0_x64-setup.exe` (NSIS) or `Sonora_2.1.0_x64_en-US.msi` from [GitHub Releases](https://github.com/muee91/sonora/releases). Unsigned community preview builds may trigger SmartScreen warnings.
-* **macOS (Apple Silicon M1–M4)**: Download `Sonora_2.1.0_aarch64.dmg` and drag Sonora to Applications.
+* **Windows 10 / 11 (x64)**: Download `Sonora_2.1.1_x64-setup.exe` (NSIS) or `Sonora_2.1.1_x64_en-US.msi` from [GitHub Releases](https://github.com/muee91/sonora/releases). Unsigned community preview builds may trigger SmartScreen warnings.
+* **macOS (Apple Silicon M1–M4)**: Download `Sonora_2.1.1_aarch64.dmg` and drag Sonora to Applications.
   * **First-launch prompt (unsigned/unnotarized preview)**: Right-click `Sonora.app` → **Open**, or run once in Terminal:
     ```bash
     xattr -cr /Applications/Sonora.app
@@ -149,7 +149,7 @@ Run the Tauri shell against your local `.venv` backend while iterating:
 SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-> Pushing a semantic version tag (e.g., `v2.1.0`) or manually running **Release Desktop Installers** executes the test & version-consistency gate, then builds `.exe` / `.msi` / `.dmg` in parallel on `windows-latest` and `macos-latest` alongside `THIRD_PARTY_NOTICES.md`, `GPL-3.0.txt`, and `SHA256SUMS`.
+> Pushing a semantic version tag (e.g., `v2.1.1`) or manually running **Release Desktop Installers** executes the test & version-consistency gate, then builds `.exe` / `.msi` / `.dmg` in parallel on `windows-latest` and `macos-latest` alongside `THIRD_PARTY_NOTICES.md`, `GPL-3.0.txt`, and `SHA256SUMS`.
 
 ---
 

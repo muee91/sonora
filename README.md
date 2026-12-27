@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/muee91/sonora/releases">下载安装包 (v2.1.0)</a> ·
+  <a href="https://github.com/muee91/sonora/releases">下载安装包 (v2.1.1)</a> ·
   <a href="docs/ARCHITECTURE.md">架构说明</a> ·
   <a href="docs/MODELS.md">模型清单</a> ·
   <a href="docs/API.md">API 文档</a> ·
@@ -78,8 +78,8 @@
 
 ### 下载原生安装包（推荐）
 
-* **Windows 10 / 11 (x64)**：从 [GitHub Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.1.0_x64-setup.exe`（NSIS）或 `Sonora_2.1.0_x64_en-US.msi`。未签名社区预览包可能触发 SmartScreen 提示。
-* **macOS (Apple Silicon M1–M4)**：下载 `Sonora_2.1.0_aarch64.dmg` 并拖入「应用程序」。
+* **Windows 10 / 11 (x64)**：从 [GitHub Releases](https://github.com/muee91/sonora/releases) 下载 `Sonora_2.1.1_x64-setup.exe`（NSIS）或 `Sonora_2.1.1_x64_en-US.msi`。未签名社区预览包可能触发 SmartScreen 提示。
+* **macOS (Apple Silicon M1–M4)**：下载 `Sonora_2.1.1_aarch64.dmg` 并拖入「应用程序」。
   * **首次打开提示（未公证社区预览包）**：若提示“无法验证开发者”或“已损坏”，可右键点击 `Sonora.app` 选择「打开」，或在终端执行一次：
     ```bash
     xattr -cr /Applications/Sonora.app
@@ -149,7 +149,7 @@ cd src-tauri && cargo tauri build
 SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-> 推送语义化版本标签（如 `v2.1.0`）或在 GitHub Actions 手动触发 **Release Desktop Installers**，将自动执行测试与版本一致性门禁，并在 `windows-latest` 与 `macos-latest` 并行打包 `.exe` / `.msi` / `.dmg`、`THIRD_PARTY_NOTICES.md`、`GPL-3.0.txt` 与 `SHA256SUMS`。
+> 推送语义化版本标签（如 `v2.1.1`）或在 GitHub Actions 手动触发 **Release Desktop Installers**，将自动执行测试与版本一致性门禁，并在 `windows-latest` 与 `macos-latest` 并行打包 `.exe` / `.msi` / `.dmg`、`THIRD_PARTY_NOTICES.md`、`GPL-3.0.txt` 与 `SHA256SUMS`。
 
 ---
 
