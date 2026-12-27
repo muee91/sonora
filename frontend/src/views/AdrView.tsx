@@ -131,22 +131,14 @@ export function AdrView({
       return 1.0
     }
   })
-  const [adrTightRhythm, setAdrTightRhythm] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem('sonora_adr_prefs_v1')
-      const parsed = raw ? (JSON.parse(raw) as { tightRhythm?: boolean }) : null
-      return Boolean(parsed?.tightRhythm)
-    } catch {
-      return false
-    }
-  })
+  const adrTightRhythm = Boolean(state.breeze.tightRhythm)
   useEffect(() => {
     try {
-      localStorage.setItem('sonora_adr_prefs_v1', JSON.stringify({ speed: adrSpeed, tightRhythm: adrTightRhythm }))
+      localStorage.setItem('sonora_adr_prefs_v1', JSON.stringify({ speed: adrSpeed }))
     } catch {
       // ignore storage failures
     }
-  }, [adrSpeed, adrTightRhythm])
+  }, [adrSpeed])
   const [selectedCloudVoiceId, setSelectedCloudVoiceId] = useState('')
   const [dragOver, setDragOver] = useState(false)
 
@@ -1640,7 +1632,13 @@ export function AdrView({
             <button
               type="button"
               aria-pressed={adrTightRhythm}
-              onClick={() => setAdrTightRhythm((v) => !v)}
+              onClick={() => {
+                playUiSound('switch', soundEnabled)
+                setState((prev) => ({
+                  ...prev,
+                  breeze: { ...prev.breeze, tightRhythm: !prev.breeze.tightRhythm },
+                }))
+              }}
               className={`h-8 px-3 rounded-full text-[12px] border transition-colors cursor-pointer shrink-0 ${
                 adrTightRhythm
                   ? 'bg-[var(--status-emerald-bg)] text-[var(--status-emerald-ink)] border-[var(--status-emerald-border)]'

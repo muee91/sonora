@@ -15,6 +15,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import {
   AudioLines,
   Download,
+  FolderOpen,
   Loader2,
   Mic,
   Play,
@@ -34,6 +35,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import {
@@ -58,8 +60,9 @@ import {
   WaveformPlayer,
   playUiSound,
 } from '../components/beui'
-import { apiPost, apiPostForm } from '../lib/api'
+import { apiPost, apiPostForm, exportSongWithMetadata, revealExportedPath, safeFileStem } from '../lib/api'
 import { formatDesktopError } from '../lib/errors'
+import { revealInFolderLabel } from '../lib/platform'
 import { useFocusTrap } from '../lib/hooks/use-focus-trap'
 import { COPY, fmt, txt } from '../lib/copy'
 import {
@@ -185,11 +188,7 @@ export function LongformView({
   const [renderingSegIds, setRenderingSegIds] = useState<Set<string>>(() => new Set())
   const [streamingSegSec, setStreamingSegSec] = useState<Record<string, number>>({})
   const [singlePassBusy, setSinglePassBusy] = useState(false)
-  const [singlePassResult, setSinglePassResult] = useState<{
-    audioUrl: string
-    duration: number
-    singlePass: boolean
-  } | null>(null)
+  const dialogueMaster = project.dialogueMaster ?? null
   const singlePassAbortRef = useRef<AbortController | null>(null)
   const distinctDialogueSpeakers = useMemo(() => {
     const usedRoles = new Set(project.segments.filter((s) => s.text.trim()).map((s) => s.roleId))
@@ -754,44 +753,52 @@ export function LongformView({
         { signal: ctrl.signal },
       )
       const masterUrl = normalizeAudioUrl(res.master_url)
-      setSinglePassResult({
+      const masterRecord = {
         audioUrl: masterUrl,
         duration: res.duration || 4,
         singlePass: Boolean(res.single_pass ?? true),
-      })
-      if (Array.isArray(res.segments) && res.segments.length > 0) {
-        const segById = new Map(res.segments.map((s) => [s.id, s]))
-        setState((prev) => ({
-          ...prev,
-          projects: prev.projects.map((p) =>
-            p.id !== project.id
-              ? p
-              : {
-                  ...p,
-                  segments: p.segments.map((line) => {
-                    const hit = segById.get(line.id)
-                    if (!hit?.audio_url) return line
-                    return {
-                      ...line,
-                      ...appendSegmentTake(
-                        line.takes,
-                        {
-                          dur: hit.duration || 3,
-                          audio: hit.audio_url,
-                          seed: speechRequestSeed('fish-s2-pro', parsedSeed),
-                          synthText: line.text.trim(),
-                          synthStyle: line.style.trim(),
-                          synthRoleId: line.roleId,
-                        },
-                        isZh,
-                        line.selectedTake,
-                      ),
-                    }
-                  }),
-                },
-          ),
-        }))
+        model: 'fish-s2-pro',
+        createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       }
+      const segById =
+        Array.isArray(res.segments) && res.segments.length > 0
+          ? new Map(res.segments.map((s) => [s.id, s]))
+          : null
+      setState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.id !== project.id
+            ? p
+            : {
+                ...p,
+                dialogueMaster: masterRecord,
+                ...(segById
+                  ? {
+                      segments: p.segments.map((line) => {
+                        const hit = segById.get(line.id)
+                        if (!hit?.audio_url) return line
+                        return {
+                          ...line,
+                          ...appendSegmentTake(
+                            line.takes,
+                            {
+                              dur: hit.duration || 3,
+                              audio: hit.audio_url,
+                              seed: speechRequestSeed('fish-s2-pro', parsedSeed),
+                              synthText: line.text.trim(),
+                              synthStyle: line.style.trim(),
+                              synthRoleId: line.roleId,
+                            },
+                            isZh,
+                            line.selectedTake,
+                          ),
+                        }
+                      }),
+                    }
+                  : {}),
+              },
+        ),
+      }))
       playUiSound('success', soundEnabled)
       onTaskResult?.({ ...job, status: 'done' })
       onPlayTrack({
@@ -1154,7 +1161,7 @@ export function LongformView({
             </div>
           </div>
 
-          {singlePassResult && isFishS2 && (
+          {dialogueMaster && (
             <ConcentricCard
               level="inner"
               accent="amber"
@@ -1165,12 +1172,13 @@ export function LongformView({
                 <Users className="w-4 h-4 text-[var(--status-amber-ink)] shrink-0" />
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
-                    {singlePassResult.singlePass
+                    {dialogueMaster.singlePass
                       ? isZh ? '原生一段式对戏成品 (Fish S2)' : 'Fish S2 Single-Pass Dialogue Master'
                       : isZh ? '多角色对戏拼轨成品 (Fish S2)' : 'Fish S2 Multi-Turn Dialogue Master'}
                   </div>
                   <div className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
-                    {singlePassResult.duration.toFixed(1)}s
+                    {dialogueMaster.duration.toFixed(1)}s
+                    {dialogueMaster.createdAt ? ` · ${dialogueMaster.createdAt}` : ''}
                   </div>
                 </div>
               </div>
@@ -1178,34 +1186,34 @@ export function LongformView({
                 <WaveformPlayer
                   compact
                   showTimecode={false}
-                  audioUrl={singlePassResult.audioUrl}
-                  duration={singlePassResult.duration}
-                  isActive={player.track?.url === singlePassResult.audioUrl}
-                  isPlaying={player.track?.url === singlePassResult.audioUrl && player.isPlaying}
-                  currentTime={player.track?.url === singlePassResult.audioUrl ? player.currentTime : 0}
+                  audioUrl={dialogueMaster.audioUrl}
+                  duration={dialogueMaster.duration}
+                  isActive={player.track?.url === dialogueMaster.audioUrl}
+                  isPlaying={player.track?.url === dialogueMaster.audioUrl && player.isPlaying}
+                  currentTime={player.track?.url === dialogueMaster.audioUrl ? player.currentTime : 0}
                   soundEnabled={soundEnabled}
                   onPlayPause={() =>
-                    player.track?.url === singlePassResult.audioUrl
+                    player.track?.url === dialogueMaster.audioUrl
                       ? onTogglePlay()
                       : onPlayTrack({
                           id: `fish-dialogue-master-${project.id}`,
-                          url: singlePassResult.audioUrl,
+                          url: dialogueMaster.audioUrl,
                           title: `${isZh ? project.nameZh : project.nameEn} · Fish S2`,
                           subtitle: isZh ? '原生一段式对戏' : 'Single-Pass Dialogue',
-                          duration: singlePassResult.duration,
+                          duration: dialogueMaster.duration,
                           source: 'longform',
                         })
                   }
                   onSeek={(t) =>
-                    player.track?.url === singlePassResult.audioUrl
+                    player.track?.url === dialogueMaster.audioUrl
                       ? onSeek(t)
                       : onPlayTrack(
                           {
                             id: `fish-dialogue-master-${project.id}`,
-                            url: singlePassResult.audioUrl,
+                            url: dialogueMaster.audioUrl,
                             title: `${isZh ? project.nameZh : project.nameEn} · Fish S2`,
                             subtitle: isZh ? '原生一段式对戏' : 'Single-Pass Dialogue',
-                            duration: singlePassResult.duration,
+                            duration: dialogueMaster.duration,
                             source: 'longform',
                           },
                           t,
@@ -1213,14 +1221,91 @@ export function LongformView({
                   }
                 />
               </div>
-              <button
-                type="button"
-                aria-label={isZh ? '收起对戏成品条' : 'Dismiss dialogue master'}
-                onClick={() => setSinglePassResult(null)}
-                className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <DropdownMenu sound={soundEnabled}>
+                  <DropdownMenuTrigger>
+                    <PillButton
+                      size="xs"
+                      variant="secondary"
+                      soundEnabled={soundEnabled}
+                      aria-label={isZh ? '导出对戏成品' : 'Export dialogue master'}
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>{txt(COPY.actions.export, isZh)}</span>
+                    </PillButton>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                    {(
+                      [
+                        { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },
+                        { fmt: 'mp3' as const, label: txt(COPY.actions.exportMp3, isZh) },
+                        { fmt: 'flac' as const, label: txt(COPY.actions.exportFlac, isZh) },
+                      ]
+                    ).map((opt) => (
+                      <DropdownMenuItem
+                        key={opt.fmt}
+                        onSelect={() => {
+                          playUiSound('tap', soundEnabled)
+                          const title = `${isZh ? project.nameZh : project.nameEn} - Fish S2`
+                          void exportSongWithMetadata({
+                            audioUrl: dialogueMaster.audioUrl,
+                            format: opt.fmt,
+                            title,
+                            fallbackStem: safeFileStem(title, `dialogue_${project.id}`),
+                          })
+                            .then((res) => {
+                              playUiSound('success', soundEnabled)
+                              onNotify(
+                                res.savedPath
+                                  ? isZh
+                                    ? `已导出 ${opt.fmt.toUpperCase()}：${res.savedPath}`
+                                    : `Exported ${opt.fmt.toUpperCase()}: ${res.savedPath}`
+                                  : isZh
+                                    ? `已导出 ${opt.fmt.toUpperCase()}`
+                                    : `Exported ${opt.fmt.toUpperCase()}`,
+                                'success',
+                                res.savedPath
+                                  ? {
+                                      label: revealInFolderLabel(isZh),
+                                      onClick: () => {
+                                        void revealExportedPath(res.savedPath).catch((err) =>
+                                          onNotify(formatDesktopError(err, isZh), 'error'),
+                                        )
+                                      },
+                                    }
+                                  : undefined,
+                              )
+                            })
+                            .catch((err) => onNotify(formatDesktopError(err, isZh), 'error'))
+                        }}
+                      >
+                        <Download className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                        <span>{opt.label}</span>
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        playUiSound('tap', soundEnabled)
+                        void revealExportedPath(dialogueMaster.audioUrl).catch((err) =>
+                          onNotify(formatDesktopError(err, isZh), 'error'),
+                        )
+                      }}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 mr-2 text-ink-muted" />
+                      <span>{revealInFolderLabel(isZh)}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <button
+                  type="button"
+                  aria-label={isZh ? '移除对戏成品条' : 'Dismiss dialogue master'}
+                  onClick={() => onUpdateProject({ ...project, dialogueMaster: null })}
+                  className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </ConcentricCard>
           )}
 

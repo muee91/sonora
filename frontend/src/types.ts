@@ -850,6 +850,13 @@ export interface Project {
   lang: string
   cast: ProjectRole[]
   segments: ProjectSegment[]
+  dialogueMaster?: {
+    audioUrl: string
+    duration: number
+    singlePass: boolean
+    model?: string
+    createdAt?: string
+  } | null
 }
 
 export interface CustomStylePreset {
