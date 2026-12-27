@@ -178,6 +178,12 @@ export interface BreezeStatus {
   running: boolean
   model_loaded?: boolean
   f16_ready?: boolean
+  active_precision?: string
+  audio_conditioning?: {
+    active_precision?: string
+    f16_ready?: boolean
+    installed_f16_models?: string[]
+  }
   audio_conditioning_ready?: boolean
   legacy_mlx_cache_mb?: number
   memory_mb?: number
@@ -207,6 +213,10 @@ export interface SfxModelInfo {
   desc_zh?: string
   desc_en?: string
   size_gb: number
+  q8_installed?: boolean
+  q8_size_gb?: number
+  gguf_f16_installed?: boolean
+  gguf_f16_size_gb?: number
   installed: boolean
   size_mb?: number
   recommended?: boolean
@@ -234,6 +244,12 @@ export interface SfxStatus {
   running: boolean
   model_loaded?: boolean
   f16_ready?: boolean
+  active_precision?: string
+  audio_conditioning?: {
+    active_precision?: string
+    f16_ready?: boolean
+    installed_f16_models?: string[]
+  }
   audio_conditioning_ready?: boolean
   legacy_mlx_cache_mb?: number
   memory_mb?: number

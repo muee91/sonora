@@ -266,7 +266,7 @@ describe('Unlock 2: Stable Audio 3 F16 download cards & SfxView quick link', () 
     expect(onOpenSettings).toHaveBeenCalledWith('sfx')
   })
 
-  it('renders Stable Audio 3 F16 download cards in SettingsView when focused on stable_audio_f16', async () => {
+  it('renders consolidated 3-row Stable Audio 3 panel with [Q8 | F16] toggles when focused on stable_audio_f16', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
@@ -290,12 +290,22 @@ describe('Unlock 2: Stable Audio 3 F16 download cards & SfxView quick link', () 
 
     const f16Section = container.querySelector('[data-settings-target="stable_audio_f16"]')
     expect(f16Section).toBeTruthy()
-    expect(f16Section!.textContent).toContain('可选全精度 F16 · 无量化最高音质')
-    expect(f16Section!.textContent).toContain('Stable Audio 3 Medium · F16')
-    expect(f16Section!.textContent).toContain('5.56 GiB')
-    expect(f16Section!.textContent).toContain('Stable Audio 3 Small-Music · F16')
-    expect(f16Section!.textContent).toContain('Stable Audio 3 Small-SFX · F16')
-    expect(f16Section!.textContent).toContain('2.25 GiB')
+    const rows = Array.from(f16Section!.querySelectorAll('.model-child'))
+    expect(rows).toHaveLength(3)
+    expect(f16Section!.textContent).not.toContain('可选全精度 F16 · 无量化最高音质')
+    expect(f16Section!.textContent).toContain('Medium · 全能主力')
+    expect(f16Section!.textContent).toContain('Small-SFX · 轻量拟音')
+    expect(f16Section!.textContent).toContain('Small-Music · 轻量配乐')
+    expect(rows[0].textContent).toContain('5.8 GB')
+    expect(rows[1].textContent).toContain('2.4 GB')
+    expect(rows[2].textContent).toContain('2.4 GB')
+
+    const q8Btn = Array.from(rows[0].querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Q8')
+    expect(q8Btn).toBeTruthy()
+    await act(async () => {
+      q8Btn!.click()
+    })
+    expect(rows[0].textContent).toContain('3.6 GB')
   })
 })
 

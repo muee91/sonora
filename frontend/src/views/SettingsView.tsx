@@ -640,9 +640,9 @@ const FALLBACK_ADDONS: AddonModelInfo[] = [
     task: 'gen',
     label_zh: 'Stable Audio 3 Medium · F16',
     label_en: 'Stable Audio 3 Medium · F16',
-    desc_zh: '全精度 F16 · 音频重绘/续写 (macOS+Win) · 5.56 GiB · ≤ 380s',
-    desc_en: 'Full F16 · Audio Inpaint/Continue (macOS+Win) · 5.56 GiB · ≤ 380s',
-    size_gb: 5.56,
+    desc_zh: '全精度 F16 · 音频重绘/续写 (macOS+Win) · 5.8 GB · ≤ 380s',
+    desc_en: 'Full F16 · Audio Inpaint/Continue (macOS+Win) · 5.8 GB · ≤ 380s',
+    size_gb: 5.8,
     installed: false,
     ready: false,
     license_tier: 'community_commercial',
@@ -655,9 +655,9 @@ const FALLBACK_ADDONS: AddonModelInfo[] = [
     task: 'gen',
     label_zh: 'Stable Audio 3 Small-Music · F16',
     label_en: 'Stable Audio 3 Small-Music · F16',
-    desc_zh: '全精度 F16 · 音频重绘/续写 (macOS+Win) · 2.25 GiB · ≤ 120s',
-    desc_en: 'Full F16 · Audio Inpaint/Continue (macOS+Win) · 2.25 GiB · ≤ 120s',
-    size_gb: 2.25,
+    desc_zh: '全精度 F16 · 音频重绘/续写 (macOS+Win) · 2.4 GB · ≤ 120s',
+    desc_en: 'Full F16 · Audio Inpaint/Continue (macOS+Win) · 2.4 GB · ≤ 120s',
+    size_gb: 2.4,
     installed: false,
     ready: false,
     license_tier: 'community_commercial',
@@ -670,9 +670,9 @@ const FALLBACK_ADDONS: AddonModelInfo[] = [
     task: 'gen',
     label_zh: 'Stable Audio 3 Small-SFX · F16',
     label_en: 'Stable Audio 3 Small-SFX · F16',
-    desc_zh: '全精度 F16 · 音频重绘/续写 (macOS+Win) · 2.25 GiB · ≤ 120s',
-    desc_en: 'Full F16 · Audio Inpaint/Continue (macOS+Win) · 2.25 GiB · ≤ 120s',
-    size_gb: 2.25,
+    desc_zh: '全精度 F16 · 音频重绘/续写 (macOS+Win) · 2.4 GB · ≤ 120s',
+    desc_en: 'Full F16 · Audio Inpaint/Continue (macOS+Win) · 2.4 GB · ≤ 120s',
+    size_gb: 2.4,
     installed: false,
     ready: false,
     license_tier: 'community_commercial',
@@ -1029,7 +1029,7 @@ const ADDON_UI_META: Record<
     subEn: 'All-in-one SFX & BGM · ≤ 380s · SAME encoder inpaint/continue',
     variantZh: '全精度 F16 · 音频重绘/续写 (macOS+Win)',
     variantEn: 'Full F16 · Audio Inpaint/Continue (macOS+Win)',
-    sizeNotInstalledZh: '5.56 GiB',
+    sizeNotInstalledZh: '5.8 GB',
   },
   stable_audio_small_music_f16: {
     titleZh: 'Stable Audio 3 Small-Music · F16',
@@ -1038,7 +1038,7 @@ const ADDON_UI_META: Record<
     subEn: 'Fast BGM & instrument loop · ≤ 120s · audio-guided/inpaint',
     variantZh: '全精度 F16 · 音频重绘/续写 (macOS+Win)',
     variantEn: 'Full F16 · Audio Inpaint/Continue (macOS+Win)',
-    sizeNotInstalledZh: '2.25 GiB',
+    sizeNotInstalledZh: '2.4 GB',
   },
   stable_audio_small_sfx_f16: {
     titleZh: 'Stable Audio 3 Small-SFX · F16',
@@ -1047,7 +1047,7 @@ const ADDON_UI_META: Record<
     subEn: 'Fast foley & film SFX · ≤ 120s · audio-guided/inpaint',
     variantZh: '全精度 F16 · 音频重绘/续写 (macOS+Win)',
     variantEn: 'Full F16 · Audio Inpaint/Continue (macOS+Win)',
-    sizeNotInstalledZh: '2.25 GiB',
+    sizeNotInstalledZh: '2.4 GB',
   },
 }
 
@@ -1232,6 +1232,12 @@ function conciseSfxVariantSpec(m: SfxModelInfo, isZh: boolean): string {
   return isZh ? m.desc_zh || '' : m.desc_en || ''
 }
 
+const SFX_PRECISION_META: Record<string, { addonId: AddonId; q8SizeGb: number; f16SizeGb: number }> = {
+  medium: { addonId: 'stable_audio_medium_f16', q8SizeGb: 3.6, f16SizeGb: 5.8 },
+  'small-sfx': { addonId: 'stable_audio_small_sfx_f16', q8SizeGb: 1.7, f16SizeGb: 2.4 },
+  'small-music': { addonId: 'stable_audio_small_music_f16', q8SizeGb: 1.7, f16SizeGb: 2.4 },
+}
+
 function LiveProgressBar({
   progress,
   fallbackLabel,
@@ -1353,6 +1359,7 @@ export function SettingsView({
   const [breezeLive, setBreezeLive] = useState<BreezeStatus | null>(null)
   const [sfxBusy, setSfxBusy] = useState(false)
   const [sfxLive, setSfxLive] = useState<SfxStatus | null>(null)
+  const [sfxRowPrecision, setSfxRowPrecision] = useState<Record<string, 'q8' | 'f16'>>({})
   const [addonBusyIds, setAddonBusyIds] = useState<Record<string, boolean>>({})
   const [asrSelectBusy, setAsrSelectBusy] = useState(false)
   const songPreference = useSongPreference()
@@ -1678,6 +1685,9 @@ export function SettingsView({
             ? 'nativeSong'
             : target
       setExpandedFamilies((prev) => ({ ...prev, [family]: true }))
+      if (target === 'stable_audio_f16') {
+        setSfxRowPrecision({ medium: 'f16', 'small-sfx': 'f16', 'small-music': 'f16' })
+      }
     } else if (target === 'fish_s2_pro' || target === 'indextts25' || target === 'voxcpm2') {
       setExpandedFamilies((prev) => ({ ...prev, speechPro: true }))
     } else if (target === 'mossformer2_se_48k') {
@@ -4904,6 +4914,8 @@ export function SettingsView({
 
                 const sfxInstalledCount = sfxModels.filter((m) => m.installed).length
                 const sfxExpanded = expandedFamilies.sfx
+                const activeSfxPrec =
+                  sfxStatus?.active_precision || sfxStatus?.audio_conditioning?.active_precision || ''
                 const musicReady = native?.anyModelReady || native?.installed || native?.stepReady || native?.yuePlan?.ready
                 const musicStatus = !native ? (isZh ? '检测中' : 'Checking')
                   : native.installing ? (isZh ? '安装中' : 'Installing')
@@ -5206,7 +5218,16 @@ export function SettingsView({
                                       ? undefined
                                       : sfxStatus?.running
                                         ? `${((sfxStatus.memory_mb || 3500) / 1024).toFixed(1)} GB`
-                                        : `${(selectedSfxModel?.size_gb ?? 3.5).toFixed(1)} GB`,
+                                        : `${(
+                                            activeSfxPrec === 'f16'
+                                              ? (SFX_PRECISION_META[activeSfxModelId]?.f16SizeGb ??
+                                                selectedSfxModel?.size_gb ??
+                                                5.8)
+                                              : (selectedSfxModel?.q8_size_gb ??
+                                                SFX_PRECISION_META[activeSfxModelId]?.q8SizeGb ??
+                                                selectedSfxModel?.size_gb ??
+                                                3.6)
+                                          ).toFixed(1)} GB`,
                                     sfxStatus?.running
                                       ? 'text-emerald-400/90'
                                       : sfxInstalling || !selectedSfxReady
@@ -5300,304 +5321,309 @@ export function SettingsView({
                                   transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
                                   className="overflow-hidden beui-disclosure model-family"
                                 >
-                                  <div className="divide-y divide-border-subtle">
-                                    {sfxModels.map((m) => {
-                                      const isActive = m.id === activeSfxModelId
-                                      const isRunningHere = Boolean(isActive && sfxStatus?.running)
-                                      const sizeLabel = `${(m.size_gb ?? 3.5).toFixed(1)} GB`
-                                      return (
-                                        <div key={m.id} className="relative model-child py-2.5">
-                                          <div className={MODEL_ROW_GRID}>
-                                            <div className="flex items-start gap-2 min-w-0 pl-12">
-                                              {renderLicenseLeading(
-                                                m.license_tier || sfxStatus?.license_tier || 'community_commercial',
-                                                m.license_label_zh || sfxStatus?.license_label_zh,
-                                                m.license_label_en || sfxStatus?.license_label_en,
-                                                m.license_note || sfxStatus?.license_note,
-                                              )}
-                                              <div className="min-w-0 flex-1">
-                                                <div
-                                                  className={`text-[13px] font-medium truncate leading-5 ${
-                                                    isActive ? 'text-ink-primary' : 'text-ink-secondary'
-                                                  }`}
-                                                >
-                                                  {conciseSfxVariantName(m, isZh)}
-                                                </div>
-                                                <div className="text-[13.5px] text-ink-muted truncate leading-4">
-                                                  {`${conciseSfxVariantSpec(m, isZh)}${m.max_duration ? ` · ≤ ${m.max_duration}s` : ''}`}
-                                                  {renderNonCommercialSuffix(
-                                                    m.license_tier || sfxStatus?.license_tier || 'community_commercial',
-                                                  )}
-                                                </div>
-                                              </div>
-                                            </div>
-
-                                            <div className="flex items-center">
-                                              {renderStatusReadout(
-                                                isRunningHere
-                                                  ? 'bg-emerald-400'
-                                                  : m.installed
-                                                    ? 'bg-slate-400/60 dark:bg-white/35'
-                                                    : 'bg-amber-400/85',
-                                                isRunningHere
-                                                  ? isZh ? '运行中' : 'Active'
-                                                  : m.installed
-                                                    ? isZh ? '已就绪' : 'Ready'
-                                                    : isZh ? '未下载' : 'Missing',
-                                                isRunningHere
-                                                  ? `${((sfxStatus?.memory_mb || 3500) / 1024).toFixed(1)} GB`
-                                                  : sizeLabel,
-                                                isRunningHere
-                                                  ? 'text-emerald-400/90'
-                                                  : !m.installed
-                                                    ? 'text-amber-400/90'
-                                                    : 'text-ink-muted',
-                                              )}
-                                            </div>
-
-                                            <div className="flex items-center md:justify-end gap-1.5">
-                                              {!m.installed ? (
-                                                <>
-                                                  <button
-                                                    type="button"
-                                                    disabled={sfxBusy || sfxInstalling}
-                                                    onClick={() => handleSfxAction('install', m.id)}
-                                                    className={MODEL_BTN_DOWNLOAD}
-                                                  >
-                                                    {sfxInstalling && isActive ? (
-                                                      <Loader2 className="w-3 h-3 animate-spin" />
-                                                    ) : (
-                                                      <Download className="w-3 h-3" />
-                                                    )}
-                                                    <span>{isZh ? '下载' : 'Download'}</span>
-                                                  </button>
-                                                  <span className="w-7 shrink-0" aria-hidden="true" />
-                                                </>
-                                              ) : (
-                                                <>
-                                                  {isActive ? (
-                                                    <span className="inline-flex items-center gap-1 px-2 text-[12px] font-medium text-amber-400/90 whitespace-nowrap">
-                                                      <Check className="w-3 h-3" />
-                                                      <span>{isZh ? '使用中' : 'Active'}</span>
-                                                    </span>
-                                                  ) : (
-                                                    <button
-                                                      type="button"
-                                                      disabled={sfxBusy || sfxInstalling}
-                                                      onClick={() => handleSfxSelectModel(m.id)}
-                                                      className={MODEL_BTN_NEUTRAL}
-                                                    >
-                                                      <span>{isZh ? '启用' : 'Use'}</span>
-                                                    </button>
-                                                  )}
-                                                  <button
-                                                    type="button"
-                                                    disabled={sfxBusy || sfxInstalling}
-                                                    onClick={() => handleSfxDeleteModel(m.id)}
-                                                    title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                                    aria-label={isZh ? '删除缓存' : 'Delete cache'}
-                                                    className={MODEL_GHOST_TRASH_CLS}
-                                                  >
-                                                    <Trash2 className="w-3.5 h-3.5" />
-                                                  </button>
-                                                </>
-                                              )}
-                                            </div>
-                                          </div>
-                                        </div>
-                                      )
-                                    })}
-
-                                    {/* Optional Full-Precision F16 GGUF Cards (Q8 standard already includes full SAME encoder) */}
-                                    <div
-                                      data-settings-target="stable_audio_f16"
-                                      className={`transition-colors ${
-                                        highlightedTarget === 'stable_audio_f16'
-                                          ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
-                                          : ''
-                                      }`}
-                                    >
-                                      {(sfxStatus?.legacy_mlx_cache_mb ?? 0) >= 10 && (
-                                        <div className="mx-5 mt-3 mb-1 px-3 py-2 rounded-[8px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] flex flex-wrap items-center justify-between gap-2">
-                                          <span className="text-[11.5px] text-[var(--status-amber-ink)]">
-                                            {isZh
-                                              ? `检测到旧版残缺 MLX 缓存（${((sfxStatus?.legacy_mlx_cache_mb || 0) / 1024).toFixed(2)} GB），现已全平台统一至 audio.cpp GGUF，可安全清理释放空间。`
-                                              : `Legacy MLX cache detected (${((sfxStatus?.legacy_mlx_cache_mb || 0) / 1024).toFixed(2)} GB). SFX is now unified on audio.cpp GGUF — safe to remove.`}
-                                          </span>
-                                          <button
-                                            type="button"
-                                            disabled={sfxBusy}
-                                            onClick={async () => {
-                                              setSfxBusy(true)
-                                              try {
-                                                const res = await apiDelete<{ ok: boolean; freed_mb?: number; sfx?: SfxStatus }>('/api/local/sfx/legacy-mlx')
-                                                if (res?.sfx) setSfxLive(res.sfx)
-                                                await refreshHealth()
-                                                const freedGb = ((res?.freed_mb || 0) / 1024).toFixed(2)
-                                                onNotify(
-                                                  isZh ? `已清理旧版 MLX 缓存，释放 ${freedGb} GB` : `Removed legacy MLX cache (${freedGb} GB freed)`,
-                                                  'success',
-                                                )
-                                              } catch (err) {
-                                                onNotify(formatDesktopError(err, isZh), 'error')
-                                              } finally {
-                                                setSfxBusy(false)
-                                              }
-                                            }}
-                                            className={MODEL_BTN_NEUTRAL}
-                                          >
-                                            <Trash2 className="w-3 h-3" />
-                                            <span>{isZh ? '清理旧缓存' : 'Clean Legacy'}</span>
-                                          </button>
-                                        </div>
-                                      )}
-                                      <div className="px-5 pt-3 pb-1.5 pl-12 flex flex-wrap items-center justify-between gap-2">
-                                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold px-2 py-0.5 rounded-[6px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)]">
+                                  <div
+                                    data-settings-target="stable_audio_f16"
+                                    className={`transition-colors ${
+                                      highlightedTarget === 'stable_audio_f16'
+                                        ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
+                                        : ''
+                                    }`}
+                                  >
+                                    {(sfxStatus?.legacy_mlx_cache_mb ?? 0) >= 10 && (
+                                      <div className="mx-5 mt-3 mb-1 px-3 py-2 rounded-[8px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-[11.5px] text-[var(--status-amber-ink)]">
                                           {isZh
-                                            ? '可选全精度 F16 · 无量化最高音质'
-                                            : 'Optional Full F16 · Unquantized Quality'}
+                                            ? `检测到旧版残缺 MLX 缓存（${((sfxStatus?.legacy_mlx_cache_mb || 0) / 1024).toFixed(2)} GB），现已全平台统一至 audio.cpp GGUF，可安全清理释放空间。`
+                                            : `Legacy MLX cache detected (${((sfxStatus?.legacy_mlx_cache_mb || 0) / 1024).toFixed(2)} GB). SFX is now unified on audio.cpp GGUF — safe to remove.`}
                                         </span>
-                                        <span className="text-[11.5px] text-ink-muted">
-                                          {isZh
-                                            ? '上方 Q8 标准版已内置完整 SAME 编码器，F16 仅为可选无量化高精版'
-                                            : 'Standard Q8 above already includes full SAME encoder; F16 is optional max precision'}
-                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={sfxBusy}
+                                          onClick={async () => {
+                                            setSfxBusy(true)
+                                            try {
+                                              const res = await apiDelete<{ ok: boolean; freed_mb?: number; sfx?: SfxStatus }>('/api/local/sfx/legacy-mlx')
+                                              if (res?.sfx) setSfxLive(res.sfx)
+                                              await refreshHealth()
+                                              const freedGb = ((res?.freed_mb || 0) / 1024).toFixed(2)
+                                              onNotify(
+                                                isZh ? `已清理旧版 MLX 缓存，释放 ${freedGb} GB` : `Removed legacy MLX cache (${freedGb} GB freed)`,
+                                                'success',
+                                              )
+                                            } catch (err) {
+                                              onNotify(formatDesktopError(err, isZh), 'error')
+                                            } finally {
+                                              setSfxBusy(false)
+                                            }
+                                          }}
+                                          className={MODEL_BTN_NEUTRAL}
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>{isZh ? '清理旧缓存' : 'Clean Legacy'}</span>
+                                        </button>
                                       </div>
-                                      <div className="divide-y divide-border-subtle">
-                                        {(
-                                          [
-                                            { id: 'stable_audio_medium_f16' as AddonId, gib: '5.56 GiB', maxDur: 380 },
-                                            { id: 'stable_audio_small_music_f16' as AddonId, gib: '2.25 GiB', maxDur: 120 },
-                                            { id: 'stable_audio_small_sfx_f16' as AddonId, gib: '2.25 GiB', maxDur: 120 },
-                                          ] as const
-                                        ).map(({ id: f16Id, gib, maxDur }) => {
-                                          const addon =
-                                            addonById(f16Id) || FALLBACK_ADDONS.find((f) => f.id === f16Id)
-                                          if (!addon) return null
-                                          const meta = ADDON_UI_META[f16Id]
-                                          const inst = getAddonInstall(addonsStatus, addon, f16Id)
-                                          const isRunningDl = ACTIVE_INSTALL_STATES.has(inst?.state || '')
-                                          const isQueuedDl = inst?.state === 'queued'
-                                          const isThisDownloading = isRunningDl || isQueuedDl
-                                          const isThisError = inst?.state === 'error' && Boolean(inst.error)
-                                          const isBusy = Boolean(addonBusyIds[f16Id])
-                                          const isLoaded = Boolean(addon.loaded)
-                                          const partialMb =
-                                            !addon.installed &&
-                                            typeof addon.partial_mb === 'number' &&
-                                            addon.partial_mb > 0.5
-                                              ? addon.partial_mb
-                                              : 0
-                                          const hasPartial = partialMb > 0
-                                          const sizeLabel =
-                                            addon.installed && addon.size_mb && addon.size_mb > 0
-                                              ? formatCompactSizeMb(addon.size_mb)
-                                              : gib
-                                          return (
-                                            <div key={f16Id} className="relative model-child py-2.5">
-                                              <div className={MODEL_ROW_GRID}>
-                                                <div className="flex items-start gap-2 min-w-0 pl-12">
-                                                  {renderLicenseLeading(
-                                                    addon.license_tier || 'community_commercial',
-                                                    addon.license_label_zh,
-                                                    addon.license_label_en,
-                                                    addon.license_note,
+                                    )}
+
+                                    <div className="divide-y divide-border-subtle">
+                                      {sfxModels.map((m) => {
+                                        const isActive = m.id === activeSfxModelId
+                                        const f16Cfg = SFX_PRECISION_META[m.id]
+                                        const f16Id = f16Cfg?.addonId
+                                        const f16Addon = f16Id
+                                          ? addonById(f16Id) || FALLBACK_ADDONS.find((f) => f.id === f16Id)
+                                          : undefined
+                                        const f16Meta = f16Id ? ADDON_UI_META[f16Id] : undefined
+                                        const f16Inst = f16Id
+                                          ? getAddonInstall(addonsStatus, f16Addon, f16Id)
+                                          : undefined
+                                        const isF16RunningDl = ACTIVE_INSTALL_STATES.has(f16Inst?.state || '')
+                                        const isF16QueuedDl = f16Inst?.state === 'queued'
+                                        const isF16Downloading = isF16RunningDl || isF16QueuedDl
+                                        const isF16Error = f16Inst?.state === 'error' && Boolean(f16Inst.error)
+                                        const isF16Busy = f16Id ? Boolean(addonBusyIds[f16Id]) : false
+                                        const f16Installed = Boolean(f16Addon?.installed || m.gguf_f16_installed)
+                                        const f16PartialMb =
+                                          !f16Installed &&
+                                          typeof f16Addon?.partial_mb === 'number' &&
+                                          f16Addon.partial_mb > 0.5
+                                            ? f16Addon.partial_mb
+                                            : 0
+                                        const hasF16Partial = f16PartialMb > 0
+                                        const q8Installed =
+                                          typeof m.q8_installed === 'boolean'
+                                            ? m.q8_installed
+                                            : Boolean(m.installed && !f16Installed)
+
+                                        const defaultPrec: 'q8' | 'f16' =
+                                          isF16Downloading ||
+                                          (f16Installed && (!q8Installed || (isActive && activeSfxPrec === 'f16')))
+                                            ? 'f16'
+                                            : 'q8'
+                                        const prec: 'q8' | 'f16' = sfxRowPrecision[m.id] ?? defaultPrec
+
+                                        const q8SizeLabel = `${(m.q8_size_gb ?? f16Cfg?.q8SizeGb ?? m.size_gb ?? 3.6).toFixed(1)} GB`
+                                        const f16SizeLabel =
+                                          f16Installed && f16Addon?.size_mb && f16Addon.size_mb > 0
+                                            ? formatCompactSizeMb(f16Addon.size_mb)
+                                            : `${(m.gguf_f16_size_gb ?? f16Cfg?.f16SizeGb ?? 5.8).toFixed(1)} GB`
+
+                                        const isQ8RunningHere = Boolean(isActive && sfxStatus?.running && activeSfxPrec !== 'f16')
+                                        const isF16RunningHere = Boolean(
+                                          f16Addon?.loaded || (isActive && sfxStatus?.running && activeSfxPrec === 'f16'),
+                                        )
+                                        const showChildLicense = Boolean(
+                                          m.license_tier &&
+                                          sfxStatus?.license_tier &&
+                                          m.license_tier !== sfxStatus.license_tier,
+                                        )
+
+                                        return (
+                                          <div key={m.id} className="relative model-child py-2.5">
+                                            <div className={MODEL_ROW_GRID}>
+                                              <div className="flex items-start gap-2 min-w-0 pl-12">
+                                                {showChildLicense &&
+                                                  renderLicenseLeading(
+                                                    m.license_tier || 'community_commercial',
+                                                    m.license_label_zh,
+                                                    m.license_label_en,
+                                                    m.license_note,
                                                   )}
-                                                  <div className="min-w-0 flex-1">
-                                                    <div className="flex items-center gap-1.5 min-w-0">
-                                                      <span
-                                                        className={`text-[13px] font-medium truncate leading-5 ${
-                                                          addon.installed ? 'text-ink-primary' : 'text-ink-secondary'
-                                                        }`}
-                                                      >
-                                                        {meta ? (isZh ? meta.titleZh : meta.titleEn) : addon.label_zh}
-                                                      </span>
-                                                      <span className="shrink-0 text-[10.5px] font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] text-[var(--status-amber-ink)]">
-                                                        F16
-                                                      </span>
-                                                    </div>
-                                                    <div className="text-[12.5px] text-ink-muted truncate leading-4 mt-0.5">
-                                                      {isZh
-                                                        ? `可选全精度 F16 · 无量化最高音质 · ≤ ${maxDur}s`
-                                                        : `Optional full F16 · unquantized quality · ≤ ${maxDur}s`}
-                                                    </div>
+                                                <div className="min-w-0 flex-1">
+                                                  <div
+                                                    className={`text-[13px] font-medium truncate leading-5 ${
+                                                      isActive ? 'text-ink-primary' : 'text-ink-secondary'
+                                                    }`}
+                                                  >
+                                                    {conciseSfxVariantName(m, isZh)}
+                                                  </div>
+                                                  <div className="text-[12.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                                    {`${conciseSfxVariantSpec(m, isZh)}${m.max_duration ? ` · ≤ ${m.max_duration}s` : ''}`}
+                                                    {renderNonCommercialSuffix(
+                                                      m.license_tier || sfxStatus?.license_tier || 'community_commercial',
+                                                    )}
                                                   </div>
                                                 </div>
+                                              </div>
 
-                                                <div className="flex items-center">
-                                                  {renderStatusReadout(
-                                                    isRunningDl
-                                                      ? 'bg-amber-400 animate-pulse'
-                                                      : isQueuedDl
-                                                        ? 'bg-amber-400/70'
-                                                        : isLoaded
-                                                          ? 'bg-emerald-400'
-                                                          : addon.installed
-                                                            ? 'bg-slate-400/60 dark:bg-white/35'
-                                                            : 'bg-amber-400/85',
-                                                    isRunningDl
-                                                      ? `${Math.round(inst?.percent ?? 0)}%`
-                                                      : isQueuedDl
-                                                        ? isZh ? '排队中' : 'Queued'
-                                                        : isLoaded
-                                                          ? isZh ? '运行中' : 'Active'
-                                                          : addon.installed
-                                                            ? isZh ? '已就绪' : 'Ready'
-                                                            : hasPartial
-                                                              ? isZh ? '已暂停' : 'Paused'
-                                                              : isZh ? '未下载' : 'Missing',
-                                                    isRunningDl
-                                                      ? undefined
-                                                      : hasPartial
-                                                        ? formatCompactSizeMb(partialMb)
-                                                        : sizeLabel,
-                                                    isLoaded
-                                                      ? 'text-emerald-400/90'
-                                                      : isRunningDl || (!addon.installed && !hasPartial)
-                                                        ? 'text-amber-400/90'
-                                                        : 'text-ink-muted',
-                                                  )}
-                                                </div>
+                                              <div className="flex items-center">
+                                                {prec === 'q8'
+                                                  ? renderStatusReadout(
+                                                      isQ8RunningHere
+                                                        ? 'bg-emerald-400'
+                                                        : q8Installed
+                                                          ? 'bg-slate-400/60 dark:bg-white/35'
+                                                          : 'bg-amber-400/85',
+                                                      isQ8RunningHere
+                                                        ? isZh ? '运行中' : 'Active'
+                                                        : q8Installed
+                                                          ? isZh ? '已就绪' : 'Ready'
+                                                          : isZh ? '未下载' : 'Missing',
+                                                      isQ8RunningHere
+                                                        ? `${((sfxStatus?.memory_mb || 3500) / 1024).toFixed(1)} GB`
+                                                        : q8SizeLabel,
+                                                      isQ8RunningHere
+                                                        ? 'text-emerald-400/90'
+                                                        : !q8Installed
+                                                          ? 'text-amber-400/90'
+                                                          : 'text-ink-muted',
+                                                    )
+                                                  : renderStatusReadout(
+                                                      isF16RunningDl
+                                                        ? 'bg-amber-400 animate-pulse'
+                                                        : isF16QueuedDl
+                                                          ? 'bg-amber-400/70'
+                                                          : isF16RunningHere
+                                                            ? 'bg-emerald-400'
+                                                            : f16Installed
+                                                              ? 'bg-slate-400/60 dark:bg-white/35'
+                                                              : 'bg-amber-400/85',
+                                                      isF16RunningDl
+                                                        ? `${Math.round(f16Inst?.percent ?? 0)}%`
+                                                        : isF16QueuedDl
+                                                          ? isZh ? '排队中' : 'Queued'
+                                                          : isF16RunningHere
+                                                            ? isZh ? '运行中' : 'Active'
+                                                            : f16Installed
+                                                              ? isZh ? '已就绪' : 'Ready'
+                                                              : hasF16Partial
+                                                                ? isZh ? '已暂停' : 'Paused'
+                                                                : isZh ? '未下载' : 'Missing',
+                                                      isF16RunningDl
+                                                        ? undefined
+                                                        : hasF16Partial
+                                                          ? formatCompactSizeMb(f16PartialMb)
+                                                          : f16SizeLabel,
+                                                      isF16RunningHere
+                                                        ? 'text-emerald-400/90'
+                                                        : isF16RunningDl || (!f16Installed && !hasF16Partial)
+                                                          ? 'text-amber-400/90'
+                                                          : 'text-ink-muted',
+                                                    )}
+                                              </div>
 
-                                                <div className="flex items-center md:justify-end gap-1.5">
-                                                  {isThisDownloading ? (
+                                              <div className="flex items-center md:justify-end gap-1.5">
+                                                {f16Id && (
+                                                  <div
+                                                    role="group"
+                                                    aria-label={isZh ? `${conciseSfxVariantName(m, true)} 精度` : `${conciseSfxVariantName(m, false)} precision`}
+                                                    className="inline-flex items-center rounded-[7px] bg-[var(--surface-recessed)] p-0.5 border border-[var(--border-subtle)] shrink-0"
+                                                  >
+                                                    {(['q8', 'f16'] as const).map((p) => {
+                                                      const active = prec === p
+                                                      return (
+                                                        <button
+                                                          key={p}
+                                                          type="button"
+                                                          onClick={() =>
+                                                            setSfxRowPrecision((prev) => ({
+                                                              ...prev,
+                                                              [m.id]: p,
+                                                            }))
+                                                          }
+                                                          className={`h-6 px-1.5 rounded-[5px] font-mono-tabular text-[11px] font-medium transition-colors cursor-pointer ${
+                                                            active
+                                                              ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] border border-[var(--seg-active-border)]'
+                                                              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] border border-transparent'
+                                                          }`}
+                                                        >
+                                                          {p === 'f16' ? 'F16' : 'Q8'}
+                                                        </button>
+                                                      )
+                                                    })}
+                                                  </div>
+                                                )}
+
+                                                {prec === 'q8' ? (
+                                                  !q8Installed ? (
                                                     <>
                                                       <button
                                                         type="button"
-                                                        disabled={isBusy}
+                                                        disabled={sfxBusy || sfxInstalling}
+                                                        onClick={() => handleSfxAction('install', m.id)}
+                                                        className={MODEL_BTN_DOWNLOAD}
+                                                      >
+                                                        {sfxInstalling && isActive ? (
+                                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                                        ) : (
+                                                          <Download className="w-3 h-3" />
+                                                        )}
+                                                        <span>{isZh ? '下载' : 'Download'}</span>
+                                                      </button>
+                                                      <span className="w-7 shrink-0" aria-hidden="true" />
+                                                    </>
+                                                  ) : (
+                                                    <>
+                                                      {isActive && activeSfxPrec !== 'f16' ? (
+                                                        <span className="inline-flex items-center gap-1 px-1.5 text-[12px] font-medium text-amber-400/90 whitespace-nowrap">
+                                                          <Check className="w-3 h-3" />
+                                                          <span>{isZh ? '使用中' : 'Active'}</span>
+                                                        </span>
+                                                      ) : isActive && f16Installed ? (
+                                                        <span className="inline-flex items-center gap-1 px-1.5 text-[12px] font-medium text-ink-muted whitespace-nowrap">
+                                                          <Check className="w-3 h-3" />
+                                                          <span>{isZh ? '已安装' : 'Ready'}</span>
+                                                        </span>
+                                                      ) : (
+                                                        <button
+                                                          type="button"
+                                                          disabled={sfxBusy || sfxInstalling}
+                                                          onClick={() => handleSfxSelectModel(m.id)}
+                                                          className={MODEL_BTN_NEUTRAL}
+                                                        >
+                                                          <span>{isZh ? '启用' : 'Use'}</span>
+                                                        </button>
+                                                      )}
+                                                      <button
+                                                        type="button"
+                                                        disabled={sfxBusy || sfxInstalling}
+                                                        onClick={() => handleSfxDeleteModel(m.id)}
+                                                        title={isZh ? '删除 Q8 模型缓存' : 'Delete Q8 cache'}
+                                                        aria-label={isZh ? '删除 Q8 缓存' : 'Delete Q8 cache'}
+                                                        className={MODEL_GHOST_TRASH_CLS}
+                                                      >
+                                                        <Trash2 className="w-3.5 h-3.5" />
+                                                      </button>
+                                                    </>
+                                                  )
+                                                ) : f16Id ? (
+                                                  isF16Downloading ? (
+                                                    <>
+                                                      <button
+                                                        type="button"
+                                                        disabled={isF16Busy}
                                                         onClick={() => handleAddonCancel(f16Id)}
                                                         className={MODEL_BTN_NEUTRAL}
                                                       >
-                                                        {isBusy ? (
+                                                        {isF16Busy ? (
                                                           <Loader2 className="w-3 h-3 animate-spin" />
                                                         ) : (
                                                           <Pause className="w-3 h-3" />
                                                         )}
-                                                        <span>{isQueuedDl ? (isZh ? '取消' : 'Cancel') : isZh ? '暂停' : 'Pause'}</span>
+                                                        <span>{isF16QueuedDl ? (isZh ? '取消' : 'Cancel') : isZh ? '暂停' : 'Pause'}</span>
                                                       </button>
                                                       <span className="w-7 shrink-0" aria-hidden="true" />
                                                     </>
-                                                  ) : !addon.installed ? (
+                                                  ) : !f16Installed ? (
                                                     <>
                                                       <button
                                                         type="button"
-                                                        disabled={isBusy}
+                                                        disabled={isF16Busy}
                                                         onClick={() => handleAddonInstall(f16Id)}
                                                         className={MODEL_BTN_DOWNLOAD}
                                                       >
-                                                        {isBusy ? (
+                                                        {isF16Busy ? (
                                                           <Loader2 className="w-3 h-3 animate-spin" />
-                                                        ) : hasPartial ? (
+                                                        ) : hasF16Partial ? (
                                                           <Play className="w-3 h-3" />
                                                         ) : (
                                                           <Download className="w-3 h-3" />
                                                         )}
-                                                        <span>{hasPartial ? (isZh ? '继续' : 'Resume') : isZh ? '下载' : 'Download'}</span>
+                                                        <span>{hasF16Partial ? (isZh ? '继续' : 'Resume') : isZh ? '下载' : 'Download'}</span>
                                                       </button>
-                                                      {hasPartial ? (
+                                                      {hasF16Partial ? (
                                                         <button
                                                           type="button"
-                                                          disabled={isBusy}
+                                                          disabled={isF16Busy}
                                                           onClick={() => handleAddonDelete(f16Id)}
                                                           title={isZh ? '清理断点缓存' : 'Clear partial cache'}
                                                           aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
@@ -5611,59 +5637,70 @@ export function SettingsView({
                                                     </>
                                                   ) : (
                                                     <>
-                                                      <span className="inline-flex items-center gap-1 px-2 text-[12px] font-medium text-emerald-500 dark:text-emerald-400 whitespace-nowrap">
-                                                        <Check className="w-3 h-3" />
-                                                        <span>{isZh ? '已安装' : 'Installed'}</span>
-                                                      </span>
+                                                      {isActive ? (
+                                                        <span className="inline-flex items-center gap-1 px-1.5 text-[12px] font-medium text-amber-400/90 whitespace-nowrap">
+                                                          <Check className="w-3 h-3" />
+                                                          <span>{isZh ? '使用中' : 'Active'}</span>
+                                                        </span>
+                                                      ) : (
+                                                        <button
+                                                          type="button"
+                                                          disabled={sfxBusy || sfxInstalling}
+                                                          onClick={() => handleSfxSelectModel(m.id)}
+                                                          className={MODEL_BTN_NEUTRAL}
+                                                        >
+                                                          <span>{isZh ? '启用' : 'Use'}</span>
+                                                        </button>
+                                                      )}
                                                       <button
                                                         type="button"
-                                                        disabled={isBusy}
+                                                        disabled={isF16Busy}
                                                         onClick={() => handleAddonDelete(f16Id)}
-                                                        title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                                        aria-label={isZh ? '删除缓存' : 'Delete cache'}
+                                                        title={isZh ? '删除 F16 模型缓存' : 'Delete F16 cache'}
+                                                        aria-label={isZh ? '删除 F16 缓存' : 'Delete F16 cache'}
                                                         className={MODEL_GHOST_TRASH_CLS}
                                                       >
-                                                        {isBusy ? (
-                                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                        {isF16Busy ? (
+                                                          <Loader2 className="w-3 h-3 animate-spin" />
                                                         ) : (
                                                           <Trash2 className="w-3.5 h-3.5" />
                                                         )}
                                                       </button>
                                                     </>
-                                                  )}
-                                                </div>
+                                                  )
+                                                ) : null}
                                               </div>
-                                              {isThisDownloading && (
-                                                <div className="pl-12 pr-5">
-                                                  <LiveProgressBar
-                                                    progress={inst}
-                                                    fallbackLabel={
-                                                      isQueuedDl
-                                                        ? isZh ? `排队等待下载 ${meta?.titleZh}…` : `Queued: ${meta?.titleEn}…`
-                                                        : isZh ? `正在下载 ${meta?.titleZh}…` : `Downloading ${meta?.titleEn}…`
-                                                    }
-                                                    isZh={isZh}
-                                                  />
-                                                </div>
-                                              )}
-                                              {isThisError && (
-                                                <div className="ml-12 mr-5 mt-2 flex items-center justify-between gap-2 text-[12px] text-rose-500 dark:text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
-                                                  <span className="truncate">{inst?.error}</span>
-                                                  <button
-                                                    type="button"
-                                                    disabled={isBusy}
-                                                    onClick={() => handleAddonInstall(f16Id)}
-                                                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[12px] font-medium cursor-pointer"
-                                                  >
-                                                    <RotateCcw className="w-3 h-3" />
-                                                    <span>{isZh ? '重试' : 'Retry'}</span>
-                                                  </button>
-                                                </div>
-                                              )}
                                             </div>
-                                          )
-                                        })}
-                                      </div>
+                                            {prec === 'f16' && isF16Downloading && f16Id && (
+                                              <div className="pl-12 pr-5">
+                                                <LiveProgressBar
+                                                  progress={f16Inst}
+                                                  fallbackLabel={
+                                                    isF16QueuedDl
+                                                      ? isZh ? `排队等待下载 ${f16Meta?.titleZh}…` : `Queued: ${f16Meta?.titleEn}…`
+                                                      : isZh ? `正在下载 ${f16Meta?.titleZh}…` : `Downloading ${f16Meta?.titleEn}…`
+                                                  }
+                                                  isZh={isZh}
+                                                />
+                                              </div>
+                                            )}
+                                            {prec === 'f16' && isF16Error && f16Id && (
+                                              <div className="ml-12 mr-5 mt-2 flex items-center justify-between gap-2 text-[12px] text-rose-500 dark:text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
+                                                <span className="truncate">{f16Inst?.error}</span>
+                                                <button
+                                                  type="button"
+                                                  disabled={isF16Busy}
+                                                  onClick={() => handleAddonInstall(f16Id)}
+                                                  className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[12px] font-medium cursor-pointer"
+                                                >
+                                                  <RotateCcw className="w-3 h-3" />
+                                                  <span>{isZh ? '重试' : 'Retry'}</span>
+                                                </button>
+                                              </div>
+                                            )}
+                                          </div>
+                                        )
+                                      })}
                                     </div>
                                   </div>
                                 </motion.div>

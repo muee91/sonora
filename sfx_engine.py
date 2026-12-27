@@ -770,7 +770,7 @@ class SfxEngineManager:
             "removed": removed,
         }
 
-    def delete_model(self, model_id: str) -> dict:
+    def delete_model(self, model_id: str, precision: str = "q8_0") -> dict:
         mid = (model_id or "").strip()
         if mid not in SFX_MODEL_MAP:
             raise ValueError(f"Unknown Stable Audio 3 model: {mid}")
@@ -782,13 +782,16 @@ class SfxEngineManager:
                 raise RuntimeError(f"模型 {mid} 正在下载中，请稍后再试。")
             if self.addon_manager is not None and getattr(self.addon_manager, "_loaded_model_id", "") == "addon-stable-audio":
                 self.addon_manager.unload()
-            for prec in ("q8_0", "f16"):
+            prec_mode = (precision or "q8_0").strip().lower()
+            precs = ("q8_0", "f16") if prec_mode == "all" else ("f16",) if prec_mode == "f16" else ("q8_0",)
+            for prec in precs:
                 p = self.gguf_model_path(mid, precision=prec)
                 p.unlink(missing_ok=True)
                 p.with_suffix(p.suffix + ".part").unlink(missing_ok=True)
-            cache_dir = _hf_repo_cache_dir(SFX_MODEL_MAP[mid]["repo_id"])
-            if cache_dir.is_dir():
-                shutil.rmtree(cache_dir, ignore_errors=True)
+            if prec_mode in ("q8_0", "all"):
+                cache_dir = _hf_repo_cache_dir(SFX_MODEL_MAP[mid]["repo_id"])
+                if cache_dir.is_dir():
+                    shutil.rmtree(cache_dir, ignore_errors=True)
             self.invalidate_status_cache()
         return self.get_status(force=True)
 
@@ -949,6 +952,8 @@ class SfxEngineManager:
                 active_repo = repo
             f16_path = self.gguf_model_path(mid, precision="f16")
             f16_installed = bool(f16_path.is_file() and f16_path.stat().st_size > 0)
+            q8_path = self.gguf_model_path(mid, precision="q8_0")
+            q8_installed = bool(q8_path.is_file() and q8_path.stat().st_size > 0)
             models_status.append({
                 "id": mid,
                 "repo_id": repo,
@@ -957,6 +962,8 @@ class SfxEngineManager:
                 "desc_zh": spec["desc_zh"],
                 "desc_en": spec["desc_en"],
                 "size_gb": display_size_gb,
+                "q8_installed": q8_installed,
+                "q8_size_gb": spec["gguf_size_gb"],
                 "gguf_f16_addon_id": spec["gguf_f16_addon_id"],
                 "gguf_f16_size_gb": spec["gguf_f16_size_gb"],
                 "gguf_f16_installed": f16_installed,
@@ -1007,6 +1014,7 @@ class SfxEngineManager:
             "port": self._port,
             "backend": backend_name,
             "f16_ready": bool(ac_caps["f16_ready"]),
+            "active_precision": str(ac_caps.get("active_precision") or ""),
             "installed_f16_models": list(ac_caps["installed_f16_models"]),
             "supports_audio_conditioning": True,
             "audio_conditioning_ready": bool(ac_caps["gguf_ready"]),
