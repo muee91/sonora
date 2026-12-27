@@ -457,8 +457,11 @@ def tool_generate_song(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]
         payload["lyrics"] = lyrics
     for key in (
         "instrumental", "language", "duration_sec", "bpm", "bpm_float", "route",
-        "model_id", "abc_score", "keyscale", "timesignature", "negative_prompt",
-        "seed", "num_inference_steps", "sampler_mode", "shift", "lm_temperature",
+        "model_id", "abc_score", "cot", "stop_after", "semantic_prefix",
+        "export_semantic", "lyrics_guidance_scale", "ar_lora_path", "ar_lora_scale",
+        "nar_lora_path", "nar_lora_scale", "keyscale", "timesignature", "negative_prompt",
+        "seed", "retake_seed", "retake_variance", "track_name", "complete_track_classes",
+        "audio_codes", "num_inference_steps", "sampler_mode", "shift", "lm_temperature",
         "reference_voice_audio_url", "source_song_url", "audio_cover_strength",
         "repainting_start", "repainting_end", "repaint_strength", "title",
         "lora_path", "lora_scale", "sampler", "steps", "extra",
@@ -1598,7 +1601,11 @@ def tool_voice_convert(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]
     voice = _voice_record(ctx, target_voice_id) if target_voice_id else {}
     if not target_voice_audio_url:
         target_voice_audio_url = str(voice.get("refAudio") or voice.get("ref_audio") or "").strip()
-    if not target_voice_id and not target_voice_audio_url:
+    vc_engine = str(args.get("engine") or "cosyvoice3").strip().lower()
+    vc_route = str(args.get("vc_route") or "").strip().lower()
+    voice_anon = bool(args.get("voice_anonymization", False))
+    allow_optional_target = (vc_engine == "seed_vc" and voice_anon) or (vc_engine == "vevo2" and vc_route == "editing")
+    if not target_voice_id and not target_voice_audio_url and not allow_optional_target:
         return _fail("换声需要目标音色（target_voice_id 或参考音频）", code="missing_voice")
     payload: Dict[str, Any] = {
         "source_audio_url": source_url,
@@ -1607,7 +1614,29 @@ def tool_voice_convert(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]
         "speed": float(args.get("speed") or 1.0),
         "num_inference_steps": int(args.get("num_inference_steps") or 10),
         "preclean": "true" if args.get("preclean") else "false",
+        "engine": vc_engine,
     }
+    if vc_route:
+        payload["vc_route"] = vc_route
+    if voice_anon:
+        payload["voice_anonymization"] = True
+    for opt_k in (
+        "intelligibility_guidance_scale",
+        "similarity_guidance_scale",
+        "auto_f0_adjust",
+        "semitone_shift",
+        "prosody_ref_url",
+        "style_ref_url",
+        "target_text",
+        "style_ref_text",
+        "use_prosody_code",
+        "use_pitch_shift",
+        "denoise_engine",
+        "lora_path",
+        "lora_scale",
+    ):
+        if args.get(opt_k) is not None and args.get(opt_k) != "":
+            payload[opt_k] = args[opt_k]
     if args.get("seed") is not None:
         payload["seed"] = str(args["seed"])
     try:
@@ -2056,6 +2085,10 @@ def tool_clone_voice(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         for key in ("guidance_scale", "seed"):
             if args.get(key) is not None:
                 payload[key] = args[key]
+    if args.get("denoise_engine"):
+        payload["denoise_engine"] = str(args["denoise_engine"]).strip()
+    if args.get("preclean") is not None:
+        payload["preclean"] = "true" if args.get("preclean") else "false"
     try:
         res = _call_backend(ctx, "clone_voice", payload=payload) or {}
     except Exception as exc:
@@ -2558,7 +2591,16 @@ def tool_synthesize_dialogue(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str
         turns.append(turn)
     if not turns:
         return _fail("turns 中没有有效台词", code="invalid_arguments")
-    payload = {"model": model, "turns": turns, "prefer_native": bool(args.get("prefer_native", True))}
+    payload: Dict[str, Any] = {
+        "model": model,
+        "turns": turns,
+        "prefer_native": bool(args.get("prefer_native", True)),
+        "single_pass_dialogue": bool(args.get("single_pass_dialogue", True)),
+    }
+    if args.get("lora_path"):
+        payload["lora_path"] = str(args["lora_path"]).strip()
+    if args.get("lora_scale") is not None:
+        payload["lora_scale"] = float(args["lora_scale"])
     try:
         res = _call_backend(ctx, "tts_dialogue", payload=payload) or {}
     except Exception as exc:
@@ -3051,9 +3093,9 @@ class ToolRegistry:
             tool_list_voices, side_effect="read",
         ))
         self.register(ToolSpec(
-            "synthesize_voice", "多引擎文本转语音（含情感/克隆/时长控制），默认复用当前音色与模型。",
+            "synthesize_voice", "多引擎文本转语音（含情感/克隆/时长控制）。",
             _schema({
-                "text": {"type": "string", "description": "要朗读/配音的文本"},
+                "text": {"type": "string"},
                 "voice_id": {"type": "string"},
                 "model": {"type": "string"},
                 "style": {"type": "string"},
@@ -3077,15 +3119,19 @@ class ToolRegistry:
             tool_synthesize_voice, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "voice_convert", "原声换音色（VC）。",
+            "voice_convert", "原声换声（cosyvoice3/seed_vc/vevo2）。",
             _schema({
-                "audio_url": {"type": "string", "description": "源音频地址；省略时使用当前配音台源音频"},
+                "audio_url": {"type": "string"},
+                "engine": {"type": "string", "enum": ["cosyvoice3", "seed_vc", "vevo2"]},
+                "vc_route": {"type": "string"},
                 "target_voice_id": {"type": "string"},
                 "target_voice_audio_url": {"type": "string"},
+                "voice_anonymization": {"type": "boolean"},
                 "speed": {"type": "number"},
                 "num_inference_steps": {"type": "integer"},
                 "seed": {"type": "integer"},
                 "preclean": {"type": "boolean"},
+                "denoise_engine": {"type": "string"},
             }),
             tool_voice_convert, side_effect="expensive", requires_approval=True,
         ))
@@ -3118,13 +3164,13 @@ class ToolRegistry:
             tool_batch_render_longform, side_effect="expensive", requires_approval=True,
         ))
         self.register(ToolSpec(
-            "patch_adr_segment", "对当前 ADR 指定句执行多引擎无缝补录。",
+            "patch_adr_segment", "ADR 指定句多引擎无缝补录。",
             _schema({
-                "target_index": {"type": "integer", "description": "句子索引（从 0 开始）"},
-                "new_text": {"type": "string", "description": "替换后的台词文本"},
+                "target_index": {"type": "integer"},
+                "new_text": {"type": "string"},
                 "style": {"type": "string"},
                 "model": {"type": "string"},
-                "voice_id": {"type": "string", "description": "Gemini 引擎补录时使用的云端音色 ID"},
+                "voice_id": {"type": "string"},
                 "guidance_scale": {"type": "number"},
                 "speed": {"type": "number"},
                 "tight_rhythm": {"type": "boolean"},
@@ -3158,7 +3204,7 @@ class ToolRegistry:
         self.register(ToolSpec(
             "clone_voice", "用参考音频克隆本地声优。",
             _schema({
-                "source_audio_url": {"type": "string", "description": "参考音频地址；省略时使用最近一段配音"},
+                "source_audio_url": {"type": "string"},
                 "display_name": {"type": "string"},
                 "language_code": {"type": "string"},
                 "ref_text": {"type": "string"},
@@ -3166,6 +3212,7 @@ class ToolRegistry:
                 "sample_text": {"type": "string"},
                 "guidance_scale": {"type": "number"},
                 "seed": {"type": "integer"},
+                "denoise_engine": {"type": "string"},
             }),
             tool_clone_voice, side_effect="expensive", requires_approval=True,
         ))
@@ -3265,6 +3312,7 @@ class ToolRegistry:
                 },
                 "model": {"type": "string"},
                 "prefer_native": {"type": "boolean"},
+                "single_pass_dialogue": {"type": "boolean"},
             }, ["turns"]),
             tool_synthesize_dialogue, side_effect="expensive", requires_approval=True,
         ))

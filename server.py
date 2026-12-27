@@ -39,6 +39,7 @@ import media_assets
 from song_dispatch import songs as song_dispatch
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.params import Param as _FastAPIParam
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
@@ -74,6 +75,10 @@ from remote_control import (
     register_desktop_remote_routes,
 )
 from sfx_engine import SfxEngineManager, is_apple_silicon as _sfx_is_apple_silicon
+
+ALL_SONG_MODEL_IDS: Tuple[str, ...] = tuple(
+    dict.fromkeys((*SONG_MODEL_IDS, *FLASH_ADDON_IDS, "ace_music_f16", "yue2", "mulacover", "heartmula"))
+)
 
 logger = logging.getLogger("sonora")
 
@@ -329,6 +334,8 @@ RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
 _PATH_STATE = resolve_storage_paths(config_dir=DATA_DIR, is_frozen=IS_FROZEN)
 PATHS_CONFIG_FILE: Path = _PATH_STATE["paths_file"]
 MODELS_DIR: Path = _PATH_STATE["models_dir"]
+LORAS_DIR: Path = MODELS_DIR / "loras"
+_INITIAL_LORAS_DIR: Path = LORAS_DIR
 WORK_DIR: Path = _PATH_STATE["workspace_dir"]
 USER_EXPORT_DIR: Path = _PATH_STATE["export_dir"]
 AUTO_SAVE_EXPORT: bool = bool(_PATH_STATE["auto_save_to_export_dir"])
@@ -431,6 +438,301 @@ def _addon_installed(addon_id: str) -> bool:
         return bool(addon_manager.is_installed(addon_id))
     except Exception:
         return False
+
+
+def _unwrap_form(val: Any, default: Any = None) -> Any:
+    """Safely resolve FastAPI Form/File default descriptors when endpoints are invoked directly in Python."""
+    if isinstance(val, _FastAPIParam):
+        return default if val.default is ... else val.default
+    return default if val is None else val
+
+
+_LORA_ALLOWED_SUFFIXES = frozenset({".safetensors", ".gguf"})
+_LORA_FAMILY_ALIASES: Dict[str, str] = {
+    "fish-s2-pro": "fish_s2",
+    "fish_s2_pro": "fish_s2",
+    "fish_s2_pro_bf16": "fish_s2",
+    "fish_audio": "fish_s2",
+    "fish": "fish_s2",
+    "cosyvoice3-tts": "cosyvoice3",
+    "cosyvoice3_vc": "cosyvoice3",
+    "cosyvoice3-vc": "cosyvoice3",
+    "qwen3-asr": "qwen3_asr",
+    "qwen3_asr_1_7b": "qwen3_asr",
+    "ace-step": "ace_step",
+    "ace-music": "ace_music",
+    "ace_music_f16": "ace_music",
+    "ace_music_q4": "ace_music",
+    "voxcpm2": "voxcpm2",
+    "yue2": "yue2",
+}
+
+
+def _effective_loras_dir() -> Path:
+    if LORAS_DIR != _INITIAL_LORAS_DIR:
+        return LORAS_DIR
+    return MODELS_DIR / "loras"
+
+
+def _allowed_lora_roots() -> List[Path]:
+    roots: List[Path] = []
+    for cand in (_effective_loras_dir(), MODELS_DIR / "loras", MODELS_DIR):
+        try:
+            r = Path(cand).expanduser().resolve()
+        except OSError:
+            continue
+        if r not in roots:
+            roots.append(r)
+    return roots
+
+
+def _normalize_lora_family(family: Optional[str]) -> str:
+    raw = re.sub(r"[\s]+", "_", (family or "").strip().lower())
+    if not raw:
+        return ""
+    return _LORA_FAMILY_ALIASES.get(raw, raw)
+
+
+def _resolve_safe_lora_path(raw_path: Optional[str]) -> Optional[str]:
+    """Validate & resolve a LoRA adapter path strictly inside managed MODELS_DIR / LORAS_DIR."""
+    txt = str(raw_path or "").strip()
+    if not txt:
+        return None
+    if "\x00" in txt:
+        raise HTTPException(status_code=400, detail="LoRA 路径包含非法字符。")
+    raw_p = Path(txt).expanduser()
+    if ".." in raw_p.parts:
+        raise HTTPException(status_code=400, detail="LoRA 路径不允许包含上级目录跳转（..）。")
+    allowed = _allowed_lora_roots()
+    if raw_p.is_absolute():
+        candidates = [raw_p]
+    else:
+        candidates = [root / raw_p for root in allowed]
+    resolved: Optional[Path] = None
+    for cand in candidates:
+        try:
+            r = cand.resolve(strict=False)
+        except OSError:
+            continue
+        if any(r.is_relative_to(root) and r != root for root in allowed):
+            if r.exists():
+                resolved = r
+                break
+            if resolved is None:
+                resolved = r
+    if resolved is None:
+        raise HTTPException(
+            status_code=400,
+            detail="LoRA 路径必须位于受管模型目录（MODELS_DIR / loras）内，已拒绝越界读取。",
+        )
+    if not any(resolved.is_relative_to(root) and resolved != root for root in allowed):
+        raise HTTPException(
+            status_code=400,
+            detail="LoRA 路径必须位于受管模型目录（MODELS_DIR / loras）内，已拒绝越界读取。",
+        )
+    if not resolved.exists():
+        raise HTTPException(status_code=400, detail=f"找不到指定的 LoRA 文件：{txt}")
+    if resolved.is_dir():
+        files = sorted(
+            p for p in resolved.iterdir()
+            if p.is_file() and p.suffix.lower() in _LORA_ALLOWED_SUFFIXES
+        )
+        if len(files) != 1:
+            raise HTTPException(
+                status_code=400,
+                detail="LoRA 目录中必须包含且仅包含一个 .safetensors 或 .gguf 权重文件。",
+            )
+        resolved = files[0].resolve()
+        if not any(resolved.is_relative_to(root) and resolved != root for root in allowed):
+            raise HTTPException(status_code=400, detail="LoRA 目录内文件越界，已拒绝读取。")
+    if not resolved.is_file() or resolved.suffix.lower() not in _LORA_ALLOWED_SUFFIXES:
+        raise HTTPException(status_code=400, detail="LoRA 必须是受管模型目录内的 .safetensors 或 .gguf 文件。")
+    return str(resolved)
+
+
+def _discover_local_loras(family: str = "") -> List[Dict[str, Any]]:
+    """Scan managed LORAS_DIR (and family subfolders) for .safetensors/.gguf LoRA files."""
+    loras_root = _effective_loras_dir().resolve()
+    if not loras_root.is_dir():
+        return []
+    wanted = _normalize_lora_family(family)
+    items: List[Dict[str, Any]] = []
+    for dirpath, dirnames, filenames in os.walk(loras_root, followlinks=False):
+        dp = Path(dirpath)
+        try:
+            rel_parts = dp.resolve().relative_to(loras_root).parts
+        except ValueError:
+            dirnames[:] = []
+            continue
+        # Cap traversal depth and prune hidden folders.
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        if len(rel_parts) >= 3:
+            dirnames[:] = []
+        raw_family = rel_parts[0] if rel_parts else "general"
+        norm_family = _normalize_lora_family(raw_family)
+        if wanted and norm_family != wanted:
+            continue
+        for fname in sorted(filenames):
+            if fname.startswith("."):
+                continue
+            fp = dp / fname
+            if fp.suffix.lower() not in _LORA_ALLOWED_SUFFIXES:
+                continue
+            try:
+                resolved = fp.resolve(strict=True)
+                if not resolved.is_relative_to(loras_root) or not resolved.is_file():
+                    continue
+                size_mb = round(resolved.stat().st_size / (1024 * 1024), 2)
+            except OSError:
+                continue
+            display_name = (
+                resolved.parent.name
+                if resolved.name in ("adapter_model.safetensors", "pytorch_lora_weights.safetensors")
+                else resolved.stem
+            )
+            items.append({
+                "name": display_name,
+                "path": str(resolved),
+                "family": raw_family,
+                "size_mb": size_mb,
+            })
+    items.sort(key=lambda it: (str(it["family"]).lower(), str(it["name"]).lower()))
+    return items
+
+
+def _parse_and_validate_lyric_segments(
+    raw_segments: Any,
+    *,
+    offset_sec: float = 0.0,
+    max_duration_sec: Optional[float] = None,
+) -> Optional[List[Dict[str, Any]]]:
+    """Safely parse & normalize YingMusic-Singer+ TranscriptAlignment segments ({start_sec, end_sec, text, line})."""
+    if raw_segments is None:
+        return None
+    if isinstance(raw_segments, str):
+        stripped = raw_segments.strip()
+        if not stripped:
+            return None
+        try:
+            parsed = json.loads(stripped)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"lyric_segments_json JSON 解析失败：{exc}") from exc
+    else:
+        parsed = raw_segments
+    if not isinstance(parsed, list):
+        raise HTTPException(status_code=400, detail="lyric_segments 必须为包含 {start_sec, end_sec, text} 的数组。")
+    if len(parsed) > 500:
+        raise HTTPException(status_code=400, detail="lyric_segments 条目数不能超过 500。")
+    out: List[Dict[str, Any]] = []
+    for idx, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail=f"lyric_segments[{idx}] 必须为对象。")
+        raw_s = item.get("start_sec") if "start_sec" in item else item.get("start")
+        raw_e = item.get("end_sec") if "end_sec" in item else item.get("end")
+        try:
+            s_val = float(raw_s)
+            e_val = float(raw_e)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"lyric_segments[{idx}] 缺少有效的 start_sec / end_sec。") from exc
+        if not (math.isfinite(s_val) and math.isfinite(e_val)) or s_val < 0.0 or e_val <= s_val:
+            raise HTTPException(
+                status_code=400,
+                detail=f"lyric_segments[{idx}] 时间区间无效（需满足 0 <= start_sec < end_sec）。",
+            )
+        text_val = str(item.get("text") if item.get("text") is not None else item.get("line") or "").strip()
+        line_val = str(item.get("line") if item.get("line") is not None else text_val).strip()
+        if not text_val:
+            continue
+        adj_s = s_val - float(offset_sec or 0.0)
+        adj_e = e_val - float(offset_sec or 0.0)
+        if max_duration_sec is not None and max_duration_sec > 0:
+            adj_s = max(0.0, min(adj_s, max_duration_sec))
+            adj_e = max(0.0, min(adj_e, max_duration_sec))
+        else:
+            adj_s = max(0.0, adj_s)
+            adj_e = max(0.0, adj_e)
+        if adj_e <= adj_s + 0.01:
+            continue
+        out.append({
+            "start_sec": round(adj_s, 4),
+            "end_sec": round(adj_e, 4),
+            "text": text_val[:600],
+            "line": (line_val or text_val)[:600],
+        })
+    return out or None
+
+
+_ALLOWED_PRECLEAN_ENGINES = frozenset({"voice_isolator", "mossformer2_se_48k", "mossformer2_sr_48k"})
+
+
+def _preclean_ref_wav_inplace(
+    wav_path: Path,
+    denoise_engine: str,
+    *,
+    target_sr: int = 24000,
+    strict_mossformer: bool = True,
+) -> str:
+    """Apply Voice Isolator or MossFormer2 SE/SR 48K pre-clean in-place on a reference WAV."""
+    eff_engine = (denoise_engine or "voice_isolator").strip().lower()
+    if eff_engine not in _ALLOWED_PRECLEAN_ENGINES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的预清理降噪引擎：{eff_engine}（仅支持 voice_isolator / mossformer2_se_48k / mossformer2_sr_48k）。",
+        )
+    uid = uuid.uuid4().hex[:8]
+    tmp_48k = wav_path.with_name(f".preclean_48k_{uid}.wav")
+    tmp_out = wav_path.with_name(f".preclean_out_{uid}.wav")
+    try:
+        if eff_engine in ("mossformer2_se_48k", "mossformer2_sr_48k"):
+            is_sr = eff_engine == "mossformer2_sr_48k"
+            if not _addon_installed(eff_engine) or not hasattr(addon_manager, "run_mossformer2_enhance"):
+                if strict_mossformer:
+                    label = "MossFormer2 SR 48K 超分修复" if is_sr else "MossFormer2 SE 48K 降噪去混响"
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"尚未安装 {label}模型，请前往「引擎与设置 → 引擎与模型」下载安装。",
+                    )
+                denoise_wav_file(wav_path, tmp_out, "standard")
+                os.replace(tmp_out, wav_path)
+                return "ffmpeg"
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(wav_path), "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_48k)],
+                err_prefix=f"Failed to prepare 48kHz audio for {eff_engine}",
+            )
+            enhanced_bytes = _call_with_supported_kwargs(
+                addon_manager.run_mossformer2_enhance,
+                source_wav=tmp_48k,
+                super_res=is_sr,
+                timeout=180,
+            )
+            tmp_48k.write_bytes(enhanced_bytes)
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(tmp_48k), "-ar", str(target_sr), "-ac", "1", "-c:a", "pcm_s16le", str(tmp_out)],
+                err_prefix=f"Failed to resample {eff_engine} pre-clean output",
+            )
+            os.replace(tmp_out, wav_path)
+            return eff_engine
+
+        if _addon_installed("voice_isolator"):
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(wav_path), "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_48k)],
+                err_prefix="Failed to prepare 48kHz audio for Voice Isolator pre-clean",
+            )
+            iso_bytes = addon_manager.run_voice_isolation(tmp_48k)
+            tmp_48k.write_bytes(iso_bytes)
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(tmp_48k), "-ar", str(target_sr), "-ac", "1", "-c:a", "pcm_s16le", str(tmp_out)],
+                err_prefix="Failed to resample Voice Isolator pre-clean output",
+            )
+            os.replace(tmp_out, wav_path)
+            return "voice_isolator"
+
+        denoise_wav_file(wav_path, tmp_out, "standard")
+        os.replace(tmp_out, wav_path)
+        return "ffmpeg"
+    finally:
+        tmp_48k.unlink(missing_ok=True)
+        tmp_out.unlink(missing_ok=True)
 
 
 def _has_espeakng_loader() -> bool:
@@ -2515,15 +2817,36 @@ def _pop_last_asr_warning() -> str:
 
 
 def transcribe_audio_with_warning(
-    audio_path: Path, language: str = "zh-CN", engine: str = "auto"
+    audio_path: Path,
+    language: str = "zh-CN",
+    engine: str = "auto",
+    *,
+    lora_path: Optional[str] = None,
+    lora_scale: float = 1.0,
 ) -> Tuple[List[dict], str, str]:
     """Unified ASR router that preserves fallback warnings instead of swallowing root errors."""
     _ASR_TLS.last_warning = ""
-    segs, used_engine = transcribe_audio(audio_path, language, engine)
+    if lora_path:
+        segs, used_engine = _call_with_supported_kwargs(
+            transcribe_audio,
+            audio_path=audio_path,
+            language=language,
+            engine=engine,
+            lora_path=lora_path,
+            lora_scale=lora_scale,
+        )
+    else:
+        segs, used_engine = transcribe_audio(audio_path, language, engine)
     return segs, used_engine, _pop_last_asr_warning()
 
 
-def _run_qwen3_asr(audio_path: Path, language: str = "zh-CN") -> List[dict]:
+def _run_qwen3_asr(
+    audio_path: Path,
+    language: str = "zh-CN",
+    *,
+    lora_path: Optional[str] = None,
+    lora_scale: float = 1.0,
+) -> List[dict]:
     """Run local audio.cpp v0.9.8 Qwen3-ASR + Qwen3-ForcedAligner for dialect-aware word timestamps."""
     tmp_16k = ADR_DIR / f".qwen3_asr_{uuid.uuid4().hex[:8]}.wav"
     try:
@@ -2534,7 +2857,17 @@ def _run_qwen3_asr(audio_path: Path, language: str = "zh-CN") -> List[dict]:
             ],
             err_prefix="Qwen3-ASR 16kHz conversion failed",
         )
-        res = addon_manager.run_qwen3_asr(tmp_16k, language=language, return_timestamps=True)
+        if lora_path:
+            res = _call_with_supported_kwargs(
+                addon_manager.run_qwen3_asr,
+                source_wav=tmp_16k,
+                language=language,
+                return_timestamps=True,
+                lora_path=lora_path,
+                lora_scale=float(lora_scale),
+            )
+        else:
+            res = addon_manager.run_qwen3_asr(tmp_16k, language=language, return_timestamps=True)
     finally:
         tmp_16k.unlink(missing_ok=True)
     words = res.get("words") if isinstance(res.get("words"), list) else []
@@ -2548,7 +2881,14 @@ def _run_qwen3_asr(audio_path: Path, language: str = "zh-CN") -> List[dict]:
     )
 
 
-def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "auto") -> Tuple[List[dict], str]:
+def transcribe_audio(
+    audio_path: Path,
+    language: str = "zh-CN",
+    engine: str = "auto",
+    *,
+    lora_path: Optional[str] = None,
+    lora_scale: float = 1.0,
+) -> Tuple[List[dict], str]:
     """Unified local-first ASR router: Qwen3-ASR (+ForcedAligner) -> Gemini Transcribe."""
     _ASR_TLS.last_warning = ""
     eff_engine = "qwen3_asr" if (engine or "").strip() == "local_whisper" else ((engine or "auto").strip() or "auto")
@@ -2585,7 +2925,7 @@ def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "a
                 detail="尚未安装本地 Qwen3-ASR + 字级对齐模型，请前往「引擎与设置 → 引擎与模型」一键下载安装。",
             )
         try:
-            return _run_qwen3_asr(audio_path, language), "qwen3_asr"
+            return _run_qwen3_asr(audio_path, language, lora_path=lora_path, lora_scale=lora_scale), "qwen3_asr"
         except HTTPException:
             raise
         except RuntimeError as exc:
@@ -2600,7 +2940,7 @@ def transcribe_audio(audio_path: Path, language: str = "zh-CN", engine: str = "a
     allow_cloud_fallback = os.environ.get("SONORA_ALLOW_CLOUD_ASR_FALLBACK", "0").strip().lower() in ("1", "true", "yes", "on")
     if has_qwen3:
         try:
-            return _run_qwen3_asr(audio_path, language), "qwen3_asr"
+            return _run_qwen3_asr(audio_path, language, lora_path=lora_path, lora_scale=lora_scale), "qwen3_asr"
         except Exception as q_exc:
             qwen3_err = _format_exc_detail(q_exc)
             logger.warning("Qwen3-ASR failed in auto mode: %s", qwen3_err)
@@ -3031,6 +3371,8 @@ class SynthesizeReq(BaseModel):
     duration_scale: Optional[float] = Field(default=None, gt=0.0, le=4.0)
     ultimate_clone: bool = False
     prefer_bf16: bool = False
+    lora_path: Optional[str] = Field(default=None, max_length=1024)
+    lora_scale: float = Field(default=1.0, gt=0.0, le=2.0)
 
 
 TtsReq = SynthesizeReq
@@ -3058,12 +3400,17 @@ class DialogueTurn(BaseModel):
     duration_scale: Optional[float] = Field(default=None, gt=0.0, le=4.0)
     ultimate_clone: bool = False
     prefer_bf16: bool = False
+    lora_path: Optional[str] = Field(default=None, max_length=1024)
+    lora_scale: float = Field(default=1.0, gt=0.0, le=2.0)
 
 
 class DialogueSynthesizeReq(BaseModel):
     model: str = DEFAULT_GEMINI_TTS_MODEL
     turns: List[DialogueTurn]
     prefer_native: bool = True
+    single_pass_dialogue: bool = True
+    lora_path: str = ""
+    lora_scale: float = Field(default=1.0, gt=0.0, le=2.0)
 
 
 DialogueReq = DialogueSynthesizeReq
@@ -3256,7 +3603,8 @@ def api_health():
         "mossformer2_se_ready": _addon_installed("mossformer2_se_48k"),
         "mossformer2_sr_ready": _addon_installed("mossformer2_sr_48k"),
         "mel_band_roformer_ready": _addon_installed("mel_band_roformer"),
-        "vc_ready": _addon_installed("cosyvoice3_vc"),
+        "vc_ready": _addon_installed("cosyvoice3_vc") or _addon_installed("seed_vc") or _addon_installed("vevo2"),
+        "cosyvoice3_vc_ready": _addon_installed("cosyvoice3_vc"),
         "cosyvoice3_tts_ready": _addon_installed("cosyvoice3_vc"),
         "fish_s2_pro_ready": _addon_installed("fish_s2_pro") or _addon_installed("fish_s2_pro_bf16"),
         "indextts25_ready": _addon_installed("indextts25"),
@@ -3270,9 +3618,17 @@ def api_health():
         "seed_vc_ready": _addon_installed("seed_vc"),
         "beat_tracker_ready": bool(beat_tracker_status.get("ready") or beat_tracker_status.get("installed")),
         "beat_tracker": beat_tracker_status,
-        "yue2_ready": bool(addons_status.get("yue2_ready")),
-        "mulacover_ready": bool(addons_status.get("mulacover_ready")),
-        "song_ready": bool(addons_status.get("song_ready")),
+        "yue2_ready": bool(addons_status.get("yue2_ready")) or _addon_installed("yue2"),
+        "mulacover_ready": bool(addons_status.get("mulacover_ready")) or _addon_installed("mulacover"),
+        "heartmula_ready": bool(addons_status.get("heartmula_ready")) or _addon_installed("heartmula"),
+        "ace_music_f16_ready": _addon_installed("ace_music_f16"),
+        "song_ready": (
+            bool(addons_status.get("song_ready"))
+            or _addon_installed("ace_music_f16")
+            or _addon_installed("yue2")
+            or _addon_installed("mulacover")
+            or _addon_installed("heartmula")
+        ),
         "ace_step_ready": addon_manager.is_ace_step_installed(),
         "bs_roformer_ready": addon_manager.is_bs_roformer_installed() or _addon_installed("mel_band_roformer"),
         "soulx_ready": bool(addons_status.get("soulx_ready")),
@@ -4183,6 +4539,8 @@ def cosyvoice3_tts_call(
     ref_text: str = "",
     speed: float = 1.0,
     seed: Optional[int] = None,
+    lora_path: Optional[str] = None,
+    lora_scale: float = 1.0,
 ) -> bytes:
     """Synthesize speech using local CosyVoice3 (Apache-2.0) via audiocpp_addons."""
     if not addon_manager.is_installed("cosyvoice3_vc"):
@@ -4196,18 +4554,23 @@ def cosyvoice3_tts_call(
             status_code=400,
             detail="CosyVoice3 需要参考音频（Zero-Shot 克隆）来生成音色，请先选择带参考音频的音色或上传 3-15 秒参考音频。",
         )
+    resolved_lora = _resolve_safe_lora_path(lora_path)
     ref_path = resolve_local_audio(ref_url)
     _touch_heavy_activity("addons")
     try:
         with addon_manager.task_cancel_scope("tts"):
-            return addon_manager.synthesize_tts_cosyvoice3(
-                text=text,
-                ref_audio_path=ref_path,
-                ref_text=ref_text,
-                instruct=style,
-                speed=speed,
-                seed=seed,
-            )
+            call_kwargs: Dict[str, Any] = {
+                "text": text,
+                "ref_audio_path": ref_path,
+                "ref_text": ref_text,
+                "instruct": style,
+                "speed": speed,
+                "seed": seed,
+            }
+            if resolved_lora:
+                call_kwargs["lora_path"] = resolved_lora
+                call_kwargs["lora_scale"] = float(lora_scale)
+            return _call_with_supported_kwargs(addon_manager.synthesize_tts_cosyvoice3, **call_kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -4292,6 +4655,8 @@ def fish_s2_tts_call(
     seed: Optional[int] = None,
     prefer_bf16: bool = False,
     polyphone_fixes: Optional[Dict[str, str]] = None,
+    lora_path: Optional[str] = None,
+    lora_scale: float = 1.0,
 ) -> bytes:
     """Synthesize 44.1kHz speech via local Fish Audio S2 Pro (inline acting tags, zero-shot clone)."""
     spoken_text = apply_polyphone_fixes(text, polyphone_fixes).strip()
@@ -4306,6 +4671,7 @@ def fish_s2_tts_call(
         )
     if not hasattr(addon_manager, "synthesize_tts_fish_s2"):
         raise HTTPException(status_code=503, detail="当前 addon 引擎不支持 Fish Audio S2 Pro 合成。")
+    resolved_lora = _resolve_safe_lora_path(lora_path)
     use_bf16 = bool((prefer_bf16 and has_bf16) or (has_bf16 and not has_q8))
     ref_wav: Optional[Path] = None
     resolved_ref_text = ""
@@ -4319,14 +4685,17 @@ def fish_s2_tts_call(
     _touch_heavy_activity("addons")
     try:
         with addon_manager.task_cancel_scope("tts"):
-            return _call_with_supported_kwargs(
-                addon_manager.synthesize_tts_fish_s2,
-                text=spoken_text,
-                ref_audio_path=ref_wav,
-                ref_text=resolved_ref_text,
-                seed=seed,
-                prefer_bf16=use_bf16,
-            )
+            call_kwargs: Dict[str, Any] = {
+                "text": spoken_text,
+                "ref_audio_path": ref_wav,
+                "ref_text": resolved_ref_text,
+                "seed": seed,
+                "prefer_bf16": use_bf16,
+            }
+            if resolved_lora:
+                call_kwargs["lora_path"] = resolved_lora
+                call_kwargs["lora_scale"] = float(lora_scale)
+            return _call_with_supported_kwargs(addon_manager.synthesize_tts_fish_s2, **call_kwargs)
     except HTTPException:
         raise
     except ValueError as exc:
@@ -4416,6 +4785,8 @@ def voxcpm2_tts_call(
     ultimate_clone: bool = False,
     seed: Optional[int] = None,
     polyphone_fixes: Optional[Dict[str, str]] = None,
+    lora_path: Optional[str] = None,
+    lora_scale: float = 1.0,
 ) -> bytes:
     """Synthesize 48kHz speech via VoxCPM2 (Voice Design, Controllable Clone, or Ultimate Clone)."""
     spoken_text = apply_polyphone_fixes(text, polyphone_fixes).strip()
@@ -4428,6 +4799,7 @@ def voxcpm2_tts_call(
         )
     if not hasattr(addon_manager, "synthesize_tts_voxcpm2"):
         raise HTTPException(status_code=503, detail="当前 addon 引擎不支持 VoxCPM2 合成。")
+    resolved_lora = _resolve_safe_lora_path(lora_path)
 
     ref_wav: Optional[Path] = None
     resolved_ref_text = ""
@@ -4451,16 +4823,19 @@ def voxcpm2_tts_call(
     _touch_heavy_activity("addons")
     try:
         with addon_manager.task_cancel_scope("tts"):
-            return _call_with_supported_kwargs(
-                addon_manager.synthesize_tts_voxcpm2,
-                text=formatted_text,
-                style="",
-                ref_audio_path=ref_wav,
-                ref_text=resolved_ref_text,
-                guidance_scale=eff_guidance,
-                ultimate_clone=bool(ultimate_clone and has_ref),
-                seed=seed,
-            )
+            call_kwargs: Dict[str, Any] = {
+                "text": formatted_text,
+                "style": "",
+                "ref_audio_path": ref_wav,
+                "ref_text": resolved_ref_text,
+                "guidance_scale": eff_guidance,
+                "ultimate_clone": bool(ultimate_clone and has_ref),
+                "seed": seed,
+            }
+            if resolved_lora:
+                call_kwargs["lora_path"] = resolved_lora
+                call_kwargs["lora_scale"] = float(lora_scale)
+            return _call_with_supported_kwargs(addon_manager.synthesize_tts_voxcpm2, **call_kwargs)
     except HTTPException:
         raise
     except ValueError as exc:
@@ -4493,6 +4868,8 @@ def _dispatch_local_speech_wav(
     duration_scale: Optional[float] = None,
     ultimate_clone: bool = False,
     prefer_bf16: bool = False,
+    lora_path: Optional[str] = None,
+    lora_scale: float = 1.0,
 ) -> bytes:
     if eff_model == "breeze-tts-2":
         wav_bytes = breeze_tts_call(
@@ -4515,6 +4892,8 @@ def _dispatch_local_speech_wav(
             ref_text=ref_text,
             speed=speed if speed is not None else 1.0,
             seed=seed,
+            lora_path=lora_path,
+            lora_scale=lora_scale,
         )
     if eff_model == "fish-s2-pro":
         wav_bytes = fish_s2_tts_call(
@@ -4525,6 +4904,8 @@ def _dispatch_local_speech_wav(
             seed=seed,
             prefer_bf16=prefer_bf16,
             polyphone_fixes=polyphone_fixes,
+            lora_path=lora_path,
+            lora_scale=lora_scale,
         )
         return _apply_wav_speed(wav_bytes, speed)
     if eff_model == "indextts-2.5":
@@ -4554,6 +4935,8 @@ def _dispatch_local_speech_wav(
             ultimate_clone=ultimate_clone,
             seed=seed,
             polyphone_fixes=polyphone_fixes,
+            lora_path=lora_path,
+            lora_scale=lora_scale,
         )
         return _apply_wav_speed(wav_bytes, speed)
     raise HTTPException(status_code=400, detail=f"不支持的本地语音模型：{eff_model}")
@@ -4629,6 +5012,8 @@ def api_synthesize(req: SynthesizeReq):
             duration_scale=req.duration_scale,
             ultimate_clone=req.ultimate_clone,
             prefer_bf16=req.prefer_bf16,
+            lora_path=req.lora_path,
+            lora_scale=req.lora_scale,
         )
     else:
         key = get_gemini_key()
@@ -4654,6 +5039,7 @@ def api_tts_stream(req: SynthesizeReq):
 
     # Pre-validate & prepare engine-specific inputs before opening the SSE response so validation
     # errors return clean HTTP 400 JSON instead of broken streams.
+    resolved_lora = _resolve_safe_lora_path(req.lora_path)
     stream_mode = "fallback"
     stream_sr = 24000
     prep: Dict[str, Any] = {}
@@ -4713,6 +5099,9 @@ def api_tts_stream(req: SynthesizeReq):
             "seed": req.seed,
             "prefer_bf16": bool((req.prefer_bf16 and has_bf16) or (has_bf16 and not has_q8)),
         }
+        if resolved_lora:
+            prep["lora_path"] = resolved_lora
+            prep["lora_scale"] = float(req.lora_scale)
     elif eff_model == "voxcpm2" and hasattr(addon_manager, "synthesize_tts_voxcpm2_stream"):
         if not _addon_installed("voxcpm2"):
             raise HTTPException(status_code=400, detail="VoxCPM2 48kHz 本地模型尚未安装。")
@@ -4742,6 +5131,9 @@ def api_tts_stream(req: SynthesizeReq):
             "ultimate_clone": bool(req.ultimate_clone and has_ref),
             "seed": req.seed,
         }
+        if resolved_lora:
+            prep["lora_path"] = resolved_lora
+            prep["lora_scale"] = float(req.lora_scale)
 
     def _event_gen():
         pcm_buf = bytearray()
@@ -4804,6 +5196,8 @@ def api_tts_stream(req: SynthesizeReq):
                         duration_scale=req.duration_scale,
                         ultimate_clone=req.ultimate_clone,
                         prefer_bf16=req.prefer_bf16,
+                        lora_path=resolved_lora,
+                        lora_scale=req.lora_scale,
                     )
                 else:
                     key = get_gemini_key()
@@ -4872,6 +5266,122 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
     eff_model = (req.model or "").strip() or DEFAULT_GEMINI_TTS_MODEL
     for t in req.turns:
         validate_engine_voice(eff_model, t.voice_id, t.ref_audio, t.voice_persona)
+    resolved_dialogue_lora = _resolve_safe_lora_path(req.lora_path)
+
+    if eff_model == "fish-s2-pro" and req.single_pass_dialogue and hasattr(addon_manager, "synthesize_dialogue_fish_s2"):
+        has_q8 = _addon_installed("fish_s2_pro")
+        has_bf16 = _addon_installed("fish_s2_pro_bf16")
+        if not (has_q8 or has_bf16):
+            raise HTTPException(
+                status_code=400,
+                detail="Fish Audio S2 Pro 本地模型尚未安装，请先在「引擎与设置 → 引擎与模型」中下载。",
+            )
+        # Collect distinct speakers in first-seen order and check if >= 2 resolve to valid (ref_audio_path, ref_text).
+        speaker_index_map: Dict[str, int] = {}
+        speaker_meta: List[Dict[str, Any]] = []
+        turn_speaker_indices: List[int] = []
+        for idx, t in enumerate(req.turns):
+            s_key = (t.speaker or "").strip() or (t.voice_id or "").strip() or f"speaker_{idx}"
+            if s_key not in speaker_index_map:
+                speaker_index_map[s_key] = len(speaker_meta)
+                speaker_meta.append({
+                    "key": s_key,
+                    "ref_audio": (t.ref_audio or "").strip(),
+                    "ref_text": (t.ref_text or "").strip(),
+                    "language": t.language,
+                })
+            else:
+                entry = speaker_meta[speaker_index_map[s_key]]
+                if not entry["ref_audio"] and (t.ref_audio or "").strip():
+                    entry["ref_audio"] = (t.ref_audio or "").strip()
+                if not entry["ref_text"] and (t.ref_text or "").strip():
+                    entry["ref_text"] = (t.ref_text or "").strip()
+            turn_speaker_indices.append(speaker_index_map[s_key])
+
+        if len(speaker_meta) >= 2:
+            resolved_speakers: List[Dict[str, str]] = []
+            all_refs_valid = True
+            for sp in speaker_meta:
+                if not sp["ref_audio"] or not sp["ref_text"]:
+                    all_refs_valid = False
+                    break
+                try:
+                    ref_wav, resolved_rt = prepare_breeze_ref(sp["ref_audio"], sp["ref_text"], sp["language"])
+                except Exception:
+                    all_refs_valid = False
+                    break
+                if ref_wav is None or not resolved_rt.strip():
+                    all_refs_valid = False
+                    break
+                resolved_speakers.append({"audio": str(ref_wav), "text": resolved_rt.strip()})
+
+            if all_refs_valid and len(resolved_speakers) >= 2:
+                tagged_lines: List[str] = []
+                for t, sp_idx in zip(req.turns, turn_speaker_indices):
+                    spoken = apply_polyphone_fixes(t.text, t.polyphone_fixes).strip()
+                    if not spoken:
+                        continue
+                    if re.match(r"^<\|speaker:\d+\|>", spoken):
+                        tagged_lines.append(spoken)
+                    else:
+                        tagged_lines.append(f"<|speaker:{sp_idx}|>{spoken}")
+                if tagged_lines:
+                    dialogue_text = "\n".join(tagged_lines)
+                    use_bf16 = bool(
+                        (any(bool(t.prefer_bf16) for t in req.turns) and has_bf16)
+                        or (has_bf16 and not has_q8)
+                    )
+                    first_seed = next((t.seed for t in req.turns if t.seed is not None), None)
+                    TAKES_DIR.mkdir(parents=True, exist_ok=True)
+                    master_name = f"dialogue_{uuid.uuid4().hex[:8]}.wav"
+                    master_path = TAKES_DIR / master_name
+                    _touch_heavy_activity("addons")
+                    try:
+                        with addon_manager.task_cancel_scope("tts"):
+                            fish_kwargs: Dict[str, Any] = {
+                                "dialogue_text": dialogue_text,
+                                "speakers": resolved_speakers,
+                                "seed": first_seed,
+                                "prefer_bf16": use_bf16,
+                            }
+                            if resolved_dialogue_lora:
+                                fish_kwargs["lora_path"] = resolved_dialogue_lora
+                                fish_kwargs["lora_scale"] = float(req.lora_scale)
+                            wav_bytes = _call_with_supported_kwargs(
+                                addon_manager.synthesize_dialogue_fish_s2,
+                                **fish_kwargs,
+                            )
+                        master_path.write_bytes(wav_bytes)
+                        _finalize_speech_wav(
+                            master_path,
+                            tight_rhythm=any(bool(t.tight_rhythm) for t in req.turns),
+                            target_lufs=SPEECH_TARGET_LUFS,
+                        )
+                    except HTTPException:
+                        master_path.unlink(missing_ok=True)
+                        raise
+                    except ValueError as exc:
+                        master_path.unlink(missing_ok=True)
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    except Exception as exc:
+                        master_path.unlink(missing_ok=True)
+                        if "TASK_CANCELLED" in str(exc):
+                            raise HTTPException(status_code=499, detail="任务已取消") from exc
+                        raise HTTPException(status_code=500, detail=f"Fish Audio S2 Pro 一段式对话合成失败：{exc}") from exc
+                    finally:
+                        _touch_heavy_activity("addons")
+                    master_url = f"/workspace_audio/takes/{master_name}"
+                    return {
+                        "ok": True,
+                        "single_pass": True,
+                        "mode": "fish_s2_single_pass",
+                        "master_url": master_url,
+                        "audio_url": master_url,
+                        "duration": probe_duration(master_path),
+                        "segments": [],
+                        "speaker_count": len(resolved_speakers),
+                        "engine": eff_model,
+                    }
 
     if eff_model in LOCAL_SPEECH_MODELS:
         seg_results = []
@@ -4879,6 +5389,8 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
         master_path: Optional[Path] = None
         try:
             for idx, t in enumerate(req.turns):
+                turn_lora = _resolve_safe_lora_path(t.lora_path) if (t.lora_path or "").strip() else resolved_dialogue_lora
+                turn_lora_scale = t.lora_scale if (t.lora_path or "").strip() else req.lora_scale
                 wav_bytes = _dispatch_local_speech_wav(
                     eff_model,
                     text=t.text,
@@ -4898,6 +5410,8 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
                     duration_scale=t.duration_scale,
                     ultimate_clone=t.ultimate_clone,
                     prefer_bf16=t.prefer_bf16,
+                    lora_path=turn_lora,
+                    lora_scale=turn_lora_scale,
                 )
                 fname = f"turn_{uuid.uuid4().hex[:8]}_{idx+1:02d}.wav"
                 fpath = TAKES_DIR / fname
@@ -4920,6 +5434,7 @@ def api_tts_dialogue(req: DialogueSynthesizeReq):
             raise
         return {
             "ok": True,
+            "single_pass": False,
             "mode": "per_turn_stitched",
             "master_url": f"/workspace_audio/takes/{master_name}",
             "duration": probe_duration(master_path),
@@ -5771,10 +6286,17 @@ def api_voice_replicate(
     store: bool = Form(True),
     model: str = Form(DEFAULT_GEMINI_TTS_MODEL),
     denoise: bool = Form(False),
+    denoise_engine: str = Form("voice_isolator"),
     source_audio: UploadFile = File(...),
     consent_audio: UploadFile = File(...),
 ):
     eff_model = validate_speech_model(model, allowed=get_gemini_tts_models(), context="voice replication")
+    eff_denoise_engine = str(_unwrap_form(denoise_engine, "voice_isolator") or "voice_isolator").strip().lower()
+    if denoise and eff_denoise_engine not in _ALLOWED_PRECLEAN_ENGINES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的预清理降噪引擎：{eff_denoise_engine}。",
+        )
     key = get_gemini_key()
     rid = uuid.uuid4().hex[:8]
     raw_src = VOICES_DIR / f"rep_raw_src_{rid}.bin"
@@ -5792,10 +6314,14 @@ def api_voice_replicate(
         convert_to_24k_mono(raw_src, wav_src)
         convert_to_24k_mono(raw_con, wav_con)
         if denoise:
-            denoise_wav_file(wav_src, clean_src, "standard")
-            denoise_wav_file(wav_con, clean_con, "standard")
-            shutil.move(str(clean_src), str(wav_src))
-            shutil.move(str(clean_con), str(wav_con))
+            if eff_denoise_engine in ("mossformer2_se_48k", "mossformer2_sr_48k"):
+                _preclean_ref_wav_inplace(wav_src, eff_denoise_engine, target_sr=24000, strict_mossformer=True)
+                _preclean_ref_wav_inplace(wav_con, eff_denoise_engine, target_sr=24000, strict_mossformer=True)
+            else:
+                denoise_wav_file(wav_src, clean_src, "standard")
+                denoise_wav_file(wav_con, clean_con, "standard")
+                shutil.move(str(clean_src), str(wav_src))
+                shutil.move(str(clean_con), str(wav_con))
 
         src_bytes = wav_src.read_bytes()
         con_bytes = wav_con.read_bytes()
@@ -7008,8 +7534,20 @@ def api_addons_select_asr_model(req: AsrModelSelectReq):
     return {"ok": True, **st}
 
 
+@app.get("/api/local/loras")
+def api_local_loras(family: str = Query(default="", max_length=64)):
+    """Discover local LoRA adapters inside managed MODELS_DIR / loras (optionally filtered by family)."""
+    loras = _discover_local_loras(family=family)
+    return {
+        "ok": True,
+        "loras_dir": str(_effective_loras_dir()),
+        "family": _normalize_lora_family(family),
+        "loras": loras,
+    }
+
+
 class SongModelSelectReq(BaseModel):
-    model_id: Literal[SONG_MODEL_IDS]
+    model_id: Literal[ALL_SONG_MODEL_IDS]
 
 
 @app.post("/api/local/addons/select-song-model")
@@ -9966,8 +10504,8 @@ async def api_music_song_align_lyrics(req: MusicSongAlignLyricsReq):
 class MusicSongReq(BaseModel):
     lyrics: str = Field(default="", max_length=6000)
     style_prompt: str = Field(..., min_length=1, max_length=1200)
-    model_id: Literal[("auto", *SONG_MODEL_IDS)] = "auto"
-    route: Literal["text2music", "cover", "repaint", "extend"] = "text2music"
+    model_id: Literal[("auto", *ALL_SONG_MODEL_IDS)] = "auto"
+    route: Literal["text2music", "cover", "cover-nofsq", "repaint", "extend", "extract", "lego", "complete"] = "text2music"
     instrumental: bool = False
     language: Optional[str] = Field(default="", max_length=32)
     duration_sec: float = Field(default=60.0, ge=-1.0, le=600.0)
@@ -9976,12 +10514,22 @@ class MusicSongReq(BaseModel):
     abc_score: Optional[str] = Field(default=None, max_length=60000)
     cot: Optional[Literal["off", "melody", "full"]] = None
     stop_after: Optional[Literal["abc", "semantic", "audio"]] = None
+    semantic_prefix: Optional[str] = Field(default=None, max_length=120000)
+    export_semantic: bool = False
+    lyrics_guidance_scale: Optional[float] = Field(default=None, ge=0.0, le=20.0)
+    ar_lora_path: Optional[str] = Field(default=None, max_length=1024)
+    ar_lora_scale: float = Field(default=1.0, gt=0.0, le=2.0)
+    nar_lora_path: Optional[str] = Field(default=None, max_length=1024)
+    nar_lora_scale: float = Field(default=1.0, gt=0.0, le=2.0)
     keyscale: Optional[str] = Field(default=None, max_length=32)
     timesignature: Optional[str] = Field(default=None, max_length=16)
     negative_prompt: Optional[str] = Field(default=None, max_length=600)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
     retake_seed: Optional[int] = Field(default=None, ge=-1, le=2147483647)
     retake_variance: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    track_name: Optional[str] = Field(default=None, max_length=120)
+    complete_track_classes: Optional[Any] = None
+    audio_codes: Optional[str] = Field(default=None, max_length=120000)
     num_inference_steps: Optional[int] = Field(default=None, ge=1, le=60)
     sampler_mode: Optional[Literal["euler", "heun", "ab3"]] = None
     generate_score: bool = False
@@ -10004,7 +10552,7 @@ class MusicSongReq(BaseModel):
     repaint_strength: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     infinite_mode: bool = False
     temperature: float = Field(default=1.0, ge=0.5, le=1.5)
-    guidance_scale: Optional[float] = Field(default=None, ge=1.0, le=15.0)
+    guidance_scale: Optional[float] = Field(default=None, ge=0.0, le=20.0)
     top_k: Optional[int] = Field(default=None, ge=10, le=100)
     title: str = Field(default="", max_length=200)
     meta_artist: str = Field(default="", max_length=200)
@@ -10014,6 +10562,9 @@ class MusicSongReq(BaseModel):
     meta_comment: str = Field(default="", max_length=600)
     lora_path: Optional[str] = Field(default=None, max_length=1024)
     lora_scale: Optional[float] = Field(default=None, gt=0.0, le=2.0)
+
+
+SongGenerateReq = MusicSongReq
 
 
 class SongExportReq(BaseModel):
@@ -11457,13 +12008,24 @@ async def api_music_song(req: MusicSongReq):
     if not style_prompt:
         raise HTTPException(status_code=400, detail="请填写曲风描述。")
 
-    try:
-        used_model = addon_manager.resolve_effective_song_model(req.model_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if req.model_id == "ace_music_f16":
+        if not _addon_installed("ace_music_f16"):
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装 ACE Music V1 Flash (F16)，请前往「引擎与设置 → 引擎与模型」下载安装。",
+            )
+        used_model = "ace_music_f16"
+    else:
+        try:
+            used_model = addon_manager.resolve_effective_song_model(req.model_id)
+        except ValueError as exc:
+            if (req.model_id or "auto").strip() in ("", "auto") and _addon_installed("ace_music_f16"):
+                used_model = "ace_music_f16"
+            else:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     is_ace_step = used_model in ACE_STEP_ADDON_IDS
-    is_ace_music = used_model in FLASH_ADDON_IDS
+    is_ace_music = used_model in FLASH_ADDON_IDS or used_model == "ace_music_f16"
     is_yue2 = used_model == "yue2"
     is_mulacover = used_model == "mulacover"
 
@@ -11492,6 +12054,12 @@ async def api_music_song(req: MusicSongReq):
             bad.append("cot")
         if req.stop_after is not None:
             bad.append("stop_after")
+        if (req.semantic_prefix or "").strip() or req.export_semantic or req.lyrics_guidance_scale is not None:
+            bad.append("semantic_prefix/export_semantic/lyrics_guidance_scale（仅 YuE2）")
+        if (req.ar_lora_path or "").strip() or (req.nar_lora_path or "").strip():
+            bad.append("ar_lora_path/nar_lora_path（仅 YuE2）")
+        if (req.track_name or "").strip() or req.complete_track_classes is not None or (req.audio_codes or "").strip():
+            bad.append("track_name/complete_track_classes/audio_codes（仅 ACE-Step）")
         if req.retake_seed is not None or (req.retake_variance is not None and req.retake_variance > 0):
             bad.append("retake_seed/retake_variance")
         if (req.negative_prompt or "").strip():
@@ -11552,6 +12120,11 @@ async def api_music_song(req: MusicSongReq):
                 status_code=422,
                 detail="ACE-Step 拍号仅支持 2/3/4/6（2/4、3/4、4/4、6/8）或留空自动。",
             )
+        if req.complete_track_classes is not None and not isinstance(req.complete_track_classes, (str, list)):
+            raise HTTPException(
+                status_code=400,
+                detail="complete_track_classes 必须为字符串或字符串数组。",
+            )
 
     if is_yue2:
         bad = []
@@ -11567,6 +12140,8 @@ async def api_music_song(req: MusicSongReq):
             bad.append("generate_score（YuE2 请用 stop_after=abc 或 abc_score）")
         if (req.negative_prompt or "").strip():
             bad.append("negative_prompt")
+        if (req.track_name or "").strip() or req.complete_track_classes is not None or (req.audio_codes or "").strip():
+            bad.append("track_name/complete_track_classes/audio_codes（仅 ACE-Step）")
         if req.retake_seed is not None or (req.retake_variance is not None and req.retake_variance > 0):
             bad.append("retake_seed/retake_variance")
         if req.source_lyric_timings:
@@ -11601,7 +12176,14 @@ async def api_music_song(req: MusicSongReq):
             bad.append("cot（仅 YuE2）")
         if req.stop_after is not None:
             bad.append("stop_after（仅 YuE2）")
+        if (req.semantic_prefix or "").strip() or req.export_semantic or req.lyrics_guidance_scale is not None:
+            bad.append("semantic_prefix/export_semantic/lyrics_guidance_scale（仅 YuE2）")
+        if (req.ar_lora_path or "").strip() or (req.nar_lora_path or "").strip():
+            bad.append("ar_lora_path/nar_lora_path（仅 YuE2）")
         _reject_unsupported("ACE-Step 1.5 (GGUF)", bad)
+
+    resolved_yue_ar_lora = _resolve_safe_lora_path(req.ar_lora_path) if is_yue2 else None
+    resolved_yue_nar_lora = _resolve_safe_lora_path(req.nar_lora_path) if is_yue2 else None
 
     yue_style_prompt = style_prompt
     if is_ace_music or is_yue2:
@@ -11633,7 +12215,14 @@ async def api_music_song(req: MusicSongReq):
 
     if used_model == "heartmula" and req.instrumental:
         raise HTTPException(status_code=400, detail="HeartMuLa 3B 不支持纯音乐模式，请填写歌词或切换为 ACE-Step 1.5 / ACE Music / YuE2。")
-    if not req.instrumental and not lyrics and not (is_yue2 and (req.stop_after == "abc" or bool((req.abc_score or "").strip()))):
+    if not req.instrumental and not lyrics and not (
+        is_yue2
+        and (
+            req.stop_after in ("abc", "semantic")
+            or bool((req.abc_score or "").strip())
+            or bool((req.semantic_prefix or "").strip())
+        )
+    ):
         raise HTTPException(status_code=400, detail="请填写歌词（或开启纯音乐模式）。")
 
     ref_src: Optional[Path] = None
@@ -11644,7 +12233,7 @@ async def api_music_song(req: MusicSongReq):
     if req.source_song_url and req.source_song_url.strip():
         song_src = resolve_local_audio(req.source_song_url.strip())
 
-    if is_ace_step and req.route in ("cover", "repaint", "extend") and song_src is None:
+    if is_ace_step and req.route in ("cover", "cover-nofsq", "repaint", "extend", "extract", "lego", "complete") and song_src is None:
         raise HTTPException(status_code=400, detail=f"ACE-Step {req.route} 模式需要先选择或上传原曲音频。")
     if is_mulacover and song_src is None:
         raise HTTPException(status_code=400, detail="MuLaCover 改编需要先选择或上传参考歌曲音频。")
@@ -11746,7 +12335,7 @@ async def api_music_song(req: MusicSongReq):
                 eff_rp_end = target_dur
                 eff_rp_mode = req.repaint_mode or "balanced"
                 eff_rp_strength = req.repaint_strength if req.repaint_strength is not None else 0.65
-            elif song_src is not None and is_ace_step and req.route in ("cover", "repaint"):
+            elif song_src is not None and is_ace_step and req.route in ("cover", "cover-nofsq", "repaint", "extract", "lego", "complete"):
                 tmp_src = SONGS_DIR / f".song_src_{uid}.wav"
                 run_ffmpeg(
                     ["ffmpeg", "-y", "-i", str(song_src), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(tmp_src)],
@@ -11757,43 +12346,51 @@ async def api_music_song(req: MusicSongReq):
             sing_lyrics = _lyrics_for_singing(lyrics)
             if req.route == "extend":
                 sing_lyrics = _normalize_extend_lyrics_tags(sing_lyrics)
+            semantic_out = ""
             if is_ace_step:
-                wav_bytes, sr = addon_manager.generate_song_ace_step(
-                    lyrics=sing_lyrics,
-                    style_prompt=style_prompt,
-                    duration_sec=extend_target_out or req.duration_sec,
-                    language=req.language,
-                    bpm=req.bpm,
-                    keyscale=req.keyscale,
-                    timesignature=req.timesignature,
-                    negative_prompt=req.negative_prompt,
-                    seed=used_seed,
-                    reference_audio_path=tmp_ref,
-                    route=ace_route,
-                    source_song_path=src_for_ace,
-                    cover_strength=req.audio_cover_strength,
-                    repainting_start=eff_rp_start,
-                    repainting_end=eff_rp_end,
-                    repaint_mode=eff_rp_mode,
-                    repaint_strength=eff_rp_strength,
-                    instrumental=req.instrumental,
-                    retake_seed=variation_seed,
-                    retake_variance=req.retake_variance,
-                    num_inference_steps=req.num_inference_steps,
-                    guidance_scale=req.guidance_scale,
-                    sampler_mode=req.sampler_mode,
-                    addon_id=used_model,
-                    shift=req.shift,
-                    enable_thinking=req.enable_thinking,
-                    lm_temperature=req.lm_temperature,
-                    lm_guidance_scale=req.lm_guidance_scale,
-                    lm_top_k=req.lm_top_k,
-                    lm_top_p=req.lm_top_p,
-                    lm_repetition_penalty=req.lm_repetition_penalty,
-                    cover_noise_strength=req.cover_noise_strength,
-                    lora_path=req.lora_path,
-                    lora_scale=req.lora_scale,
-                )
+                ace_kwargs: Dict[str, Any] = {
+                    "lyrics": sing_lyrics,
+                    "style_prompt": style_prompt,
+                    "duration_sec": extend_target_out or req.duration_sec,
+                    "language": req.language,
+                    "bpm": req.bpm,
+                    "keyscale": req.keyscale,
+                    "timesignature": req.timesignature,
+                    "negative_prompt": req.negative_prompt,
+                    "seed": used_seed,
+                    "reference_audio_path": tmp_ref,
+                    "route": ace_route,
+                    "source_song_path": src_for_ace,
+                    "cover_strength": req.audio_cover_strength,
+                    "repainting_start": eff_rp_start,
+                    "repainting_end": eff_rp_end,
+                    "repaint_mode": eff_rp_mode,
+                    "repaint_strength": eff_rp_strength,
+                    "instrumental": req.instrumental,
+                    "retake_seed": variation_seed,
+                    "retake_variance": req.retake_variance,
+                    "num_inference_steps": req.num_inference_steps,
+                    "guidance_scale": req.guidance_scale,
+                    "sampler_mode": req.sampler_mode,
+                    "addon_id": used_model,
+                    "shift": req.shift,
+                    "enable_thinking": req.enable_thinking,
+                    "lm_temperature": req.lm_temperature,
+                    "lm_guidance_scale": req.lm_guidance_scale,
+                    "lm_top_k": req.lm_top_k,
+                    "lm_top_p": req.lm_top_p,
+                    "lm_repetition_penalty": req.lm_repetition_penalty,
+                    "cover_noise_strength": req.cover_noise_strength,
+                    "lora_path": req.lora_path,
+                    "lora_scale": req.lora_scale,
+                }
+                if (req.track_name or "").strip():
+                    ace_kwargs["track_name"] = req.track_name.strip()
+                if req.complete_track_classes is not None:
+                    ace_kwargs["complete_track_classes"] = req.complete_track_classes
+                if (req.audio_codes or "").strip():
+                    ace_kwargs["audio_codes"] = req.audio_codes.strip()
+                wav_bytes, sr = _call_with_supported_kwargs(addon_manager.generate_song_ace_step, **ace_kwargs)
             elif is_ace_music:
                 ace_meta: Dict[str, Any] = {}
                 ace_music_fallback_dur: Optional[float] = None
@@ -11857,31 +12454,48 @@ async def api_music_song(req: MusicSongReq):
                     _reset_ace_live_preview(active=False)
                 abc_score_out = str(ace_meta.get("abc_score") or "")
             elif is_yue2:
-                yue_out = addon_manager.generate_song_yue2(
-                    style=yue_style_prompt,
-                    lyrics="" if req.instrumental else sing_lyrics,
-                    abc=(req.abc_score or "").strip(),
-                    cot=req.cot or "full",
-                    stop_after=req.stop_after or "audio",
-                    seed=used_seed,
-                    num_inference_steps=req.num_inference_steps,
-                    guidance_scale=req.guidance_scale,
-                    timeout=900,
-                )
+                yue_kwargs: Dict[str, Any] = {
+                    "style": yue_style_prompt,
+                    "lyrics": "" if req.instrumental else sing_lyrics,
+                    "abc": (req.abc_score or "").strip(),
+                    "cot": req.cot or "full",
+                    "stop_after": req.stop_after or "audio",
+                    "seed": used_seed,
+                    "num_inference_steps": req.num_inference_steps,
+                    "guidance_scale": req.guidance_scale,
+                    "timeout": 900,
+                }
+                if (req.semantic_prefix or "").strip():
+                    yue_kwargs["semantic_prefix"] = req.semantic_prefix.strip()
+                if req.export_semantic:
+                    yue_kwargs["export_semantic"] = True
+                if req.lyrics_guidance_scale is not None:
+                    yue_kwargs["lyrics_guidance_scale"] = req.lyrics_guidance_scale
+                if resolved_yue_ar_lora:
+                    yue_kwargs["ar_lora"] = resolved_yue_ar_lora
+                    yue_kwargs["ar_lora_scale"] = float(req.ar_lora_scale)
+                if resolved_yue_nar_lora:
+                    yue_kwargs["nar_lora"] = resolved_yue_nar_lora
+                    yue_kwargs["nar_lora_scale"] = float(req.nar_lora_scale)
+                yue_out = _call_with_supported_kwargs(addon_manager.generate_song_yue2, **yue_kwargs)
                 abc_score_out = str(yue_out.get("abc") or "")
-                if (req.stop_after or "audio") == "abc":
-                    return {
+                semantic_out = str(yue_out.get("semantic") or yue_out.get("semantic_tokens") or "")
+                if (req.stop_after or "audio") in ("abc", "semantic"):
+                    early_out: Dict[str, Any] = {
                         "ok": True,
                         "audio_url": "",
                         "abc_score": abc_score_out,
                         "model_id": used_model,
-                        "route": "score",
+                        "route": "score" if (req.stop_after or "audio") == "abc" else "semantic",
                         "instrumental": bool(req.instrumental),
                         "duration": 0.0,
                         "sample_rate": 48000,
                         "elapsed_sec": round(time.monotonic() - t0, 2),
                         "seed": used_seed,
                     }
+                    if semantic_out:
+                        early_out["semantic"] = semantic_out
+                    return early_out
                 wav_bytes = yue_out["wav_bytes"]
                 sr = int(yue_out.get("sample_rate") or 48000)
             elif is_mulacover:
@@ -11960,6 +12574,8 @@ async def api_music_song(req: MusicSongReq):
                 payload_out["tail_rms_db"] = tail_rms_db
             if (is_yue2 or is_ace_music) and abc_score_out:
                 payload_out["abc_score"] = abc_score_out
+            if is_yue2 and semantic_out:
+                payload_out["semantic"] = semantic_out
             if extend_seam_out is not None and extend_target_out is not None:
                 payload_out["extend_seam_sec"] = extend_seam_out
                 payload_out["extend_target_sec"] = extend_target_out
@@ -12193,6 +12809,8 @@ class SongFixLyricsReq(BaseModel):
     reference_line_text: str = Field(default="", max_length=600)
     repaint_strength: float = Field(default=0.92, ge=0.0, le=1.0)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
+    lyric_segments_json: str = Field(default="", max_length=120000)
+    lyric_segments: Optional[List[Dict[str, Any]]] = None
 
 
 @app.post("/api/music/song/fix-lyrics")
@@ -12204,6 +12822,9 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
         raise HTTPException(status_code=400, detail="原曲音频时长过短或无法读取。")
     if req.end_sec <= req.start_sec + 0.15:
         raise HTTPException(status_code=400, detail="修复区间过短，请至少选择 0.2 秒以上的歌词片段。")
+    explicit_lyric_segments = _parse_and_validate_lyric_segments(
+        req.lyric_segments if req.lyric_segments is not None else req.lyric_segments_json
+    )
 
     def _run_fix_sync() -> dict:
         uid = uuid.uuid4().hex[:6]
@@ -12319,7 +12940,45 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     ["ffmpeg", "-y", "-ss", f"{r_s:.3f}", "-to", f"{r_e:.3f}", "-i", str(orig_vocals), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_vocal)],
                     err_prefix="Failed to slice reference vocal segment",
                 )
-                ym_res = addon_manager.singing_lyric_cover_yingmusic(
+                win_dur = max(0.2, round(seg_e - seg_s, 4))
+                if explicit_lyric_segments:
+                    # Shift song-time segments into the sliced [seg_s, seg_e] window if they sit in song coordinates.
+                    if seg_s > 0.5 and all(s["start_sec"] >= seg_s - 0.5 for s in explicit_lyric_segments):
+                        ym_segments = _parse_and_validate_lyric_segments(
+                            explicit_lyric_segments, offset_sec=seg_s, max_duration_sec=win_dur
+                        )
+                    else:
+                        ym_segments = _parse_and_validate_lyric_segments(
+                            explicit_lyric_segments, offset_sec=0.0, max_duration_sec=win_dur
+                        )
+                else:
+                    # Automatically construct TranscriptAlignment segments from the aligned fix window.
+                    target_lines = [ln.strip() for ln in re.split(r"[\r\n|]+", target_sing) if ln.strip()]
+                    if len(target_lines) <= 1:
+                        ym_segments = [{
+                            "start_sec": 0.0,
+                            "end_sec": win_dur,
+                            "text": target_sing,
+                            "line": target_sing,
+                        }]
+                    else:
+                        weights = [max(1, len(ln)) for ln in target_lines]
+                        tot_w = float(sum(weights))
+                        cur = 0.0
+                        ym_segments = []
+                        for i_ln, (ln, w) in enumerate(zip(target_lines, weights)):
+                            nxt = win_dur if i_ln == len(target_lines) - 1 else round(cur + win_dur * (w / tot_w), 4)
+                            if nxt <= cur + 0.01:
+                                nxt = min(win_dur, round(cur + 0.05, 4))
+                            ym_segments.append({
+                                "start_sec": round(cur, 4),
+                                "end_sec": round(nxt, 4),
+                                "text": ln,
+                                "line": ln,
+                            })
+                            cur = nxt
+                ym_res = _call_with_supported_kwargs(
+                    addon_manager.singing_lyric_cover_yingmusic,
                     source_audio_path=seg_vocal,
                     target_voice_path=ref_vocal,
                     lyrics=target_sing,
@@ -12327,6 +12986,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     preserve_accompaniment=False,
                     vocal_polish=False,
                     seed=req.seed,
+                    lyric_segments=ym_segments,
                     ffmpeg_fn=run_ffmpeg,
                     timeout=900,
                 )
@@ -12480,12 +13140,16 @@ async def api_music_cover(
     engine: str = Form(""),
     style_ref_url: str = Form(""),
     style_ref_audio: Optional[UploadFile] = File(None),
+    prosody_ref_url: str = Form(""),
+    prosody_ref_audio: Optional[UploadFile] = File(None),
+    style_ref_text: str = Form(""),
     vevo2_route: str = Form("singing_style_conversion"),
     use_prosody_code: str = Form("true"),
     source_shift_steps: int = Form(0),
     lyrics: str = Form(""),
     reference_text: str = Form(""),
     lyric_alignment: str = Form("sentence_level"),
+    lyric_segments_json: str = Form(""),
     preserve_accompaniment: str = Form("true"),
     auto_pitch_shift: str = Form("true"),
     pitch_shift: int = Form(0),
@@ -12498,6 +13162,13 @@ async def api_music_cover(
     source_end_sec: Optional[float] = Form(None),
 ):
     """AI Singing Cover powered by audio.cpp v0.9.9 (SoulX-Singer SVC, YingMusic-Singer+, Vevo2, or SeedVC + Mel-Band/BS-RoFormer)."""
+    source_audio = _unwrap_form(source_audio, None)
+    style_ref_audio = _unwrap_form(style_ref_audio, None)
+    prosody_ref_audio = _unwrap_form(prosody_ref_audio, None)
+    prosody_ref_url = str(_unwrap_form(prosody_ref_url, "") or "")
+    style_ref_text = str(_unwrap_form(style_ref_text, "") or "")
+    lyric_segments_json = str(_unwrap_form(lyric_segments_json, "") or "")
+    parsed_lyric_segments = _parse_and_validate_lyric_segments(lyric_segments_json)
     eff_mode = (mode or "svc").strip().lower()
     if eff_mode not in ("svc", "lyric_cover"):
         raise HTTPException(status_code=400, detail=f"不支持的翻唱模式：{eff_mode}（仅支持 svc 或 lyric_cover）。")
@@ -12575,6 +13246,8 @@ async def api_music_cover(
     uploaded_bytes: Optional[bytes] = None
     style_ref_bytes: Optional[bytes] = None
     style_ref_path_existing: Optional[Path] = None
+    prosody_ref_bytes: Optional[bytes] = None
+    prosody_ref_path_existing: Optional[Path] = None
     src_url_clean = (source_audio_url or "").strip()
     existing_src_path: Optional[Path] = None
     if source_audio is not None:
@@ -12589,11 +13262,18 @@ async def api_music_cover(
     elif (style_ref_url or "").strip():
         style_ref_path_existing = resolve_local_audio(style_ref_url.strip())
 
+    if prosody_ref_audio is not None:
+        prosody_ref_bytes = await asyncio.to_thread(_read_upload_limited, prosody_ref_audio)
+    elif (prosody_ref_url or "").strip():
+        prosody_ref_path_existing = resolve_local_audio(prosody_ref_url.strip())
+
     def _run_cover_sync() -> dict:
         t0 = time.monotonic()
         raw_tmp: Optional[Path] = None
         style_raw_tmp: Optional[Path] = None
         style_wav_tmp: Optional[Path] = None
+        prosody_raw_tmp: Optional[Path] = None
+        prosody_wav_tmp: Optional[Path] = None
         sliced_clip: Optional[Path] = None
         persisted_src_wav = COVERS_DIR / f"cover_src_{uid}.wav"
         COVERS_DIR.mkdir(parents=True, exist_ok=True)
@@ -12626,6 +13306,18 @@ async def api_music_cover(
                 )
                 resolved_style_ref = style_wav_tmp
 
+            resolved_prosody_ref: Optional[Path] = prosody_ref_path_existing
+            if prosody_ref_bytes is not None:
+                prosody_raw_tmp = COVERS_DIR / f".cover_prosody_raw_{uid}.bin"
+                prosody_wav_tmp = COVERS_DIR / f".cover_prosody_{uid}.wav"
+                prosody_raw_tmp.write_bytes(prosody_ref_bytes)
+                run_ffmpeg(
+                    ["ffmpeg", "-y", "-i", str(prosody_raw_tmp), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(prosody_wav_tmp)],
+                    err_prefix="Failed to prepare Vevo2 prosody reference audio",
+                )
+                resolved_prosody_ref = prosody_wav_tmp
+
+            effective_lyric_segments = parsed_lyric_segments
             # Optional waveform chorus/range slice before vocal sep & SVC (saves 35s+ pure intro compute)
             if source_start_sec is not None or source_end_sec is not None:
                 full_dur = probe_duration(src_for_svc)
@@ -12649,6 +13341,10 @@ async def api_music_cover(
                     )
                     src_for_svc = sliced_clip
                     returned_src_url = f"/workspace_audio/covers/{sliced_clip.name}"
+                    if effective_lyric_segments:
+                        effective_lyric_segments = _parse_and_validate_lyric_segments(
+                            effective_lyric_segments, offset_sec=s_t, max_duration_sec=max(0.5, e_t - s_t)
+                        )
 
             used_engine = eff_engine or ("yingmusic_singer_plus" if eff_mode == "lyric_cover" else "soulx_singer_svc")
 
@@ -12663,20 +13359,24 @@ async def api_music_cover(
                     separated = True
 
                 if eff_engine == "vevo2":
-                    vocals_bytes = _call_with_supported_kwargs(
-                        addon_manager.run_vevo2_singing,
-                        source_audio_path=src_vocals,
-                        target_voice_path=ref_src,
-                        style_ref_path=resolved_style_ref,
-                        route=eff_vevo2_route,
-                        target_text=lyrics.strip(),
-                        use_prosody_code=use_prosody,
-                        use_pitch_shift=auto_pitch,
-                        source_shift_steps=source_shift_steps,
-                        num_inference_steps=num_steps,
-                        seed=parsed_seed,
-                        timeout=900,
-                    )
+                    vevo2_kwargs: Dict[str, Any] = {
+                        "source_audio_path": src_vocals,
+                        "target_voice_path": ref_src,
+                        "style_ref_path": resolved_style_ref,
+                        "route": eff_vevo2_route,
+                        "target_text": lyrics.strip(),
+                        "use_prosody_code": use_prosody,
+                        "use_pitch_shift": auto_pitch,
+                        "source_shift_steps": source_shift_steps,
+                        "num_inference_steps": num_steps,
+                        "seed": parsed_seed,
+                        "timeout": 900,
+                    }
+                    if resolved_prosody_ref is not None:
+                        vevo2_kwargs["prosody_ref"] = resolved_prosody_ref
+                    if style_ref_text.strip():
+                        vevo2_kwargs["style_ref_text"] = style_ref_text.strip()
+                    vocals_bytes = _call_with_supported_kwargs(addon_manager.run_vevo2_singing, **vevo2_kwargs)
                 else:
                     vocals_bytes = _call_with_supported_kwargs(
                         addon_manager.run_seed_vc_svc,
@@ -12733,21 +13433,24 @@ async def api_music_cover(
                 return out_payload
 
             if eff_mode == "lyric_cover":
-                res = addon_manager.singing_lyric_cover_yingmusic(
-                    source_audio_path=src_for_svc,
-                    target_voice_path=ref_src,
-                    lyrics=lyrics,
-                    reference_text=reference_text,
-                    lyric_alignment=lyric_alignment,
-                    preserve_accompaniment=preserve_acc,
-                    vocal_gain_db=vocal_gain_db,
-                    num_inference_steps=num_steps,
-                    guidance_scale=guidance_scale,
-                    seed=parsed_seed,
-                    vocal_polish=use_polish,
-                    ffmpeg_fn=run_ffmpeg,
-                    timeout=900,
-                )
+                ym_cover_kwargs: Dict[str, Any] = {
+                    "source_audio_path": src_for_svc,
+                    "target_voice_path": ref_src,
+                    "lyrics": lyrics,
+                    "reference_text": reference_text,
+                    "lyric_alignment": lyric_alignment,
+                    "preserve_accompaniment": preserve_acc,
+                    "vocal_gain_db": vocal_gain_db,
+                    "num_inference_steps": num_steps,
+                    "guidance_scale": guidance_scale,
+                    "seed": parsed_seed,
+                    "vocal_polish": use_polish,
+                    "ffmpeg_fn": run_ffmpeg,
+                    "timeout": 900,
+                }
+                if effective_lyric_segments:
+                    ym_cover_kwargs["lyric_segments"] = effective_lyric_segments
+                res = _call_with_supported_kwargs(addon_manager.singing_lyric_cover_yingmusic, **ym_cover_kwargs)
             else:
                 res = addon_manager.singing_voice_convert(
                     source_audio_path=src_for_svc,
@@ -12800,7 +13503,7 @@ async def api_music_cover(
                 persisted_src_wav.unlink(missing_ok=True)
             raise
         finally:
-            for tmp_p in (raw_tmp, style_raw_tmp, style_wav_tmp):
+            for tmp_p in (raw_tmp, style_raw_tmp, style_wav_tmp, prosody_raw_tmp, prosody_wav_tmp):
                 if tmp_p is not None:
                     tmp_p.unlink(missing_ok=True)
 
@@ -12980,6 +13683,10 @@ def _resolve_vc_target_audio(target_voice_audio_url: str, target_voice_id: str) 
     )
 
 
+_SEED_VC_SPEECH_ROUTES = frozenset({"v2_vc", "v1_whisper_bigvgan_vc", "v1_xlsr_hift_vc"})
+_VEVO2_SPEECH_ROUTES = frozenset({"style_preserved_vc", "style_converted_vc", "editing"})
+
+
 @app.post("/api/vc/convert")
 def api_vc_convert(
     source_audio: Optional[UploadFile] = File(None),
@@ -12990,17 +13697,108 @@ def api_vc_convert(
     num_inference_steps: int = Form(10),
     seed: Optional[str] = Form(None),
     preclean: str = Form("false"),
+    engine: str = Form("cosyvoice3"),
+    vc_route: str = Form(""),
+    voice_anonymization: bool = Form(False),
+    intelligibility_guidance_scale: float = Form(0.7),
+    similarity_guidance_scale: float = Form(0.7),
+    auto_f0_adjust: bool = Form(False),
+    semitone_shift: int = Form(0),
+    prosody_ref_url: str = Form(""),
+    prosody_ref_audio: Optional[UploadFile] = File(None),
+    style_ref_url: str = Form(""),
+    style_ref_audio: Optional[UploadFile] = File(None),
+    target_text: str = Form(""),
+    style_ref_text: str = Form(""),
+    use_prosody_code: Optional[bool] = Form(None),
+    use_pitch_shift: Optional[bool] = Form(None),
+    denoise_engine: str = Form("voice_isolator"),
+    lora_path: str = Form(""),
+    lora_scale: float = Form(1.0),
 ):
-    """Speech-to-Speech Voice Conversion powered by audio.cpp v0.9.8 CosyVoice3."""
-    if not addon_manager.is_installed("cosyvoice3_vc"):
+    """Speech-to-Speech Voice Conversion powered by CosyVoice3, SeedVC, or Vevo2."""
+    source_audio = _unwrap_form(source_audio, None)
+    prosody_ref_audio = _unwrap_form(prosody_ref_audio, None)
+    style_ref_audio = _unwrap_form(style_ref_audio, None)
+    eff_engine = str(_unwrap_form(engine, "cosyvoice3") or "cosyvoice3").strip().lower()
+    if eff_engine in ("cosyvoice3_vc", "cosyvoice3-vc"):
+        eff_engine = "cosyvoice3"
+    if eff_engine not in ("cosyvoice3", "seed_vc", "vevo2"):
         raise HTTPException(
             status_code=400,
-            detail="尚未安装 CosyVoice3 原声换音色模型，请前往「引擎与设置 → 引擎与模型」下载安装。",
+            detail=f"不支持的换声引擎：{eff_engine}（仅支持 cosyvoice3 / seed_vc / vevo2）。",
         )
-    if speed < 0.5 or speed > 2.0:
-        raise HTTPException(status_code=400, detail="语速倍率 speed 需在 0.5 到 2.0 之间。")
-    if num_inference_steps < 1 or num_inference_steps > 30:
-        raise HTTPException(status_code=400, detail="精修步数 num_inference_steps 需在 1 到 30 之间。")
+    eff_vc_route = str(_unwrap_form(vc_route, "") or "").strip().lower()
+    eff_anon = bool(_unwrap_form(voice_anonymization, False))
+    eff_intel_cfg = float(_unwrap_form(intelligibility_guidance_scale, 0.7))
+    eff_sim_cfg = float(_unwrap_form(similarity_guidance_scale, 0.7))
+    eff_auto_f0 = bool(_unwrap_form(auto_f0_adjust, False))
+    eff_semitone = int(_unwrap_form(semitone_shift, 0))
+    eff_prosody_ref_url = str(_unwrap_form(prosody_ref_url, "") or "").strip()
+    eff_style_ref_url = str(_unwrap_form(style_ref_url, "") or "").strip()
+    eff_target_text = str(_unwrap_form(target_text, "") or "").strip()
+    eff_style_ref_text = str(_unwrap_form(style_ref_text, "") or "").strip()
+    eff_use_prosody = _unwrap_form(use_prosody_code, None)
+    eff_use_pitch = _unwrap_form(use_pitch_shift, None)
+    eff_denoise = str(_unwrap_form(denoise_engine, "voice_isolator") or "voice_isolator").strip().lower()
+    eff_lora_raw = str(_unwrap_form(lora_path, "") or "").strip()
+    eff_lora_scale = float(_unwrap_form(lora_scale, 1.0))
+
+    if eff_denoise not in _ALLOWED_PRECLEAN_ENGINES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的预清理降噪引擎：{eff_denoise}（支持 voice_isolator / mossformer2_se_48k / mossformer2_sr_48k）。",
+        )
+    if not math.isfinite(eff_lora_scale) or not (0.0 < eff_lora_scale <= 2.0):
+        raise HTTPException(status_code=400, detail="lora_scale 必须在 (0, 2.0] 范围内。")
+    resolved_lora = _resolve_safe_lora_path(eff_lora_raw)
+
+    if eff_engine == "cosyvoice3":
+        if not addon_manager.is_installed("cosyvoice3_vc"):
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装 CosyVoice3 原声换音色模型，请前往「引擎与设置 → 引擎与模型」下载安装。",
+            )
+        if speed < 0.5 or speed > 2.0:
+            raise HTTPException(status_code=400, detail="语速倍率 speed 需在 0.5 到 2.0 之间。")
+        if num_inference_steps < 1 or num_inference_steps > 30:
+            raise HTTPException(status_code=400, detail="精修步数 num_inference_steps 需在 1 到 30 之间。")
+    elif eff_engine == "seed_vc":
+        if not _addon_installed("seed_vc"):
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装 SeedVC 44.1kHz 换声模型，请前往「引擎与设置 → 引擎与模型」下载安装。",
+            )
+        if not hasattr(addon_manager, "run_seed_vc_vc"):
+            raise HTTPException(status_code=503, detail="当前 addon 引擎暂不支持 SeedVC 语音换声。")
+        eff_vc_route = eff_vc_route or "v2_vc"
+        if eff_vc_route not in _SEED_VC_SPEECH_ROUTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支持的 SeedVC 路由：{eff_vc_route}（支持 v2_vc / v1_whisper_bigvgan_vc / v1_xlsr_hift_vc）。",
+            )
+        if num_inference_steps < 1 or num_inference_steps > 64:
+            raise HTTPException(status_code=400, detail="SeedVC 推理步数 num_inference_steps 需在 1 到 64 之间。")
+        if eff_semitone < -24 or eff_semitone > 24:
+            raise HTTPException(status_code=400, detail="semitone_shift 需在 -24 到 24 半音之间。")
+    else:
+        if not _addon_installed("vevo2"):
+            raise HTTPException(
+                status_code=400,
+                detail="尚未安装 Vevo2 风格换声模型，请前往「引擎与设置 → 引擎与模型」下载安装。",
+            )
+        if not hasattr(addon_manager, "run_vevo2_vc"):
+            raise HTTPException(status_code=503, detail="当前 addon 引擎暂不支持 Vevo2 语音换声。")
+        eff_vc_route = eff_vc_route or "style_preserved_vc"
+        if eff_vc_route not in _VEVO2_SPEECH_ROUTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支持的 Vevo2 换声路由：{eff_vc_route}（支持 style_preserved_vc / style_converted_vc / editing）。",
+            )
+        if num_inference_steps < 1 or num_inference_steps > 64:
+            raise HTTPException(status_code=400, detail="Vevo2 推理步数 num_inference_steps 需在 1 到 64 之间。")
+        if eff_semitone < -24 or eff_semitone > 24:
+            raise HTTPException(status_code=400, detail="semitone_shift 需在 -24 到 24 半音之间。")
 
     parsed_seed: Optional[int] = None
     if seed is not None and str(seed).strip():
@@ -13012,15 +13810,30 @@ def api_vc_convert(
             raise HTTPException(status_code=400, detail="随机种子 seed 格式无效。") from exc
 
     do_preclean = _parse_bool_form(preclean, default=False)
-    ref_src, ref_label = _resolve_vc_target_audio(target_voice_audio_url, target_voice_id)
+    allow_optional_target = (
+        (eff_engine == "seed_vc" and eff_anon and eff_vc_route == "v2_vc")
+        or (eff_engine == "vevo2" and eff_vc_route == "editing")
+    )
+    ref_src: Optional[Path] = None
+    ref_label = ""
+    if (target_voice_audio_url or "").strip() or (target_voice_id or "").strip() or not allow_optional_target:
+        ref_src, ref_label = _resolve_vc_target_audio(target_voice_audio_url, target_voice_id)
+
+    prosody_ref_existing = resolve_local_audio(eff_prosody_ref_url) if eff_prosody_ref_url else None
+    style_ref_existing = resolve_local_audio(eff_style_ref_url) if eff_style_ref_url else None
 
     uid = uuid.uuid4().hex[:8]
     raw_src_tmp: Optional[Path] = None
     persisted_src_wav: Optional[Path] = None
-    src_24k = TAKES_DIR / f".vc_src_{uid}.wav"
+    prep_sr = 44100 if eff_engine == "seed_vc" else 24000
+    src_prep = TAKES_DIR / f".vc_src_{uid}.wav"
     src_clean_tmp = TAKES_DIR / f".vc_clean_{uid}.wav"
     src_48k_tmp = TAKES_DIR / f".vc_48k_{uid}.wav"
-    ref_24k = TAKES_DIR / f".vc_ref_{uid}.wav"
+    ref_prep: Optional[Path] = TAKES_DIR / f".vc_ref_{uid}.wav" if ref_src is not None else None
+    prosody_raw_tmp: Optional[Path] = None
+    prosody_wav_tmp: Optional[Path] = None
+    style_raw_tmp: Optional[Path] = None
+    style_wav_tmp: Optional[Path] = None
     out_wav = TAKES_DIR / f"vc_{uid}.wav"
     src_label = (source_audio_url or "").strip()
     returned_src_url = src_label
@@ -13032,7 +13845,7 @@ def api_vc_convert(
             src_in = raw_src_tmp
             persisted_src_wav = VC_DIR / f"vc_src_{uid}.wav"
             VC_DIR.mkdir(parents=True, exist_ok=True)
-            src_24k = persisted_src_wav
+            src_prep = persisted_src_wav
             returned_src_url = f"/workspace_audio/vc/{persisted_src_wav.name}"
         elif src_label:
             src_in = resolve_local_audio(src_label)
@@ -13040,21 +13853,44 @@ def api_vc_convert(
             raise HTTPException(status_code=400, detail="请上传原音频文件（source_audio）或提供 source_audio_url。")
 
         run_ffmpeg(
-            ["ffmpeg", "-y", "-i", str(src_in), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(src_24k)],
+            ["ffmpeg", "-y", "-i", str(src_in), "-ar", str(prep_sr), "-ac", "1", "-c:a", "pcm_s16le", str(src_prep)],
             err_prefix="Failed to prepare VC source audio",
         )
-        vc_input = src_24k
+        vc_input = src_prep
+        used_denoise_engine = ""
         if do_preclean:
-            cleaned_base = src_24k
-            if addon_manager.is_installed("voice_isolator"):
+            cleaned_base = src_prep
+            if eff_denoise in ("mossformer2_se_48k", "mossformer2_sr_48k"):
+                is_sr = eff_denoise == "mossformer2_sr_48k"
+                if not _addon_installed(eff_denoise) or not hasattr(addon_manager, "run_mossformer2_enhance"):
+                    label = "MossFormer2 SR 48K 超分修复" if is_sr else "MossFormer2 SE 48K 降噪去混响"
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"尚未安装 {label}模型，请前往「引擎与设置 → 引擎与模型」下载安装。",
+                    )
+                run_ffmpeg(
+                    ["ffmpeg", "-y", "-i", str(src_prep), "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(src_48k_tmp)],
+                    err_prefix=f"VC preclean 48k prep failed ({eff_denoise})",
+                )
+                enh_bytes = _call_with_supported_kwargs(
+                    addon_manager.run_mossformer2_enhance,
+                    source_wav=src_48k_tmp,
+                    super_res=is_sr,
+                    timeout=180,
+                )
+                src_48k_tmp.write_bytes(enh_bytes)
+                cleaned_base = src_48k_tmp
+                used_denoise_engine = eff_denoise
+            elif addon_manager.is_installed("voice_isolator"):
                 try:
                     run_ffmpeg(
-                        ["ffmpeg", "-y", "-i", str(src_24k), "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(src_48k_tmp)],
+                        ["ffmpeg", "-y", "-i", str(src_prep), "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(src_48k_tmp)],
                         err_prefix="VC preclean 48k prep failed",
                     )
                     iso_bytes = addon_manager.run_voice_isolation(src_48k_tmp)
                     src_48k_tmp.write_bytes(iso_bytes)
                     cleaned_base = src_48k_tmp
+                    used_denoise_engine = "voice_isolator"
                 except Exception as exc:
                     logger.warning("VC preclean Voice Isolator failed, falling back to FFmpeg denoise: %s", exc)
             af_chain = (
@@ -13062,9 +13898,11 @@ def api_vc_convert(
                 if cleaned_base == src_48k_tmp
                 else "highpass=f=70,afftdn=nf=-25,silenceremove=start_periods=1:start_silence=0.1:start_threshold=-45dB:stop_periods=-1:stop_silence=0.25:stop_threshold=-45dB"
             )
+            if not used_denoise_engine:
+                used_denoise_engine = "ffmpeg"
             try:
                 run_ffmpeg(
-                    ["ffmpeg", "-y", "-i", str(cleaned_base), "-af", af_chain, "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(src_clean_tmp)],
+                    ["ffmpeg", "-y", "-i", str(cleaned_base), "-af", af_chain, "-ar", str(prep_sr), "-ac", "1", "-c:a", "pcm_s16le", str(src_clean_tmp)],
                     err_prefix="VC preclean filter failed",
                 )
                 if src_clean_tmp.is_file() and probe_duration(src_clean_tmp) >= 0.2:
@@ -13072,27 +13910,101 @@ def api_vc_convert(
             except Exception as exc:
                 logger.warning("VC preclean trim skipped: %s", exc)
 
-        run_ffmpeg(
-            ["ffmpeg", "-y", "-i", str(ref_src), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_24k)],
-            err_prefix="Failed to prepare VC target voice reference",
-        )
+        if ref_src is not None and ref_prep is not None:
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(ref_src), "-t", "30", "-ar", str(prep_sr), "-ac", "1", "-c:a", "pcm_s16le", str(ref_prep)],
+                err_prefix="Failed to prepare VC target voice reference",
+            )
+
+        resolved_prosody_ref: Optional[Path] = prosody_ref_existing
+        if prosody_ref_audio is not None:
+            prosody_raw_tmp = TAKES_DIR / f".vc_prosody_raw_{uid}.bin"
+            prosody_wav_tmp = TAKES_DIR / f".vc_prosody_{uid}.wav"
+            _stream_upload_to_file(prosody_ref_audio, prosody_raw_tmp, max_bytes=MAX_UPLOAD_VIDEO_BYTES)
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(prosody_raw_tmp), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(prosody_wav_tmp)],
+                err_prefix="Failed to prepare Vevo2 prosody reference audio",
+            )
+            resolved_prosody_ref = prosody_wav_tmp
+
+        resolved_style_ref: Optional[Path] = style_ref_existing
+        if style_ref_audio is not None:
+            style_raw_tmp = TAKES_DIR / f".vc_style_raw_{uid}.bin"
+            style_wav_tmp = TAKES_DIR / f".vc_style_{uid}.wav"
+            _stream_upload_to_file(style_ref_audio, style_raw_tmp, max_bytes=MAX_UPLOAD_VIDEO_BYTES)
+            run_ffmpeg(
+                ["ffmpeg", "-y", "-i", str(style_raw_tmp), "-t", "30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(style_wav_tmp)],
+                err_prefix="Failed to prepare Vevo2 style reference audio",
+            )
+            resolved_style_ref = style_wav_tmp
+
+        _touch_heavy_activity("addons")
         try:
             with addon_manager.task_cancel_scope("vc"):
-                wav_bytes = addon_manager.run_voice_conversion(
-                    vc_input,
-                    ref_24k,
-                    speed=float(speed),
-                    num_inference_steps=int(num_inference_steps),
-                    seed=parsed_seed,
-                )
+                if eff_engine == "seed_vc":
+                    wav_bytes = _call_with_supported_kwargs(
+                        addon_manager.run_seed_vc_vc,
+                        source_audio=vc_input,
+                        target_voice=ref_prep,
+                        route=eff_vc_route,
+                        voice_anonymization=eff_anon,
+                        intelligibility_guidance_scale=eff_intel_cfg,
+                        similarity_guidance_scale=eff_sim_cfg,
+                        auto_f0_adjust=eff_auto_f0,
+                        semitone_shift=eff_semitone,
+                        steps=int(num_inference_steps),
+                        seed=parsed_seed,
+                    )
+                elif eff_engine == "vevo2":
+                    wav_bytes = _call_with_supported_kwargs(
+                        addon_manager.run_vevo2_vc,
+                        source_audio=vc_input,
+                        target_voice=ref_prep,
+                        route=eff_vc_route,
+                        prosody_ref=resolved_prosody_ref,
+                        style_ref=resolved_style_ref,
+                        target_text=eff_target_text,
+                        style_ref_text=eff_style_ref_text,
+                        use_prosody_code=eff_use_prosody,
+                        use_pitch_shift=eff_use_pitch,
+                        source_shift_steps=eff_semitone,
+                        num_inference_steps=int(num_inference_steps),
+                        seed=parsed_seed,
+                    )
+                else:
+                    assert ref_prep is not None
+                    if resolved_lora:
+                        wav_bytes = _call_with_supported_kwargs(
+                            addon_manager.run_voice_conversion,
+                            source_wav=vc_input,
+                            target_ref_wav=ref_prep,
+                            speed=float(speed),
+                            num_inference_steps=int(num_inference_steps),
+                            seed=parsed_seed,
+                            lora_path=resolved_lora,
+                            lora_scale=eff_lora_scale,
+                        )
+                    else:
+                        wav_bytes = addon_manager.run_voice_conversion(
+                            vc_input,
+                            ref_prep,
+                            speed=float(speed),
+                            num_inference_steps=int(num_inference_steps),
+                            seed=parsed_seed,
+                        )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             if "TASK_CANCELLED" in str(exc):
                 raise HTTPException(status_code=499, detail="任务已取消") from exc
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        finally:
+            _touch_heavy_activity("addons")
+
         out_wav.write_bytes(wav_bytes)
-        # Single-pass loudness normalization; following _match_wav_rms performs the final gain trim.
         normalize_wav_loudness(out_wav, target_lufs=SPEECH_TARGET_LUFS)
-        _match_wav_rms(out_wav, vc_input, max_gain_db=9.0)
+        if eff_engine == "cosyvoice3":
+            _match_wav_rms(out_wav, vc_input, max_gain_db=9.0)
         _ensure_speech_lead_in_wav(out_wav, min_lead_ms=150)
     except Exception:
         out_wav.unlink(missing_ok=True)
@@ -13103,14 +14015,17 @@ def api_vc_convert(
         if raw_src_tmp is not None:
             raw_src_tmp.unlink(missing_ok=True)
         if persisted_src_wav is None:
-            src_24k.unlink(missing_ok=True)
-        src_clean_tmp.unlink(missing_ok=True)
-        src_48k_tmp.unlink(missing_ok=True)
-        ref_24k.unlink(missing_ok=True)
+            src_prep.unlink(missing_ok=True)
+        for tmp_p in (src_clean_tmp, src_48k_tmp, ref_prep, prosody_raw_tmp, prosody_wav_tmp, style_raw_tmp, style_wav_tmp):
+            if tmp_p is not None:
+                tmp_p.unlink(missing_ok=True)
 
     elapsed_sec = round(time.monotonic() - t0, 2)
     audio_url = f"/workspace_audio/takes/{out_wav.name}"
-    return {
+    model_slug = (
+        "seed-vc" if eff_engine == "seed_vc" else ("vevo2-vc" if eff_engine == "vevo2" else "cosyvoice3-vc")
+    )
+    out_res: Dict[str, Any] = {
         "ok": True,
         "audio": audio_url,
         "audio_url": audio_url,
@@ -13118,10 +14033,16 @@ def api_vc_convert(
         "elapsed_sec": elapsed_sec,
         "source_audio_url": returned_src_url,
         "source_audio": returned_src_url,
-        "target_voice": (target_voice_id or "").strip() or ref_label,
+        "target_voice": (target_voice_id or "").strip() or ref_label or ("anonymous" if eff_anon else ""),
         "speed": round(float(speed), 2),
-        "model": "cosyvoice3-vc",
+        "engine": eff_engine,
+        "model": model_slug,
     }
+    if eff_vc_route:
+        out_res["vc_route"] = eff_vc_route
+    if do_preclean:
+        out_res["denoise_engine"] = used_denoise_engine
+    return out_res
 
 
 class DenoiseAudioReq(BaseModel):
@@ -13332,15 +14253,24 @@ class TranscribeAudioReq(BaseModel):
     audio_url: str
     language_code: str = "zh-CN"
     asr_engine: str = "auto"
+    lora_path: Optional[str] = Field(default=None, max_length=1024)
+    lora_scale: float = Field(default=1.0, gt=0.0, le=2.0)
 
 
 @app.post("/api/audio/transcribe")
 def api_audio_transcribe(req: TranscribeAudioReq):
     """Transcribe a local/workspace audio file and return joined text + segments."""
     src = resolve_local_audio(req.audio_url)
+    resolved_lora = _resolve_safe_lora_path(req.lora_path)
     asr_warning = ""
     try:
-        segs, used_engine, asr_warning = transcribe_audio_with_warning(src, req.language_code, req.asr_engine)
+        segs, used_engine, asr_warning = transcribe_audio_with_warning(
+            src,
+            req.language_code,
+            req.asr_engine,
+            lora_path=resolved_lora,
+            lora_scale=float(req.lora_scale),
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -13356,19 +14286,41 @@ def api_audio_transcribe(req: TranscribeAudioReq):
     }
 
 
+def _resolve_ref_preclean_engine(preclean: Any, denoise_engine: Any) -> Tuple[bool, str]:
+    raw_pre = _unwrap_form(preclean, None)
+    raw_eng = str(_unwrap_form(denoise_engine, "") or "").strip().lower()
+    if raw_eng in ("none", "off"):
+        raw_eng = ""
+    if raw_eng and raw_eng not in _ALLOWED_PRECLEAN_ENGINES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的预清理降噪引擎：{raw_eng}（支持 voice_isolator / mossformer2_se_48k / mossformer2_sr_48k）。",
+        )
+    if raw_pre is not None and str(raw_pre).strip() != "":
+        do_clean = _parse_bool_form(str(raw_pre), default=False)
+        return do_clean, (raw_eng or "voice_isolator") if do_clean else ""
+    if raw_eng:
+        return True, raw_eng
+    return False, ""
+
+
 @app.post("/api/local/breeze/upload-ref")
 def api_breeze_upload_ref(
     source_audio: UploadFile = File(...),
     language_code: str = Form("zh-CN"),
     ref_text: str = Form(""),
     asr_engine: str = Form("auto"),
+    preclean: Optional[str] = Form(None),
+    denoise_engine: str = Form(""),
 ):
-    """Normalize uploaded reference audio to 24kHz mono WAV (<=30s) and auto-transcribe."""
+    """Normalize uploaded reference audio to 24kHz mono WAV (<=30s), optionally pre-clean, and auto-transcribe."""
+    do_preclean, req_denoise = _resolve_ref_preclean_engine(preclean, denoise_engine)
     vid = uuid.uuid4().hex[:8]
     raw_tmp = VOICES_DIR / f"breeze_raw_{vid}.bin"
     ref_wav = VOICES_DIR / f"breeze_ref_{vid}.wav"
     orig_dur = 0.0
     max_sec = int(BREEZE_MAX_REF_SEC)
+    used_denoise = ""
     try:
         raw_tmp.write_bytes(_read_upload_limited(source_audio))
         orig_dur = probe_duration(raw_tmp) or 0.0
@@ -13376,6 +14328,8 @@ def api_breeze_upload_ref(
             ["ffmpeg", "-y", "-i", str(raw_tmp), "-t", str(max_sec), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_wav)],
             err_prefix="Failed to normalize Breeze reference audio",
         )
+        if do_preclean:
+            used_denoise = _preclean_ref_wav_inplace(ref_wav, req_denoise, target_sr=24000, strict_mossformer=True)
         normalize_wav_loudness(ref_wav)
     except Exception:
         ref_wav.unlink(missing_ok=True)
@@ -13407,6 +14361,7 @@ def api_breeze_upload_ref(
         "trimmed": trimmed,
         "max_duration": BREEZE_MAX_REF_SEC,
         "inferred_gender": inferred_gender,
+        "denoise_engine": used_denoise,
         "asr_engine": used_asr,
         "asr_warning": asr_warning,
     }
@@ -13422,19 +14377,25 @@ def api_breeze_clone_voice(
     guidance_scale: Optional[float] = Form(None),
     seed: Optional[int] = Form(None),
     asr_engine: str = Form("auto"),
+    preclean: Optional[str] = Form(None),
+    denoise_engine: str = Form(""),
     source_audio: UploadFile = File(...),
 ):
+    do_preclean, req_denoise = _resolve_ref_preclean_engine(preclean, denoise_engine)
     vid = uuid.uuid4().hex[:8]
     raw_tmp = VOICES_DIR / f"breeze_raw_{vid}.bin"
     ref_wav = VOICES_DIR / f"breeze_ref_{vid}.wav"
     prev_wav = VOICES_DIR / f"breeze_prev_{vid}.wav"
     max_sec = int(BREEZE_MAX_REF_SEC)
+    used_denoise = ""
     try:
         raw_tmp.write_bytes(_read_upload_limited(source_audio))
         run_ffmpeg(
             ["ffmpeg", "-y", "-i", str(raw_tmp), "-t", str(max_sec), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_wav)],
             err_prefix="Failed to normalize Breeze reference audio",
         )
+        if do_preclean:
+            used_denoise = _preclean_ref_wav_inplace(ref_wav, req_denoise, target_sr=24000, strict_mossformer=True)
         normalize_wav_loudness(ref_wav)
     except Exception:
         ref_wav.unlink(missing_ok=True)
@@ -13486,6 +14447,7 @@ def api_breeze_clone_voice(
         "language_code": language_code,
         "ref_audio": f"/workspace_audio/voices/{ref_wav.name}",
         "ref_text": resolved_ref,
+        "denoise_engine": used_denoise,
         "asr_warning": asr_warning,
         "preview_url": f"/workspace_audio/voices/{prev_wav.name}",
         "duration": probe_duration(prev_wav),
@@ -13547,6 +14509,13 @@ class RollReq(BaseModel):
     style: str = Field(min_length=1, max_length=600)
     job: str = Field(default="", max_length=64)
     seed: int = Field(default_factory=lambda: random.randrange(2**31), ge=0, le=2147483647)
+    drums: Optional[int] = Field(default=None, ge=-1, le=1)
+    guidance_scale: Optional[float] = Field(default=None, ge=-1.0, le=7.0)
+    note_guidance_scale: Optional[float] = Field(default=None, ge=-1.0, le=7.0)
+    drum_guidance_scale: Optional[float] = Field(default=None, ge=-1.0, le=7.0)
+
+
+SfxRollReq = RollReq
 
 
 def _roll_frames(req: RollReq):
@@ -13576,8 +14545,19 @@ def api_sfx_roll(req: RollReq):
         roll = Path(tmp) / "roll.json"
         roll.write_text(json.dumps(rows, separators=(",", ":")))
         # Engine computes ceil(float32(duration) * 25). Stay inside the last frame.
-        options = {"pianoroll_file": str(roll), "seed": req.seed,
-                   "duration_sec": max(0.04, (len(rows) - 0.01) / 25)}
+        options: Dict[str, Any] = {
+            "pianoroll_file": str(roll),
+            "seed": req.seed,
+            "duration_sec": max(0.04, (len(rows) - 0.01) / 25),
+        }
+        if req.drums is not None:
+            options["drums"] = int(req.drums)
+        if req.guidance_scale is not None:
+            options["guidance_scale"] = round(float(req.guidance_scale), 3)
+        if req.note_guidance_scale is not None:
+            options["note_guidance_scale"] = round(float(req.note_guidance_scale), 3)
+        if req.drum_guidance_scale is not None:
+            options["drum_guidance_scale"] = round(float(req.drum_guidance_scale), 3)
         try:
             wav = addon_manager.generate_magenta("magenta_rt2", {"options": options, "text": req.style.strip()}, req.job)
         except RuntimeError as exc:
@@ -13607,6 +14587,13 @@ class AccompanimentReq(BaseModel):
     role: Literal["bass", "drums", "other", "bass+drums", "bass+drums+other"]
     style: str = Field(default="", max_length=1200)
     seed: Optional[int] = Field(default=None, ge=0, le=2147483647)
+    guidance_scale: Optional[float] = Field(default=None, ge=-1.0, le=4.0)
+    audio_guidance_scale: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+    role_guidance_scale: Optional[float] = Field(default=None, ge=-1.0, le=4.0)
+    style_rvq_levels: Optional[int] = Field(default=None, ge=0, le=12)
+
+
+SfxAccompanyReq = AccompanimentReq
 
 
 def _render_accompaniment(source: Path, req: AccompanimentReq, seed: int) -> bytes:
@@ -13622,7 +14609,37 @@ def _render_accompaniment(source: Path, req: AccompanimentReq, seed: int) -> byt
                 while chunk := src.readframes(65536):
                     dst.writeframesraw(chunk)
                 dst.writeframes(bytes((1920 + (-frames % 1920)) * 4))
-        wav = addon_manager.generate_accompaniment(padded, req.role, req.style, seed, req.job)
+        extra_opts: Dict[str, Any] = {}
+        if req.guidance_scale is not None:
+            extra_opts["guidance_scale"] = round(float(req.guidance_scale), 3)
+        if req.audio_guidance_scale is not None:
+            extra_opts["audio_guidance_scale"] = round(float(req.audio_guidance_scale), 3)
+        if req.role_guidance_scale is not None:
+            extra_opts["role_guidance_scale"] = round(float(req.role_guidance_scale), 3)
+        if req.style_rvq_levels is not None:
+            extra_opts["style_rvq_levels"] = int(req.style_rvq_levels)
+        if extra_opts:
+            acc_fn = addon_manager.generate_accompaniment
+            accepts_extras = False
+            try:
+                sig = inspect.signature(acc_fn)
+                accepts_extras = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ) or all(k in sig.parameters for k in extra_opts)
+            except (TypeError, ValueError):
+                accepts_extras = True
+            if accepts_extras:
+                wav = acc_fn(padded, req.role, req.style, seed, req.job, **extra_opts)
+            else:
+                rt3_req: Dict[str, Any] = {
+                    "audio": str(padded.resolve()),
+                    "options": {"target_role": req.role, "seed": seed, **extra_opts},
+                }
+                if req.style.strip():
+                    rt3_req["text"] = req.style.strip()
+                wav = addon_manager.generate_magenta("magenta_rt3", rt3_req, req.job)
+        else:
+            wav = addon_manager.generate_accompaniment(padded, req.role, req.style, seed, req.job)
     with wave.open(io.BytesIO(wav), "rb") as audio:
         if (audio.getframerate(), audio.getnchannels()) != (48000, 2) or audio.getnframes() < frames:
             raise HTTPException(502, "Magenta RT3 返回的音频格式或时长异常")

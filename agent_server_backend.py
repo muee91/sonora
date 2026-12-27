@@ -73,7 +73,7 @@ class SonoraAgentBackend:
     def _fallback_addon_song_model(self, native_model_id: str) -> str:
         addon_manager = getattr(self.srv, "addon_manager", None)
         candidates_map = {
-            "flash_native": ("ace_music", "ace_music_q4"),
+            "flash_native": ("ace_music_f16", "ace_music", "ace_music_q4"),
             "step_native": ("ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit", "ace_step_q8", "ace_step_base_q8", "ace_step"),
             "yue2_native": ("yue2",),
         }
@@ -434,6 +434,19 @@ class SonoraAgentBackend:
             except Exception:
                 beat_tracker_ready = False
 
+        vevo2_ready = False
+        seed_vc_ready = False
+        if addon_manager is not None:
+            try:
+                vevo2_ready = bool(addon_manager.is_installed("vevo2"))
+                seed_vc_ready = bool(addon_manager.is_installed("seed_vc"))
+            except Exception:
+                pass
+        vc_engines = [
+            {"id": "cosyvoice3", "ready": cosy_ready},
+            {"id": "seed_vc", "ready": seed_vc_ready},
+            {"id": "vevo2", "ready": vevo2_ready},
+        ]
         song_ok = sum(1 for e in engines if e["ready"])
         voice_ok = sum(1 for e in voice_engines if e["ready"])
         sfx_ok = sum(1 for e in sfx_engines if e["ready"])
@@ -441,6 +454,7 @@ class SonoraAgentBackend:
             "engines": engines,
             "addons": addons,
             "voice_engines": voice_engines,
+            "vc_engines": vc_engines,
             "sfx_engines": sfx_engines,
             "local_llm_ready": local_llm_ready,
             "beat_tracker_ready": beat_tracker_ready,
@@ -657,12 +671,15 @@ class SonoraAgentBackend:
         mode: str = "",
         engine: str = "",
         style_ref_url: str = "",
+        prosody_ref_url: str = "",
+        style_ref_text: str = "",
         vevo2_route: str = "singing_style_conversion",
         use_prosody_code: bool = True,
         source_shift_steps: int = 0,
         lyrics: str = "",
         reference_text: str = "",
         lyric_alignment: str = "sentence_level",
+        lyric_segments_json: str = "",
         llm_config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         srv = self.srv
@@ -697,12 +714,16 @@ class SonoraAgentBackend:
                 engine=engine or "",
                 style_ref_url=style_ref_url or "",
                 style_ref_audio=None,
+                prosody_ref_url=prosody_ref_url or "",
+                prosody_ref_audio=None,
+                style_ref_text=style_ref_text or "",
                 vevo2_route=vevo2_route or "singing_style_conversion",
                 use_prosody_code="true" if use_prosody_code else "false",
                 source_shift_steps=int(source_shift_steps or 0),
                 lyrics=lyrics or "",
                 reference_text=reference_text or "",
                 lyric_alignment=lyric_alignment or "sentence_level",
+                lyric_segments_json=lyric_segments_json or "",
                 preserve_accompaniment="true",
                 auto_pitch_shift="true",
                 pitch_shift=0,
@@ -773,6 +794,32 @@ class SonoraAgentBackend:
             num_inference_steps=int(payload.get("num_inference_steps") or 10),
             seed=str(seed) if seed not in (None, "") else None,
             preclean=str(payload.get("preclean") or "false"),
+            engine=str(payload.get("engine") or "cosyvoice3"),
+            vc_route=str(payload.get("vc_route") or ""),
+            voice_anonymization=bool(payload.get("voice_anonymization", False)),
+            intelligibility_guidance_scale=float(
+                payload["intelligibility_guidance_scale"]
+                if payload.get("intelligibility_guidance_scale") is not None
+                else 0.7
+            ),
+            similarity_guidance_scale=float(
+                payload["similarity_guidance_scale"]
+                if payload.get("similarity_guidance_scale") is not None
+                else 0.7
+            ),
+            auto_f0_adjust=bool(payload.get("auto_f0_adjust", False)),
+            semitone_shift=int(payload.get("semitone_shift") or 0),
+            prosody_ref_url=str(payload.get("prosody_ref_url") or ""),
+            prosody_ref_audio=None,
+            style_ref_url=str(payload.get("style_ref_url") or ""),
+            style_ref_audio=None,
+            target_text=str(payload.get("target_text") or ""),
+            style_ref_text=str(payload.get("style_ref_text") or ""),
+            use_prosody_code=payload.get("use_prosody_code"),
+            use_pitch_shift=payload.get("use_pitch_shift"),
+            denoise_engine=str(payload.get("denoise_engine") or "voice_isolator"),
+            lora_path=str(payload.get("lora_path") or ""),
+            lora_scale=float(payload["lora_scale"] if payload.get("lora_scale") is not None else 1.0),
         )
         return result if isinstance(result, dict) else {}
 
@@ -847,6 +894,9 @@ class SonoraAgentBackend:
                 ["ffmpeg", "-y", "-i", str(path), "-t", str(max_sec), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(ref_wav)],
                 err_prefix="Failed to normalize CosyVoice3 reference audio",
             )
+            denoise_eng = str(payload.get("denoise_engine") or "").strip().lower()
+            if denoise_eng and hasattr(srv, "_preclean_ref_wav_inplace"):
+                srv._preclean_ref_wav_inplace(ref_wav, denoise_eng, target_sr=24000, strict_mossformer=True)
             srv.normalize_wav_loudness(ref_wav)
             resolved_ref = str(payload.get("ref_text") or "").strip()
             asr_warning = ""
@@ -903,6 +953,8 @@ class SonoraAgentBackend:
                 guidance_scale=payload.get("guidance_scale"),
                 seed=payload.get("seed"),
                 asr_engine="auto",
+                preclean=payload.get("preclean"),
+                denoise_engine=str(payload.get("denoise_engine") or ""),
                 source_audio=upload,
             )
         return result if isinstance(result, dict) else {}
@@ -980,7 +1032,18 @@ class SonoraAgentBackend:
         validator = getattr(srv, "validate_speech_model", None)
         if callable(validator):
             model = validator(model, context="agent.tts_dialogue")
-        req = Req(model=model, turns=turns, prefer_native=bool(payload.get("prefer_native", True)))
+        req_kwargs: Dict[str, Any] = {
+            "model": model,
+            "turns": turns,
+            "prefer_native": bool(payload.get("prefer_native", True)),
+        }
+        if "single_pass_dialogue" in Req.model_fields:
+            req_kwargs["single_pass_dialogue"] = bool(payload.get("single_pass_dialogue", True))
+        if "lora_path" in Req.model_fields and payload.get("lora_path"):
+            req_kwargs["lora_path"] = str(payload["lora_path"])
+        if "lora_scale" in Req.model_fields and payload.get("lora_scale") is not None:
+            req_kwargs["lora_scale"] = float(payload["lora_scale"])
+        req = Req(**req_kwargs)
         result = srv.api_tts_dialogue(req)
         if isinstance(result, dict):
             return result
