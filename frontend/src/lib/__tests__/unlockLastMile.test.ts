@@ -234,7 +234,7 @@ describe('Unlock 2: Stable Audio 3 F16 download cards & SfxView quick link', () 
     }
   })
 
-  it('shows direct "去设置下载 F16 模型" CTA in SfxView Audio-Guided mode when F16 is missing', async () => {
+  it('shows quiet reference audio trigger and direct "去设置下载 GGUF" CTA in SfxView when GGUF is missing', async () => {
     const onOpenSettings = vi.fn()
     await act(async () => {
       root.render(
@@ -249,9 +249,12 @@ describe('Unlock 2: Stable Audio 3 F16 download cards & SfxView quick link', () 
     })
 
     const toggleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('音频引导'),
+      b.textContent?.includes('参考音频'),
     )
     expect(toggleBtn).toBeTruthy()
+    expect(toggleBtn!.className).not.toContain('bg-[var(--status-amber-bg)]')
+    expect(container.textContent).toContain('生成音效')
+
     await act(async () => {
       toggleBtn!.click()
     })
