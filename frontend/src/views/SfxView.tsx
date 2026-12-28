@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react'
 import { InlineSlider } from '@/components/motion/range-slider-inline'
+import { SlidingNumber } from '@/components/motion/sliding-number'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { Switch } from '@/components/motion/switch'
 import { TextShimmer } from '@/components/motion/text-shimmer'
@@ -1996,14 +1997,17 @@ export function SfxView({
                       className="inline-flex items-center gap-1 h-6.5 px-2 rounded-[6px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] font-mono-tabular text-[11.5px] font-medium text-[var(--status-amber-ink)] hover:opacity-90 cursor-pointer shrink-0"
                     >
                       <Sparkles className="w-3 h-3 shrink-0" />
-                      <span>
-                        {autoPreview.fromPrompt
-                          ? isZh
-                            ? `自动 · 识别 ${formatSfxDuration(autoPreview.seconds)}`
-                            : `Auto · ${formatSfxDuration(autoPreview.seconds)}`
-                          : isZh
-                            ? `自动 · 约 ${formatSfxDuration(autoPreview.seconds)}`
-                            : `Auto · ~${formatSfxDuration(autoPreview.seconds)}`}
+                      <span className="inline-flex items-baseline gap-1">
+                        <span>
+                          {autoPreview.fromPrompt
+                            ? isZh
+                              ? '自动 · 识别'
+                              : 'Auto ·'
+                            : isZh
+                              ? '自动 · 约'
+                              : 'Auto · ~'}
+                        </span>
+                        <SlidingNumber value={formatSfxDuration(autoPreview.seconds)} />
                       </span>
                     </button>
                   ) : (
@@ -2017,7 +2021,7 @@ export function SfxView({
                       }}
                       className="inline-flex items-center gap-1 h-6.5 px-2 rounded-[6px] bg-transparent hover:bg-[var(--surface-hover)] border border-transparent hover:border-[var(--border-subtle)] font-mono-tabular text-[12.5px] font-medium text-[var(--ink-primary)] cursor-text shrink-0 transition-colors"
                     >
-                      <span>{formatSfxDuration(clampedDuration)}</span>
+                      <SlidingNumber value={formatSfxDuration(clampedDuration)} />
                       {clampedDuration >= 120 && (
                         <span className="text-[11px] text-[var(--ink-muted)]">
                           ({Math.round(clampedDuration)}s)
@@ -2501,15 +2505,17 @@ export function SfxView({
                       <div className="flex items-center gap-2.5 min-w-0">
                         <StatusIcon status="syncing" size={16} decorative className="text-status-amber-ink shrink-0" />
                         <span className="font-mono-tabular text-[12.5px] font-medium text-status-amber-ink inline-flex items-center gap-1.5 truncate">
-                          <TextShimmer className="text-[12.5px] text-status-amber-ink">
+                          <TextShimmer duration={2.0} className="text-[12.5px] text-status-amber-ink">
                             {batchProgress
                               ? isZh
-                                ? `变体 ${batchProgress.current}/${batchProgress.total} · ${elapsedSec.toFixed(1)}s…`
-                                : `Variant ${batchProgress.current}/${batchProgress.total} · ${elapsedSec.toFixed(1)}s…`
+                                ? `变体 ${batchProgress.current}/${batchProgress.total}`
+                                : `Variant ${batchProgress.current}/${batchProgress.total}`
                               : isZh
-                                ? `生成中 ${elapsedSec.toFixed(1)}s…`
-                                : `Generating ${elapsedSec.toFixed(1)}s…`}
+                                ? '生成中'
+                                : 'Generating'}
                           </TextShimmer>
+                          <span className="opacity-65">·</span>
+                          <SlidingNumber value={`${elapsedSec.toFixed(1)}s`} />
                         </span>
                       </div>
                       <PillButton

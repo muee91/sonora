@@ -14,6 +14,9 @@ export const TEXT_SHIMMER_KEYFRAMES =
 export const TEXT_SHIMMER_CLASS_NAME =
   "beui-text-shimmer bg-[length:200%_100%] bg-clip-text text-transparent bg-[linear-gradient(110deg,var(--muted-foreground)_30%,var(--foreground)_50%,var(--muted-foreground)_70%)]";
 
+export const TEXT_SHIMMER_AMBER_CLASS_NAME =
+  "beui-text-shimmer bg-[length:200%_100%] bg-clip-text text-transparent bg-[linear-gradient(110deg,var(--shimmer-base)_30%,var(--shimmer-highlight)_50%,var(--shimmer-base)_70%)]";
+
 /**
  * Only the moving highlight band, transparent elsewhere. Laid over text drawn
  * in pieces (a letter cascade), so one band sweeps the whole phrase instead

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Disc3, Download, Loader2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react'
+import { Disc3, Download, Loader2, SkipBack, SkipForward, X } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -8,6 +8,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
 import { MuteToggle } from '@/components/motion/mute-toggle'
+import { PlayPauseIcon } from '@/components/motion/play-pause-icon'
+import { SlidingNumber } from '@/components/motion/sliding-number'
 import {
   decodeWaveformPeaks,
   getCachedWaveform,
@@ -345,11 +347,7 @@ export function FloatingAudioDock({
                     aria-label={txt(effectivePlaying ? COPY.a11y.pause : COPY.a11y.play, isZh)}
                     className="w-9 h-9 shrink-0 rounded-full bg-amber-500 hover:bg-amber-400 text-[#090b10] flex items-center justify-center cursor-pointer transition-colors"
                   >
-                    {effectivePlaying ? (
-                      <Pause className="w-4 h-4 fill-current" />
-                    ) : (
-                      <Play className="w-4 h-4 fill-current translate-x-[0.5px]" />
-                    )}
+                    <PlayPauseIcon playing={effectivePlaying} className="w-4 h-4" />
                   </motion.button>
                   {onNextSong && (
                     <button
@@ -370,10 +368,12 @@ export function FloatingAudioDock({
             )}
 
             <div className={`flex-1 min-w-0 ${minimalMode ? 'flex' : 'hidden sm:flex'} items-center gap-3`}>
-              <span className="w-[36px] shrink-0 text-right tabular-nums text-[11px] text-ink-secondary select-none">
-                {fmtWholeTime(
-                  scrubRatio !== null ? scrubRatio * effectiveDuration : effectiveCurrentTime,
-                )}
+              <span className="w-[36px] shrink-0 text-right tabular-nums text-[11px] text-ink-secondary select-none inline-flex justify-end">
+                <SlidingNumber
+                  value={fmtWholeTime(
+                    scrubRatio !== null ? scrubRatio * effectiveDuration : effectiveCurrentTime,
+                  )}
+                />
               </span>
 
               <div className="relative flex-1 min-w-0 flex flex-col justify-center">
@@ -599,7 +599,7 @@ export function FloatingAudioDock({
                         isBoosted ? 'text-amber-600 dark:text-amber-400' : 'text-ink-secondary'
                       }`}
                     >
-                      {volumePct}%
+                      <SlidingNumber value={`${volumePct}%`} />
                     </span>
                     <div
                       ref={volTrackRef}

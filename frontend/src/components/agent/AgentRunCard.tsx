@@ -14,6 +14,7 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-react'
+import { TextShimmer } from '@/components/motion/text-shimmer'
 import { normalizeAudioUrl } from '@/lib/audio'
 import { STORAGE_KEY } from '@/lib/storage'
 import type { AudioTrack } from '@/types'
@@ -409,7 +410,15 @@ export function AgentRunCard({
       <div className="flex items-center gap-2">
         <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
         <span className="text-[12px] font-medium text-[var(--ink-primary)]">{title || (isZh ? '制作人 Agent' : 'Producer Agent')}</span>
-        <span className="text-[11px] text-[var(--ink-muted)]">{statusLabel}</span>
+        <span className="text-[11px] text-[var(--ink-muted)]">
+          {running || run?.status === 'running' || run?.status === 'queued' ? (
+            <TextShimmer duration={2.0} className="text-[11px] font-medium">
+              {statusLabel}
+            </TextShimmer>
+          ) : (
+            statusLabel
+          )}
+        </span>
         <div className="ml-auto flex items-center gap-1.5">
           {running && run && (
             <button
@@ -457,7 +466,13 @@ export function AgentRunCard({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ink-primary)]">
                       <Wrench className="w-3 h-3 text-[var(--ink-muted)] shrink-0" />
-                      <span>{agentToolLabel(st.tool, isZh)}</span>
+                      {st.status === 'running' ? (
+                        <TextShimmer duration={2.0} className="text-[12px] font-medium">
+                          {agentToolLabel(st.tool, isZh)}
+                        </TextShimmer>
+                      ) : (
+                        <span>{agentToolLabel(st.tool, isZh)}</span>
+                      )}
                       {st.attempts && st.attempts > 1 && (
                         <span className="text-[10.5px] font-normal text-amber-400">{isZh ? `${st.attempts} 次尝试` : `${st.attempts} attempts`}</span>
                       )}

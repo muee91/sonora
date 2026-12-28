@@ -32,6 +32,7 @@ import {
 import { MorphPopover, MorphPopoverContent, MorphPopoverTrigger } from '@/components/motion/popover-morph'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/motion/select'
 import { Switch } from '@/components/motion/switch'
+import { TextShimmer } from '@/components/motion/text-shimmer'
 import { FlashProgress } from '@/components/music/FlashControls'
 import { ProducerChatPane, type ProducerDraft } from '@/components/music/ProducerChatPane'
 import { ProducerDraftPanel } from '@/components/music/ProducerDraftPanel'
@@ -363,11 +364,11 @@ export function SongStudioView(props: SongStudioViewProps) {
       }`}
     >
       <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-      <span>
+      <TextShimmer duration={2.0} className="text-[13px] font-medium">
         {liveCardHidden
           ? isZh ? '查看生成进度' : 'View Progress'
           : isZh ? '生成中…' : 'Generating…'}
-      </span>
+      </TextShimmer>
     </button>
   )
   const activeBatchCount = yue ? flash.yueBatch : stepFamily && isNative ? flash.stepBatch : flash.options.batch
@@ -2573,7 +2574,11 @@ export function SongStudioView(props: SongStudioViewProps) {
                     <Music2 className="w-3.5 h-3.5" />
                     <span>
                       {aiComposing
-                        ? isZh ? '编排中…' : 'Drafting…'
+                        ? (
+                          <TextShimmer duration={2.0} className="text-[13px] font-medium">
+                            {isZh ? '编排中…' : 'Drafting…'}
+                          </TextShimmer>
+                        )
                         : producerPlan
                           ? hasPendingRefine
                             ? isZh ? '生成当前草稿' : 'Render Draft'
@@ -2608,7 +2613,11 @@ export function SongStudioView(props: SongStudioViewProps) {
                           : isZh ? '生成换风翻唱' : 'Generate Cover'
                         : effectiveRoute === 'extend'
                           ? extendingLyrics
-                            ? isZh ? 'AI 续词中…' : 'Drafting…'
+                            ? (
+                              <TextShimmer duration={2.0} className="text-[13px] font-medium">
+                                {isZh ? 'AI 续词中…' : 'Drafting…'}
+                              </TextShimmer>
+                            )
                             : extendDraftPending
                               ? isZh ? '确认续写加长' : 'Confirm Extend'
                               : hasLlm &&

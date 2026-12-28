@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu'
+import { PlayPauseIcon } from '@/components/motion/play-pause-icon'
 import { formatSongModelBadge, formatSongTimestamp } from '@/components/music/songFormatting'
 import { type SongStudioModel } from '@/components/music/useSongStudio'
 import { downloadBlob, exportSongWithMetadata, revealExportedPath, safeFileStem } from '@/lib/api'
@@ -276,11 +277,7 @@ export function SongHistoryCard({ item, actions }: {
               : 'bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-inner)] hover:text-[var(--ink-primary)]'
           }`}
         >
-          {isThisPlaying ? (
-            <Pause className="w-3.5 h-3.5 fill-current" />
-          ) : (
-            <Play className="w-3.5 h-3.5 fill-current translate-x-[0.5px]" />
-          )}
+          <PlayPauseIcon playing={isThisPlaying} className="w-3.5 h-3.5" />
         </button>
       </motion.div>
     )

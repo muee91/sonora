@@ -3,7 +3,7 @@ import { STUDIO_ADDONS } from '../lib/songEngines'
 import { useFlashStatus } from '../components/music/useFlash'
 import { FlashSettings } from '../components/music/FlashControls'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   Activity,
   AudioLines,
@@ -43,6 +43,7 @@ import {
   X,
 } from 'lucide-react'
 import {
+  BEUI_SPRING_DISCLOSURE,
   BEUI_SPRING_GENTLE,
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
@@ -61,6 +62,8 @@ import {
   AdaptiveStepperValue,
 } from '@/components/motion/adaptive-stepper'
 import { PasswordReveal } from '@/components/motion/password-reveal'
+import { SlidingNumber } from '@/components/motion/sliding-number'
+import { TextShimmer } from '@/components/motion/text-shimmer'
 import {
   Select,
   SelectContent,
@@ -1258,7 +1261,7 @@ function LiveProgressBar({
 
   const metricParts = isQueued
     ? [isZh ? '排队中' : 'Queued']
-    : [byteStr, speedStr, etaStr, `${pct}%`].filter(Boolean)
+    : [byteStr, speedStr, etaStr].filter(Boolean)
   const stageLabel = cleanProgressStageLabel(
     progress?.message,
     fallbackLabel,
@@ -1268,8 +1271,14 @@ function LiveProgressBar({
   return (
     <div className="mt-2.5 space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-        <span className="text-amber-200/90 truncate">{stageLabel}</span>
-        <span className="font-mono-tabular text-amber-300 shrink-0">{metricParts.join(' · ')}</span>
+        <TextShimmer duration={2.2} className="text-[12px] truncate max-w-full">
+          {stageLabel}
+        </TextShimmer>
+        <span className="font-mono-tabular text-amber-300 shrink-0 inline-flex items-baseline gap-1">
+          {metricParts.length > 0 && <span>{metricParts.join(' · ')}</span>}
+          {!isQueued && metricParts.length > 0 && <span className="opacity-65">·</span>}
+          {!isQueued && <SlidingNumber value={`${pct}%`} />}
+        </span>
       </div>
       <div className="relative h-1.5 w-full rounded-full bg-[var(--surface-inner)] overflow-hidden">
         {isQueued ? (
@@ -1321,6 +1330,7 @@ export function SettingsView({
   onGenerateCover,
 }: SettingsViewProps) {
   const isZh = locale === 'zh'
+  const reduceMotion = Boolean(useReducedMotion())
   const engine = state.model
   const soundEnabled = state.uiSound
 
@@ -4556,11 +4566,13 @@ export function SettingsView({
                               onClick={() => toggleFamily(familyKey)}
                               className={MODEL_CHEVRON_CLS}
                             >
-                              <ChevronDown
-                                className={`w-4 h-4 transition-transform duration-200 ${
-                                  isExpanded ? 'rotate-180 text-ink-primary' : ''
-                                }`}
-                              />
+                              <motion.span
+                                animate={{ rotate: isExpanded ? 180 : 0 }}
+                                transition={reduceMotion ? { duration: 0 } : BEUI_SPRING_SNAPPY}
+                                className="inline-flex items-center justify-center"
+                              >
+                                <ChevronDown className={`w-4 h-4 ${isExpanded ? 'text-ink-primary' : ''}`} />
+                              </motion.span>
                             </button>
                           </div>
                         </div>
@@ -4628,10 +4640,10 @@ export function SettingsView({
                         {isExpanded && (
                           <motion.div
                             key={`panel-${familyKey}`}
-                            initial={{ height: 0, opacity: 0 }}
+                            initial={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
                             animate={{ height: 'auto', opacity: 1 }}
-                            exit={{ height: 0, opacity: 0 }}
-                            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                            exit={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                            transition={reduceMotion ? { duration: 0.1 } : BEUI_SPRING_DISCLOSURE}
                             className="overflow-hidden beui-disclosure model-family"
                           >
                             <div className="space-y-1">
@@ -5136,13 +5148,31 @@ export function SettingsView({
                                   ? 'bg-slate-400/60 dark:bg-white/35' : 'bg-amber-400/85', musicStatus)}
                                 <span className="flex justify-end">
                                   <span className={MODEL_CHEVRON_CLS}>
-                                    <ChevronDown className={`w-4 h-4 motion-safe:transition-transform ${expandedFamilies.nativeSong ? 'rotate-180 text-ink-primary' : ''}`}/>
+                                    <motion.span
+                                      animate={{ rotate: expandedFamilies.nativeSong ? 180 : 0 }}
+                                      transition={reduceMotion ? { duration: 0 } : BEUI_SPRING_SNAPPY}
+                                      className="inline-flex items-center justify-center"
+                                    >
+                                      <ChevronDown className={`w-4 h-4 ${expandedFamilies.nativeSong ? 'text-ink-primary' : ''}`} />
+                                    </motion.span>
                                   </span>
                                 </span>
                               </button>
-                              <div hidden={!expandedFamilies.nativeSong} className="song-model-groups">
+                              <motion.div
+                                initial={false}
+                                animate={
+                                  expandedFamilies.nativeSong
+                                    ? { height: 'auto', opacity: 1 }
+                                    : { height: 0, opacity: 0 }
+                                }
+                                transition={reduceMotion ? { duration: 0 } : BEUI_SPRING_DISCLOSURE}
+                                aria-hidden={!expandedFamilies.nativeSong}
+                                className={`overflow-hidden song-model-groups ${
+                                  !expandedFamilies.nativeSong ? 'pointer-events-none !pb-0' : ''
+                                }`}
+                              >
                                 <FlashSettings status={native} zh={isZh} sound={soundEnabled}/>
-                              </div>
+                              </motion.div>
                             </div>
                           )}
 
@@ -5283,11 +5313,13 @@ export function SettingsView({
                                     onClick={() => toggleFamily('sfx')}
                                     className={MODEL_CHEVRON_CLS}
                                   >
-                                    <ChevronDown
-                                      className={`w-4 h-4 transition-transform duration-200 ${
-                                        sfxExpanded ? 'rotate-180 text-ink-primary' : ''
-                                      }`}
-                                    />
+                                    <motion.span
+                                      animate={{ rotate: sfxExpanded ? 180 : 0 }}
+                                      transition={reduceMotion ? { duration: 0 } : BEUI_SPRING_SNAPPY}
+                                      className="inline-flex items-center justify-center"
+                                    >
+                                      <ChevronDown className={`w-4 h-4 ${sfxExpanded ? 'text-ink-primary' : ''}`} />
+                                    </motion.span>
                                   </button>
                                 </div>
                               </div>
@@ -5314,10 +5346,10 @@ export function SettingsView({
                               {sfxExpanded && (
                                 <motion.div
                                   key="panel-sfx"
-                                  initial={{ height: 0, opacity: 0 }}
+                                  initial={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
                                   animate={{ height: 'auto', opacity: 1 }}
-                                  exit={{ height: 0, opacity: 0 }}
-                                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                                  exit={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                                  transition={reduceMotion ? { duration: 0.1 } : BEUI_SPRING_DISCLOSURE}
                                   className="overflow-hidden beui-disclosure model-family"
                                 >
                                   <div

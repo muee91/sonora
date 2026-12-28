@@ -8,6 +8,7 @@ import type { AudioTrack } from '@/types'
 import { AgentAudioClip, AgentRunCard, VerificationCard, summarizeValue } from './AgentRunCard'
 import { Drawer } from '@/components/motion/drawer'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/motion/select'
+import { TextShimmer } from '@/components/motion/text-shimmer'
 import { STUDIO_DRAWER_BACKDROP_CLS, STUDIO_DRAWER_PANEL_CLS } from '@/components/beui/drawer-styles'
 
 const MEMORY_KIND_LABEL: Record<string, { zh: string; en: string }> = {
@@ -588,7 +589,9 @@ export function AgentChat({
               {attachmentUploading && (
                 <div className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
                   <Loader2 className="w-3 h-3 animate-spin" />
-                  <span>{isZh ? '正在上传并识别参考音频…' : 'Uploading reference audio…'}</span>
+                  <TextShimmer duration={2.0} className="text-[11px]">
+                    {isZh ? '正在上传并识别参考音频…' : 'Uploading reference audio…'}
+                  </TextShimmer>
                 </div>
               )}
               {voiceAttachment && !attachmentUploading && (

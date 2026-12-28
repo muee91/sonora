@@ -13,6 +13,7 @@ import {
 } from "motion/react";
 import { useEffect } from "react";
 
+import { SlidingNumber } from "@/components/motion/sliding-number";
 import { SPRING_GLIDE, SPRING_PANEL, SPRING_PRESS } from "@/lib/ease";
 import { type SliderOptions, useSlider } from "@/lib/hooks/use-slider";
 import { TOUCH_GESTURE_CLASS } from "@/lib/touch";
@@ -87,9 +88,10 @@ export function InlineSlider({
           <span className="text-[12px] font-medium leading-4 text-ink-secondary truncate">
             {label}
           </span>
-          <span className="font-mono-tabular text-[12px] font-medium leading-4 text-ink-primary shrink-0">
-            {readout}
-          </span>
+          <SlidingNumber
+            value={readout}
+            className="text-[12px] font-medium leading-4 text-ink-primary shrink-0"
+          />
         </div>
       )}
 
@@ -143,7 +145,7 @@ export function InlineSlider({
                   style={reduce ? undefined : { rotate: tilt, originY: 1 }}
                   className="rounded-md bg-[var(--ink-primary)] px-1.5 py-0.5 font-mono-tabular text-[11px] font-semibold leading-4 text-[var(--surface-canvas)] shadow-md whitespace-nowrap"
                 >
-                  {readout}
+                  <SlidingNumber value={readout} />
                 </motion.div>
               )}
             </AnimatePresence>

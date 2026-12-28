@@ -2,7 +2,6 @@ import { ignoredKey, overlayOpen } from '../../lib/shortcuts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  Copy,
   Disc3,
   Download,
   FileMusic,
@@ -24,6 +23,7 @@ import {
   Sliders,
   SlidersHorizontal,
 } from 'lucide-react'
+import { CopyCheckIcon } from '@/components/motion/copy-check-icon'
 import { Drawer } from '@/components/motion/drawer'
 import {
   DropdownMenu,
@@ -1157,7 +1157,7 @@ export function ImmersiveMusicPlayer({
                 {hasLyrics && <DropdownMenuSeparator />}
                 {hasLyrics && (
                   <DropdownMenuItem onSelect={() => void handleCopyLyrics()}>
-                    <Copy className="w-3.5 h-3.5 mr-2" />
+                    <CopyCheckIcon copied={copiedFlash} className="w-3.5 h-3.5 mr-2" />
                     <span>
                       {copiedFlash
                         ? isZh

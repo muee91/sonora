@@ -81,6 +81,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/motion/select'
+import { SlidingNumber } from '@/components/motion/sliding-number'
 import { StatusIcon } from '@/components/motion/status-icon'
 import { TextShimmer } from '@/components/motion/text-shimmer'
 import { apiPost, apiPostForm } from '../lib/api'
@@ -2636,7 +2637,8 @@ export function QuickStudioView({
                             : `Streaming · ${streamBufferedSec.toFixed(1)}s`
                           : formatWaitPhase('speech', synthElapsed, isZh)}
                       </TextShimmer>
-                      <span>· {synthElapsed.toFixed(1)}s</span>
+                      <span className="opacity-65">·</span>
+                      <SlidingNumber value={`${synthElapsed.toFixed(1)}s`} />
                     </span>
                     <PillButton
                       size="xs"

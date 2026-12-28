@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Pause, Play } from 'lucide-react'
+import { PlayPauseIcon } from '@/components/motion/play-pause-icon'
+import { SlidingNumber } from '@/components/motion/sliding-number'
 import {
   decodeWaveformPeaks,
   formatTimecode,
@@ -209,13 +210,10 @@ export function WaveformPlayer({
             : 'bg-[var(--surface-inner)] text-[var(--ink-primary)] border-[var(--border-default)] hover:border-[var(--control-active-border)] hover:text-[var(--control-active-ink)]'
         }`}
       >
-        {isActive && isPlaying ? (
-          <Pause className={compact ? 'w-3.5 h-3.5 fill-current' : 'w-4 h-4 fill-current'} />
-        ) : (
-          <Play
-            className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} fill-current translate-x-[0.5px]`}
-          />
-        )}
+        <PlayPauseIcon
+          playing={isActive && isPlaying}
+          className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'}
+        />
       </motion.button>
 
       <div
@@ -300,10 +298,12 @@ export function WaveformPlayer({
       </div>
 
       {showTimecode && (
-        <span className="shrink-0 whitespace-nowrap font-mono-tabular text-[11px] text-ink-secondary tracking-tight">
-          {formatTimecode(hoverRatio !== null && duration > 0 ? hoverRatio * duration : displayTime)}
+        <span className="shrink-0 whitespace-nowrap font-mono-tabular text-[11px] text-ink-secondary tracking-tight inline-flex items-baseline">
+          <SlidingNumber
+            value={formatTimecode(hoverRatio !== null && duration > 0 ? hoverRatio * duration : displayTime)}
+          />
           {!compact && (isActive || scrubRatio !== null) && (
-            <span className="text-ink-muted"> / {formatTimecode(duration)}</span>
+            <span className="text-ink-muted whitespace-pre"> / {formatTimecode(duration)}</span>
           )}
         </span>
       )}

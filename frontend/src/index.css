@@ -160,6 +160,8 @@
     --status-amber-bg: rgba(255, 184, 66, 0.14);
     --status-amber-border: rgba(255, 194, 76, 0.38);
     --status-amber-ink: #ffd47e;
+    --shimmer-base: rgba(255, 224, 172, 0.56);
+    --shimmer-highlight: #fff6e0;
     --control-active-bg: rgba(255, 248, 235, 0.13);
     --control-active-border: rgba(255, 194, 76, 0.44);
     --control-active-ink: #ffffff;
@@ -270,6 +272,21 @@
   backdrop-filter: blur(20px) saturate(150%);
   -webkit-backdrop-filter: blur(20px) saturate(150%);
   box-shadow: var(--card-glass-shadow);
+}
+
+@keyframes beui-text-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .beui-text-shimmer {
+    animation: none !important;
+  }
 }
 
 /* Editorial/Precision page title scale */
@@ -603,6 +620,8 @@ html[data-theme='light'] {
   --status-amber-bg: rgba(245, 158, 11, 0.12);
   --status-amber-border: rgba(217, 119, 6, 0.36);
   --status-amber-ink: #9a4d04;
+  --shimmer-base: rgba(146, 64, 14, 0.56);
+  --shimmer-highlight: #d97706;
   --control-active-bg: rgba(255, 252, 245, 0.94);
   --control-active-border: rgba(217, 119, 6, 0.36);
   --control-active-ink: #8c4303;

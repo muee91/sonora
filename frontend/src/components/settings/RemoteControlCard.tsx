@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
-  Check,
   ChevronDown,
-  Copy,
   KeyRound,
   Loader2,
   Network,
@@ -22,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/motion/select'
+import { CopyCheckIcon } from '@/components/motion/copy-check-icon'
 import { Switch } from '@/components/motion/switch'
 import { apiDelete, apiGet, apiPost } from '../../lib/api'
 import { COPY, fmt, txt } from '../../lib/copy'
@@ -948,11 +947,11 @@ export function RemoteControlCard({
                         onClick={() => void handleCopyPairCode(activePairingCode)}
                         className="shrink-0"
                       >
-                        {copiedCode ? (
-                          <Check className="w-3 h-3 text-status-emerald-ink" aria-hidden="true" />
-                        ) : (
-                          <Copy className="w-3 h-3" aria-hidden="true" />
-                        )}
+                        <CopyCheckIcon
+                          copied={copiedCode}
+                          className="w-3 h-3"
+                          copiedClassName="text-status-emerald-ink"
+                        />
                         <span>{txt(COPY.remote.copyPairCode, isZh)}</span>
                       </PillButton>
                     </div>
@@ -985,11 +984,11 @@ export function RemoteControlCard({
                         onClick={() => void handleCopyPairUrl()}
                         className="border border-border-default"
                       >
-                        {copied ? (
-                          <Check className="w-3 h-3 text-status-emerald-ink" aria-hidden="true" />
-                        ) : (
-                          <Copy className="w-3 h-3" aria-hidden="true" />
-                        )}
+                        <CopyCheckIcon
+                          copied={copied}
+                          className="w-3 h-3"
+                          copiedClassName="text-status-emerald-ink"
+                        />
                         <span>{txt(COPY.remote.copyPairLink, isZh)}</span>
                       </PillButton>
                     )}

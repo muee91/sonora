@@ -65,4 +65,17 @@ export {
   BEUI_SPRING_TACTILE,
   BEUI_SPRING_GENTLE,
   BEUI_SPRING_SHEET,
+  BEUI_SPRING_DISCLOSURE,
 } from './springs'
+export {
+  SlidingNumber,
+  type SlidingNumberProps,
+} from '@/components/motion/sliding-number'
+export {
+  PlayPauseIcon,
+  type PlayPauseIconProps,
+} from '@/components/motion/play-pause-icon'
+export {
+  CopyCheckIcon,
+  type CopyCheckIconProps,
+} from '@/components/motion/copy-check-icon'
