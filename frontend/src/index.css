@@ -1189,7 +1189,7 @@ html[data-theme='light'] [class*='text-amber-500/'] {
 }
 /* Soft recessed rounded well for expanded model family children (no row hairlines). */
 .model-family {
-  margin: 0 10px 10px;
+  margin: 0;
   padding: 6px 4px;
   background: var(--surface-recessed);
   border: 1px solid var(--border-subtle);
@@ -1212,10 +1212,7 @@ html[data-theme='light'] [class*='text-amber-500/'] {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-bottom: 10px;
-}
-.song-model-groups .model-family {
-  margin-bottom: 0;
+  padding: 0 10px 10px;
 }
 .model-library-row, .song-model-row {
   display: grid;
@@ -1231,7 +1228,7 @@ html[data-theme='light'] [class*='text-amber-500/'] {
   letter-spacing: 0.03em;
 }
 .native-management {
-  margin: 0 10px;
+  margin: 0;
   padding: 4px 10px 2px;
   border-top: 0;
 }

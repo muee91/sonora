@@ -4644,9 +4644,11 @@ export function SettingsView({
                             animate={{ height: 'auto', opacity: 1 }}
                             exit={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
                             transition={reduceMotion ? { duration: 0.1 } : BEUI_SPRING_DISCLOSURE}
-                            className="overflow-hidden beui-disclosure model-family"
+                            className="overflow-hidden"
                           >
-                            <div className="space-y-1">
+                            <div className="px-2.5 pb-2.5">
+                              <div className="beui-disclosure model-family">
+                                <div className="space-y-1">
                               {familyKey === 'song' && (
                                 <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs text-ink-muted">
                                   <span>{isZh ? '启用后仅将所选 GGUF 加入歌曲工坊，已下载文件会保留。' : 'Only the enabled GGUF appears alongside native engines. Downloads are kept.'}</span>
@@ -4916,6 +4918,8 @@ export function SettingsView({
                                   </div>
                                 )
                               })}
+                                </div>
+                              </div>
                             </div>
                           </motion.div>
                         )}
@@ -5167,11 +5171,13 @@ export function SettingsView({
                                 }
                                 transition={reduceMotion ? { duration: 0 } : BEUI_SPRING_DISCLOSURE}
                                 aria-hidden={!expandedFamilies.nativeSong}
-                                className={`overflow-hidden song-model-groups ${
-                                  !expandedFamilies.nativeSong ? 'pointer-events-none !pb-0' : ''
+                                className={`overflow-hidden ${
+                                  !expandedFamilies.nativeSong ? 'pointer-events-none' : ''
                                 }`}
                               >
-                                <FlashSettings status={native} zh={isZh} sound={soundEnabled}/>
+                                <div className="song-model-groups">
+                                  <FlashSettings status={native} zh={isZh} sound={soundEnabled}/>
+                                </div>
                               </motion.div>
                             </div>
                           )}
@@ -5350,16 +5356,17 @@ export function SettingsView({
                                   animate={{ height: 'auto', opacity: 1 }}
                                   exit={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
                                   transition={reduceMotion ? { duration: 0.1 } : BEUI_SPRING_DISCLOSURE}
-                                  className="overflow-hidden beui-disclosure model-family"
+                                  className="overflow-hidden"
                                 >
-                                  <div
-                                    data-settings-target="stable_audio_f16"
-                                    className={`transition-colors ${
-                                      highlightedTarget === 'stable_audio_f16'
-                                        ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
-                                        : ''
-                                    }`}
-                                  >
+                                  <div className="px-2.5 pb-2.5">
+                                    <div
+                                      data-settings-target="stable_audio_f16"
+                                      className={`beui-disclosure model-family transition-colors ${
+                                        highlightedTarget === 'stable_audio_f16'
+                                          ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
+                                          : ''
+                                      }`}
+                                    >
                                     {(sfxStatus?.legacy_mlx_cache_mb ?? 0) >= 10 && (
                                       <div className="mx-1.5 mt-1 mb-2 px-3 py-2 rounded-[8px] bg-[var(--status-amber-bg)] border border-[var(--status-amber-border)] flex flex-wrap items-center justify-between gap-2">
                                         <span className="text-[11.5px] text-[var(--status-amber-ink)]">
@@ -5732,6 +5739,7 @@ export function SettingsView({
                                           </div>
                                         )
                                       })}
+                                      </div>
                                     </div>
                                   </div>
                                 </motion.div>

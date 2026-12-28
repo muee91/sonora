@@ -29,8 +29,6 @@ export const BEUI_SPRING_SHEET: Transition = {
 }
 
 export const BEUI_SPRING_DISCLOSURE: Transition = {
-  type: 'spring',
-  stiffness: 400,
-  damping: 36,
-  mass: 0.7,
+  duration: 0.22,
+  ease: [0.32, 0.72, 0, 1],
 }
