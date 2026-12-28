@@ -4097,7 +4097,7 @@ export function App() {
           data-tauri-drag-region
           className={`h-[52px] px-5 sm:px-7 flex items-center justify-between gap-3 shrink-0 transition-colors ${
             isImmersive
-              ? 'absolute left-0 right-44 top-0 z-40 border-b border-transparent bg-transparent pointer-events-none'
+              ? 'immersive-topbar absolute left-0 right-44 top-0 z-40 border-b border-transparent bg-transparent pointer-events-none'
               : 'border-b border-[var(--border-subtle)] bg-[var(--surface-sidebar)] studio-glass-sidebar'
           }`}
         >

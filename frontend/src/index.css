@@ -539,10 +539,14 @@ input[type='range'].dock-volume-slider.is-boosted::-moz-range-thumb {
   }
 }
 
-/* Immersive macOS TitleBarStyle::Overlay: keep traffic lights clear of sidebar brand */
+/* Immersive macOS TitleBarStyle::Overlay: keep traffic lights clear of sidebar brand & immersive back button */
 html.is-desktop-app.is-macos .sidebar-brand {
   padding-top: 30px;
   height: 84px;
+}
+
+html.is-desktop-app.is-macos #studio-topbar.immersive-topbar {
+  padding-left: 84px;
 }
 
 [data-drag-region],

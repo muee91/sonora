@@ -980,7 +980,7 @@ export function ImmersiveMusicPlayer({
       </div>
 
       {/* Cinema-flush floating top-right controls (horizontally aligned with ← 返回!) */}
-      <div className="pointer-events-none absolute top-[14px] right-6 sm:right-8 z-50 flex items-center gap-1">
+      <div className="pointer-events-none absolute top-[10px] right-6 sm:right-8 z-50 flex items-center gap-1">
         <div className="pointer-events-auto flex items-center gap-1 no-drag">
           <button
             type="button"
