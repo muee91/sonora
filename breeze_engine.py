@@ -62,46 +62,45 @@ def _subprocess_kwargs(new_group: bool = False, text: bool = False) -> Dict[str,
         kw["errors"] = "replace"
     return kw
 
-AUDIOCPP_MAC_VERSION = "v0.9.9-97ec890"
-AUDIOCPP_WIN_VERSION = "v0.9.9"
+AUDIOCPP_MAC_VERSION = "v0.9.10-preview"
+AUDIOCPP_WIN_VERSION = "v0.9.10-preview"
 AUDIOCPP_VERSION = (
     AUDIOCPP_MAC_VERSION
     if (sys.platform == "darwin" and platform.machine() == "arm64")
     else AUDIOCPP_WIN_VERSION
 )
 AUDIOCPP_MAC_ARM64_URL = (
-    "https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v0.3.0/"
-    "audio-metal-arm64-3a7bafddbfe10ed120d4002954f8e3b755e4265ba6386a1468a6c0a01bdcb03a.gz"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.10-preview/"
+    "audio-v0.9.10-preview-bin-macos-arm64-metal.tar.gz"
 )
-AUDIOCPP_MAC_ARM64_GZ_SHA256 = (
-    "791058ddd8f4d2589f49936257c6dd715df0bcb0c3c37e0c6c7908b79cfbaabe"
-)
+AUDIOCPP_MAC_ARM64_SIZE_BYTES = 47503546
 AUDIOCPP_MAC_ARM64_SHA256 = (
-    "3a7bafddbfe10ed120d4002954f8e3b755e4265ba6386a1468a6c0a01bdcb03a"
+    "090b762746f191343b185a98378f4c2c69d916f28d4a0cf5c943a90a6414fc9d"
 )
+AUDIOCPP_MAC_ARM64_GZ_SHA256 = AUDIOCPP_MAC_ARM64_SHA256
 AUDIOCPP_WIN_VULKAN_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/"
-    "audio-v0.9.9-bin-windows-x64-vulkan-portable.zip"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.10-preview/"
+    "audio-v0.9.10-preview-bin-windows-x64-vulkan-portable.zip"
 )
-AUDIOCPP_WIN_VULKAN_SIZE_BYTES = 59411087
+AUDIOCPP_WIN_VULKAN_SIZE_BYTES = 60376256
 AUDIOCPP_WIN_VULKAN_SHA256 = (
-    "99e8a05111441e504b9c3df7a4f8c4a3d79abc3fd2c4ea14e50d09e11718295f"
+    "3a80ed863d0e1fd348e27234ee64f9846135f12c135acd8e770a66658374e5b2"
 )
 AUDIOCPP_WIN_CPU_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/"
-    "audio-v0.9.9-bin-windows-x64-cpu-portable.zip"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.10-preview/"
+    "audio-v0.9.10-preview-bin-windows-x64-cpu-portable.zip"
 )
-AUDIOCPP_WIN_CPU_SIZE_BYTES = 42075187
+AUDIOCPP_WIN_CPU_SIZE_BYTES = 43041333
 AUDIOCPP_WIN_CPU_SHA256 = (
-    "ff5bd6f59d5ab11b765f0b1253df74da63b4edf153845d68064ddfa2decc410f"
+    "31a4b8efeeaedd77214d04f3b8e41374ff15028bcae4367d7847befac25b8bf4"
 )
 AUDIOCPP_WIN_CUDA_URL = (
-    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/"
-    "audio-v0.9.9-bin-windows-x64-cuda12.4.zip"
+    "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.10-preview/"
+    "audio-v0.9.10-preview-bin-windows-x64-cuda12.4.zip"
 )
-AUDIOCPP_WIN_CUDA_SIZE_BYTES = 479185945
+AUDIOCPP_WIN_CUDA_SIZE_BYTES = 480756143
 AUDIOCPP_WIN_CUDA_SHA256 = (
-    "76410953f6097e766d4d2c7898839da9de444da4ce47e0853f9caeca9c512645"
+    "cc7571c5a2181002818d93a47e98d3aa3a99fa69b6f0ac956e8a6ccaa843872d"
 )
 
 HF_MODEL_REPO = "audio-cpp/audio.cpp-gguf"
@@ -162,11 +161,17 @@ _DEVICE_PROBE_LOCK = threading.Lock()
 _VERSION_CACHE_LOCK = threading.Lock()
 
 
-def parse_version_tuple(ver: str) -> Tuple[int, int, int, int]:
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)(?:-mr(\d+))?", ver or "")
+def parse_version_tuple(ver: str) -> Tuple[int, int, int, int, int]:
+    m = re.search(
+        r"(\d+)\.(\d+)\.(\d+)(?:-(preview|alpha\d*|beta\d*|rc\d*)|-mr(\d+))?",
+        ver or "",
+        re.IGNORECASE,
+    )
     if not m:
-        return (0, 0, 0, 0)
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4) or 0))
+        return (0, 0, 0, 0, 0)
+    is_prerelease = bool(m.group(4))
+    mr_num = int(m.group(5) or 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if is_prerelease else 1, mr_num)
 
 
 def is_binary_at_least(ver: str, min_ver: str = AUDIOCPP_VERSION) -> bool:
@@ -174,7 +179,7 @@ def is_binary_at_least(ver: str, min_ver: str = AUDIOCPP_VERSION) -> bool:
 
 
 def probe_binary_version(binary: Optional[Path]) -> str:
-    """Return audiocpp_server version string (e.g. 'v0.9.8'), cached by (path, mtime)."""
+    """Return audiocpp_server version string (e.g. 'v0.9.10-preview'), cached by (path, mtime)."""
     if binary is None or not binary.is_file():
         return ""
     try:
@@ -201,19 +206,23 @@ def probe_binary_version(binary: Optional[Path]) -> str:
         if "f259fede" in combined:
             detected = "v0.9.9-sonora-f259fede"
         elif "97ec890" in combined:
-            detected = AUDIOCPP_MAC_VERSION
+            detected = "v0.9.9-97ec890"
         else:
-            m = re.search(r"v?(\d+\.\d+\.\d+(?:-mr\d+(?:-[a-z0-9]+)?)?)", combined)
+            m = re.search(
+                r"v?(\d+\.\d+\.\d+(?:-(?:preview|alpha\d*|beta\d*|rc\d*|mr\d+(?:-[a-z0-9]+)?|sonora-[a-z0-9]+))?)",
+                combined,
+                re.IGNORECASE,
+            )
             if m:
-                detected = f"v{m.group(1)}"
+                detected = f"v{m.group(1).lower()}"
     except Exception:
         pass
     if not detected:
-        # Fallback: infer from parent directory name (e.g. .../audio-cpp/0.9.9/darwin-arm64/audiocpp_server)
+        # Fallback: infer from parent directory name (e.g. .../audio-cpp/0.9.10-preview/darwin-arm64/audiocpp_server)
         for part in reversed(resolved.parts):
-            m = re.fullmatch(r"v?(\d+\.\d+\.\d+)", part)
+            m = re.fullmatch(r"v?(\d+\.\d+\.\d+(?:-preview)?)", part, re.IGNORECASE)
             if m:
-                detected = f"v{m.group(1)}"
+                detected = f"v{m.group(1).lower()}"
                 break
     with _VERSION_CACHE_LOCK:
         _BINARY_VERSION_CACHE[cache_key] = detected
@@ -1296,7 +1305,7 @@ class BreezeTTSManager:
         pinned = {
             HF_MODEL_URL: (HF_MODEL_SIZE_BYTES, HF_MODEL_SHA256),
             HF_MODEL_BF16_URL: (HF_MODEL_BF16_SIZE_BYTES, HF_MODEL_BF16_SHA256),
-            AUDIOCPP_MAC_ARM64_URL: (22596189, AUDIOCPP_MAC_ARM64_GZ_SHA256),
+            AUDIOCPP_MAC_ARM64_URL: (AUDIOCPP_MAC_ARM64_SIZE_BYTES, AUDIOCPP_MAC_ARM64_SHA256),
             AUDIOCPP_WIN_CPU_URL: (AUDIOCPP_WIN_CPU_SIZE_BYTES, AUDIOCPP_WIN_CPU_SHA256),
             AUDIOCPP_WIN_VULKAN_URL: (AUDIOCPP_WIN_VULKAN_SIZE_BYTES, AUDIOCPP_WIN_VULKAN_SHA256),
             AUDIOCPP_WIN_CUDA_URL: (AUDIOCPP_WIN_CUDA_SIZE_BYTES, AUDIOCPP_WIN_CUDA_SHA256),
@@ -1441,7 +1450,7 @@ class BreezeTTSManager:
         return True
 
     def _install_audiocpp_binary(self, progress_cb: Optional[Any] = None) -> Path:
-        """Download, SHA-256 verify, and atomically stage+swap audiocpp_server v0.9.8 into models/breeze/bin."""
+        """Download, SHA-256 verify, and atomically stage+swap audiocpp_server AUDIOCPP_VERSION into models/breeze/bin."""
         models_dir = self.models_root / "breeze"
         bin_dir = models_dir / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
@@ -1480,6 +1489,8 @@ class BreezeTTSManager:
                             for sib in list(srv.parent.iterdir()):
                                 if sib.is_file() and (sib.name == "audiocpp_server" or sib.suffix in (".dylib", ".metallib")):
                                     shutil.copy2(sib, stage_dir / sib.name)
+                                elif sib.is_dir() and sib.name == "model_specs" and not (stage_dir / "model_specs").exists():
+                                    shutil.copytree(sib, stage_dir / "model_specs")
                             break
                 staged_bin = stage_dir / "audiocpp_server"
                 if not staged_bin.is_file():

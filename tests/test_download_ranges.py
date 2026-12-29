@@ -301,14 +301,19 @@ class NativeDownloadTests(unittest.TestCase):
         for url, size, digest in (
             (
                 breeze.AUDIOCPP_MAC_ARM64_URL,
-                22596189,
-                breeze.AUDIOCPP_MAC_ARM64_GZ_SHA256,
+                47503546,
+                breeze.AUDIOCPP_MAC_ARM64_SHA256,
             ),
-            (breeze.AUDIOCPP_WIN_CPU_URL, 42075187, breeze.AUDIOCPP_WIN_CPU_SHA256),
+            (breeze.AUDIOCPP_WIN_CPU_URL, 43041333, breeze.AUDIOCPP_WIN_CPU_SHA256),
             (
                 breeze.AUDIOCPP_WIN_VULKAN_URL,
-                59411087,
+                60376256,
                 breeze.AUDIOCPP_WIN_VULKAN_SHA256,
+            ),
+            (
+                breeze.AUDIOCPP_WIN_CUDA_URL,
+                480756143,
+                breeze.AUDIOCPP_WIN_CUDA_SHA256,
             ),
         ):
             with self.subTest(url=url), patch("model_download.download") as download:

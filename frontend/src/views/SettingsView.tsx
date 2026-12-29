@@ -5770,7 +5770,7 @@ export function SettingsView({
                             title={addonsStatus?.binary_version || addonsStatus?.binary_target_version || ''}
                           >
                             {(() => {
-                              const rawVer = addonsStatus?.binary_version || addonsStatus?.binary_target_version || 'v0.9.9'
+                              const rawVer = addonsStatus?.binary_version || addonsStatus?.binary_target_version || 'v0.9.10-preview'
                               if (rawVer.includes('97ec890')) {
                                 return isZh
                                   ? 'audio.cpp · ACE Music v0.3.0 构建 (97ec890)'

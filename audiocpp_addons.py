@@ -35,7 +35,6 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 
 import model_download
 from breeze_engine import (
-    AUDIOCPP_MAC_VERSION,
     AUDIOCPP_VERSION,
     BreezeTTSManager,
     IS_WINDOWS,
@@ -3301,17 +3300,19 @@ class AudioCppAddonManager:
     def _prefers_static_server_mode(self, binary: Optional[Path]) -> bool:
         if self._static_server_mode is not None:
             return self._static_server_mode
-        if binary is not None and probe_binary_version(binary) == AUDIOCPP_MAC_VERSION:
+        if binary is not None and "97ec890" in probe_binary_version(binary):
             return True
         return False
 
     def supports_ace_music_natural_duration(self) -> bool:
         """Return True when the active/installed audio.cpp supports ace_music natural_duration."""
-        if "natural_duration" in self._loaded_model_params:
-            return True
+        if self._loaded_model_params:
+            return "natural_duration" in self._loaded_model_params
         binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
-        if binary is not None and is_binary_at_least(probe_binary_version(binary), AUDIOCPP_MAC_VERSION):
-            return True
+        if binary is not None:
+            ver = probe_binary_version(binary)
+            if "97ec890" in ver or "sonora" in ver or "f259fede" in ver:
+                return True
         return False
 
     def _refresh_model_capabilities(self, model_id: str) -> Dict[str, Any]:
@@ -3691,7 +3692,12 @@ class AudioCppAddonManager:
             mem_saver = should_use_mem_saver(addon_id, backend_name)
             binary = find_audiocpp_binary(self.base_dir, models_dir=self.models_root)
             bin_ver = probe_binary_version(binary) if binary is not None else ""
-            is_vae_naming = "sonora" in bin_ver or "f259fede" in bin_ver
+            is_legacy_97ec890 = "97ec890" in bin_ver
+            is_vae_naming = (
+                "sonora" in bin_ver
+                or "f259fede" in bin_ver
+                or (not is_legacy_97ec890 and is_binary_at_least(bin_ver, "v0.9.9"))
+            )
             streaming = mode == "streaming"
             if flash_lora_info and flash_lora_info.get("path") and not is_vae_naming:
                 raise RuntimeError(
@@ -3720,7 +3726,7 @@ class AudioCppAddonManager:
                 }
                 if not mem_saver:
                     opts["ace_music.decoder_tile_frames"] = 128
-                if binary is not None and is_binary_at_least(bin_ver, AUDIOCPP_MAC_VERSION):
+                if binary is not None and (is_legacy_97ec890 or is_binary_at_least(bin_ver, "v0.9.9")):
                     opts["ace_music.decoder_implicit_gemm"] = True
             load_payload["session_options"] = opts
         elif addon_id == "heartmula":

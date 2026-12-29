@@ -208,6 +208,78 @@ class FlashGgufLoraAndDurationTests(unittest.TestCase):
                     flash_lora_info={"path": str(self.lora), "scale": 1.0},
                 )
 
+    def test_official_v0910_preview_capabilities_and_legacy_97ec890(self):
+        fake_bin = self.root / "bin" / "audiocpp_server"
+        fake_bin.parent.mkdir(parents=True, exist_ok=True)
+        fake_bin.write_bytes(b"x")
+        model_file = self.root / "ace_music.gguf"
+        model_file.write_bytes(b"x")
+        captured = {}
+
+        def fake_run(load_payload, **kwargs):
+            captured.clear()
+            captured.update(load_payload)
+            return "addon-ace-music"
+
+        # Official v0.9.10-preview uses dynamic mode and vae_* / Flash LoRA options
+        self.mgr._static_server_mode = None
+        with (
+            patch.object(self.mgr, "is_installed", return_value=True),
+            patch.object(self.mgr, "addon_file_paths", return_value=[model_file]),
+            patch.object(self.mgr, "_resolved_backend_name", return_value="metal"),
+            patch.object(audiocpp_addons, "should_use_mem_saver", return_value=False),
+            patch.object(audiocpp_addons, "find_audiocpp_binary", return_value=fake_bin),
+            patch.object(audiocpp_addons, "probe_binary_version", return_value="v0.9.10-preview"),
+            patch.object(self.mgr, "_ensure_server_running_for_model", side_effect=fake_run),
+        ):
+            self.assertFalse(self.mgr._prefers_static_server_mode(fake_bin))
+            self.mgr._ensure_addon_loaded(
+                "ace_music",
+                flash_lora_info={"path": str(self.lora), "scale": 0.75},
+                mode="offline",
+            )
+            opts_off = captured["session_options"]
+            self.assertEqual(opts_off["lora"], str(self.lora))
+            self.assertEqual(opts_off["lora_scale"], 0.75)
+            self.assertTrue(opts_off["vae_implicit_gemm"])
+            self.assertTrue(opts_off["stage_release"])
+
+            self.mgr._ensure_addon_loaded(
+                "ace_music",
+                flash_lora_info={"path": str(self.lora), "scale": 0.75},
+                mode="streaming",
+            )
+            opts_str = captured["session_options"]
+            self.assertEqual(opts_str["lora"], str(self.lora))
+            self.assertTrue(opts_str["vae_implicit_gemm"])
+            self.assertNotIn("stage_release", opts_str)
+
+            # natural_duration must stay False on official v0.9.10-preview (pre-load & post-load without param)
+            self.mgr._loaded_model_params = {}
+            self.assertFalse(self.mgr.supports_ace_music_natural_duration())
+            self.mgr._loaded_model_params = {"lyrics": {"name": "lyrics"}}
+            self.assertFalse(self.mgr.supports_ace_music_natural_duration())
+            # Patched custom builds advertising natural_duration in /v1/models?include_params=true enable it
+            self.mgr._loaded_model_params = {"lyrics": {"name": "lyrics"}, "natural_duration": {"name": "natural_duration"}}
+            self.assertTrue(self.mgr.supports_ace_music_natural_duration())
+
+        # Legacy 97ec890 stays in static mode and rejects Flash LM LoRA
+        self.mgr._static_server_mode = None
+        with (
+            patch.object(self.mgr, "is_installed", return_value=True),
+            patch.object(self.mgr, "addon_file_paths", return_value=[model_file]),
+            patch.object(self.mgr, "_resolved_backend_name", return_value="metal"),
+            patch.object(audiocpp_addons, "should_use_mem_saver", return_value=False),
+            patch.object(audiocpp_addons, "find_audiocpp_binary", return_value=fake_bin),
+            patch.object(audiocpp_addons, "probe_binary_version", return_value="v0.9.9-97ec890"),
+        ):
+            self.assertTrue(self.mgr._prefers_static_server_mode(fake_bin))
+            with self.assertRaises(RuntimeError):
+                self.mgr._ensure_addon_loaded(
+                    "ace_music",
+                    flash_lora_info={"path": str(self.lora), "scale": 1.0},
+                )
+
     def test_natural_duration_is_probed_after_model_load(self):
         events = []
         loaded = {"v": False}

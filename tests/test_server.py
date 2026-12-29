@@ -1865,15 +1865,25 @@ class ServerUnitTests(unittest.TestCase):
         import audiocpp_addons
         import breeze_engine
 
-        # 1. breeze_engine version constants & version comparator (macOS v0.9.9-97ec890, Windows v0.9.9)
-        self.assertEqual(breeze_engine.AUDIOCPP_MAC_VERSION, "v0.9.9-97ec890")
-        self.assertEqual(breeze_engine.AUDIOCPP_WIN_VERSION, "v0.9.9")
-        self.assertIn("ACE-Music/ACE-Music-V1-Flash/releases/download/v0.3.0/", breeze_engine.AUDIOCPP_MAC_ARM64_URL)
+        # 1. breeze_engine version constants & version comparator (unified v0.9.10-preview)
+        self.assertEqual(breeze_engine.AUDIOCPP_MAC_VERSION, "v0.9.10-preview")
+        self.assertEqual(breeze_engine.AUDIOCPP_WIN_VERSION, "v0.9.10-preview")
+        self.assertIn(
+            "0xShug0/audio.cpp/releases/download/v0.9.10-preview/",
+            breeze_engine.AUDIOCPP_MAC_ARM64_URL,
+        )
+        self.assertIn("macos-arm64-metal.tar.gz", breeze_engine.AUDIOCPP_MAC_ARM64_URL)
         self.assertIn("windows-x64-vulkan-portable.zip", breeze_engine.AUDIOCPP_WIN_VULKAN_URL)
         self.assertIn("windows-x64-cpu-portable.zip", breeze_engine.AUDIOCPP_WIN_CPU_URL)
         self.assertTrue(breeze_engine.is_binary_at_least("v0.9.9-97ec890", "v0.9.8-mr3-acemusic"))
         self.assertTrue(breeze_engine.is_binary_at_least("v0.9.8", "v0.9.8"))
         self.assertTrue(breeze_engine.is_binary_at_least("0.9.9", "v0.9.8"))
+        self.assertTrue(breeze_engine.is_binary_at_least("v0.9.10-preview", "v0.9.9"))
+        self.assertTrue(breeze_engine.is_binary_at_least("v0.9.10-preview", "v0.9.10-preview"))
+        self.assertTrue(breeze_engine.is_binary_at_least("v0.9.10", "v0.9.10-preview"))
+        self.assertFalse(breeze_engine.is_binary_at_least("v0.9.10-preview", "v0.9.10"))
+        self.assertFalse(breeze_engine.is_binary_at_least("v0.9.9-sonora-f259fede", "v0.9.10-preview"))
+        self.assertFalse(breeze_engine.is_binary_at_least("v0.9.9-97ec890", "v0.9.10-preview"))
         self.assertFalse(breeze_engine.is_binary_at_least("v0.9.4", "v0.9.8"))
         self.assertFalse(breeze_engine.is_binary_at_least("", "v0.9.8"))
 
@@ -5971,7 +5981,17 @@ class BatchFourHardeningTests(unittest.TestCase):
             with patch.object(breeze_engine.subprocess, "run", return_value=fake_proc):
                 self.assertEqual(
                     breeze_engine.probe_binary_version(fake_bin),
-                    breeze_engine.AUDIOCPP_MAC_VERSION,
+                    "v0.9.9-97ec890",
+                )
+            breeze_engine._BINARY_VERSION_CACHE.clear()
+            fake_preview = MagicMock(
+                stdout="audio.cpp 0.9.10-preview\ngit: 0e4a6bb 2026-12-28\nbuild: Release, Darwin arm64\n",
+                stderr="",
+            )
+            with patch.object(breeze_engine.subprocess, "run", return_value=fake_preview):
+                self.assertEqual(
+                    breeze_engine.probe_binary_version(fake_bin),
+                    "v0.9.10-preview",
                 )
             breeze_engine._BINARY_VERSION_CACHE.clear()
             fake_self_built = MagicMock(
@@ -5984,6 +6004,9 @@ class BatchFourHardeningTests(unittest.TestCase):
                     "v0.9.9-sonora-f259fede",
                 )
                 self.assertTrue(
+                    breeze_engine.is_binary_at_least("v0.9.9-sonora-f259fede", "v0.9.9-97ec890")
+                )
+                self.assertFalse(
                     breeze_engine.is_binary_at_least("v0.9.9-sonora-f259fede", breeze_engine.AUDIOCPP_MAC_VERSION)
                 )
 

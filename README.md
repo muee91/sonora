@@ -67,7 +67,7 @@
 | :--- | :--- | :--- |
 | **歌曲工坊**<br>写歌 / 翻唱 / 改词纠音 | 灵感 Agent 单窗口创作 & 专业编曲双模式；流式试听、钢琴卷帘与 ABC 乐谱编辑、续写延长、局部重绘（Repaint）、风格重编、按时间点/小节重做、6 轨分轨、扒谱、全屏滚动歌词与封面标签；AI 翻唱支持原词/改词、自动音域适配与人声伴奏分离；改词纠音支持逐句 ASR 对齐与局部重唱 | **ACE Music V1 Flash**（MLX / GGUF Q8·Q4）· **Step MLX / ACE-Step 1.5**（Turbo / Base / XL SFT / XL Turbo）· **YuE2** · **HeartMuLa 3B** · **SoulX-Singer** · **YingMusic-Singer+** · **BS-RoFormer SW** · **SheetSage2** |
 | **配音台**<br>快速配音 / 原声换声 / 长篇剧本 | 选声优快速配音、5–30 秒干声零样本克隆、文字造音（Voice Design）与 4 候选盲测；原声换声保留原语气与节奏一键换音色；长篇剧本批量分段、多角色对戏、标脏重录、AI 导演编排（支持撤销与自动调音）、母带润色与 WAV/MP3/ZIP/SRT 导出 | **Breeze-TTS-2**（本地 Metal/GGUF，仅非商研究）· **CosyVoice3**（S2S 原声换声）· **Gemini 3.8 Flash TTS**（云端） |
-| **音效与配乐**<br>拟音 / 配乐 / Loop | 中/英文描述生成 44.1kHz 立体声拟音、氛围配乐（Medium 最高 380s）与节拍精准乐器 Loop，支持 **BPM 自动算时**、无缝循环导出、快捷预设与 Seed 复用 | **Stable Audio 3**（Medium / Small-SFX / Small-Music；macOS MLX + Windows/Linux `audio.cpp v0.9.9` GGUF） |
+| **音效与配乐**<br>拟音 / 配乐 / Loop | 中/英文描述生成 44.1kHz 立体声拟音、氛围配乐（Medium 最高 380s）与节拍精准乐器 Loop，支持 **BPM 自动算时**、无缝循环导出、快捷预设与 Seed 复用 | **Stable Audio 3**（Medium / Small-SFX / Small-Music；macOS MLX + Windows/Linux `audio.cpp v0.9.10-preview` GGUF） |
 | **录音改词（ADR）** | 导入或现录人声 → **字级高亮与点字精准跳转** → 像改文档一样改错字局部补录并交叉淡化无缝拼回；支持 48kHz 棚录级人声降噪去混响，导出字级/句级 **SRT & ASS** 字幕 | **Qwen3-ASR 0.6B / 1.7B + ForcedAligner**（多语方言识别与字级对齐）· **Voice Isolator**（48kHz 人声隔离） |
 | **离线 LLM & 云端接入** | 驱动歌曲灵感写词/制作人 Agent、长篇剧本 AI 导演、提示词润色与多语翻译；一键扫描本机 **Ollama / LM Studio**，内置 DeepSeek / 通义千问 / 智谱 GLM / Kimi / 硅基流动 / OpenRouter 预设、在线拉取模型与连通性测试 | **llama.cpp + Qwen3.5-4B**（内置离线免 Key）· **Ollama / LM Studio** · **Gemini / OpenAI 兼容 API** |
 | **声优库 & 引擎设置** | 统一管理克隆声优、内置配方与云端声库（试听先行 Remix A/B 微调）；单中心模型下载（断点续传/校验/暂停）、按需预热与显存/内存释放；可选局域网手机扫码伴生遥控 | 全引擎统一调度与生命周期管理 |
@@ -160,8 +160,8 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 * **本地服务端口**：
   * `127.0.0.1:8788` — 主 FastAPI 服务与静态前端（[server.py](server.py)）
   * `127.0.0.1:17868` — `audio.cpp` 主配音服务（[breeze_engine.py](breeze_engine.py)，按需启动）
-  * `127.0.0.1:17869` — 音效 Worker（[sfx_engine.py](sfx_engine.py) / [sfx_worker.py](sfx_worker.py)，macOS MLX 隔离环境，Windows/Linux `audio.cpp v0.9.9` GGUF）
-  * `127.0.0.1:17871` — `audio.cpp v0.9.9` 扩展模型单槽位服务（[audiocpp_addons.py](audiocpp_addons.py)，按需切换 20 个扩展模型）
+  * `127.0.0.1:17869` — 音效 Worker（[sfx_engine.py](sfx_engine.py) / [sfx_worker.py](sfx_worker.py)，macOS MLX 隔离环境，Windows/Linux `audio.cpp v0.9.10-preview` GGUF）
+  * `127.0.0.1:17871` — `audio.cpp v0.9.10-preview` 扩展模型单槽位服务（[audiocpp_addons.py](audiocpp_addons.py)，按需切换 20 个扩展模型）
   * `127.0.0.1:17872` — 内置离线 `llama-server`（[local_llm_engine.py](local_llm_engine.py)，`Qwen3.5-4B-Q4_K_M`）
   * `127.0.0.1:23861` — macOS 原生 MLX 歌曲服务（[flash_native.py](flash_native.py)，支持后台自动保存与离线恢复）
   * `<单一局域网 IPv4>:8799` — 手机伴生创作服务（[remote_control.py](remote_control.py)，**默认关闭**，严格拒绝绑定 `0.0.0.0` 或公网地址，使用二维码配对 + HttpOnly Cookie + CSRF + 会话吊销）

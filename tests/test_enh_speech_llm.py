@@ -41,40 +41,50 @@ class FakeSSEResponse:
 
 class TestBreezeWinParityAndVariants(unittest.TestCase):
     def test_windows_v099_constants_and_pinned_downloads(self) -> None:
-        self.assertEqual(breeze_engine.AUDIOCPP_MAC_VERSION, "v0.9.9-97ec890")
-        self.assertEqual(breeze_engine.AUDIOCPP_WIN_VERSION, "v0.9.9")
+        self.assertEqual(breeze_engine.AUDIOCPP_MAC_VERSION, "v0.9.10-preview")
+        self.assertEqual(breeze_engine.AUDIOCPP_WIN_VERSION, "v0.9.10-preview")
+        self.assertEqual(
+            breeze_engine.AUDIOCPP_MAC_ARM64_URL,
+            "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.10-preview/"
+            "audio-v0.9.10-preview-bin-macos-arm64-metal.tar.gz",
+        )
+        self.assertEqual(
+            breeze_engine.AUDIOCPP_MAC_ARM64_SHA256,
+            "090b762746f191343b185a98378f4c2c69d916f28d4a0cf5c943a90a6414fc9d",
+        )
+        self.assertEqual(breeze_engine.AUDIOCPP_MAC_ARM64_SIZE_BYTES, 47503546)
         self.assertEqual(
             breeze_engine.AUDIOCPP_WIN_VULKAN_URL,
-            "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/"
-            "audio-v0.9.9-bin-windows-x64-vulkan-portable.zip",
+            "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.10-preview/"
+            "audio-v0.9.10-preview-bin-windows-x64-vulkan-portable.zip",
         )
         self.assertEqual(
             breeze_engine.AUDIOCPP_WIN_VULKAN_SHA256,
-            "99e8a05111441e504b9c3df7a4f8c4a3d79abc3fd2c4ea14e50d09e11718295f",
+            "3a80ed863d0e1fd348e27234ee64f9846135f12c135acd8e770a66658374e5b2",
         )
-        self.assertEqual(breeze_engine.AUDIOCPP_WIN_VULKAN_SIZE_BYTES, 59411087)
+        self.assertEqual(breeze_engine.AUDIOCPP_WIN_VULKAN_SIZE_BYTES, 60376256)
 
         self.assertEqual(
             breeze_engine.AUDIOCPP_WIN_CPU_URL,
-            "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/"
-            "audio-v0.9.9-bin-windows-x64-cpu-portable.zip",
+            "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.10-preview/"
+            "audio-v0.9.10-preview-bin-windows-x64-cpu-portable.zip",
         )
         self.assertEqual(
             breeze_engine.AUDIOCPP_WIN_CPU_SHA256,
-            "ff5bd6f59d5ab11b765f0b1253df74da63b4edf153845d68064ddfa2decc410f",
+            "31a4b8efeeaedd77214d04f3b8e41374ff15028bcae4367d7847befac25b8bf4",
         )
-        self.assertEqual(breeze_engine.AUDIOCPP_WIN_CPU_SIZE_BYTES, 42075187)
+        self.assertEqual(breeze_engine.AUDIOCPP_WIN_CPU_SIZE_BYTES, 43041333)
 
         self.assertEqual(
             breeze_engine.AUDIOCPP_WIN_CUDA_URL,
-            "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/"
-            "audio-v0.9.9-bin-windows-x64-cuda12.4.zip",
+            "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.10-preview/"
+            "audio-v0.9.10-preview-bin-windows-x64-cuda12.4.zip",
         )
         self.assertEqual(
             breeze_engine.AUDIOCPP_WIN_CUDA_SHA256,
-            "76410953f6097e766d4d2c7898839da9de444da4ce47e0853f9caeca9c512645",
+            "cc7571c5a2181002818d93a47e98d3aa3a99fa69b6f0ac956e8a6ccaa843872d",
         )
-        self.assertEqual(breeze_engine.AUDIOCPP_WIN_CUDA_SIZE_BYTES, 479185945)
+        self.assertEqual(breeze_engine.AUDIOCPP_WIN_CUDA_SIZE_BYTES, 480756143)
 
         self.assertEqual(breeze_engine.HF_MODEL_BF16_SIZE_BYTES, 7342918784)
         self.assertEqual(
@@ -86,13 +96,14 @@ class TestBreezeWinParityAndVariants(unittest.TestCase):
             breeze_engine.HF_MODEL_BF16_URL,
         )
 
-        # Verify _download_with_progress routes all pinned Windows v0.9.9 & BF16 URLs to model_download.download
+        # Verify _download_with_progress routes all pinned macOS & Windows v0.9.10-preview & BF16 URLs to model_download.download
         with tempfile.TemporaryDirectory() as td:
             dest = Path(td) / "artifact.bin"
             for url, expected_size, expected_sha in (
-                (breeze_engine.AUDIOCPP_WIN_VULKAN_URL, 59411087, breeze_engine.AUDIOCPP_WIN_VULKAN_SHA256),
-                (breeze_engine.AUDIOCPP_WIN_CPU_URL, 42075187, breeze_engine.AUDIOCPP_WIN_CPU_SHA256),
-                (breeze_engine.AUDIOCPP_WIN_CUDA_URL, 479185945, breeze_engine.AUDIOCPP_WIN_CUDA_SHA256),
+                (breeze_engine.AUDIOCPP_MAC_ARM64_URL, 47503546, breeze_engine.AUDIOCPP_MAC_ARM64_SHA256),
+                (breeze_engine.AUDIOCPP_WIN_VULKAN_URL, 60376256, breeze_engine.AUDIOCPP_WIN_VULKAN_SHA256),
+                (breeze_engine.AUDIOCPP_WIN_CPU_URL, 43041333, breeze_engine.AUDIOCPP_WIN_CPU_SHA256),
+                (breeze_engine.AUDIOCPP_WIN_CUDA_URL, 480756143, breeze_engine.AUDIOCPP_WIN_CUDA_SHA256),
                 (breeze_engine.HF_MODEL_BF16_URL, 7342918784, breeze_engine.HF_MODEL_BF16_SHA256),
             ):
                 with self.subTest(url=url), patch("model_download.download") as mock_dl:
@@ -101,6 +112,55 @@ class TestBreezeWinParityAndVariants(unittest.TestCase):
                         mock_dl.call_args.args[:5],
                         (url, dest, dest.with_suffix(".bin.part"), expected_size, expected_sha),
                     )
+
+    def test_macos_tar_gz_install_extracts_binary_and_model_specs(self) -> None:
+        import hashlib
+        import tarfile
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mgr = breeze_engine.BreezeTTSManager(root, root / "work")
+            archive_src = root / "bundle.tar.gz"
+            with tarfile.open(archive_src, "w:gz") as tf:
+                bin_bytes = b"#!/bin/sh\necho audio.cpp 0.9.10-preview\n"
+                ti = tarfile.TarInfo("pkg/audiocpp_server")
+                ti.size = len(bin_bytes)
+                ti.mode = 0o755
+                tf.addfile(ti, io.BytesIO(bin_bytes))
+
+                spec_bytes = b'{"family":"ace_music","options":{"request":[],"session":[]}}'
+                ts = tarfile.TarInfo("pkg/model_specs/ace_music.json")
+                ts.size = len(spec_bytes)
+                ts.mode = 0o644
+                tf.addfile(ts, io.BytesIO(spec_bytes))
+
+            archive_bytes = archive_src.read_bytes()
+            expected_sha = hashlib.sha256(archive_bytes).hexdigest()
+
+            def fake_dl(url: str, dest: Path, stage: str, progress_cb=None):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(archive_bytes)
+
+            with (
+                patch.object(breeze_engine.platform, "system", return_value="Darwin"),
+                patch.object(breeze_engine.platform, "machine", return_value="arm64"),
+                patch.object(breeze_engine, "AUDIOCPP_MAC_ARM64_SHA256", expected_sha),
+                patch.object(mgr, "_download_with_progress", side_effect=fake_dl),
+            ):
+                out_bin = mgr._install_audiocpp_binary()
+
+            self.assertEqual(out_bin.name, "audiocpp_server")
+            self.assertTrue(out_bin.is_file())
+            self.assertTrue(os.access(out_bin, os.X_OK))
+            spec_out = out_bin.parent / "model_specs" / "ace_music.json"
+            self.assertTrue(spec_out.is_file())
+            self.assertEqual(json.loads(spec_out.read_text(encoding="utf-8"))["family"], "ace_music")
+            marker = out_bin.parent / ".audiocpp_server.sha256"
+            self.assertTrue(marker.is_file())
+            self.assertEqual(
+                marker.read_text(encoding="utf-8").strip(),
+                hashlib.sha256(bin_bytes).hexdigest(),
+            )
 
     def test_windows_cuda_backend_selection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
