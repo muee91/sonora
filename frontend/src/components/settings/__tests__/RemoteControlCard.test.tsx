@@ -413,7 +413,7 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     await act(async () => {
       selectTrigger?.click()
     })
-    const vpnOption = container.querySelector('[role="option"][data-listbox-id="100.64.0.9"]') as HTMLButtonElement | null
+    const vpnOption = document.querySelector('[role="option"][data-listbox-id="100.64.0.9"]') as HTMLButtonElement | null
     expect(vpnOption).not.toBeNull()
     expect(vpnOption?.textContent).toContain('VPN')
     await act(async () => {
@@ -734,7 +734,7 @@ describe('RemoteControlCard interactive UI & accessibility', () => {
     await act(async () => {
       selectTrigger?.click()
     })
-    const vpnOption = container.querySelector('[role="option"][data-listbox-id="100.64.0.9"]') as HTMLButtonElement | null
+    const vpnOption = document.querySelector('[role="option"][data-listbox-id="100.64.0.9"]') as HTMLButtonElement | null
     expect(vpnOption).not.toBeNull()
     await act(async () => {
       vpnOption?.click()

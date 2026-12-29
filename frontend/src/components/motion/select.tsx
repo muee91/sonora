@@ -16,6 +16,7 @@ import {
 import {
   createContext,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -25,6 +26,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { MENU_ITEM_CLASS, MenuItemHighlight } from "@/components/motion/menu/menu-item-highlight";
 import { EASE_OUT } from "@/lib/ease";
 import { type DismissReason, useDismiss } from "@/lib/hooks/use-dismiss";
@@ -99,6 +101,8 @@ interface SelectContextValue {
   progress: MotionValue<number>;
   triggerId: string;
   listId: string;
+  triggerRef: RefObject<HTMLButtonElement | null>;
+  panelRef: RefObject<HTMLDivElement | null>;
   disabled: boolean;
   rounded: "sm" | "md" | "lg" | "pill";
   placement: Placement;
@@ -174,6 +178,8 @@ export function Select({
   const reduce = useReducedMotion() ?? false;
   const baseId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const [internal, setInternal] = useState(defaultValue);
   const [labels, setLabels] = useState<
@@ -212,10 +218,12 @@ export function Select({
   // on the page body. Hand it back to the trigger before that happens.
   const close = useCallback(
     (quiet = false, now = false) => {
-      const trigger = document.getElementById(`${baseId}-trigger`);
+      const trigger = triggerRef.current ?? document.getElementById(`${baseId}-trigger`);
+      const active = document.activeElement;
       if (
-        rootRef.current?.contains(document.activeElement) &&
-        document.activeElement !== trigger
+        active &&
+        (rootRef.current?.contains(active) || panelRef.current?.contains(active)) &&
+        active !== trigger
       )
         trigger?.focus();
       setOpen(false, quiet, now);
@@ -265,7 +273,11 @@ export function Select({
     (reason: DismissReason) => (reason === "escape" ? close(false, true) : setOpen(false)),
     [close, setOpen],
   );
-  useDismiss(open, dismiss, rootRef);
+  const insidePanel = useCallback(
+    (target: Element) => Boolean(panelRef.current?.contains(target)),
+    [],
+  );
+  useDismiss(open, dismiss, rootRef, { ignore: insidePanel });
 
   const rows = useMemo(
     () =>
@@ -293,6 +305,8 @@ export function Select({
       progress,
       triggerId: `${baseId}-trigger`,
       listId: `${baseId}-list`,
+      triggerRef,
+      panelRef,
       disabled,
       rounded,
       placement,
@@ -320,7 +334,7 @@ export function Select({
 
   return (
     <SelectContext.Provider value={ctx}>
-      <div ref={rootRef} className={cn("relative", open && "z-50", className)}>
+      <div ref={rootRef} className={cn("relative", className)}>
         {children}
       </div>
     </SelectContext.Provider>
@@ -375,6 +389,7 @@ export function SelectTrigger({
   );
   return (
     <motion.button
+      ref={ctx.triggerRef}
       type="button"
       id={ctx.triggerId}
       disabled={ctx.disabled}
@@ -465,15 +480,34 @@ export function SelectValue({ placeholder, className }: SelectValueProps) {
 }
 
 export interface SelectContentProps {
+  /** Horizontal alignment relative to the trigger. Default: "auto" */
+  align?: "auto" | "start" | "end";
   /** Classes merged onto the options panel. */
   className?: string;
   children: ReactNode;
 }
 
-export function SelectContent({ className, children }: SelectContentProps) {
+interface PortalCoords {
+  left: number;
+  top: number;
+  bottom: number;
+  minWidth: number;
+  maxWidth: number;
+  maxListHeight: number;
+}
+
+export function SelectContent({ align = "auto", className, children }: SelectContentProps) {
   const ctx = useSelectContext("SelectContent");
-  const panelRef = useRef<HTMLDivElement>(null);
+  const { panelRef, triggerRef } = ctx;
   const [height, setHeight] = useState(0);
+  const [coords, setCoords] = useState<PortalCoords>({
+    left: 0,
+    top: 0,
+    bottom: 0,
+    minWidth: 0,
+    maxWidth: 420,
+    maxListHeight: 240,
+  });
   const { open, progress, reduce, setPlacement } = ctx;
   const { activeId, onKeyDown, moveTo } = useListbox({
     open,
@@ -502,28 +536,76 @@ export function SelectContent({ className, children }: SelectContentProps) {
     if (progress.get() === 0) setExiting(false);
   });
 
-  useLayoutEffect(() => {
-    const node = panelRef.current;
-    if (!node || !present) return;
-    const measure = () => setHeight(node.offsetHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [present]);
-
-  // On open, flip upward when there isn't room below and there's more above.
-  useLayoutEffect(() => {
-    if (!open) return;
-    const trigger = document.getElementById(ctx.triggerId);
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current ?? document.getElementById(ctx.triggerId);
     const node = panelRef.current;
     if (!trigger || !node) return;
     const rect = trigger.getBoundingClientRect();
-    const h = node.offsetHeight;
-    const below = window.innerHeight - rect.bottom;
-    const above = rect.top;
-    setPlacement(below < h + 16 && above > below ? "top" : "bottom");
-  }, [open, ctx.triggerId, setPlacement]);
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    const PAD = 8;
+    const panelHeight = node.offsetHeight;
+    setHeight((prev) => (prev === panelHeight ? prev : panelHeight));
+
+    const below = vh - rect.bottom - GAP - PAD;
+    const above = rect.top - GAP - PAD;
+    let effectivePlacement: Placement = ctx.placement;
+    if (open) {
+      effectivePlacement =
+        below < Math.min(panelHeight || 240, 240) + 8 && above > below ? "top" : "bottom";
+      setPlacement(effectivePlacement);
+    }
+    const availY = effectivePlacement === "top" ? above : below;
+    const maxListHeight = Math.max(120, Math.min(240, availY - 12));
+
+    const maxWidth = Math.max(rect.width, Math.min(420, vw - PAD * 2));
+    const panelWidth = Math.max(rect.width, node.offsetWidth);
+    const effectiveW = Math.min(panelWidth, maxWidth);
+    let desiredLeft: number;
+    if (align === "end") {
+      desiredLeft = rect.right - effectiveW;
+    } else if (align === "start") {
+      desiredLeft = rect.left;
+    } else {
+      desiredLeft =
+        effectiveW > rect.width + 1 &&
+        (rect.left + effectiveW > vw - PAD * 2 || rect.right > vw * 0.6)
+          ? rect.right - effectiveW
+          : rect.left;
+    }
+    const left = Math.min(Math.max(desiredLeft, PAD), Math.max(PAD, vw - effectiveW - PAD));
+    const top = rect.bottom + GAP;
+    const bottom = Math.max(PAD, vh - rect.top + GAP);
+    const minWidth = rect.width;
+
+    setCoords((prev) =>
+      prev.left === left &&
+      prev.top === top &&
+      prev.bottom === bottom &&
+      prev.minWidth === minWidth &&
+      prev.maxWidth === maxWidth &&
+      prev.maxListHeight === maxListHeight
+        ? prev
+        : { left, top, bottom, minWidth, maxWidth, maxListHeight },
+    );
+  }, [align, ctx.placement, ctx.triggerId, open, panelRef, setPlacement, triggerRef]);
+
+  useLayoutEffect(() => {
+    if (!present) return;
+    updatePosition();
+    const trigger = triggerRef.current ?? document.getElementById(ctx.triggerId);
+    const node = panelRef.current;
+    const observer = new ResizeObserver(updatePosition);
+    if (trigger) observer.observe(trigger);
+    if (node) observer.observe(node);
+    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("resize", updatePosition);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("resize", updatePosition);
+    };
+  }, [present, open, ctx.rows.length, align, ctx.triggerId, panelRef, triggerRef, updatePosition]);
 
   const isTop = ctx.placement === "top";
   const panelRadius =
@@ -566,7 +648,7 @@ export function SelectContent({ className, children }: SelectContentProps) {
   // a lip; with reduced motion the fade is the whole entrance.
   const opacity = useTransform(progress, reduce ? [0, 1] : [0, 0.12], [0, 1]);
 
-  return (
+  const panel = (
     <motion.div
       ref={panelRef}
       id={ctx.listId}
@@ -586,6 +668,11 @@ export function SelectContent({ className, children }: SelectContentProps) {
         if (event.pointerType !== "touch") setGlide(true);
       }}
       style={{
+        left: present ? coords.left : 0,
+        top: present ? (isTop ? undefined : coords.top) : 0,
+        bottom: present && isTop ? coords.bottom : undefined,
+        minWidth: present && coords.minWidth > 0 ? coords.minWidth : undefined,
+        maxWidth: present && coords.maxWidth > 0 ? coords.maxWidth : undefined,
         visibility: present ? undefined : "hidden",
         maxHeight: present ? undefined : 0,
         borderWidth: present ? undefined : 0,
@@ -594,15 +681,11 @@ export function SelectContent({ className, children }: SelectContentProps) {
         borderRadius,
         opacity,
         pointerEvents: open ? "auto" : "none",
-        marginTop: isTop ? 0 : GAP,
-        marginBottom: isTop ? GAP : 0,
       }}
-      // flush against the trigger, then separates into its own rounded pill;
-      // sits above or below depending on available space
+      // Portal to document.body so backdrop-filter glass cards never clip or
+      // occlude the open menu; flush against the trigger then separates.
       className={cn(
-        // The same soft shadow as the menus, so floating lists read as one family.
-        "absolute left-0 right-0 z-40 overflow-hidden border border-border bg-popover shadow-[0_12px_32px_-8px_rgb(0_0_0/0.35)]",
-        isTop ? "bottom-full" : "top-full",
+        "fixed z-[9999] overflow-hidden border border-border bg-popover backdrop-blur-xl shadow-[0_14px_36px_-10px_rgb(0_0_0/0.42)]",
         className,
       )}
     >
@@ -610,13 +693,16 @@ export function SelectContent({ className, children }: SelectContentProps) {
         <motion.div
           initial={false}
           animate={open ? "show" : "hidden"}
-          className="max-h-60 overflow-y-auto subtle-scroll p-1.5"
+          style={{ maxHeight: coords.maxListHeight }}
+          className="overflow-y-auto subtle-scroll p-1.5"
         >
           {children}
         </motion.div>
       </ActiveOptionContext.Provider>
     </motion.div>
   );
+
+  return typeof document !== "undefined" ? createPortal(panel, document.body) : panel;
 }
 
 export interface SelectItemProps {

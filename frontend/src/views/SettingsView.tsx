@@ -16,6 +16,7 @@ import {
   ExternalLink,
   FileMusic,
   Flame,
+  Gauge,
   ImagePlus,
   KeyRound,
   Languages,
@@ -3192,20 +3193,23 @@ export function SettingsView({
                       playUiSound('switch', soundEnabled)
                       setGeminiKeyOpen((v) => !v)
                     }}
-                    className="inline-flex items-center gap-1.5 text-[12px] font-medium text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
+                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[12px] font-medium transition-colors cursor-pointer ${
+                      geminiKeyOpen
+                        ? 'bg-[var(--seg-active-bg)] border-[var(--seg-active-border)] text-[var(--seg-active-ink)] shadow-[var(--seg-active-shadow)]'
+                        : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-ink-secondary hover:text-ink-primary hover:bg-[var(--surface-hover)]'
+                    }`}
                   >
                     <KeyRound className="w-3 h-3" />
                     <span>{isZh ? '管理 API Key' : 'Manage API Key'}</span>
                     {(backend.has_gemini_key || backend.has_openai_key) && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400/90" />
                     )}
                   </button>
                 </div>
 
-                {/* Unified 2-row layered Default Engines Card */}
-                <ConcentricCard level="outer" padding="none" className="overflow-visible">
-                  {/* Row 1: Speech & Script Engine Selector */}
-                  <div className="px-5 py-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-2.5">
+                  {/* Card 1: Speech & Script Engine Selector */}
+                  <div className="model-card px-5 py-4 flex flex-wrap items-center justify-between gap-4">
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-5 flex items-center justify-center text-[var(--mod-voice)] shrink-0">
                         {isGeminiTtsModel(engine) ? (
@@ -3218,7 +3222,7 @@ export function SettingsView({
                         <div className="text-[13.5px] font-semibold text-ink-primary leading-snug">
                           {isZh ? '配音与剧本' : 'Speech & Scripts'}
                         </div>
-                        <div className="text-[13.5px] text-ink-muted leading-snug mt-0.5 truncate">
+                        <div className="text-[12.5px] text-ink-muted leading-snug mt-0.5 truncate">
                           {isZh
                             ? '用于文字转语音、长篇剧本与录音改词'
                             : 'Shared across Studio, Longform & ADR'}
@@ -3230,7 +3234,7 @@ export function SettingsView({
                       onValueChange={(val) =>
                         handleSelectEngine(val as EngineId)
                       }
-                      className="w-[220px] shrink-0"
+                      className="w-[232px] shrink-0"
                     >
                       <SelectTrigger
                         title={isZh ? '选择默认配音引擎' : 'Default speech engine'}
@@ -3238,23 +3242,23 @@ export function SettingsView({
                       >
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent className="min-w-[260px]">
-                        <SelectItem value="breeze-tts-2">
+                      <SelectContent align="end" className="min-w-[232px]">
+                        <SelectItem value="breeze-tts-2" className="whitespace-nowrap">
                           {isZh ? 'Breeze-TTS-2 · 24k 流式' : 'Breeze-TTS-2 · 24k Stream'}
                         </SelectItem>
-                        <SelectItem value="voxcpm2">
-                          {isZh ? 'VoxCPM2 · 48k 流式 · Apache-2.0' : 'VoxCPM2 · 48k Stream · Apache-2.0'}
+                        <SelectItem value="voxcpm2" className="whitespace-nowrap">
+                          {isZh ? 'VoxCPM2 · 48k 流式' : 'VoxCPM2 · 48k Stream'}
                         </SelectItem>
-                        <SelectItem value="fish-s2-pro">
-                          {isZh ? 'Fish Audio S2 Pro · 44.1k 流式' : 'Fish Audio S2 Pro · 44.1k Stream'}
+                        <SelectItem value="fish-s2-pro" className="whitespace-nowrap">
+                          Fish Audio S2 Pro · 44k
                         </SelectItem>
-                        <SelectItem value="indextts-2.5">
-                          {isZh ? 'IndexTTS-2.5 · 22k 情感解耦' : 'IndexTTS-2.5 · 22k Emotion'}
+                        <SelectItem value="indextts-2.5" className="whitespace-nowrap">
+                          {isZh ? 'IndexTTS-2.5 · 22k 情感' : 'IndexTTS-2.5 · 22k Emotion'}
                         </SelectItem>
-                        <SelectItem value="cosyvoice3-tts">
-                          {isZh ? 'CosyVoice3 · Apache-2.0' : 'CosyVoice3 · Apache-2.0'}
+                        <SelectItem value="cosyvoice3-tts" className="whitespace-nowrap">
+                          {isZh ? 'CosyVoice3 · 24k 克隆' : 'CosyVoice3 · 24k Clone'}
                         </SelectItem>
-                        <SelectItem value={defaultCloudTtsModel}>
+                        <SelectItem value={defaultCloudTtsModel} className="whitespace-nowrap">
                           {backend.has_gemini_key
                             ? isZh
                               ? 'Gemini 3.8 Flash · 云端'
@@ -3267,15 +3271,15 @@ export function SettingsView({
                     </Select>
                   </div>
 
-                  {/* Integrated Collapsible Cloud API Keys Drawer (Gemini + Isolated Official OpenAI) */}
+                  {/* Integrated Collapsible Cloud API Keys Card (Gemini + Isolated Official OpenAI) */}
                   {geminiKeyOpen && (
                     <div
                       data-settings-target="api"
-                      className={`beui-disclosure divide-y divide-border-subtle transition-colors ${
+                      className={`model-card p-4 space-y-3 transition-colors ${
                         highlightedTarget === 'api' ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.08]' : ''
                       }`}
                     >
-                      <div className="px-5 py-3 flex flex-wrap items-center gap-2">
+                      <div className="rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-4 py-3 flex flex-wrap items-center gap-2">
                         <div className="flex items-center gap-1.5 shrink-0 sm:w-[216px]">
                           <KeyRound className="w-3.5 h-3.5 text-ink-muted shrink-0" />
                           <span className="text-[12px] font-medium text-ink-secondary whitespace-nowrap">
@@ -3334,7 +3338,7 @@ export function SettingsView({
                         )}
                       </div>
 
-                      <div className="px-5 py-3 flex flex-wrap items-center gap-2">
+                      <div className="rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-4 py-3 flex flex-wrap items-center gap-2">
                         <div className="flex items-center gap-1.5 shrink-0 sm:w-[216px]">
                           <KeyRound className="w-3.5 h-3.5 text-ink-muted shrink-0" />
                           <span className="text-[12px] font-medium text-ink-secondary whitespace-nowrap">
@@ -3393,7 +3397,7 @@ export function SettingsView({
                             {isZh ? '清除' : 'Clear'}
                           </button>
                         )}
-                        <p className="w-full text-[13.5px] text-ink-muted leading-snug pl-5">
+                        <p className="w-full text-[12px] text-ink-muted leading-snug pl-5">
                           {isZh
                             ? '仅发往 api.openai.com（用于官方 LLM、AI 封面生图、OpenAI Transcribe 与 TTS），与下方第三方兼容 Key 完全隔离。'
                             : 'Sent strictly to api.openai.com (LLM, AI Cover, Transcribe & TTS), isolated from 3rd-party compatible keys.'}
@@ -3402,10 +3406,10 @@ export function SettingsView({
                     </div>
                   )}
 
-                  {/* Row 2 — Integrated Collapsible AI Lyrics, Director & Prompt LLM */}
+                  {/* Card 2 — Collapsible AI Lyrics, Director & Prompt LLM */}
                   <div
                     data-settings-target="llm"
-                    className={`border-t border-[var(--border-subtle)] transition-all ${
+                    className={`model-card transition-all ${
                       highlightedTarget === 'llm' ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]' : ''
                     }`}
                   >
@@ -3415,7 +3419,7 @@ export function SettingsView({
                         playUiSound('switch', soundEnabled)
                         setLlmOpen((v) => !v)
                       }}
-                      className="w-full flex items-center justify-between gap-4 px-5 py-3.5 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
+                      className="w-full flex items-center justify-between gap-4 px-5 py-4 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="w-5 flex items-center justify-center text-[var(--mod-voices)] shrink-0">
@@ -3425,13 +3429,13 @@ export function SettingsView({
                           <div className="text-[13.5px] font-semibold text-ink-primary leading-snug">
                             {isZh ? 'AI 写词、导演与润色' : 'AI Lyrics, Director & Polish'}
                           </div>
-                          <div className="text-[13.5px] text-ink-muted leading-snug mt-0.5 truncate">
+                          <div className="text-[12.5px] text-ink-muted leading-snug mt-0.5 truncate">
                             {isZh ? '用于歌词创作、剧本导演与自动续词' : 'Used for lyrics, director & auto-extend'}
                           </div>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        <span className="font-mono-tabular text-[12px] text-ink-secondary">
+                      <div className="flex items-center gap-2.5 shrink-0 min-w-0">
+                        <span className="font-mono-tabular text-[12px] text-ink-secondary max-w-[260px] truncate">
                           {state.llm.provider === 'local_llm'
                             ? `Qwen3.5-4B · ${
                                 localLlmStatus?.installed || backend.local_llm_ready
@@ -3466,8 +3470,8 @@ export function SettingsView({
                       initial={{ height: 0, opacity: 0 }}
                       animate={{ height: 'auto', opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
-                      transition={BEUI_SPRING_GENTLE}
-                      className="overflow-hidden beui-disclosure"
+                      transition={BEUI_SPRING_DISCLOSURE}
+                      className="overflow-hidden"
                     >
                       {(() => {
                         const q = modelSearch.trim().toLowerCase()
@@ -3586,7 +3590,8 @@ export function SettingsView({
                         )
 
                         return (
-                          <div className="px-5 pb-5 pt-3 border-t border-[var(--border-subtle)] space-y-3.5">
+                          <div className="px-3 pb-3">
+                            <div className="rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-4 space-y-3.5">
                             {/* Step 1 — Service Provider */}
                             <div className="flex flex-wrap items-center justify-between gap-3">
                               <span className="text-[12.5px] text-[var(--ink-secondary)]">
@@ -4142,6 +4147,7 @@ export function SettingsView({
                                 {renderTestAndFetchFeedback()}
                               </div>
                             )}
+                            </div>
                           </div>
                         )
                       })()}
@@ -4149,11 +4155,12 @@ export function SettingsView({
                   )}
                 </AnimatePresence>
                   </div>
-              </ConcentricCard>
+                </div>
               </section>
 
               <section className="space-y-3">
                 <h2 className="font-display text-sm font-semibold text-ink-secondary">{isZh ? '下载与性能' : 'Downloads & performance'}</h2>
+                <div className="space-y-2.5">
               <SystemSetupPanel
                 locale={locale}
                 soundEnabled={soundEnabled}
@@ -4200,97 +4207,108 @@ export function SettingsView({
                 onInstallBundle={handleInstallBundle}
                 onOpenModelLibrary={() => setEngineGroup('models')}
               />
-              <ConcentricCard level="outer" padding="none">
-                <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="font-display text-sm font-semibold text-ink-secondary">
-                    {isZh ? '内存管理' : 'Memory management'}
-                  </h2>
-                  <div className="flex items-center gap-4 shrink-0 text-[12px]">
-                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                      <span className="text-ink-muted">
-                        {isZh ? '切换模型时释放内存' : 'Auto-evict'}
-                      </span>
-                      <Switch
-                        size="sm"
-                        disabled={memPolicyBusy || (backend.checked && !backend.ok)}
-                        checked={backend.auto_evict_idle_models ?? true}
-                        ariaLabel={isZh ? '切换模型时释放内存' : 'Auto-evict'}
-                        onCheckedChange={async (nextVal) => {
-                          if (memPolicyBusy) return
-                          setMemPolicyBusy(true)
-                          playUiSound('switch', soundEnabled)
-                          try {
-                            await apiPost('/api/settings/memory-policy', {
-                              auto_evict_idle_models: nextVal,
-                            })
-                            await refreshHealth()
-                            onNotify(
-                              nextVal
-                                ? isZh ? '已开启单槽自动互斥' : 'Auto-evict enabled'
-                                : isZh ? '已关闭自动互斥' : 'Auto-evict disabled',
-                              'default',
-                            )
-                          } catch (err) {
-                            onNotify(formatDesktopError(err, isZh), 'error')
-                          } finally {
-                            setMemPolicyBusy(false)
-                          }
-                        }}
-                      />
-                    </label>
-
-                    <div className="inline-flex items-center gap-2">
-                      <span className="text-ink-muted">{isZh ? '空闲释放' : 'Idle'}</span>
-                      <Select
-                        disabled={memPolicyBusy || (backend.checked && !backend.ok)}
-                        value={String(backend.idle_unload_minutes ?? 10)}
-                        onValueChange={async (val) => {
-                          if (memPolicyBusy) return
-                          const mins = Number(val)
-                          setMemPolicyBusy(true)
-                          playUiSound('tick', soundEnabled)
-                          try {
-                            await apiPost('/api/settings/memory-policy', {
-                              idle_unload_minutes: mins,
-                            })
-                            await refreshHealth()
-                            onNotify(
-                              mins === 0
-                                ? isZh ? '已关闭空闲定时卸载' : 'Idle auto-unload disabled'
-                                : isZh ? `空闲 ${mins} 分钟后自动卸载` : `Auto-unload after ${mins}m idle`,
-                              'success',
-                            )
-                          } catch (err) {
-                            onNotify(formatDesktopError(err, isZh), 'error')
-                          } finally {
-                            setMemPolicyBusy(false)
-                          }
-                        }}
-                        className="w-[104px]"
-                      >
-                        <SelectTrigger
-                          aria-label={`${isZh ? '空闲自动卸载时间' : 'Idle auto-unload time'}: ${
-                            Number(backend.idle_unload_minutes ?? 10) === 0
-                              ? isZh ? '关闭' : 'Off'
-                              : isZh
-                                ? `${backend.idle_unload_minutes ?? 10} 分钟`
-                                : `${backend.idle_unload_minutes ?? 10}m`
-                          }`}
-                          className="h-7 px-3 text-[12px] font-medium bg-surface-inner border-border-default"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="5">{isZh ? '5 分钟' : '5m'}</SelectItem>
-                          <SelectItem value="10">{isZh ? '10 分钟' : '10m'}</SelectItem>
-                          <SelectItem value="30">{isZh ? '30 分钟' : '30m'}</SelectItem>
-                          <SelectItem value="0">{isZh ? '关闭' : 'Off'}</SelectItem>
-                        </SelectContent>
-                      </Select>
+              <div className="model-card px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-5 flex items-center justify-center text-[var(--primary)]/85 shrink-0">
+                    <Gauge className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-ink-primary leading-snug">
+                      {isZh ? '内存管理' : 'Memory management'}
+                    </div>
+                    <div className="text-[12.5px] text-ink-muted leading-snug mt-0.5 truncate">
+                      {isZh
+                        ? '切换模型时自动释放旧权重，空闲超时自动卸载'
+                        : 'Auto-evict old weights on switch & unload when idle'}
                     </div>
                   </div>
                 </div>
-              </ConcentricCard>
+                <div className="flex flex-wrap items-center gap-4 shrink-0 text-[12px]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                    <span className="text-ink-muted">
+                      {isZh ? '切换模型时释放内存' : 'Auto-evict'}
+                    </span>
+                    <Switch
+                      size="sm"
+                      disabled={memPolicyBusy || (backend.checked && !backend.ok)}
+                      checked={backend.auto_evict_idle_models ?? true}
+                      ariaLabel={isZh ? '切换模型时释放内存' : 'Auto-evict'}
+                      onCheckedChange={async (nextVal) => {
+                        if (memPolicyBusy) return
+                        setMemPolicyBusy(true)
+                        playUiSound('switch', soundEnabled)
+                        try {
+                          await apiPost('/api/settings/memory-policy', {
+                            auto_evict_idle_models: nextVal,
+                          })
+                          await refreshHealth()
+                          onNotify(
+                            nextVal
+                              ? isZh ? '已开启单槽自动互斥' : 'Auto-evict enabled'
+                              : isZh ? '已关闭自动互斥' : 'Auto-evict disabled',
+                            'default',
+                          )
+                        } catch (err) {
+                          onNotify(formatDesktopError(err, isZh), 'error')
+                        } finally {
+                          setMemPolicyBusy(false)
+                        }
+                      }}
+                    />
+                  </label>
+
+                  <div className="inline-flex items-center gap-2">
+                    <span className="text-ink-muted">{isZh ? '空闲释放' : 'Idle'}</span>
+                    <Select
+                      disabled={memPolicyBusy || (backend.checked && !backend.ok)}
+                      value={String(backend.idle_unload_minutes ?? 10)}
+                      onValueChange={async (val) => {
+                        if (memPolicyBusy) return
+                        const mins = Number(val)
+                        setMemPolicyBusy(true)
+                        playUiSound('tick', soundEnabled)
+                        try {
+                          await apiPost('/api/settings/memory-policy', {
+                            idle_unload_minutes: mins,
+                          })
+                          await refreshHealth()
+                          onNotify(
+                            mins === 0
+                              ? isZh ? '已关闭空闲定时卸载' : 'Idle auto-unload disabled'
+                              : isZh ? `空闲 ${mins} 分钟后自动卸载` : `Auto-unload after ${mins}m idle`,
+                            'success',
+                          )
+                        } catch (err) {
+                          onNotify(formatDesktopError(err, isZh), 'error')
+                        } finally {
+                          setMemPolicyBusy(false)
+                        }
+                      }}
+                      className="w-[104px]"
+                    >
+                      <SelectTrigger
+                        aria-label={`${isZh ? '空闲自动卸载时间' : 'Idle auto-unload time'}: ${
+                          Number(backend.idle_unload_minutes ?? 10) === 0
+                            ? isZh ? '关闭' : 'Off'
+                            : isZh
+                              ? `${backend.idle_unload_minutes ?? 10} 分钟`
+                              : `${backend.idle_unload_minutes ?? 10}m`
+                        }`}
+                        className="h-7 px-3 text-[12px] font-medium bg-surface-inner border-border-default"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent align="end">
+                        <SelectItem value="5">{isZh ? '5 分钟' : '5m'}</SelectItem>
+                        <SelectItem value="10">{isZh ? '10 分钟' : '10m'}</SelectItem>
+                        <SelectItem value="30">{isZh ? '30 分钟' : '30m'}</SelectItem>
+                        <SelectItem value="0">{isZh ? '关闭' : 'Off'}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              </div>
+                </div>
               </section>
               </div>
 

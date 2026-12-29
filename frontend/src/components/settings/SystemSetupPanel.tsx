@@ -4,10 +4,10 @@ import { CANONICAL_MODEL_META } from '../../lib/model-meta'
 import {
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   Cpu,
   Download,
   Film,
+  Layers,
   Loader2,
   Mic2,
   Music2,
@@ -24,7 +24,7 @@ import type {
   StorageStats,
   SystemProfile,
 } from '../../types'
-import { ConcentricCard } from '../beui'
+import { SlidingTabs } from '../beui'
 
 export type BundleTarget =
   | { kind: 'breeze' }
@@ -85,6 +85,7 @@ function targetKey(t: BundleTarget): string {
 
 export function SystemSetupPanel({
   locale,
+  soundEnabled = true,
   downloadSource = 'auto',
   onChangeDownloadSource,
   systemProfile,
@@ -229,45 +230,42 @@ export function SystemSetupPanel({
   const modelsGb = storageStats?.models_gb ?? null
 
   return (
-    <ConcentricCard level="outer" padding="none" className="overflow-hidden">
-      {/* Row 1: Calm Typographic Hardware & Storage Summary */}
-      <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0 text-[12px]">
-          <span className="inline-flex items-center gap-1.5 font-medium text-ink-primary">
-            <Cpu className="w-3.5 h-3.5 text-ink-muted shrink-0" />
-            <span className="truncate max-w-[240px]">
+    <div className="space-y-2.5">
+      {/* Card 1: Hardware & Cache Capsule */}
+      <div className="model-card px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-5 flex items-center justify-center text-[var(--primary)]/85 shrink-0">
+            <Cpu className="w-4.5 h-4.5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[13.5px] font-semibold text-ink-primary leading-snug truncate">
               {!isStatusAvailable && !systemProfile?.chip_label
                 ? isZh
                   ? '本地引擎未连接'
                   : 'Engine offline'
                 : systemProfile?.chip_label || (isZh ? '正在检测硬件…' : 'Detecting hardware…')}
-            </span>
-          </span>
-
-          {systemProfile?.total_ram_gb != null && (
-            <>
-              <span className="text-border-strong">·</span>
-              <span className="font-mono-tabular text-ink-secondary">
-                {systemProfile.total_ram_gb} GB
-              </span>
-            </>
-          )}
-
-          {diskFreeGb != null && (
-            <>
-              <span className="text-border-strong">·</span>
-              <span className="font-mono-tabular text-ink-muted">
-                {isZh ? `可用 ${diskFreeGb} GB` : `${diskFreeGb} GB free`}
-                {modelsGb != null ? ` / ${isZh ? '模型' : 'Models'} ${modelsGb} GB` : ''}
-              </span>
-            </>
-          )}
+              {systemProfile?.total_ram_gb != null && (
+                <span className="font-mono-tabular font-normal text-ink-secondary ml-1.5">
+                  · {systemProfile.total_ram_gb} GB
+                </span>
+              )}
+            </div>
+            <div className="font-mono-tabular text-[12.5px] text-ink-muted leading-snug mt-0.5 truncate">
+              {diskFreeGb != null
+                ? isZh
+                  ? `可用 ${diskFreeGb} GB${modelsGb != null ? ` · 模型占用 ${modelsGb} GB` : ''}`
+                  : `${diskFreeGb} GB free${modelsGb != null ? ` · Models ${modelsGb} GB` : ''}`
+                : isZh
+                  ? '本机硬件与存储空间概览'
+                  : 'Local hardware & storage overview'}
+            </div>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0 text-[12px]">
           <span
             className={`font-mono-tabular ${
-              orphanCount > 0 ? 'text-amber-400/90' : 'text-ink-muted'
+              orphanCount > 0 ? 'text-[var(--status-amber-ink)]' : 'text-ink-muted'
             }`}
           >
             {isZh
@@ -300,100 +298,121 @@ export function SystemSetupPanel({
         </div>
       </div>
 
-      {/* Row 2: Download Channel + Starter Bundles Toggle */}
-      <div className="px-5 py-2.5 border-t border-border-subtle flex flex-wrap items-center justify-between gap-3 bg-surface-recessed/40">
-        {onChangeDownloadSource ? (
+      {/* Card 2: Download Source Capsule */}
+      {onChangeDownloadSource && (
+        <div className="model-card px-5 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="text-[12px] font-medium text-ink-secondary shrink-0">
-              {isZh ? '下载通道' : 'Source'}
-            </span>
-            <div className="inline-flex items-center gap-0.5 rounded-lg bg-surface-inner p-0.5 border border-border-subtle">
-              {(
-                [
-                  { id: 'auto' as const, zh: '自动', en: 'Auto' },
-                  { id: 'cn' as const, zh: COPY.downloadSources.cnShort.zh, en: COPY.downloadSources.cnShort.en },
-                  { id: 'official' as const, zh: '官方源', en: 'Official' },
-                ]
-              ).map((opt) => {
-                const active = downloadSource === opt.id
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      if (!active) onChangeDownloadSource(opt.id)
-                    }}
-                    className={`h-6 px-2.5 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-status-amber-bg text-amber-300 border border-status-amber-border'
-                        : 'text-ink-muted hover:text-ink-primary border border-transparent'
-                    }`}
-                  >
-                    {isZh ? opt.zh : opt.en}
-                  </button>
-                )
-              })}
+            <div className="w-5 flex items-center justify-center text-[var(--primary)]/85 shrink-0">
+              <Download className="w-4.5 h-4.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-ink-primary leading-snug">
+                {isZh ? '模型下载通道' : 'Download Source'}
+              </div>
+              <div className="text-[12.5px] text-ink-muted leading-snug mt-0.5 truncate">
+                {isZh
+                  ? '切换 HuggingFace 官方源或魔搭国内镜像'
+                  : 'Switch between official HuggingFace & CN mirror'}
+              </div>
             </div>
           </div>
-        ) : (
-          <span />
-        )}
 
+          <SlidingTabs<'auto' | 'cn' | 'official'>
+            variant="segmented"
+            size="sm"
+            layoutId="settings-download-source"
+            ariaLabel={isZh ? '模型下载通道' : 'Download source'}
+            soundEnabled={soundEnabled}
+            value={downloadSource}
+            onChange={(optId) => {
+              if (optId !== downloadSource) onChangeDownloadSource(optId)
+            }}
+            options={[
+              { value: 'auto', label: isZh ? '自动' : 'Auto' },
+              {
+                value: 'cn',
+                label: isZh ? COPY.downloadSources.cnShort.zh : COPY.downloadSources.cnShort.en,
+              },
+              { value: 'official', label: isZh ? '官方源' : 'Official' },
+            ]}
+          />
+        </div>
+      )}
+
+      {/* Card 3: Starter Bundles Collapsible Capsule */}
+      <div className="model-card">
         <button
           type="button"
           aria-expanded={bundlesExpanded}
           onClick={() => {
             setBundlesExpanded((v) => !v)
           }}
-          className="inline-flex items-center gap-2 h-7 px-2 rounded-lg text-[12px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
+          className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
         >
-          <span>{isZh ? '场景化推荐套装' : 'Starter Bundles'}</span>
-          {!bundlesExpanded && (
-            <span
-              title={
-                isStatusAvailable
-                  ? undefined
-                  : isZh
-                    ? '引擎服务未连接或正在检查状态，暂无法统计模型数量'
-                    : 'Engine service offline or checking — counts unavailable'
-              }
-              className="hidden sm:inline-flex items-center gap-1.5 font-mono-tabular text-[11px] text-ink-muted"
-            >
-              {bundles.map((b) => {
-                const ready = isStatusAvailable
-                  ? b.targets.filter((t) => isTargetInstalled(t)).length
-                  : null
-                const short =
-                  b.id === 'podcast'
-                    ? isZh
-                      ? '口播'
-                      : 'Voice'
-                    : b.id === 'cinema'
-                      ? isZh
-                        ? '剧本'
-                        : 'Script'
-                      : isZh
-                        ? '音乐'
-                        : 'Music'
-                return (
-                  <span key={b.id} className="whitespace-nowrap">
-                    {ready == null ? `${short} --` : `${short} ${ready}/${b.targets.length}`}
-                  </span>
-                )
-              })}
-            </span>
-          )}
-          {bundlesExpanded ? (
-            <ChevronUp className="w-3.5 h-3.5 text-ink-muted" />
-          ) : (
-            <ChevronDown className="w-3.5 h-3.5 text-ink-muted" />
-          )}
-        </button>
-      </div>
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-5 flex items-center justify-center text-[var(--primary)]/85 shrink-0">
+              <Layers className="w-4.5 h-4.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-ink-primary leading-snug">
+                {isZh ? '场景化推荐套装' : 'Starter Bundles'}
+              </div>
+              <div className="text-[12.5px] text-ink-muted leading-snug mt-0.5 truncate">
+                {isZh
+                  ? '按口播、剧本、音乐场景一键补齐常用模型'
+                  : 'Install curated model packs by workflow'}
+              </div>
+            </div>
+          </div>
 
-      {/* Expandable Starter Bundles Grid */}
-      {bundlesExpanded && (
-        <div className="beui-disclosure px-5 py-4 grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {!bundlesExpanded && (
+              <span
+                title={
+                  isStatusAvailable
+                    ? undefined
+                    : isZh
+                      ? '引擎服务未连接或正在检查状态，暂无法统计模型数量'
+                      : 'Engine service offline or checking — counts unavailable'
+                }
+                className="hidden sm:inline-flex items-center gap-2 font-mono-tabular text-[12px] text-ink-muted"
+              >
+                {bundles.map((b) => {
+                  const ready = isStatusAvailable
+                    ? b.targets.filter((t) => isTargetInstalled(t)).length
+                    : null
+                  const short =
+                    b.id === 'podcast'
+                      ? isZh
+                        ? '口播'
+                        : 'Voice'
+                      : b.id === 'cinema'
+                        ? isZh
+                          ? '剧本'
+                          : 'Script'
+                        : isZh
+                          ? '音乐'
+                          : 'Music'
+                  return (
+                    <span key={b.id} className="whitespace-nowrap">
+                      {ready == null ? `${short} --` : `${short} ${ready}/${b.targets.length}`}
+                    </span>
+                  )
+                })}
+              </span>
+            )}
+            <ChevronDown
+              className={`w-4 h-4 text-ink-muted transition-transform duration-200 ${
+                bundlesExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </div>
+        </button>
+
+        {/* Expandable Starter Bundles Grid */}
+        {bundlesExpanded && (
+          <div className="px-3 pb-3">
+            <div className="rounded-xl bg-[var(--surface-recessed)] border border-[var(--border-subtle)] p-3.5 grid grid-cols-1 md:grid-cols-3 gap-3">
           {!isStatusAvailable ? (
             <div
               data-testid="setup-panel-offline"
@@ -471,7 +490,9 @@ export function SystemSetupPanel({
                   <div className="flex flex-wrap items-center gap-2 text-[12px]">
                     <span
                       className={
-                        b.licenseCommercialSafe ? 'text-emerald-400/80' : 'text-amber-400/85'
+                        b.licenseCommercialSafe
+                          ? 'text-emerald-600 dark:text-emerald-400/85'
+                          : 'text-[var(--status-amber-ink)]'
                       }
                     >
                       {isZh ? b.licenseZh : b.licenseEn}
@@ -534,8 +555,10 @@ export function SystemSetupPanel({
             )
           })
           )}
-        </div>
-      )}
-    </ConcentricCard>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   )
 }
