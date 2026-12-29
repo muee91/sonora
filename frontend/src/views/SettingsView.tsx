@@ -2208,6 +2208,29 @@ export function SettingsView({
     }
   }
 
+  const handleUpgradeAudioCpp = async () => {
+    setBreezeBusy(true)
+    try {
+      playUiSound('spark', soundEnabled)
+      const res = await apiPost<{ ok?: boolean; breeze?: BreezeStatus; addons?: AddonsStatus }>(
+        '/api/local/audiocpp/upgrade',
+      )
+      if (res?.breeze) setBreezeLive(res.breeze)
+      if (res?.addons) setAddonsLive(res.addons)
+      startBreezeInstallPoll()
+      onNotify(
+        isZh
+          ? `正在升级 audio.cpp 运行环境至 ${addonsStatus?.binary_target_version || breezeStatus?.binary_target_version || '最新版'}（不重下模型权重）`
+          : `Upgrading audio.cpp runtime to ${addonsStatus?.binary_target_version || breezeStatus?.binary_target_version || 'latest'} (weights preserved)`,
+        'success',
+      )
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setBreezeBusy(false)
+    }
+  }
+
   const handleInstallBundle = async (targets: BundleTarget[], bundleTitle: string) => {
     if (bundleInstalling || targets.length === 0) return
     setBundleInstalling(true)
@@ -3018,6 +3041,11 @@ export function SettingsView({
   }
 
   const breezeInstalling = ACTIVE_INSTALL_STATES.has(breezeStatus?.install?.state || '')
+  const audiocppUpgrading = breezeInstalling && breezeStatus?.install?.stage === 'binary_upgrade'
+  const audiocppOutdated = Boolean(
+    (addonsStatus?.binary_ready && addonsStatus?.binary_v098_ready === false) ||
+      (breezeStatus?.binary_ready && breezeStatus?.binary_up_to_date === false),
+  )
   const sfxInstalling = ACTIVE_INSTALL_STATES.has(sfxStatus?.install?.state || '')
 
   const activeAddonDlCount =
@@ -4979,6 +5007,55 @@ export function SettingsView({
                 return (
                   <>
                     <div hidden={group !== 'models'} className="space-y-7">
+                    {(audiocppOutdated || audiocppUpgrading) && (
+                      <div className="model-card px-5 py-3.5 border-[var(--status-amber-border)] bg-[var(--status-amber-bg)]">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-[var(--status-amber-ink)]">
+                              <ShieldAlert className="w-4 h-4 shrink-0" />
+                              <span>
+                                {isZh
+                                  ? `audio.cpp 运行环境需升级：${addonsStatus?.binary_version || breezeStatus?.binary_version || '旧版'} → ${addonsStatus?.binary_target_version || breezeStatus?.binary_target_version || 'v0.9.10-preview'}`
+                                  : `audio.cpp runtime update required: ${addonsStatus?.binary_version || breezeStatus?.binary_version || 'outdated'} → ${addonsStatus?.binary_target_version || breezeStatus?.binary_target_version || 'v0.9.10-preview'}`}
+                              </span>
+                            </div>
+                            <p className="text-[12px] text-ink-secondary">
+                              {isZh
+                                ? '仅更新运行时二进制（macOS 约 45 MB），保留全部已下载模型权重。升级完成后音效与扩展模型即可恢复正常。'
+                                : 'Updates only the runtime binary (~45 MB on macOS) and keeps all downloaded model weights intact.'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={breezeBusy || breezeInstalling}
+                            onClick={() => void handleUpgradeAudioCpp()}
+                            className={MODEL_BTN_DOWNLOAD}
+                          >
+                            {breezeBusy || audiocppUpgrading ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Download className="w-3 h-3" />
+                            )}
+                            <span>
+                              {audiocppUpgrading
+                                ? isZh ? '升级中' : 'Upgrading'
+                                : isZh ? '升级运行环境' : 'Upgrade Runtime'}
+                            </span>
+                          </button>
+                        </div>
+                        {audiocppUpgrading && (
+                          <LiveProgressBar
+                            progress={breezeStatus?.install}
+                            fallbackLabel={
+                              isZh
+                                ? `正在升级 audio.cpp 至 ${addonsStatus?.binary_target_version || 'v0.9.10-preview'}…`
+                                : `Upgrading audio.cpp to ${addonsStatus?.binary_target_version || 'v0.9.10-preview'}…`
+                            }
+                            isZh={isZh}
+                          />
+                        )}
+                      </div>
+                    )}
                     <section className="space-y-3">
                       <h2 className="font-display text-sm font-semibold text-ink-secondary">{isZh ? '核心模型' : 'Core models'}</h2>
                       <div className="space-y-2.5">
@@ -5766,7 +5843,9 @@ export function SettingsView({
                           </span>
                         ) : (
                           <span
-                            className="font-mono-tabular text-[12px] text-ink-muted"
+                            className={`font-mono-tabular text-[12px] ${
+                              audiocppOutdated ? 'text-amber-400 font-medium' : 'text-ink-muted'
+                            }`}
                             title={addonsStatus?.binary_version || addonsStatus?.binary_target_version || ''}
                           >
                             {(() => {

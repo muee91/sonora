@@ -5604,6 +5604,20 @@ def api_breeze_install():
     return {"ok": True, **breeze_manager.get_status()}
 
 
+@app.post("/api/local/audiocpp/upgrade")
+def api_audiocpp_upgrade():
+    def _invalidate_all() -> None:
+        addon_manager.invalidate_status_cache()
+        sfx_manager.invalidate_status_cache()
+
+    breeze_st = breeze_manager.start_binary_upgrade(on_complete=_invalidate_all)
+    return {
+        "ok": True,
+        "breeze": breeze_st,
+        "addons": addon_manager.get_status(force=True),
+    }
+
+
 class AddonInstallReq(BaseModel):
     addon_id: str = Field(..., min_length=1, max_length=64)
 

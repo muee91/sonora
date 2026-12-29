@@ -543,5 +543,49 @@ class FlashAudioCoverTranscriptionTests(unittest.TestCase):
         self.assertEqual(body["score"], "X:1\nK:C\nGABc|")
 
 
+class AudioCppUpgradeStatusTests(unittest.TestCase):
+    def test_breeze_status_reports_binary_up_to_date_and_upgrade_endpoint_is_binary_only(self):
+        import breeze_engine
+        import server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            fake_bin = td / "audiocpp_server"
+            fake_bin.write_bytes(b"bin")
+            fake_bin.chmod(0o755)
+            fake_model = td / "breeze-tts-2-q8_0.gguf"
+            fake_model.write_bytes(b"gguf")
+            mgr = breeze_engine.BreezeTTSManager(td, td / "work")
+
+            with (
+                patch.object(breeze_engine, "find_audiocpp_binary", return_value=fake_bin),
+                patch.object(breeze_engine, "find_breeze_model", return_value=fake_model),
+                patch.object(breeze_engine, "probe_binary_version", return_value="v0.9.9-sonora-f259fede"),
+                patch.object(mgr, "is_running", return_value=False),
+            ):
+                st_old = mgr.get_status(force=True)
+                self.assertTrue(st_old["binary_ready"])
+                self.assertFalse(st_old["binary_up_to_date"])
+
+            with (
+                patch.object(breeze_engine, "find_audiocpp_binary", return_value=fake_bin),
+                patch.object(breeze_engine, "find_breeze_model", return_value=fake_model),
+                patch.object(breeze_engine, "probe_binary_version", return_value="v0.9.10-preview"),
+                patch.object(mgr, "is_running", return_value=False),
+            ):
+                st_new = mgr.get_status(force=True)
+                self.assertTrue(st_new["binary_up_to_date"])
+
+            with (
+                patch.object(server.breeze_manager, "start_binary_upgrade", return_value={"binary_up_to_date": False, "install": {"state": "running", "stage": "binary_upgrade"}}) as mock_upg,
+                patch.object(server.breeze_manager, "start_install") as mock_full,
+                patch.object(server.addon_manager, "get_status", return_value={"binary_ready": True, "binary_v098_ready": False}),
+            ):
+                res = server.api_audiocpp_upgrade()
+                self.assertTrue(res["ok"])
+                mock_upg.assert_called_once()
+                mock_full.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

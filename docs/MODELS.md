@@ -10,7 +10,6 @@
 | audio.cpp server (`audiocpp_server`) | `v0.9.10-preview`（macOS Metal；Windows Vulkan / CUDA 12.4 / CPU） | `models/breeze/bin` 或二进制搜索路径 | SHA-256（`breeze_engine.py`） |
 | llama.cpp `llama-server` | `b13171` | `models/llm/bin` | SHA-256（`local_llm_engine.py`） |
 | eSpeak-ng 音素库（`YingMusic-Singer+` 英文支持） | `espeakng-loader==0.2.4`（GPL-3.0-or-later 动态加载库） | 随依赖/sidecar 分发（`espeak-ng-data/phontab`） | PyPI wheel SHA-256 |
-| SFX 隔离环境（macOS MLX） | `mlx` / `mlx-audio` / `soundfile` | uv 隔离 venv | 依赖上游包 |
 | macOS Native MLX 音乐引擎 | Flash / ACE-Step / YuE2 Native（`scripts/flash/native_models.json`） | `~/.local/share/sonora/flash` | HF revision + 校验 |
 
 ### 内置离线 Local LLM 多档位目录（`local_llm_engine.py`）
@@ -83,8 +82,7 @@
   - **BF16（可选旗舰）**：`breeze-tts-2-bf16.gguf`（`7,342,918,784` B / 6.84 GiB，`audio-cpp/audio.cpp-gguf` @ `b0cc520b36ebcf0434a97184224a670677379895`），可通过 `POST /api/local/breeze/variant` 切换。
   - 下载支持 `.part` + HTTP Range 断点续传；管理目录下的 `audiocpp_server` 通过 `.audiocpp_server.sha256` 标记校验完整性。
 - **Stable Audio 3（Medium / Small-SFX / Small-Music）**：
-  - **文本生音频（macOS Apple Silicon）**：走 MLX 隔离环境（`sfx_engine.py` 通过 `huggingface_hub` `snapshot_download` 拉取并固定仓库 revision：medium `834efd1f...`、small-music `48bf34ca...`、small-sfx `ca6c3871...`，由 HF 缓存 etag 校验）。
-  - **跨平台音频引导 / 局部重绘 / 续写（macOS Metal + Windows/Linux）**：因 `mlx-audio` 转换权重不含 SAME 编码器，所有 `init_audio` / `inpaint_audio` / Continuation 与 Windows/Linux 推理均走 `audiocpp_server` GGUF；`sfx_engine.py`（`SFX_MODEL_MAP` Q8_0）与 `audiocpp_addons.py`（F16）均为全部 GGUF 权重固定精确 `gguf_sha256` 与 `gguf_size_bytes` 校验。
+  - **全平台统一 `audio.cpp` GGUF（macOS Metal + Windows/Linux）**：文生音与 `init_audio` / `inpaint_audio` / Continuation（内置完整 SAME 编码器）统一走 `audiocpp_server v0.9.10-preview` GGUF 槽位；`sfx_engine.py`（`SFX_MODEL_MAP` Q8_0）与 `audiocpp_addons.py`（可选全精度 F16）均为全部 GGUF 权重固定精确 `gguf_sha256` 与 `gguf_size_bytes` 校验。
 
 ## 3.1 下载镜像策略
 

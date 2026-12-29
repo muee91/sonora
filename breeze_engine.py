@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import model_download
 from download_mirrors import resolve_download_urls
@@ -917,6 +917,9 @@ class BreezeTTSManager:
             "binary_ready": bool(binary),
             "binary_version": binary_ver,
             "binary_target_version": AUDIOCPP_VERSION,
+            "binary_up_to_date": bool(
+                ext or (binary and is_binary_at_least(binary_ver, AUDIOCPP_VERSION))
+            ),
             "model_ready": bool(model),
             "model_variant": active_variant,
             "model_variants": variants_info,
@@ -1593,6 +1596,74 @@ class BreezeTTSManager:
         with self._lock:
             self._install_state.update({"state": "running", "message": message})
             self.invalidate_status_cache()
+
+    def start_binary_upgrade(self, on_complete: Optional[Callable[[], None]] = None) -> dict:
+        """Upgrade only the managed audiocpp_server binary in the background without touching GGUF weights."""
+        with self._lock:
+            if self._install_state.get("state") == "running":
+                return self.get_status()
+            self._install_state = {
+                "state": "running",
+                "stage": "binary_upgrade",
+                "percent": 0,
+                "downloaded_mb": 0.0,
+                "total_mb": 0.0,
+                "speed_mbps": 0.0,
+                "message": f"正在升级 audio.cpp 运行环境至 {AUDIOCPP_VERSION}…",
+                "error": "",
+            }
+            self.invalidate_status_cache()
+        t = threading.Thread(
+            target=self._run_binary_upgrade,
+            args=(on_complete,),
+            daemon=True,
+        )
+        t.start()
+        return self.get_status(force=True)
+
+    def _run_binary_upgrade(self, on_complete: Optional[Callable[[], None]] = None) -> None:
+        try:
+            def _progress_cb(state: Dict[str, Any]) -> None:
+                with self._lock:
+                    cur = dict(self._install_state)
+                    cur.update(state)
+                    cur["state"] = "running"
+                    cur["stage"] = "binary_upgrade"
+                    self._install_state = cur
+                    self.invalidate_status_cache()
+
+            self.ensure_binary_current(progress_cb=_progress_cb)
+            if on_complete is not None:
+                try:
+                    on_complete()
+                except Exception as exc:
+                    logger.warning("on_complete callback after audiocpp binary upgrade failed: %s", exc)
+            with self._lock:
+                final_mb = float(self._install_state.get("total_mb") or self._install_state.get("downloaded_mb") or 0.0)
+                self._install_state = {
+                    "state": "done",
+                    "stage": "binary_upgrade",
+                    "percent": 100,
+                    "downloaded_mb": round(final_mb, 1),
+                    "total_mb": round(final_mb, 1),
+                    "speed_mbps": 0.0,
+                    "message": f"audio.cpp 已升级至 {AUDIOCPP_VERSION}。",
+                    "error": "",
+                }
+                self.invalidate_status_cache()
+        except Exception as exc:
+            with self._lock:
+                self._install_state = {
+                    "state": "error",
+                    "stage": "binary_upgrade",
+                    "percent": 0,
+                    "downloaded_mb": 0.0,
+                    "total_mb": 0.0,
+                    "speed_mbps": 0.0,
+                    "message": str(exc),
+                    "error": str(exc),
+                }
+                self.invalidate_status_cache()
 
     def _run_install(self, variant: Optional[str] = None) -> None:
         try:

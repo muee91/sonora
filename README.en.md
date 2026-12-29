@@ -67,7 +67,7 @@
 | :--- | :--- | :--- |
 | **Song Studio**<br>Create / Cover / Lyric Fix | Single-window Inspiration Agent & Pro arrangement; streaming preview, Piano Roll & ABC score editing, extend, repaint, style cover, redo from time/bar, 6-stem separation, score transcription, synced lyrics & artwork tags; AI vocal covers with auto pitch range & vocal/backing separation; per-line ASR lyric fix & targeted re-singing | **ACE Music V1 Flash** (MLX / GGUF Q8·Q4) · **Step MLX / ACE-Step 1.5** (Turbo / Base / XL SFT / XL Turbo) · **YuE2** · **HeartMuLa 3B** · **SoulX-Singer** · **YingMusic-Singer+** · **BS-RoFormer SW** · **SheetSage2** |
 | **Voice Studio**<br>Quick TTS / Voice Convert / Longform | Preset TTS, 5–30s zero-shot voice cloning, Voice Design (4-candidate blind audition); speech-to-speech voice conversion preserving timing & delivery; batch multi-character scripts with dirty re-takes, AI director (with undo & auto-tuning), mastering & WAV/MP3/ZIP/SRT export | **Breeze-TTS-2** (local Metal/GGUF, non-commercial) · **CosyVoice3** (S2S VC) · **Gemini 3.8 Flash TTS** (cloud) |
-| **SFX & Music**<br>Foley / BGM / Loops | Prompt-to-44.1kHz stereo foley, long ambient scores (Medium up to 380s), and beat-matched loops with **BPM duration math**, seamless loop export, quick presets & seed reuse | **Stable Audio 3** (Medium / Small-SFX / Small-Music; macOS MLX + Windows/Linux `audio.cpp v0.9.10-preview` GGUF) |
+| **SFX & Music**<br>Foley / BGM / Loops | Prompt-to-44.1kHz stereo foley, long ambient scores (Medium up to 380s), and beat-matched loops with **BPM duration math**, seamless loop export, quick presets & seed reuse | **Stable Audio 3** (Medium / Small-SFX / Small-Music; unified `audio.cpp v0.9.10-preview` GGUF across macOS & Windows/Linux with full SAME encoder) |
 | **ADR / Word-Level Edit** | Import or record speech → **word-level highlight & click-to-seek** → edit transcript text like a doc, re-record only changed words & crossfade seamlessly; 48kHz denoising/dereverb and word/line **SRT & ASS** export | **Qwen3-ASR 0.6B / 1.7B + ForcedAligner** (multilingual/dialect ASR + alignment) · **Voice Isolator** (48kHz) |
 | **Offline LLM & Cloud AI** | Powers songwriting/producer Agent, longform AI director, prompt polish & translation; one-click scan for local **Ollama / LM Studio**, plus presets for DeepSeek, DashScope/Qwen, Zhipu GLM, Kimi, SiliconFlow & OpenRouter with live model listing & connectivity tests | **llama.cpp + Qwen3.5-4B** (offline, no key) · **Ollama / LM Studio** · **Gemini / OpenAI-compatible APIs** |
 | **Voice Library & Settings** | Unified local clones, built-in recipes & cloud voices (audition-first Remix A/B tuning); single-hub resumable model downloads with SHA-256 checks, pre-warm & memory eviction; opt-in LAN mobile companion remote | Unified engine lifecycle |
@@ -106,7 +106,7 @@
 * Python `>= 3.10` ([requirements.txt](requirements.txt))
 * Node.js `>= 20` (Node 22 recommended, for `frontend/`)
 * [`ffmpeg`](https://ffmpeg.org/) (transcoding, loudness normalization, mixing & ADR crossfades)
-* [`uv`](https://docs.astral.sh/uv/) (isolated MLX SFX venv on Apple Silicon without polluting `.venv`)
+* [`uv`](https://docs.astral.sh/uv/) (optional, for development environment management)
 * Rust + Cargo (required only for building the Tauri 2 desktop shell)
 
 ### 1. Run Web App from Source
@@ -160,8 +160,7 @@ SONORA_USE_DEV_PYTHON=1 cargo run --manifest-path src-tauri/Cargo.toml
 * **Local Service Ports**:
   * `127.0.0.1:8788` — Main FastAPI server & allowlisted static frontend ([server.py](server.py))
   * `127.0.0.1:17868` — `audio.cpp` primary TTS server ([breeze_engine.py](breeze_engine.py), on-demand)
-  * `127.0.0.1:17869` — SFX worker ([sfx_engine.py](sfx_engine.py) / [sfx_worker.py](sfx_worker.py), macOS MLX venv or Windows/Linux `audio.cpp v0.9.10-preview` GGUF)
-  * `127.0.0.1:17871` — Single-slot `audio.cpp v0.9.10-preview` addon server ([audiocpp_addons.py](audiocpp_addons.py), 20 swappable models)
+  * `127.0.0.1:17871` — `audio.cpp v0.9.10-preview` unified single-slot addon & SFX server ([audiocpp_addons.py](audiocpp_addons.py) / [sfx_engine.py](sfx_engine.py), dynamically loads addon models and Stable Audio 3 GGUF)
   * `127.0.0.1:17872` — On-demand offline `llama-server` ([local_llm_engine.py](local_llm_engine.py), `Qwen3.5-4B-Q4_K_M`)
   * `127.0.0.1:23861` — macOS native MLX music runtime ([flash_native.py](flash_native.py), background autosave & offline recovery)
   * `<single LAN IPv4>:8799` — Phone companion remote ([remote_control.py](remote_control.py), **disabled by default**, refuses `0.0.0.0`/public binds, QR pairing + HttpOnly cookie + CSRF + session revocation)

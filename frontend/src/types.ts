@@ -161,6 +161,7 @@ export interface AddonsStatus {
 
 export interface BreezeInstallState {
   state: 'idle' | 'running' | 'downloading' | 'done' | 'error' | string
+  stage?: string
   percent?: number
   downloaded_mb?: number
   total_mb?: number
@@ -174,6 +175,7 @@ export interface BreezeStatus {
   binary_ready?: boolean
   binary_version?: string
   binary_target_version?: string
+  binary_up_to_date?: boolean
   model_ready?: boolean
   running: boolean
   model_loaded?: boolean
