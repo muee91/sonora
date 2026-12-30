@@ -1309,7 +1309,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                               setRepaintManualRange(false)
                               setRoute('text2music')
                             }}
-                            className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer shrink-0"
+                            className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--status-rose-ink)] hover:bg-rose-500/10 cursor-pointer shrink-0"
                           >
                             <X className="w-3 h-3" />
                           </button>
@@ -1496,7 +1496,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="font-mono-tabular text-[12px] text-ink-secondary">
                           {isZh ? '从 ' : 'From '}
-                          <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                          <span className="font-semibold text-[var(--status-amber-ink)]">
                             {formatTimecode(repaintStart)}
                           </span>
                           {isZh ? ' 续写 → 预计 ' : ' → '}
@@ -1565,7 +1565,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                       {/* Row 3: Waveform selector as the hero control */}
                       <WaveformRangeSelector
                         isZh={isZh}
-                        accent="emerald"
+                        accent="amber"
                         singleHandle
                         startHandleLabel={isZh ? '续写衔接点' : 'Extend seam'}
                         playTitle={isZh ? '从衔接点前试听' : 'Preview seam'}
@@ -1613,7 +1613,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                               setRepaintStart(Number(sourceVocalGaps.longestInterlude!.start.toFixed(1)))
                               setExtendManualOffset(0)
                             }}
-                            className="font-medium text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                            className="font-medium text-[var(--status-amber-ink)] hover:underline cursor-pointer"
                           >
                             {isZh
                               ? `从 ${formatTimecode(sourceVocalGaps.longestInterlude.start)} 直接接`
@@ -1654,7 +1654,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                                       }}
                                       className={`h-6 px-2.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
                                         Math.abs(repaintStart - sourceVocalGaps.lastMatchedEnd) <= 0.4
-                                          ? 'bg-emerald-500/18 border-emerald-500/40 text-emerald-700 dark:text-emerald-200'
+                                          ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
                                           : 'bg-surface-inner border-border-default text-ink-secondary hover:text-ink-primary'
                                       }`}
                                     >
@@ -1673,7 +1673,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                                       }}
                                       className={`h-6 px-2.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
                                         Math.abs(repaintStart - (sourceSongDuration - 2)) <= 0.4
-                                          ? 'bg-emerald-500/18 border-emerald-500/40 text-emerald-700 dark:text-emerald-200'
+                                          ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
                                           : 'bg-surface-inner border-border-default text-ink-secondary hover:text-ink-primary'
                                       }`}
                                     >
@@ -1701,7 +1701,7 @@ export function SongStudioView(props: SongStudioViewProps) {
                                           }}
                                           className={`h-6 px-2.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
                                             active
-                                              ? 'bg-emerald-500/18 border-emerald-500/40 text-emerald-700 dark:text-emerald-200'
+                                              ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
                                               : 'bg-surface-inner border-border-default text-ink-secondary hover:text-ink-primary'
                                           }`}
                                         >
@@ -1899,8 +1899,8 @@ export function SongStudioView(props: SongStudioViewProps) {
                                 }}
                                 className={`h-6.5 px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
                                   active
-                                    ? 'bg-purple-500/18 border-purple-400/45 text-purple-200'
-                                    : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-purple-400/35'
+                                    ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                                    : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                                 }`}
                               >
                                 {sec.label}

@@ -1458,9 +1458,9 @@ export function AdrView({
                   const widthPct = Math.max(4, ((seg.end - seg.start) / adrSession.duration) * 100)
                   const isDirty = !seg.patched && seg.text.trim() !== seg.orig_text.trim()
                   const toneCls = seg.patched
-                    ? 'bg-emerald-500/22 border-emerald-400/40 text-emerald-200'
+                    ? 'bg-emerald-500/22 border-emerald-400/40 text-[var(--status-emerald-ink)]'
                     : isDirty
-                      ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                      ? 'bg-amber-500/20 border-amber-400/40 text-[var(--status-amber-ink)]'
                       : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]'
 
                   return (
@@ -1536,7 +1536,7 @@ export function AdrView({
                 >
                   <SelectTrigger
                     aria-label={isZh ? 'Gemini 补录声优' : 'Gemini Voice'}
-                    className="h-8 px-3 bg-[var(--surface-recessed)] border-white/[0.1] text-[12px] text-[var(--ink-primary)]"
+                    className="h-8 px-3 bg-[var(--surface-recessed)] border-[var(--border-default)] text-[12px] text-[var(--ink-primary)]"
                   >
                     <SelectValue
                       placeholder={
@@ -1599,7 +1599,7 @@ export function AdrView({
                 >
                   <SelectTrigger
                     aria-label={isZh ? 'ADR 时长缩放比例' : 'ADR duration scale'}
-                    className="h-8 px-2.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] font-mono-tabular text-[12px] text-amber-200"
+                    className="h-8 px-2.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--status-amber-ink)]"
                   >
                     <SelectValue />
                   </SelectTrigger>
@@ -1624,7 +1624,7 @@ export function AdrView({
                 >
                   <SelectTrigger
                     aria-label={isZh ? 'ADR 补录语速' : 'ADR patch speed'}
-                    className="h-8 px-2.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] font-mono-tabular text-[12px] text-amber-200"
+                    className="h-8 px-2.5 bg-[var(--surface-recessed)] border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--status-amber-ink)]"
                   >
                     <SelectValue />
                   </SelectTrigger>
@@ -1668,7 +1668,7 @@ export function AdrView({
       {adrSession && segments.length > 0 && (
         <div className="space-y-3">
           <div className="flex items-center gap-2 px-1">
-            <AudioWaveform className="w-4 h-4 text-amber-300" />
+            <AudioWaveform className="w-4 h-4 text-[var(--status-amber-ink)]" />
             <h3 className="font-display text-[14px] font-semibold text-[var(--ink-primary)]">
               {isZh ? '句级时间轴改词' : 'Sentence Timeline'}
             </h3>
@@ -1713,13 +1713,13 @@ export function AdrView({
                         </span>
 
                         {isModified && (
-                          <span className="inline-flex items-center gap-1.5 text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-amber-500/14 border border-amber-400/35 text-amber-300">
+                          <span className="inline-flex items-center gap-1.5 text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-amber-500/14 border border-amber-400/35 text-[var(--status-amber-ink)]">
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
                             {isZh ? '已修改' : 'Modified'}
                           </span>
                         )}
                         {seg.patched && (
-                          <span className="inline-flex items-center gap-1 text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300">
+                          <span className="inline-flex items-center gap-1 text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-[var(--status-emerald-ink)]">
                             <Check className="w-3 h-3" />
                             {isZh ? '已补录' : 'Patched'}
                           </span>
@@ -1769,7 +1769,7 @@ export function AdrView({
                           }
                           title={isZh ? '从录音中删除整句并无缝拼接（可撤销）' : 'Cut this sentence from audio (undoable)'}
                         >
-                          <Trash2 className="w-3 h-3 text-rose-300" />
+                          <Trash2 className="w-3 h-3 text-[var(--status-rose-ink)]" />
                           <span>{isZh ? '删本句' : 'Cut'}</span>
                         </PillButton>
 
@@ -1922,8 +1922,8 @@ export function AdrView({
                                   isWordSelected
                                     ? 'bg-status-rose-bg border-status-rose-border text-status-rose-ink'
                                     : isWordActive
-                                      ? 'bg-amber-400/25 border-amber-400/65 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.22)]'
-                                      : 'bg-white/[0.03] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:bg-amber-500/12 hover:border-amber-400/35 hover:text-amber-200'
+                                      ? 'bg-amber-400/25 border-amber-400/65 text-[var(--status-amber-ink)] shadow-[0_0_12px_rgba(251,191,36,0.22)]'
+                                      : 'bg-white/[0.03] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:bg-amber-500/12 hover:border-amber-400/35 hover:text-[var(--status-amber-ink)]'
                                 }`}
                               >
                                 {w.text}

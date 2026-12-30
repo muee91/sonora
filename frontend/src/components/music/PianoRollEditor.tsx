@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { PillButton } from '../beui/PillButton'
 import { InlineSlider } from '../motion/range-slider-inline'
 import { ChevronDown, Pause, Play, SlidersHorizontal, Trash2, Volume2, VolumeX } from 'lucide-react'
@@ -50,12 +51,24 @@ export function MagentaRt2TuningPopover({
 }) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const [coords, setCoords] = useState<{ left: number; top?: number; bottom?: number }>({
+    left: 0,
+    top: 0,
+  })
   const customized = isMagentaRt2TuningCustomized(tuning)
 
   useEffect(() => {
     if (!open) return
     const onDown = (ev: MouseEvent) => {
-      if (!containerRef.current?.contains(ev.target as Node | null)) setOpen(false)
+      const target = ev.target as Node | null
+      if (
+        !containerRef.current?.contains(target) &&
+        !panelRef.current?.contains(target)
+      ) {
+        setOpen(false)
+      }
     }
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') setOpen(false)
@@ -68,31 +81,42 @@ export function MagentaRt2TuningPopover({
     }
   }, [open])
 
-  return (
-    <div ref={containerRef} className="relative inline-block shrink-0">
-      <button
-        type="button"
-        disabled={disabled}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer disabled:opacity-40 ${
-          open || customized
-            ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
-            : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-        }`}
-      >
-        <SlidersHorizontal className="w-3 h-3" />
-        <span>{isZh ? 'RT2 微调' : 'RT2 Tune'}</span>
-        <ChevronDown className={`w-3 h-3 transition-transform ${open ? 'rotate-180' : ''}`} />
-      </button>
+  useLayoutEffect(() => {
+    if (!open) return
+    const update = () => {
+      const trigger = triggerRef.current
+      if (!trigger) return
+      const rect = trigger.getBoundingClientRect()
+      const vw = window.innerWidth || 1024
+      const vh = window.innerHeight || 768
+      const PAD = 8
+      const PANEL_W = 290
+      const PANEL_H = panelRef.current?.offsetHeight || 260
+      const left = Math.min(Math.max(rect.right - PANEL_W, PAD), Math.max(PAD, vw - PANEL_W - PAD))
+      const flipUp = vh - rect.bottom - 14 < PANEL_H && rect.top > vh - rect.bottom
+      setCoords(
+        flipUp
+          ? { left, bottom: Math.max(PAD, vh - rect.top + 6) }
+          : { left, top: rect.bottom + 6 },
+      )
+    }
+    update()
+    window.addEventListener('scroll', update, true)
+    window.addEventListener('resize', update)
+    return () => {
+      window.removeEventListener('scroll', update, true)
+      window.removeEventListener('resize', update)
+    }
+  }, [open])
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label={isZh ? 'Magenta RT2 配器微调' : 'Magenta RT2 Orchestrate Tuning'}
-          className="absolute right-0 top-full mt-1.5 z-40 w-[290px] rounded-xl bg-[var(--popover)] border border-[var(--border-default)] p-3 shadow-xl space-y-2.5"
-        >
+  const dialog = open ? (
+    <div
+      ref={panelRef}
+      role="dialog"
+      aria-label={isZh ? 'Magenta RT2 配器微调' : 'Magenta RT2 Orchestrate Tuning'}
+      style={{ left: coords.left, top: coords.top, bottom: coords.bottom }}
+      className="fixed z-[9999] w-[290px] rounded-xl bg-[var(--popover)] backdrop-blur-xl border border-[var(--border-default)] p-3 shadow-xl space-y-2.5"
+    >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
               {isZh ? 'Magenta RT2 配器微调' : 'Magenta RT2 Tuning'}
@@ -167,7 +191,28 @@ export function MagentaRt2TuningPopover({
             showTicks={false}
           />
         </div>
-      )}
+  ) : null
+
+  return (
+    <div ref={containerRef} className="relative inline-block shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer disabled:opacity-40 ${
+          open || customized
+            ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+            : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+        }`}
+      >
+        <SlidersHorizontal className="w-3 h-3" />
+        <span>{isZh ? 'RT2 微调' : 'RT2 Tune'}</span>
+        <ChevronDown className={`w-3 h-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog}
     </div>
   )
 }
@@ -964,7 +1009,7 @@ export function PianoRollEditor({
             type="button"
             disabled={!audible.length}
             onClick={togglePlayback}
-            className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[11.5px] font-medium text-amber-300 transition-colors cursor-pointer disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-[var(--status-amber-bg)] hover:bg-amber-500/25 border border-[var(--status-amber-border)] text-[11.5px] font-medium text-[var(--status-amber-ink)] transition-colors cursor-pointer disabled:opacity-40"
           >
             {playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
             <span>{playing ? (isZh ? '停止试听' : 'Stop') : isZh ? '试听旋律' : 'Audition'}</span>
@@ -1010,7 +1055,7 @@ export function PianoRollEditor({
             <button
               type="button"
               onClick={handleDeleteSelected}
-              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[11px] text-rose-300 cursor-pointer"
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[var(--status-rose-bg)] hover:bg-rose-500/25 border border-[var(--status-rose-border)] text-[11px] text-[var(--status-rose-ink)] cursor-pointer"
             >
               <Trash2 className="w-3 h-3" />
               <span>{isZh ? '删除' : 'Delete'}</span>

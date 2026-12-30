@@ -6,7 +6,7 @@ import { Switch } from '@/components/motion/switch'
 import { apiGet, apiPost } from '../../lib/api'
 import { COPY, txt } from '../../lib/copy'
 import type { Locale, StoragePathsInfo } from '../../types'
-import { ConcentricCard, PillButton, playUiSound } from '../beui'
+import { PillButton, playUiSound } from '../beui'
 
 function formatStorageError(err: unknown, isZh: boolean): string {
   const raw = err instanceof Error ? err.message : String(err || '')
@@ -266,9 +266,9 @@ export function StoragePathsCard({
         </span>
       </div>
 
-      <ConcentricCard level="outer" padding="none">
+      <div className="space-y-2.5">
         {loading && !info ? (
-          <div className="px-5 py-6 flex items-center gap-2 text-[12.5px] text-ink-muted">
+          <div className="model-card px-5 py-6 flex items-center gap-2 text-[12.5px] text-ink-muted">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
             <span>{isZh ? '正在读取目录信息…' : 'Loading storage paths…'}</span>
           </div>
@@ -276,7 +276,7 @@ export function StoragePathsCard({
           <div
             role="alert"
             data-testid="storage-paths-error"
-            className="px-5 py-5 flex flex-wrap items-center justify-between gap-3"
+            className="model-card px-5 py-5 flex flex-wrap items-center justify-between gap-3"
           >
             <div className="flex items-start gap-2.5 min-w-0 text-[12.5px] text-status-rose-ink">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
@@ -294,9 +294,9 @@ export function StoragePathsCard({
             </PillButton>
           </div>
         ) : (
-          <div className="divide-y divide-white/[0.06]">
+          <>
             {rows.map((row) => (
-              <div key={row.target} className="px-5 py-3.5 space-y-2">
+              <div key={row.target} className="model-card px-5 py-4 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <HardDrive className="w-3.5 h-3.5 text-ink-muted shrink-0" />
@@ -352,7 +352,7 @@ export function StoragePathsCard({
             ))}
 
             {info && (
-              <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+              <div className="model-card px-5 py-4 flex items-center justify-between gap-4">
                 <div>
                   <div className="text-[13.5px] font-medium text-ink-primary">
                     {isZh ? '导出时直存上述目录' : 'Save exports directly to folder'}
@@ -371,7 +371,7 @@ export function StoragePathsCard({
             )}
 
             {anyDirty && (
-              <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 bg-status-amber-bg/40">
+              <div className="model-card px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 bg-[var(--status-amber-bg)] border-[var(--status-amber-border)]">
                 <div className="min-w-0">
                   {needsRestartAfterSave ? (
                     <Checkbox
@@ -413,9 +413,9 @@ export function StoragePathsCard({
                 </div>
               </div>
             )}
-          </div>
+          </>
         )}
-      </ConcentricCard>
+      </div>
     </div>
   )
 }

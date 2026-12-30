@@ -33,7 +33,7 @@ import type {
   RemoteSessionInfo,
   RemoteStatusResponse,
 } from '../../types'
-import { ConcentricCard, PillButton, playUiSound } from '../beui'
+import { PillButton, playUiSound } from '../beui'
 
 export interface RemoteControlCardProps {
   locale: Locale
@@ -641,7 +641,7 @@ export function RemoteControlCard({
         </div>
       </div>
 
-      <ConcentricCard level="outer" padding="none">
+      <div className="model-card">
         {loading && !status ? (
           <div className="px-5 py-6 flex items-center gap-2 text-[12.5px] text-ink-muted">
             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -669,7 +669,7 @@ export function RemoteControlCard({
             </PillButton>
           </div>
         ) : (
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-[var(--border-subtle)]">
             {pollError && (
               <div
                 role="status"
@@ -724,7 +724,7 @@ export function RemoteControlCard({
                     </span>
                   )}
                 </div>
-                <p className="text-[13.5px] text-ink-muted leading-relaxed">
+                <p className="text-[12.5px] text-ink-muted leading-relaxed">
                   {txt(COPY.remote.sectionSubtitle, isZh)}
                 </p>
                 {status && !isEnabled && !canEnable && (
@@ -1273,7 +1273,7 @@ export function RemoteControlCard({
             )}
           </div>
         )}
-      </ConcentricCard>
+      </div>
     </section>
   )
 }

@@ -1055,7 +1055,7 @@ export function LongformView({
                   playUiSound('pop', soundEnabled)
                   onNewProject()
                 }}
-                className="w-7 h-7 rounded-full bg-[var(--surface-card)] hover:bg-[var(--surface-inner)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--ink-secondary)] hover:text-amber-300 cursor-pointer transition-colors shrink-0"
+                className="w-7 h-7 rounded-full bg-[var(--surface-card)] hover:bg-[var(--surface-inner)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--status-amber-ink)] cursor-pointer transition-colors shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
@@ -1073,9 +1073,9 @@ export function LongformView({
 
               <span className="hidden 2xl:inline-flex items-center gap-1.5 font-mono-tabular text-[12px] text-[var(--ink-muted)] ml-1 whitespace-nowrap">
                 <span>{project.segments.length}{isZh ? '句' : 's'}</span>
-                <span className="text-white/15">·</span>
+                <span className="text-[var(--border-strong)]">·</span>
                 <span>{project.cast.length}{isZh ? '角' : 'r'}</span>
-                <span className="text-white/15">·</span>
+                <span className="text-[var(--border-strong)]">·</span>
                 <span className="text-ink-secondary">{totalDuration.toFixed(1)}s</span>
               </span>
             </div>
@@ -1340,7 +1340,7 @@ export function LongformView({
                             </span>
                           )}
                           {isDirty && (
-                            <span className="font-mono-tabular text-[12px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0">
+                            <span className="font-mono-tabular text-[12px] px-1.5 py-0.5 rounded bg-amber-500/15 text-[var(--status-amber-ink)] shrink-0">
                               {isZh ? '待重生成' : 'Edited'}
                             </span>
                           )}
@@ -1432,7 +1432,7 @@ export function LongformView({
                       />
 
                       {isDirty && (
-                        <span className="font-mono-tabular text-[12px] px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-400/25">
+                        <span className="font-mono-tabular text-[12px] px-2 py-0.5 rounded-lg bg-amber-500/15 text-[var(--status-amber-ink)] border border-amber-400/25">
                           {isZh ? '台词已改 · 待重生成' : 'Edited'}
                         </span>
                       )}
@@ -1594,8 +1594,8 @@ export function LongformView({
                                   key={`${seg.id}-tk-${tIdx}`}
                                   className={`group/take inline-flex items-center h-6.5 rounded-full border transition-colors ${
                                     selected
-                                      ? 'bg-amber-400/14 text-amber-200 border-amber-400/40'
-                                      : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:text-white'
+                                      ? 'bg-amber-400/14 text-[var(--status-amber-ink)] border-amber-400/40'
+                                      : 'bg-[var(--surface-inner)] text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:text-[var(--ink-primary)]'
                                   }`}
                                 >
                                   <button
@@ -1628,7 +1628,7 @@ export function LongformView({
                                       e.stopPropagation()
                                       handleDeleteTake(seg.id, tIdx)
                                     }}
-                                    className="w-6 h-6 mr-0.5 rounded-full flex items-center justify-center opacity-60 group-hover/take:opacity-100 hover:bg-rose-500/20 hover:text-rose-300 transition-colors cursor-pointer"
+                                    className="w-6 h-6 mr-0.5 rounded-full flex items-center justify-center opacity-60 group-hover/take:opacity-100 hover:bg-rose-500/20 hover:text-[var(--status-rose-ink)] transition-colors cursor-pointer"
                                   >
                                     <X className="w-2.5 h-2.5" />
                                   </button>
@@ -1641,7 +1641,7 @@ export function LongformView({
                                 <DropdownMenuTrigger>
                                   <button
                                     type="button"
-                                    className="h-6.5 px-2.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] hover:border-amber-400/35 text-[12px] font-mono-tabular text-[var(--ink-secondary)] hover:text-amber-200 transition-colors cursor-pointer"
+                                    className="h-6.5 px-2.5 rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] hover:border-amber-400/35 text-[12px] font-mono-tabular text-[var(--ink-secondary)] hover:text-[var(--status-amber-ink)] transition-colors cursor-pointer"
                                   >
                                     +{overflowIdxs.length} {isZh ? '更多' : 'more'}
                                   </button>
@@ -1677,7 +1677,7 @@ export function LongformView({
                                             e.stopPropagation()
                                             handleDeleteTake(seg.id, tIdx)
                                           }}
-                                          className="p-0.5 rounded hover:bg-rose-500/20 hover:text-rose-300"
+                                          className="p-0.5 rounded hover:bg-rose-500/20 hover:text-[var(--status-rose-ink)]"
                                         >
                                           <X className="w-3 h-3" />
                                         </span>
@@ -1686,7 +1686,7 @@ export function LongformView({
                                   })}
                                   <DropdownMenuItem
                                     onSelect={() => handleKeepOnlySelectedTake(seg.id)}
-                                    className="text-amber-300 border-t border-border-subtle mt-1 pt-1.5"
+                                    className="text-[var(--status-amber-ink)] border-t border-border-subtle mt-1 pt-1.5"
                                   >
                                     {isZh ? '仅保留当前选中版本' : 'Keep only selected'}
                                   </DropdownMenuItem>
@@ -1699,7 +1699,7 @@ export function LongformView({
                                 type="button"
                                 onClick={() => handleKeepOnlySelectedTake(seg.id)}
                                 title={isZh ? '删除其余废稿，仅保留当前选中版本' : 'Keep only selected take'}
-                                className="h-6.5 px-2.5 rounded-full text-[12px] text-[var(--ink-muted)] hover:text-amber-300 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                className="h-6.5 px-2.5 rounded-full text-[12px] text-[var(--ink-muted)] hover:text-[var(--status-amber-ink)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 {isZh ? '仅保留当前' : 'Keep 1'}
                               </button>
@@ -1871,7 +1871,7 @@ export function LongformView({
                 type="button"
                 onClick={() => setInspectorOpen(false)}
                 aria-label={txt(COPY.a11y.closeInspector, isZh)}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-white hover:bg-[var(--surface-hover)] cursor-pointer"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1893,7 +1893,7 @@ export function LongformView({
                     <button
                       type="button"
                       onClick={onGoVoices}
-                      className="text-[12px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                      className="text-[12px] text-[var(--status-amber-ink)] hover:text-[var(--status-amber-ink)] cursor-pointer"
                     >
                       {isZh ? '去声优库 →' : 'Voices →'}
                     </button>
@@ -1926,7 +1926,7 @@ export function LongformView({
                                 ),
                               })
                             }}
-                            className="text-[var(--ink-muted)] hover:text-rose-300 cursor-pointer"
+                            className="text-[var(--ink-muted)] hover:text-[var(--status-rose-ink)] cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -2041,7 +2041,7 @@ export function LongformView({
                         >
                           <SelectTrigger
                             aria-label={isZh ? '长篇 CosyVoice3 语速' : 'Longform CosyVoice3 speed'}
-                            className="h-7 px-2 bg-[var(--surface-recessed)] border-[var(--border-subtle)] font-mono-tabular text-[12px] text-amber-200"
+                            className="h-7 px-2 bg-[var(--surface-recessed)] border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--status-amber-ink)]"
                           >
                             <SelectValue />
                           </SelectTrigger>
@@ -2278,7 +2278,7 @@ export function LongformView({
                             onClick={() => setState((p) => ({ ...p, fx: { ...p.fx, lufs } }))}
                             className={`h-6 px-2.5 rounded-full font-mono-tabular text-[12px] border cursor-pointer ${
                               state.fx.lufs === lufs
-                                ? 'bg-amber-400/20 text-amber-200 border-amber-400/45'
+                                ? 'bg-amber-400/20 text-[var(--status-amber-ink)] border-amber-400/45'
                                 : 'bg-[var(--surface-recessed)] text-[var(--ink-muted)] border-[var(--border-subtle)]'
                             }`}
                           >

@@ -660,7 +660,9 @@ describe('Unlock 4, 5, 6, 7: VC Switcher, VocalCover Vevo2, MossFormer2, YingMus
     await act(async () => {
       trigger.click()
     })
-    const drumsOffBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.parentElement).toBe(document.body)
+    const drumsOffBtn = Array.from(document.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('0 无鼓'),
     )
     expect(drumsOffBtn).toBeTruthy()

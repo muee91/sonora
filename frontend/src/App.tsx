@@ -3517,6 +3517,18 @@ export function App() {
   // (so labels + the engine switcher are always reachable) without squeezing the content area.
   const effectiveCompact = narrowViewport ? !narrowNavOpen : Boolean(state.sidebarCompact)
   const sidebarOverlay = narrowViewport && narrowNavOpen
+  const isMacDesktop =
+    typeof window !== 'undefined' &&
+    (Boolean((window as unknown as { __TAURI__?: unknown }).__TAURI__) ||
+      Boolean(
+        (
+          window as unknown as {
+            webkit?: { messageHandlers?: { windowAction?: unknown } }
+          }
+        ).webkit?.messageHandlers?.windowAction,
+      )) &&
+    /Mac/i.test(navigator.userAgent || '')
+  const compactSidebarWidth = isMacDesktop ? 80 : 68
   isImmersiveRef.current = isImmersive
 
   return (
@@ -3530,7 +3542,7 @@ export function App() {
       {narrowViewport && !isImmersive && (
         <>
           {/* Keeps the 68px rail's slot in layout while the aside floats above content when expanded. */}
-          <div aria-hidden className="w-[68px] shrink-0" />
+          <div aria-hidden className="shrink-0" style={{ width: compactSidebarWidth }} />
           {sidebarOverlay && (
             <div
               aria-hidden
@@ -3543,7 +3555,7 @@ export function App() {
       <motion.aside
         initial={false}
         animate={{
-          width: effectiveCompact ? 68 : 220,
+          width: effectiveCompact ? compactSidebarWidth : 220,
           opacity: 1,
         }}
         transition={BEUI_SPRING_SHEET}
@@ -3948,11 +3960,11 @@ export function App() {
                       <img
                         src={it.coverUrl}
                         alt=""
-                        className={`${effectiveCompact ? 'w-8 h-8 rounded-lg' : 'w-6 h-6 rounded-md'} object-cover shrink-0 border border-white/[0.08]`}
+                        className={`${effectiveCompact ? 'w-8 h-8 rounded-lg' : 'w-6 h-6 rounded-md'} object-cover shrink-0 border border-[var(--border-subtle)]`}
                       />
                     ) : (
                       <span
-                        className={`${effectiveCompact ? 'w-8 h-8 rounded-lg' : 'w-6 h-6 rounded-md'} shrink-0 flex items-center justify-center bg-white/[0.05] border border-white/[0.08] text-ink-muted`}
+                        className={`${effectiveCompact ? 'w-8 h-8 rounded-lg' : 'w-6 h-6 rounded-md'} shrink-0 flex items-center justify-center bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-ink-muted`}
                       >
                         {it.kind === 'song' ? (
                           <Music2 className="w-3.5 h-3.5" />
@@ -4142,7 +4154,7 @@ export function App() {
                     ? '收起为仅图标栏'
                     : 'Collapse to Icons'
               }
-              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer shrink-0"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer shrink-0"
             >
               {effectiveCompact ? (
                 <PanelLeftOpen className="w-4 h-4" />

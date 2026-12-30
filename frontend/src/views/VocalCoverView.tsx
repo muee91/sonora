@@ -1694,7 +1694,7 @@ export function VocalCoverView({
                   <ConcentricCard level="recessed" padding="sm" className="space-y-2 shrink-0">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <FileAudio className="w-4 h-4 text-amber-300 shrink-0" />
+                        <FileAudio className="w-4 h-4 text-[var(--status-amber-ink)] shrink-0" />
                         <span className="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
                           {displaySourceName}
                         </span>
@@ -1978,7 +1978,7 @@ export function VocalCoverView({
                                     ? '非整八度半音将自动对伴奏同步移调以防跑调，追求纯原伴奏建议选 ±12'
                                     : 'Non-octave shift also transposes backing track to stay in key; use ±12 for untouched backing'
                                 }
-                                className="text-[9.5px] px-1.5 py-0.25 rounded-lg bg-amber-500/12 text-amber-300 border border-amber-400/25"
+                                className="text-[9.5px] px-1.5 py-0.25 rounded-lg bg-amber-500/12 text-[var(--status-amber-ink)] border border-amber-400/25"
                               >
                                 {isZh ? '伴奏同步移调' : 'Transposes backing'}
                               </span>
@@ -2135,9 +2135,9 @@ export function VocalCoverView({
                         }
                       >
                         {transcribingRef ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--status-amber-ink)]" />
                         ) : (
-                          <Wand2 className="w-3.5 h-3.5 text-amber-300" />
+                          <Wand2 className="w-3.5 h-3.5 text-[var(--status-amber-ink)]" />
                         )}
                         <span>{isZh ? '智能识别' : 'Auto ASR'}</span>
                       </PillButton>

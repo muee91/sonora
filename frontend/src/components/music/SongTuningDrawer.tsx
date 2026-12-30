@@ -880,7 +880,7 @@ export function SongTuningPanel({
                   soundEnabled={soundEnabled}
                   value={String(loopDepth) as '1' | '2' | '3'}
                   onChange={(v) => setLoopDepth(Number(v) as 1 | 2 | 3)}
-                  activeTextClassName="text-amber-300"
+
                   className="w-full grid grid-cols-3"
                   options={[
                     { value: '1', label: isZh ? '1 · 极速' : '1 · Fast' },
@@ -900,7 +900,7 @@ export function SongTuningPanel({
                   soundEnabled={soundEnabled}
                   value={aceMusicSampler}
                   onChange={setAceMusicSampler}
-                  activeTextClassName="text-amber-300"
+
                   className="w-full grid grid-cols-2"
                   options={[
                     { value: 'ab3', label: isZh ? 'AB3（推荐）' : 'AB3 (Default)' },

@@ -187,7 +187,7 @@ export function CommandPalette({
         label: isZh ? '长篇剧本工作台' : 'Longform Script Studio',
         hint: isZh ? '多角色对白 · 剧本润色 · 批量合成' : 'Multi-role script · Polishing · Batch render',
         keywords: 'longform script director 剧本 长篇 导演',
-        icon: <BookOpenText className="w-4 h-4 text-amber-300" />,
+        icon: <BookOpenText className="w-4 h-4 text-[var(--status-amber-ink)]" />,
         run: () => onNavigate('studio', 'longform'),
       },
       {
@@ -288,7 +288,7 @@ export function CommandPalette({
         label: isZh ? '配置 AI 写词与大模型 (Qwen / DeepSeek / Ollama)' : 'Configure AI Lyrics & LLM (Qwen / DeepSeek / Ollama)',
         hint: isZh ? '引擎与设置 · 离线写词或第三方接口' : 'Settings → Engines & Models · Offline LLM or API',
         keywords: 'llm qwen deepseek ollama openai api key 写词 大模型 导演',
-        icon: <Sparkles className="w-4 h-4 text-amber-300" />,
+        icon: <Sparkles className="w-4 h-4 text-[var(--status-amber-ink)]" />,
         run: () => (onOpenSettings ? onOpenSettings('llm') : onNavigate('settings')),
       },
       {

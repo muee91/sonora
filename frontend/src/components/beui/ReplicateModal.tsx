@@ -321,7 +321,7 @@ export function ReplicateModal({
                     1. {isZh ? '参考人声样本（10–30 秒）' : 'Reference Vocal Sample (10–30s)'}
                   </span>
                   {sourceBlob && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--status-emerald-ink)]">
                       <Check className="w-3 h-3" /> {sourceLabel}
                     </span>
                   )}
@@ -381,12 +381,12 @@ export function ReplicateModal({
                     2. {isZh ? '本人朗读授权声明' : 'Spoken Consent Statement'}
                   </span>
                   {consentBlob && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--status-emerald-ink)]">
                       <Check className="w-3 h-3" /> {consentLabel}
                     </span>
                   )}
                 </div>
-                <p className="text-[12px] text-amber-200/90 bg-amber-500/8 border border-amber-400/20 rounded-xl px-3 py-2 mb-2.5 leading-relaxed">
+                <p className="text-[12px] text-[var(--status-amber-ink)] bg-amber-500/8 border border-amber-400/20 rounded-xl px-3 py-2 mb-2.5 leading-relaxed">
                   “{CONSENT_PHRASES[lang]}”
                 </p>
                 <div className="flex items-center gap-2">

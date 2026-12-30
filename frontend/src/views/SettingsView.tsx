@@ -45,10 +45,8 @@ import {
 } from 'lucide-react'
 import {
   BEUI_SPRING_DISCLOSURE,
-  BEUI_SPRING_GENTLE,
   BEUI_SPRING_SNAPPY,
   BEUI_SPRING_TACTILE,
-  ConcentricCard,
   CoverGalleryPicker,
   PillButton,
   SlidingTabs,
@@ -1275,7 +1273,7 @@ function LiveProgressBar({
         <TextShimmer duration={2.2} className="text-[12px] truncate max-w-full">
           {stageLabel}
         </TextShimmer>
-        <span className="font-mono-tabular text-amber-300 shrink-0 inline-flex items-baseline gap-1">
+        <span className="font-mono-tabular text-[var(--status-amber-ink)] shrink-0 inline-flex items-baseline gap-1">
           {metricParts.length > 0 && <span>{metricParts.join(' · ')}</span>}
           {!isQueued && metricParts.length > 0 && <span className="opacity-65">·</span>}
           {!isQueued && <SlidingNumber value={`${pct}%`} />}
@@ -3488,8 +3486,8 @@ export function SettingsView({
                               <div
                                 className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-[12px] ${
                                   llmTestResult.ok
-                                    ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-300'
-                                    : 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                                    ? 'bg-emerald-500/10 border-emerald-400/30 text-[var(--status-emerald-ink)]'
+                                    : 'bg-rose-500/10 border-rose-500/25 text-[var(--status-rose-ink)]'
                                 }`}
                               >
                                 {llmTestResult.ok ? (
@@ -3508,7 +3506,7 @@ export function SettingsView({
                             )}
 
                             {modelFetchError && (
-                              <div className="px-3 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[12px] text-rose-300">
+                              <div className="px-3 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[12px] text-[var(--status-rose-ink)]">
                                 {modelFetchError}
                               </div>
                             )}
@@ -3570,14 +3568,14 @@ export function SettingsView({
                                           }}
                                           className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left font-mono-tabular text-[12px] transition-colors cursor-pointer min-w-0 ${
                                             selected
-                                              ? 'bg-amber-500/16 border-amber-400/45 text-amber-200'
+                                              ? 'bg-amber-500/16 border-amber-400/45 text-[var(--status-amber-ink)]'
                                               : 'bg-white/[0.02] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
                                           }`}
                                           title={mId}
                                         >
                                           <span className="truncate">{mId}</span>
                                           {selected && (
-                                            <Check className="w-3 h-3 text-amber-300 shrink-0" />
+                                            <Check className="w-3 h-3 text-[var(--status-amber-ink)] shrink-0" />
                                           )}
                                         </button>
                                       )
@@ -3655,12 +3653,12 @@ export function SettingsView({
                                         </SelectContent>
                                       </Select>
                                       {localInstalled ? (
-                                        <span className="inline-flex items-center gap-1 text-[12px] font-mono-tabular px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-emerald-300">
+                                        <span className="inline-flex items-center gap-1 text-[12px] font-mono-tabular px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-[var(--status-emerald-ink)]">
                                           <Check className="w-3 h-3" />
                                           {isZh ? '已就绪 · 离线免 Key' : 'Ready · Offline'}
                                         </span>
                                       ) : (
-                                        <span className="text-[12px] font-mono-tabular px-2 py-0.5 rounded-full bg-amber-500/12 border border-amber-400/30 text-amber-300">
+                                        <span className="text-[12px] font-mono-tabular px-2 py-0.5 rounded-full bg-amber-500/12 border border-amber-400/30 text-[var(--status-amber-ink)]">
                                           {isZh
                                             ? `未下载 · ${activeLocalLlmTier.size_gb.toFixed(1)} GB`
                                             : `Missing · ${activeLocalLlmTier.size_gb.toFixed(1)} GB`}
@@ -3680,9 +3678,9 @@ export function SettingsView({
                                       onClick={() => void handleTestLlmConnection()}
                                     >
                                       {testingLlm ? (
-                                        <Loader2 className="w-3 h-3 animate-spin text-amber-300" />
+                                        <Loader2 className="w-3 h-3 animate-spin text-[var(--status-amber-ink)]" />
                                       ) : (
-                                        <Plug className="w-3 h-3 text-emerald-300" />
+                                        <Plug className="w-3 h-3 text-[var(--status-emerald-ink)]" />
                                       )}
                                       <span>{isZh ? '测试连接' : 'Test Connection'}</span>
                                     </PillButton>
@@ -3788,7 +3786,7 @@ export function SettingsView({
                                         }}
                                         className={`h-7 px-2.5 rounded-full border font-mono-tabular text-[12px] transition-colors cursor-pointer ${
                                           active
-                                            ? 'bg-amber-500/18 border-amber-400/50 text-amber-200'
+                                            ? 'bg-amber-500/18 border-amber-400/50 text-[var(--status-amber-ink)]'
                                             : 'bg-white/[0.03] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-white/[0.16]'
                                         }`}
                                       >
@@ -3889,7 +3887,7 @@ export function SettingsView({
                                             }}
                                             className={`h-7 px-2.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer ${
                                               active
-                                                ? 'bg-amber-500/18 border-amber-400/45 text-amber-200'
+                                                ? 'bg-amber-500/18 border-amber-400/45 text-[var(--status-amber-ink)]'
                                                 : 'bg-white/[0.03] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-white/[0.18]'
                                             }`}
                                           >
@@ -3907,9 +3905,9 @@ export function SettingsView({
                                       onClick={() => void handleDiscoverLocalLlm()}
                                     >
                                       {discoveringLocal ? (
-                                        <Loader2 className="w-3 h-3 animate-spin text-amber-300" />
+                                        <Loader2 className="w-3 h-3 animate-spin text-[var(--status-amber-ink)]" />
                                       ) : (
-                                        <Radar className="w-3 h-3 text-amber-300" />
+                                        <Radar className="w-3 h-3 text-[var(--status-amber-ink)]" />
                                       )}
                                       <span>
                                         {discoveringLocal
@@ -3974,7 +3972,7 @@ export function SettingsView({
                                                   'success',
                                                 )
                                               }}
-                                              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-400/30 text-[12px] font-mono-tabular text-emerald-200 transition-colors cursor-pointer"
+                                              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-400/30 text-[12px] font-mono-tabular text-[var(--status-emerald-ink)] transition-colors cursor-pointer"
                                             >
                                               <span className="opacity-70">{item.source}</span>
                                               <span>{item.name}</span>
@@ -4011,7 +4009,7 @@ export function SettingsView({
                                     <div className="h-5 flex items-center justify-between gap-2">
                                       <label className="text-[12px] text-[var(--ink-muted)]">API Key</label>
                                       {backend.has_llm_api_key ? (
-                                        <span className="inline-flex items-center gap-1 h-5 text-[12px] font-mono-tabular px-2 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-emerald-300">
+                                        <span className="inline-flex items-center gap-1 h-5 text-[12px] font-mono-tabular px-2 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-[var(--status-emerald-ink)]">
                                           <ShieldCheck className="w-3 h-3" />
                                           {backend.llm_api_key_masked || (isZh ? '已配置' : 'Saved')}
                                         </span>
@@ -4071,7 +4069,7 @@ export function SettingsView({
                                           soundEnabled={soundEnabled}
                                           onClick={() => void handleClearLlmKey()}
                                         >
-                                          <span className="text-rose-300">
+                                          <span className="text-[var(--status-rose-ink)]">
                                             {isZh ? '清除' : 'Clear'}
                                           </span>
                                         </PillButton>
@@ -4648,7 +4646,7 @@ export function SettingsView({
                                       type="button"
                                       disabled={Boolean(addonBusyIds[id])}
                                       onClick={() => handleAddonCancel(id)}
-                                      className="text-amber-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer disabled:opacity-50"
+                                      className="text-amber-400 hover:text-[var(--status-amber-ink)] underline underline-offset-2 cursor-pointer disabled:opacity-50"
                                     >
                                       {queued
                                         ? isZh ? '取消排队' : 'Cancel'
@@ -4664,7 +4662,7 @@ export function SettingsView({
                           familyErrors.map(({ id, inst }) => (
                             <div
                               key={`err-${id}`}
-                              className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5"
+                              className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-[var(--status-rose-ink)] bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5"
                             >
                               <span className="truncate">
                                 {`${isZh ? ADDON_UI_META[id].titleZh : ADDON_UI_META[id].titleEn}：${inst?.error}`}
@@ -4693,7 +4691,7 @@ export function SettingsView({
                             className="overflow-hidden"
                           >
                             <div className="px-2.5 pb-2.5">
-                              <div className="beui-disclosure model-family">
+                              <div className="model-family">
                                 <div className="space-y-1">
                               {familyKey === 'song' && (
                                 <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs text-ink-muted">
@@ -4948,7 +4946,7 @@ export function SettingsView({
                                       </div>
                                     )}
                                     {isError && (
-                                      <div className="mt-2 ml-12 flex items-center justify-between gap-2 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
+                                      <div className="mt-2 ml-12 flex items-center justify-between gap-2 text-[12px] text-[var(--status-rose-ink)] bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
                                         <span className="truncate">{inst?.error}</span>
                                         <button
                                           type="button"
@@ -4992,11 +4990,9 @@ export function SettingsView({
                       <h2 className="px-0.5 font-display text-sm font-semibold text-ink-secondary">
                         {isZh ? '本地核心引擎与模型' : 'Local Engines & Models'}
                       </h2>
-                      <ConcentricCard
-                        level="outer"
-                        padding="md"
+                      <div
                         data-testid="settings-models-offline"
-                        className="flex flex-wrap items-center justify-between gap-3"
+                        className="model-card p-5 flex flex-wrap items-center justify-between gap-3"
                       >
                         <div className="space-y-1 min-w-0">
                           <div className="text-[13.5px] font-semibold text-ink-primary">
@@ -5017,7 +5013,7 @@ export function SettingsView({
                           <RefreshCw className="w-3 h-3" />
                           <span>{isZh ? '重新连接' : 'Retry'}</span>
                         </PillButton>
-                      </ConcentricCard>
+                      </div>
                     </section>
                   )
                 }
@@ -5221,7 +5217,7 @@ export function SettingsView({
                               />
                             )}
                             {breezeStatus?.install?.state === 'error' && breezeStatus.install.error && (
-                              <p className="mt-2.5 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+                              <p className="mt-2.5 text-[12px] text-[var(--status-rose-ink)] bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
                                 {breezeStatus.install.error}
                               </p>
                             )}
@@ -5437,7 +5433,7 @@ export function SettingsView({
                                 />
                               )}
                               {sfxStatus?.install?.state === 'error' && sfxStatus.install.error && (
-                                <p className="mt-2.5 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+                                <p className="mt-2.5 text-[12px] text-[var(--status-rose-ink)] bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
                                   {sfxStatus.install.error}
                                 </p>
                               )}
@@ -5456,7 +5452,7 @@ export function SettingsView({
                                   <div className="px-2.5 pb-2.5">
                                     <div
                                       data-settings-target="stable_audio_f16"
-                                      className={`beui-disclosure model-family transition-colors ${
+                                      className={`model-family transition-colors ${
                                         highlightedTarget === 'stable_audio_f16'
                                           ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
                                           : ''
@@ -6214,7 +6210,7 @@ export function SettingsView({
                                   />
                                 )}
                                 {isThisError && (
-                                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
+                                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-[var(--status-rose-ink)] bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
                                     <span className="truncate">{inst?.error}</span>
                                     <button
                                       type="button"
@@ -6607,7 +6603,7 @@ export function SettingsView({
                                   />
                                 )}
                                 {isError && (
-                                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
+                                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-[var(--status-rose-ink)] bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
                                     <span className="truncate">{inst?.error}</span>
                                     <button
                                       type="button"
@@ -6639,186 +6635,146 @@ export function SettingsView({
                   {isZh ? '常规与音频' : 'General & Audio'}
                 </h2>
               </div>
-              <ConcentricCard level="outer" padding="none">
-                <div className="divide-y divide-white/[0.06]">
-                  {/* Interface Language */}
-                  <div className="px-5 py-3 flex items-center justify-between gap-4">
-                    <div className="text-[13.5px] font-medium text-ink-primary">
-                      {isZh ? '界面语言' : 'Language'}
-                    </div>
-                    <div className="inline-flex items-center gap-0.5 rounded-[8px] bg-[var(--surface-recessed)] p-0.5 border border-[var(--border-subtle)] shrink-0">
-                      {(
-                        [
-                          { value: 'zh' as const, label: '中文' },
-                          { value: 'en' as const, label: 'English' },
-                        ]
-                      ).map((opt) => {
-                        const active = locale === opt.value
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => {
-                              if (!active) {
-                                playUiSound('switch', soundEnabled)
-                                setState((prev) => ({ ...prev, lang: opt.value }))
-                              }
-                            }}
-                            className={`h-7 px-3 rounded-[6px] text-[12px] font-medium transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] border border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)]'
-                                : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] border border-transparent'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        )
-                      })}
-                    </div>
+              <div className="space-y-2.5">
+                {/* Interface Language */}
+                <div className="model-card px-5 py-3.5 flex items-center justify-between gap-4">
+                  <div className="text-[13.5px] font-medium text-ink-primary">
+                    {isZh ? '界面语言' : 'Language'}
                   </div>
+                  <SlidingTabs<'zh' | 'en'>
+                    variant="segmented"
+                    size="sm"
+                    layoutId="prefs-lang"
+                    ariaLabel={isZh ? '界面语言' : 'Language'}
+                    soundEnabled={soundEnabled}
+                    value={locale}
+                    onChange={(val) => setState((prev) => ({ ...prev, lang: val }))}
+                    options={[
+                      { value: 'zh', label: '中文' },
+                      { value: 'en', label: 'English' },
+                    ]}
+                  />
+                </div>
 
-                  {/* UI Micro-Sound */}
-                  <div className="px-5 py-3 flex items-center justify-between gap-4">
-                    <div className="text-[13.5px] font-medium text-ink-primary">
-                      {isZh ? '界面微音效' : 'UI Micro-Sounds'}
-                    </div>
-                    <Switch
+                {/* UI Micro-Sound */}
+                <div className="model-card px-5 py-3.5 flex items-center justify-between gap-4">
+                  <div className="text-[13.5px] font-medium text-ink-primary">
+                    {isZh ? '界面微音效' : 'UI Micro-Sounds'}
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={soundEnabled}
+                    ariaLabel={isZh ? '界面微音效' : 'UI Micro-Sounds'}
+                    onCheckedChange={(next) => {
+                      setState((prev) => ({ ...prev, uiSound: next }))
+                      if (next) playUiSound('spark', true)
+                    }}
+                  />
+                </div>
+
+                {/* Export Sample Rate */}
+                <div className="model-card px-5 py-3.5 flex items-center justify-between gap-4">
+                  <div className="text-[13.5px] font-medium text-ink-primary">
+                    {isZh ? '导出采样率' : 'Export Sample Rate'}
+                  </div>
+                  <SlidingTabs<'24000' | '44100' | '48000'>
+                    variant="segmented"
+                    size="sm"
+                    layoutId="prefs-sample-rate"
+                    ariaLabel={isZh ? '导出采样率' : 'Export Sample Rate'}
+                    soundEnabled={soundEnabled}
+                    value={String(state.sampleRate) as '24000' | '44100' | '48000'}
+                    onChange={(val) =>
+                      setState((prev) => ({ ...prev, sampleRate: Number(val) as 24000 | 44100 | 48000 }))
+                    }
+                    options={[
+                      { value: '24000', label: '24k' },
+                      { value: '44100', label: '44.1k' },
+                      { value: '48000', label: '48k' },
+                    ]}
+                  />
+                </div>
+
+                {/* Default Script Gap */}
+                <div className="model-card px-5 py-3.5 flex items-center justify-between gap-4">
+                  <div className="text-[13.5px] font-medium text-ink-primary">
+                    {isZh ? '长篇默认段间停顿' : 'Default Script Gap'}
+                  </div>
+                  <div className="shrink-0">
+                    <AdaptiveStepper
                       size="sm"
-                      checked={soundEnabled}
-                      ariaLabel={isZh ? '界面微音效' : 'UI Micro-Sounds'}
-                      onCheckedChange={(next) => {
-                        setState((prev) => ({ ...prev, uiSound: next }))
-                        if (next) playUiSound('spark', true)
-                      }}
-                    />
-                  </div>
-
-                  {/* Export Sample Rate */}
-                  <div className="px-5 py-3 flex items-center justify-between gap-4">
-                    <div className="text-[13.5px] font-medium text-ink-primary">
-                      {isZh ? '导出采样率' : 'Export Sample Rate'}
-                    </div>
-                    <div className="inline-flex items-center gap-0.5 rounded-[8px] bg-[var(--surface-recessed)] p-0.5 border border-[var(--border-subtle)] shrink-0">
-                      {(
-                        [
-                          { value: 24000 as const, label: '24k' },
-                          { value: 44100 as const, label: '44.1k' },
-                          { value: 48000 as const, label: '48k' },
-                        ]
-                      ).map((opt) => {
-                        const active = state.sampleRate === opt.value
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => {
-                              if (!active) {
-                                playUiSound('tick', soundEnabled)
-                                setState((prev) => ({ ...prev, sampleRate: opt.value }))
-                              }
-                            }}
-                            className={`h-7 px-3 rounded-[6px] font-mono-tabular text-[12px] font-medium transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] border border-[var(--seg-active-border)] [box-shadow:var(--seg-active-shadow)]'
-                                : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] border border-transparent'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Default Script Gap */}
-                  <div className="px-5 py-3 flex items-center justify-between gap-4">
-                    <div className="text-[13.5px] font-medium text-ink-primary">
-                      {isZh ? '长篇默认段间停顿' : 'Default Script Gap'}
-                    </div>
-                    <div className="shrink-0">
-                      <AdaptiveStepper
-                        size="sm"
-                        aria-label={isZh ? '长篇默认段间停顿' : 'Default Script Gap'}
-                        min={0.1}
-                        max={1.5}
-                        step={0.05}
-                        value={Number(state.defaultGapSec.toFixed(2))}
-                        formatValueText={(v) => `${v.toFixed(2)}s`}
-                        onValueChange={(v) =>
-                          setState((prev) => ({ ...prev, defaultGapSec: Number(v.toFixed(2)) }))
-                        }
-                      >
-                        <AdaptiveStepperDecrement />
-                        <AdaptiveStepperValue>{`${state.defaultGapSec.toFixed(2)}s`}</AdaptiveStepperValue>
-                        <AdaptiveStepperIncrement />
-                      </AdaptiveStepper>
-                    </div>
-                  </div>
-
-                  {/* ASR Priority Strategy */}
-                  <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[13.5px] font-medium text-ink-primary">
-                        {isZh ? '语音识别优先引擎' : 'ASR Priority Engine'}
-                      </div>
-                      <div className="text-[12px] text-ink-muted mt-0.5">
-                        {isZh
-                          ? '克隆参考音转写与录音改词切分时的识别策略。「自动」仅用本地 Qwen3-ASR，云端引擎需手动选择'
-                          : 'Speech recognition for clone transcripts & ADR. “Auto” uses local Qwen3-ASR only; pick a cloud engine explicitly'}
-                      </div>
-                    </div>
-                    <Select
-                      value={state.asrEngine}
-                      onValueChange={(val) => {
-                        playUiSound('switch', soundEnabled)
-                        setState((prev) => ({
-                          ...prev,
-                          asrEngine: val as AsrEngine,
-                        }))
-                      }}
-                      className="w-[270px] shrink-0"
+                      aria-label={isZh ? '长篇默认段间停顿' : 'Default Script Gap'}
+                      min={0.1}
+                      max={1.5}
+                      step={0.05}
+                      value={Number(state.defaultGapSec.toFixed(2))}
+                      formatValueText={(v) => `${v.toFixed(2)}s`}
+                      onValueChange={(v) =>
+                        setState((prev) => ({ ...prev, defaultGapSec: Number(v.toFixed(2)) }))
+                      }
                     >
-                      <SelectTrigger
-                        aria-label={`${isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}: ${
-                          state.asrEngine === 'qwen3_asr'
-                            ? isZh ? '本地 Qwen3-ASR + 对齐' : 'Local Qwen3-ASR + Aligner'
-                            : state.asrEngine === 'gemini_transcribe'
-                              ? isZh ? '云端 Gemini Transcribe' : 'Cloud Gemini Transcribe'
-                              : state.asrEngine === 'openai_transcribe'
-                                ? isZh ? '云端 OpenAI Transcribe' : 'Cloud OpenAI Transcribe'
-                                : isZh ? '自动（仅本地识别）' : 'Auto (local only)'
-                        }`}
-                        title={isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}
-                        className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="auto">
-                          {isZh
-                            ? '自动（仅本地识别）'
-                            : 'Auto (local only)'}
-                        </SelectItem>
-                        <SelectItem value="qwen3_asr">
-                          {isZh
-                            ? '本地 Qwen3-ASR + 对齐'
-                            : 'Local Qwen3-ASR + Aligner'}
-                        </SelectItem>
-                        <SelectItem value="gemini_transcribe">
-                          {isZh
-                            ? '云端 Gemini Transcribe'
-                            : 'Cloud Gemini Transcribe'}
-                        </SelectItem>
-                        <SelectItem value="openai_transcribe">
-                          {isZh
-                            ? '云端 OpenAI Transcribe (gpt-transcribe)'
-                            : 'Cloud OpenAI Transcribe (gpt-transcribe)'}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
+                      <AdaptiveStepperDecrement />
+                      <AdaptiveStepperValue>{`${state.defaultGapSec.toFixed(2)}s`}</AdaptiveStepperValue>
+                      <AdaptiveStepperIncrement />
+                    </AdaptiveStepper>
                   </div>
                 </div>
-              </ConcentricCard>
+
+                {/* ASR Priority Strategy */}
+                <div className="model-card px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-medium text-ink-primary">
+                      {isZh ? '语音识别优先引擎' : 'ASR Priority Engine'}
+                    </div>
+                    <div className="text-[12px] text-ink-muted mt-0.5">
+                      {isZh
+                        ? '克隆参考音转写与录音改词切分时的识别策略。「自动」仅用本地 Qwen3-ASR，云端引擎需手动选择'
+                        : 'Speech recognition for clone transcripts & ADR. “Auto” uses local Qwen3-ASR only; pick a cloud engine explicitly'}
+                    </div>
+                  </div>
+                  <Select
+                    value={state.asrEngine}
+                    onValueChange={(val) => {
+                      playUiSound('switch', soundEnabled)
+                      setState((prev) => ({
+                        ...prev,
+                        asrEngine: val as AsrEngine,
+                      }))
+                    }}
+                    className="w-[240px] shrink-0"
+                  >
+                    <SelectTrigger
+                      aria-label={`${isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}: ${
+                        state.asrEngine === 'qwen3_asr'
+                          ? isZh ? '本地 Qwen3-ASR + 对齐' : 'Local Qwen3-ASR + Aligner'
+                          : state.asrEngine === 'gemini_transcribe'
+                            ? isZh ? '云端 Gemini Transcribe' : 'Cloud Gemini Transcribe'
+                            : state.asrEngine === 'openai_transcribe'
+                              ? isZh ? '云端 OpenAI Transcribe' : 'Cloud OpenAI Transcribe'
+                              : isZh ? '自动（仅本地识别）' : 'Auto (local only)'
+                      }`}
+                      title={isZh ? '选择语音识别引擎' : 'Select speech recognition engine'}
+                      className="h-8 px-3.5 text-[12px] bg-surface-inner border-border-default"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end" className="min-w-[240px]">
+                      <SelectItem value="auto" className="whitespace-nowrap">
+                        {isZh ? '自动（仅本地识别）' : 'Auto (local only)'}
+                      </SelectItem>
+                      <SelectItem value="qwen3_asr" className="whitespace-nowrap">
+                        {isZh ? '本地 Qwen3-ASR + 对齐' : 'Local Qwen3-ASR + Aligner'}
+                      </SelectItem>
+                      <SelectItem value="gemini_transcribe" className="whitespace-nowrap">
+                        {isZh ? '云端 Gemini Transcribe' : 'Cloud Gemini Transcribe'}
+                      </SelectItem>
+                      <SelectItem value="openai_transcribe" className="whitespace-nowrap">
+                        {isZh ? '云端 OpenAI Transcribe' : 'Cloud OpenAI Transcribe'}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
 
               <div
                 data-settings-target="remote"
@@ -6856,7 +6812,7 @@ export function SettingsView({
                   {isZh ? '自动写入新生成歌曲' : 'Auto-applied to new songs'}
                 </span>
               </div>
-              <ConcentricCard level="outer" padding="md" className="space-y-4">
+              <div className="model-card p-5 space-y-4">
                 <div className="flex items-center gap-4">
                   <button
                     type="button"
@@ -7214,7 +7170,7 @@ export function SettingsView({
                     ? '生成时自动写入 WAV 文字标签；导出 MP3 / FLAC 可内嵌封面。'
                     : 'Auto-written to WAV tags on generation; embedded cover on MP3 / FLAC export.'}
                 </p>
-              </ConcentricCard>
+              </div>
             </div>
           )}
 

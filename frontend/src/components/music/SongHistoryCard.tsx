@@ -134,10 +134,10 @@ export function SongHistoryCard({ item, actions }: {
             <img
               src={coverThumb}
               alt=""
-              className="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/[0.08]"
+              className="w-10 h-10 rounded-lg object-cover shrink-0 border border-[var(--border-subtle)]"
             />
           ) : (
-            <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-ink-muted shrink-0">
+            <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-[var(--border-subtle)] flex items-center justify-center text-ink-muted shrink-0">
               <Music2 className="w-4 h-4" />
             </div>
           )}
@@ -169,7 +169,7 @@ export function SongHistoryCard({ item, actions }: {
                 aria-label={isZh ? `导出 ${displayTitle}` : `Export ${displayTitle}`}
                 title={isZh ? '快捷导出 WAV / MP3 / FLAC' : 'Quick Export WAV / MP3 / FLAC'}
                 onClick={(e) => e.stopPropagation()}
-                className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-amber-300 hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-50"
+                className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-[var(--status-amber-ink)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer disabled:opacity-50"
               >
                 {exportingKeys[`song:${item.id}`] ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -661,8 +661,8 @@ export function SongHistoryCard({ item, actions }: {
             }}
             className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
               item.rating === 'like'
-                ? 'bg-amber-500/18 text-amber-300'
-                : 'text-ink-muted hover:text-amber-300 hover:bg-white/[0.07]'
+                ? 'bg-amber-500/18 text-[var(--status-amber-ink)]'
+                : 'text-ink-muted hover:text-[var(--status-amber-ink)] hover:bg-[var(--surface-hover)]'
             }`}
           >
             <ThumbsUp className="w-3 h-3" />
@@ -684,8 +684,8 @@ export function SongHistoryCard({ item, actions }: {
             }}
             className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
               item.rating === 'dislike'
-                ? 'bg-rose-500/18 text-rose-300'
-                : 'text-ink-muted hover:text-rose-300 hover:bg-white/[0.07]'
+                ? 'bg-rose-500/18 text-[var(--status-rose-ink)]'
+                : 'text-ink-muted hover:text-[var(--status-rose-ink)] hover:bg-[var(--surface-hover)]'
             }`}
           >
             <ThumbsDown className="w-3 h-3" />
@@ -1271,7 +1271,7 @@ export function SongHistoryCard({ item, actions }: {
                           })
                         }
                       }}
-                      className="min-w-0 flex-1 inline-flex items-center gap-1.5 text-ink-primary hover:text-amber-300 cursor-pointer"
+                      className="min-w-0 flex-1 inline-flex items-center gap-1.5 text-ink-primary hover:text-[var(--status-amber-ink)] cursor-pointer"
                     >
                       {stPlaying ? (
                         <Pause className="w-3 h-3 shrink-0 fill-current text-amber-400" />

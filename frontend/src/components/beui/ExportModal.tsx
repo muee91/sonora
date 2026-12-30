@@ -190,7 +190,7 @@ export function ExportModal({
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300">
+                <div className="w-9 h-9 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-[var(--status-amber-ink)]">
                   <Package className="w-5 h-5" />
                 </div>
                 <div>
@@ -214,7 +214,7 @@ export function ExportModal({
             </div>
 
             {missingCount > 0 && (
-              <div className="mb-4 px-3.5 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
+              <div className="mb-4 px-3.5 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-[var(--status-amber-ink)]">
                 {isZh
                   ? `提示：当前剧本有 ${missingCount} 句尚未合成，导出整片前需全部生成。`
                   : `Note: ${missingCount} segment(s) are not yet synthesized.`}

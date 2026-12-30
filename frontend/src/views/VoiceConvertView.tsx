@@ -1137,7 +1137,7 @@ export function VoiceConvertView({
               <span className="text-[var(--ink-muted)]">
                 {isZh ? '精修步数 (Flow Steps)' : 'Flow Steps'}
               </span>
-              <span className="font-mono-tabular font-semibold text-amber-300">
+              <span className="font-mono-tabular font-semibold text-[var(--status-amber-ink)]">
                 {numInferenceSteps}
               </span>
             </div>
@@ -1154,7 +1154,7 @@ export function VoiceConvertView({
                     }}
                     className={`h-7 px-2.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer truncate ${
                       active
-                        ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                        ? 'bg-amber-500/15 border-amber-400/40 text-[var(--status-amber-ink)]'
                         : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
@@ -1283,7 +1283,7 @@ export function VoiceConvertView({
                   playUiSound('tick', soundEnabled)
                   setSeed(String(Math.floor(10000 + Math.random() * 89999)))
                 }}
-                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer"
+                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--status-amber-ink)] hover:border-amber-400/35 cursor-pointer"
               >
                 <Dices className="w-3.5 h-3.5" />
               </button>
@@ -1949,7 +1949,7 @@ export function VoiceConvertView({
                               </span>
                             )}
                             {item.preclean && (
-                              <span className="text-[12px] px-1.5 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-300 border border-emerald-400/25">
+                              <span className="text-[12px] px-1.5 py-0.5 rounded-lg bg-emerald-500/12 text-[var(--status-emerald-ink)] border border-emerald-400/25">
                                 {isZh ? '预清理' : 'Clean'}
                               </span>
                             )}
@@ -2144,7 +2144,7 @@ export function VoiceConvertView({
                                 }))
                               }}
                               aria-label={txt(COPY.a11y.deleteTake, isZh)}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--status-rose-ink)] hover:bg-rose-500/10 cursor-pointer transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

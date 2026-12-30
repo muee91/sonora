@@ -628,7 +628,7 @@ export function SheetMusicDrawer({
               {headerMeta.meter && <span>· M:{headerMeta.meter}</span>}
               {headerMeta.tempo && <span>· Q:{headerMeta.tempo}</span>}
               {beatGrid && (
-                <span className="px-1.5 py-0.25 rounded-md bg-amber-500/15 border border-amber-400/35 text-amber-300">
+                <span className="px-1.5 py-0.25 rounded-md bg-amber-500/15 border border-amber-400/35 text-[var(--status-amber-ink)]">
                   {beatGrid.bpm.toFixed(1)} BPM · {beatGrid.meter} · {beatGrid.beats.length} {isZh ? '拍' : 'beats'}
                 </span>
               )}
@@ -663,7 +663,7 @@ export function SheetMusicDrawer({
           soundEnabled={soundEnabled}
           value={viewMode}
           onChange={setViewMode}
-          activeTextClassName="text-amber-300"
+
           options={[
             { value: 'piano', label: isZh ? '钢琴卷帘' : 'Piano Roll' },
             { value: 'score', label: isZh ? '五线谱' : 'Score' },
@@ -674,7 +674,7 @@ export function SheetMusicDrawer({
         <div className="flex items-center gap-2">
           {audioUrl && (
             transcribing ? (
-              <div className="inline-flex items-center gap-2 h-7 pl-2 pr-1 rounded-full bg-amber-500/12 border border-amber-400/35 text-[11.5px] text-amber-300">
+              <div className="inline-flex items-center gap-2 h-7 pl-2 pr-1 rounded-full bg-amber-500/12 border border-amber-400/35 text-[11.5px] text-[var(--status-amber-ink)]">
                 <StatusIcon status="syncing" size={14} decorative className="text-amber-400 shrink-0" />
                 <span className="font-mono-tabular">
                   <TextShimmer className="text-[11.5px]">
@@ -684,7 +684,7 @@ export function SheetMusicDrawer({
                 <button
                   type="button"
                   onClick={() => void handleCancelTranscribe()}
-                  className="h-5 px-2 rounded-full bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[11px] font-medium cursor-pointer"
+                  className="h-5 px-2 rounded-full bg-rose-500/20 hover:bg-rose-500/30 text-[var(--status-rose-ink)] text-[11px] font-medium cursor-pointer"
                 >
                   {isZh ? '取消' : 'Cancel'}
                 </button>
@@ -711,7 +711,7 @@ export function SheetMusicDrawer({
                   onOpenChange(false)
                   onOpenSettings?.()
                 }}
-                className="h-7 px-2.5 rounded-full border border-border-default bg-surface-inner hover:bg-surface-hover text-[11px] text-ink-secondary hover:text-amber-300 transition-colors cursor-pointer"
+                className="h-7 px-2.5 rounded-full border border-border-default bg-surface-inner hover:bg-surface-hover text-[11px] text-ink-secondary hover:text-[var(--status-amber-ink)] transition-colors cursor-pointer"
               >
                 {isZh ? '安装 SheetSage2 扒谱 (2.5G)' : 'Install SheetSage2 (2.5G)'}
               </button>
@@ -963,7 +963,7 @@ export function SheetMusicDrawer({
               type="button"
               disabled={transposing}
               onClick={() => void handleTransposePreset(p.id)}
-              className="h-6 px-2.5 rounded-full bg-surface-inner hover:bg-amber-500/15 border border-border-subtle hover:border-amber-400/35 text-[10.5px] text-ink-secondary hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-40"
+              className="h-6 px-2.5 rounded-full bg-surface-inner hover:bg-amber-500/15 border border-border-subtle hover:border-amber-400/35 text-[10.5px] text-ink-secondary hover:text-[var(--status-amber-ink)] transition-colors cursor-pointer disabled:opacity-40"
             >
               {isZh ? p.zh : p.en}
             </button>
@@ -998,7 +998,7 @@ export function SheetMusicDrawer({
       {/* Main Content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 subtle-scroll">
         {renderError && (
-          <div className="mb-3 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[12px] text-rose-300">
+          <div className="mb-3 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[12px] text-[var(--status-rose-ink)]">
             {renderError}
           </div>
         )}

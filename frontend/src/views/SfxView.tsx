@@ -1331,7 +1331,7 @@ export function SfxView({
                   playUiSound('tick', soundEnabled)
                   updateSfx({ seed: String(Math.floor(10000 + Math.random() * 89999)) })
                 }}
-                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-amber-300 hover:border-amber-400/35 cursor-pointer"
+                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--surface-inner)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--status-amber-ink)] hover:border-amber-400/35 cursor-pointer"
               >
                 <Dices className="w-3.5 h-3.5" />
               </button>
@@ -1917,7 +1917,7 @@ export function SfxView({
                   className="w-full lg:flex-1 min-h-[120px] rounded-[10px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--border-strong)] resize-none"
                 />
                 {sfxAgentIntent && (
-                  <p className="px-1 text-[11.5px] text-amber-300/85 flex items-center gap-1.5">
+                  <p className="px-1 text-[11.5px] text-[var(--status-amber-ink)] flex items-center gap-1.5">
                     <Sparkles className="w-3 h-3 shrink-0" />
                     <span>
                       {isZh
@@ -2459,7 +2459,7 @@ export function SfxView({
               {/* Bottom Generate / Cancel CTA */}
               <div className="space-y-2 shrink-0">
                 {isGenerating && (
-                  <div className="flex items-center justify-between text-[12px] font-mono-tabular text-amber-300 px-1">
+                  <div className="flex items-center justify-between text-[12px] font-mono-tabular text-[var(--status-amber-ink)] px-1">
                     <span>{formatWaitPhase(accompanying ? 'accompaniment' : 'sfx', elapsedSec, isZh)}</span>
                     <span>{elapsedSec.toFixed(1)} s</span>
                   </div>
@@ -2781,7 +2781,7 @@ export function SfxView({
                                   <span>
                                     {isZh ? `${take.steps ?? 8}步` : `${take.steps ?? 8} steps`}
                                   </span>
-                                  <span className="text-white/15">·</span>
+                                  <span className="text-[var(--border-strong)]">·</span>
                                   <span>
                                     {isZh
                                       ? `贴合度 ${(take.cfgScale ?? 7).toFixed(1)}`
@@ -2790,19 +2790,19 @@ export function SfxView({
                                   </>)}
                                   {take.seed != null && (
                                     <>
-                                      <span className="text-white/15">·</span>
+                                      <span className="text-[var(--border-strong)]">·</span>
                                       <span>{isZh ? `随机号 #${take.seed}` : `Seed #${take.seed}`}</span>
                                     </>
                                   )}
                                   {take.loopCrossfade && (
                                     <>
-                                      <span className="text-white/15">·</span>
+                                      <span className="text-[var(--border-strong)]">·</span>
                                       <span className="text-amber-400/90">Loop</span>
                                     </>
                                   )}
                                   {take.duration >= 120 && (
                                     <>
-                                      <span className="text-white/15">·</span>
+                                      <span className="text-[var(--border-strong)]">·</span>
                                       <span>{formatDurationMinutes(take.duration)}</span>
                                     </>
                                   )}
@@ -2914,7 +2914,7 @@ export function SfxView({
                                     type="button"
                                     onClick={() => handleDeleteTake(take.id)}
                                     aria-label={txt(COPY.a11y.deleteTake, isZh)}
-                                    className="ml-auto w-7 h-7 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors shrink-0"
+                                    className="ml-auto w-7 h-7 rounded-full flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--status-rose-ink)] hover:bg-rose-500/10 cursor-pointer transition-colors shrink-0"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>

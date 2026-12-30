@@ -118,25 +118,15 @@ export function WaveformRangeSelector({
     }
   }
 
-  const isAmber = accent === 'amber'
-  const isEmerald = accent === 'emerald'
-  const playBtnCls = isEmerald
-    ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-300'
-    : isAmber
-      ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/35 text-amber-300'
-      : 'bg-purple-500/15 hover:bg-purple-500/25 border-purple-400/35 text-purple-300'
-  const activeBarCls = isEmerald ? 'bg-emerald-400/85' : isAmber ? 'bg-amber-400/85' : 'bg-purple-400/85'
-  const rangeBoxCls = isEmerald
-    ? 'bg-emerald-500/18 border-y border-emerald-400/45'
-    : isAmber
-      ? 'bg-amber-500/18 border-y border-amber-400/45'
-      : 'bg-purple-500/18 border-y border-purple-400/45'
-  const handleCls = isEmerald
-    ? 'bg-emerald-300 hover:bg-emerald-200'
-    : isAmber
-      ? 'bg-amber-300 hover:bg-amber-200'
-      : 'bg-purple-300 hover:bg-purple-200'
-  const labelCls = isEmerald ? 'text-emerald-200' : isAmber ? 'text-amber-200' : 'text-purple-200'
+  // Keep `accent` prop for API compatibility while routing all selection visuals
+  // through unified Sonora Amber semantic tokens across Dark & Light themes.
+  void accent
+  const playBtnCls =
+    'bg-[var(--status-amber-bg)] hover:bg-amber-500/25 border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+  const activeBarCls = 'bg-amber-500/85 dark:bg-amber-400/85'
+  const rangeBoxCls = 'bg-amber-500/18 border-y border-amber-500/45 dark:border-amber-400/45'
+  const handleCls = 'bg-amber-500 hover:bg-amber-400 dark:bg-amber-300 dark:hover:bg-amber-200'
+  const labelCls = 'text-[var(--status-amber-ink)]'
 
   const fmtMMSS = (s: number) => {
     const t = Math.max(0, Math.round(s))

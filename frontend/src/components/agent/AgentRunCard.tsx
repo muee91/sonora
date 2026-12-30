@@ -325,7 +325,7 @@ export function VerificationCard({ verification, isZh }: { verification: AgentVe
         ))}
       </div>
       {(verification.issues?.length || 0) > 0 && (
-        <div className="text-[11.5px] text-amber-300/90 leading-snug">
+        <div className="text-[11.5px] text-[var(--status-amber-ink)] leading-snug">
           {verification.issues.map((issue, i) => <div key={i}>· {issue}</div>)}
         </div>
       )}

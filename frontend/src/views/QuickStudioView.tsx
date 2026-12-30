@@ -1628,7 +1628,7 @@ export function QuickStudioView({
                     </div>
                   ) : (
                     <div className="p-4 rounded-2xl bg-amber-500/8 border border-amber-400/25 flex items-center justify-between gap-3">
-                      <span className="text-[12.5px] text-amber-200">
+                      <span className="text-[12.5px] text-[var(--status-amber-ink)]">
                         {isZh
                           ? '当前为 Gemini 云端引擎，尚未加载到可用云端音色（请检查 API Key）。'
                           : 'No Gemini cloud voices available yet — configure your API Key in Settings.'}
@@ -1669,7 +1669,7 @@ export function QuickStudioView({
               {quickMode === 'clone' && (
               <div key="qs-mode-clone" className="space-y-3">
                   {!isBreeze && (
-                    <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-amber-200">
+                    <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-[12.5px] text-[var(--status-amber-ink)]">
                       <span>
                         {isZh
                           ? '本地零样本克隆无需录制口播核验，仅限本人或已获明确授权的人声素材；或使用 Gemini 授权克隆。'
@@ -1908,7 +1908,7 @@ export function QuickStudioView({
                                 setCloneCleanAudio('')
                                 setCloneDenoiseStrength((s) => (s === 'standard' ? 'strong' : 'standard'))
                               }}
-                              className="h-7 px-2 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-secondary)] hover:text-white cursor-pointer"
+                              className="h-7 px-2 rounded-full bg-[var(--surface-recessed)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
                               title={isZh ? '切换标准 / 强力降噪' : 'Toggle denoise strength'}
                             >
                               {cloneDenoiseStrength === 'strong'
@@ -2007,7 +2007,7 @@ export function QuickStudioView({
                             type="button"
                             disabled={cloneRetranscribing}
                             onClick={handleRetranscribeCloneRef}
-                            className="inline-flex items-center gap-1 text-[12px] text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
+                            className="inline-flex items-center gap-1 text-[12px] text-[var(--status-amber-ink)] hover:text-[var(--status-amber-ink)] cursor-pointer disabled:opacity-50"
                           >
                             <RefreshCw className={`w-3 h-3 ${cloneRetranscribing ? 'animate-spin' : ''}`} />
                             <span>{isZh ? '重识' : 'Re-ASR'}</span>
@@ -2176,7 +2176,7 @@ export function QuickStudioView({
                   {/* 4-Way Cast Arena Candidates */}
                   {arenaCandidates.length > 0 && (
                     <div className="pt-1 space-y-2">
-                      <div className="flex items-center justify-between text-[12px] text-amber-300 px-1">
+                      <div className="flex items-center justify-between text-[12px] text-[var(--status-amber-ink)] px-1">
                         <span className="inline-flex items-center gap-1.5 font-medium">
                           <Trophy className="w-3.5 h-3.5" />
                           {isZh
@@ -2198,7 +2198,7 @@ export function QuickStudioView({
                             >
                               <div className="flex items-center justify-between gap-2 mb-2">
                                 <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                                  <span className="font-mono-tabular text-amber-300 mr-1.5">
+                                  <span className="font-mono-tabular text-[var(--status-amber-ink)] mr-1.5">
                                     [{idx + 1}] {c.slot}
                                   </span>
                                   {c.angle}
@@ -3155,7 +3155,7 @@ export function QuickStudioView({
                                 onClick={() => handleDeleteTake(take.id)}
                                 aria-label={txt(COPY.a11y.deleteTake, isZh)}
                                 title={txt(COPY.a11y.deleteTake, isZh)}
-                                className="shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                                className="shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-ink-muted hover:text-[var(--status-rose-ink)] hover:bg-rose-500/10 cursor-pointer transition-colors"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
