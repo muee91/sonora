@@ -129,7 +129,31 @@ const PREVIEW_CHUNK_FRAMES = 96000 // 2s per HTTP fetch (~768KB) to avoid main-t
 const PREVIEW_INITIAL_BUFFER_SEC = 3 // Start playing after 3s buffered
 const PREVIEW_MAX_BUFFER_SEC = 14 // Adaptive cap if generation dips below real time
 const PREVIEW_LEAD_SEC = 0.25 // 250ms CoreAudio scheduling cushion
-const PREVIEW_MAKEUP_GAIN = 2.0 // +6.0 dB makeup for unnormalized raw audio.f32 live preview
+const PREVIEW_MAKEUP_GAIN = 1.45 // +3.2 dB makeup for unnormalized raw audio.f32 live preview
+
+/**
+ * Memoryless soft-clip transfer curve for the 4x-oversampled WaveShaperNode safety stage.
+ * Linear within |x| <= 0.78, smooth exponential knee up to +-0.94 so compressor attack
+ * transients never hard-clip the DAC at 0 dBFS.
+ */
+export function createPreviewSoftClipCurve(samples = 4096): Float32Array<ArrayBuffer> {
+  const n = Math.max(2, samples | 0)
+  const buf = new ArrayBuffer(n * 4)
+  const curve = new Float32Array(buf)
+  const knee = 0.78
+  const ceiling = 0.94
+  const room = ceiling - knee
+  for (let i = 0; i < n; i += 1) {
+    const x = (2 * i) / (n - 1) - 1
+    const ax = Math.abs(x)
+    if (ax <= knee) {
+      curve[i] = x
+    } else {
+      curve[i] = Math.sign(x) * (ceiling - room * Math.exp(-(ax - knee) / room))
+    }
+  }
+  return curve
+}
 
 class Preview {
   context?: AudioContext
@@ -146,18 +170,25 @@ class Preview {
     if (play && typeof AudioContext !== 'undefined') {
       const connectOutput = (ctx: AudioContext, gain: GainNode) => {
         gain.gain.value = PREVIEW_MAKEUP_GAIN * this.volume
+        let tail: AudioNode = gain
         if (typeof ctx.createDynamicsCompressor === 'function') {
           const limiter = ctx.createDynamicsCompressor()
-          limiter.threshold.value = -2
-          limiter.knee.value = 6
-          limiter.ratio.value = 12
-          limiter.attack.value = 0.003
-          limiter.release.value = 0.1
-          gain.connect(limiter)
-          limiter.connect(ctx.destination)
-        } else {
-          gain.connect(ctx.destination)
+          limiter.threshold.value = -3
+          limiter.knee.value = 8
+          limiter.ratio.value = 10
+          limiter.attack.value = 0.002
+          limiter.release.value = 0.08
+          tail.connect(limiter)
+          tail = limiter
         }
+        if (typeof ctx.createWaveShaper === 'function') {
+          const shaper = ctx.createWaveShaper()
+          shaper.curve = createPreviewSoftClipCurve()
+          shaper.oversample = '4x'
+          tail.connect(shaper)
+          tail = shaper
+        }
+        tail.connect(ctx.destination)
       }
       try {
         this.context = new AudioContext({ sampleRate: PREVIEW_SAMPLE_RATE, latencyHint: 'playback' })
@@ -197,9 +228,8 @@ class Preview {
       try {
         const now = ctx.currentTime
         gain.gain.cancelScheduledValues(now)
-        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now)
-        gain.gain.linearRampToValueAtTime(0.0001, now + 0.018)
-        window.setTimeout(() => void ctx.close().catch(() => {}), 32)
+        gain.gain.setTargetAtTime(0.0001, now, 0.005)
+        window.setTimeout(() => void ctx.close().catch(() => {}), 36)
         return
       } catch { /* fall through to immediate close */ }
     }
@@ -246,6 +276,20 @@ class Preview {
         }
       }
       if (this.peaks.length > 90) this.peaks.splice(0, this.peaks.length - 90)
+      if (flush && limit === end && left.length >= 240) {
+        let tailPeak = 0
+        for (let i = left.length - 240; i < left.length; i += 1) {
+          tailPeak = Math.max(tailPeak, Math.abs(left[i]), Math.abs(right[i]))
+        }
+        if (tailPeak > 0.03) {
+          const startIdx = left.length - 240
+          for (let k = 0; k < 240; k += 1) {
+            const w = 0.5 * (1 + Math.cos((Math.PI * k) / 239))
+            left[startIdx + k] *= w
+            right[startIdx + k] *= w
+          }
+        }
+      }
       const node = activeCtx.createBufferSource()
       node.buffer = buffer
       node.connect(this.gain ?? activeCtx.destination)

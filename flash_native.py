@@ -34,7 +34,7 @@ ROOT = Path.home() / ".local/share/sonora/flash"
 
 
 def write_edit_wav(source, out):
-    """Keep retained samples at their original level instead of normalizing the track."""
+    """Keep retained samples at their original level; 4x soft-clip only if peak exceeds 1.0."""
     import wave
     import numpy as np
 
@@ -46,16 +46,38 @@ def write_edit_wav(source, out):
     # Copy-on-write preserves the source and handles gaps spanning block boundaries.
     audio = np.memmap(source, dtype="<f4", mode="c", shape=(frames, 2))
     repair(audio)
+    max_peak = max(
+        (float(np.max(np.abs(audio[o : o + 48000]))) for o in range(0, frames, 48000)),
+        default=0.0,
+    )
     with wave.open(out, "wb") as wav:
         wav.setparams((2, 3, 48000, 0, "NONE", "not compressed"))
-        for offset in range(0, frames, 48000):
-            values = audio[offset:offset+48000].reshape(-1)
-            pcm = np.clip(np.rint(values * 8388608), -8388608, 8388607).astype("<i4")
-            wav.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
+        if max_peak <= 1.0:
+            for offset in range(0, frames, 48000):
+                values = audio[offset : offset + 48000].reshape(-1)
+                pcm = np.clip(np.rint(values * 8388608.0), -8388608, 8388607).astype("<i4")
+                wav.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
+        else:
+            from audio_mastering import _CONTEXT, oversampled_soft_clip
+
+            block = 48000 * 4
+            for offset in range(0, frames, block):
+                end = min(frames, offset + block)
+                left = max(0, offset - _CONTEXT)
+                right = min(frames, end + _CONTEXT)
+                seg = np.array(audio[left:right], dtype=np.float32, copy=True)
+                processed = oversampled_soft_clip(seg, threshold_db=-0.1, knee_db=-2.0)
+                chunk = processed[offset - left : end - left].reshape(-1)
+                pcm = np.clip(np.rint(chunk * 8388608.0), -8388608, 8388607).astype("<i4")
+                wav.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
 
 
-def write_soft_clipped_wav(source, out, threshold: float = 0.92):
-    """Export native float32 audio to 24-bit PCM with transparent soft-knee clipping above threshold."""
+def write_soft_clipped_wav(source, out, threshold: float = 0.98):
+    """Export native float32 audio to 24-bit PCM with zero-aliasing linear headroom scaling.
+
+    Never applies 1x un-oversampled nonlinear clipping before the downstream 4x oversampled
+    true-peak mastering chain (`normalize_wav_loudness`), eliminating 18 kHz aliasing spurs.
+    """
     import wave
     import numpy as np
 
@@ -66,18 +88,18 @@ def write_soft_clipped_wav(source, out, threshold: float = 0.92):
         raise HTTPException(422, "音频帧不完整")
     audio = np.memmap(source, dtype="<f4", mode="c", shape=(frames, 2))
     repair(audio)
-    headroom = 1.0 - threshold
+    max_peak = max(
+        (float(np.max(np.abs(audio[o : o + 48000]))) for o in range(0, frames, 48000)),
+        default=0.0,
+    )
+    scale = (float(threshold) / max_peak) if (max_peak > threshold and threshold > 0) else 1.0
     with wave.open(out, "wb") as wav:
         wav.setparams((2, 3, 48000, 0, "NONE", "not compressed"))
         for offset in range(0, frames, 48000):
-            values = np.array(audio[offset:offset+48000].reshape(-1), dtype=np.float32, copy=True)
-            abs_v = np.abs(values)
-            over = abs_v > threshold
-            if np.any(over):
-                values[over] = np.sign(values[over]) * (
-                    threshold + headroom * np.tanh((abs_v[over] - threshold) / headroom)
-                )
-            pcm = np.clip(np.rint(values * 8388608), -8388608, 8388607).astype("<i4")
+            values = np.array(audio[offset : offset + 48000].reshape(-1), dtype=np.float32, copy=True)
+            if scale != 1.0:
+                values *= np.float32(scale)
+            pcm = np.clip(np.rint(values * 8388608.0), -8388608, 8388607).astype("<i4")
             wav.writeframesraw(pcm.view("u1").reshape(-1, 4)[:, :3].tobytes())
 
 

@@ -234,6 +234,27 @@ def check_static_invariants(repo_root: Path) -> list[CheckResult]:
     else:
         results.append(CheckResult("static", "ui_geometry_and_tokens", "PASS", "Select defaults md; modals/cards use semantic tokens"))
 
+    # 9. Song DSP anti-aliasing & stage-2 anti-ringing true-peak limiter guard
+    dsp_issues = []
+    if flash_py.is_file():
+        f_txt = _read_text(flash_py)
+        m_wsc = re.search(r"def write_soft_clipped_wav\(.*?(?=\n(?:class |def |\Z))", f_txt, re.S)
+        if not m_wsc or "np.tanh" in m_wsc.group(0):
+            dsp_issues.append("flash_native.py write_soft_clipped_wav must not use 1x np.tanh")
+    else:
+        dsp_issues.append("flash_native.py missing")
+    if server_py.is_file():
+        s_txt = _read_text(server_py)
+        m_norm = re.search(r"def normalize_wav_loudness\(.*?(?=\n(?:class |def |\Z))", s_txt, re.S)
+        if not m_norm or m_norm.group(0).count("alimiter=") < 3:
+            dsp_issues.append("server.py normalize_wav_loudness missing stage-2 post-downsample alimiter")
+    else:
+        dsp_issues.append("server.py missing")
+    if dsp_issues:
+        results.append(CheckResult("static", "song_dsp_anti_aliasing_and_true_peak", "FAIL", "; ".join(dsp_issues)))
+    else:
+        results.append(CheckResult("static", "song_dsp_anti_aliasing_and_true_peak", "PASS", "zero 1x tanh export; 2-stage oversampled true-peak limiter"))
+
     return results
 
 

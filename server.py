@@ -1575,7 +1575,8 @@ def normalize_wav_loudness(
             f"volume={gain:.2f}dB,"
             f"aresample={os_sr},"
             f"alimiter=limit={limit_db:.1f}dB:attack=5:release=50:level=false,"
-            f"aresample={orig_sr}"
+            f"aresample={orig_sr},"
+            f"alimiter=limit={limit_db:.1f}dB:attack=1:release=30:level=false"
         )
     else:
         af = f"{deess_prefix}volume={gain:.2f}dB,alimiter=limit={limit_db:.1f}dB:attack=5:release=50:level=false"
@@ -10689,14 +10690,13 @@ async def api_music_song(req: MusicSongReq):
             out_wav.write_bytes(wav_bytes)
             from audio_mastering import detect_and_guard_song_tail, master_wav_soft_clip
 
-            master_applied = None
-            song_metrics = _measure_wav_loudness_metrics(out_wav, target_lufs=SONG_TARGET_LUFS)
-            if song_metrics is not None:
-                inp_i, _inp_tp = song_metrics
-                song_gain_db = min(16.0, max(-12.0, SONG_TARGET_LUFS - inp_i))
-                master_applied = master_wav_soft_clip(out_wav, gain_db=song_gain_db)
-            if master_applied is None:
-                normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
+            norm_res = normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
+            if norm_res is None:
+                song_metrics = _measure_wav_loudness_metrics(out_wav, target_lufs=SONG_TARGET_LUFS)
+                if song_metrics is not None:
+                    inp_i, _inp_tp = song_metrics
+                    song_gain_db = min(16.0, max(-12.0, SONG_TARGET_LUFS - inp_i))
+                    master_wav_soft_clip(out_wav, gain_db=song_gain_db)
             tail_truncated, tail_rms_db = detect_and_guard_song_tail(out_wav)
             _write_wav_metadata_inplace(
                 out_wav,
@@ -10855,33 +10855,41 @@ def _splice_vocal_patch_pcm(
     out_vocals: Path,
     crossfade_ms: int = 55,
 ) -> Tuple[float, float]:
-    """Splice patch_vocal into orig_vocals at [seg_start, seg_end] with valley cuts, RMS match & cosine crossfade."""
-    sr = 44100
+    """Splice patch_vocal into orig_vocals at [seg_start, seg_end] in 48 kHz 24-bit float32 domain.
+
+    Uses silence-valley cuts, bounded RMS matching, 4x oversampled soft-clip protection (no int16
+    hard-clipping), and vectorized half-cosine crossfades.
+    """
+    import numpy as np
+    from audio_mastering import _read_wav_float32, _write_wav_float32_atomic, oversampled_soft_clip
+
+    sr = 48000
     ch = 2
     tmp_dir = Path(tempfile.mkdtemp(prefix="sonora_vpatch_"))
     try:
-        orig_44k = tmp_dir / "orig_44k.wav"
-        patch_44k = tmp_dir / "patch_44k.wav"
+        orig_48k = tmp_dir / "orig_48k.wav"
+        patch_48k = tmp_dir / "patch_48k.wav"
         patch_fit = tmp_dir / "patch_fit.wav"
         run_ffmpeg(
-            ["ffmpeg", "-y", "-i", str(orig_vocals), "-ar", str(sr), "-ac", str(ch), "-c:a", "pcm_s16le", str(orig_44k)],
+            ["ffmpeg", "-y", "-i", str(orig_vocals), "-ar", str(sr), "-ac", str(ch), "-c:a", "pcm_s24le", str(orig_48k)],
             err_prefix="Failed to normalize original vocals",
         )
         run_ffmpeg(
-            ["ffmpeg", "-y", "-i", str(patch_vocal), "-ar", str(sr), "-ac", str(ch), "-c:a", "pcm_s16le", str(patch_44k)],
+            ["ffmpeg", "-y", "-i", str(patch_vocal), "-ar", str(sr), "-ac", str(ch), "-c:a", "pcm_s24le", str(patch_48k)],
             err_prefix="Failed to normalize patch vocal",
         )
 
-        with wave.open(str(orig_44k), "rb") as wf:
-            orig_frames = wf.getnframes()
-            orig_pcm = array.array("h")
-            orig_pcm.frombytes(wf.readframes(orig_frames))
+        orig_loaded = _read_wav_float32(orig_48k)
+        if orig_loaded is None:
+            raise HTTPException(status_code=422, detail="无法读取原始人声干声音轨。")
+        orig_arr, _, _, _ = orig_loaded
+        orig_frames = orig_arr.shape[0]
 
         orig_dur = orig_frames / float(sr)
         s_t = max(0.0, min(float(seg_start), max(0.0, orig_dur - 0.1)))
         e_t = max(s_t + 0.1, min(float(seg_end), orig_dur))
-        s_cut = _find_silence_valley_cut(orig_44k, max(0.0, s_t - 0.10), min(orig_dur, s_t + 0.10), s_t)
-        e_cut = _find_silence_valley_cut(orig_44k, max(s_cut + 0.1, e_t - 0.10), min(orig_dur, e_t + 0.10), e_t)
+        s_cut = _find_silence_valley_cut(orig_48k, max(0.0, s_t - 0.10), min(orig_dur, s_t + 0.10), s_t)
+        e_cut = _find_silence_valley_cut(orig_48k, max(s_cut + 0.1, e_t - 0.10), min(orig_dur, e_t + 0.10), e_t)
         if e_cut <= s_cut + 0.1:
             s_cut, e_cut = s_t, e_t
 
@@ -10890,55 +10898,48 @@ def _splice_vocal_patch_pcm(
         slot_frames = end_frame - start_frame
         slot_dur = slot_frames / float(sr)
 
-        patch_dur = probe_duration(patch_44k) or slot_dur
+        patch_dur = probe_duration(patch_48k) or slot_dur
         if abs(patch_dur - slot_dur) > 0.08 and patch_dur > 0.1 and slot_dur > 0.1:
             tempo = max(0.85, min(1.18, patch_dur / slot_dur))
             run_ffmpeg(
-                ["ffmpeg", "-y", "-i", str(patch_44k), "-af", f"atempo={tempo:.4f}", "-ar", str(sr), "-ac", str(ch), "-c:a", "pcm_s16le", str(patch_fit)],
+                ["ffmpeg", "-y", "-i", str(patch_48k), "-af", f"atempo={tempo:.4f}", "-ar", str(sr), "-ac", str(ch), "-c:a", "pcm_s24le", str(patch_fit)],
                 err_prefix="Failed to time-fit patch vocal",
             )
         else:
-            shutil.copyfile(str(patch_44k), str(patch_fit))
+            shutil.copyfile(str(patch_48k), str(patch_fit))
 
-        with wave.open(str(patch_fit), "rb") as wf:
-            patch_pcm = array.array("h")
-            patch_pcm.frombytes(wf.readframes(wf.getnframes()))
+        patch_loaded = _read_wav_float32(patch_fit)
+        if patch_loaded is None:
+            raise HTTPException(status_code=422, detail="无法读取补丁人声音轨。")
+        patch_arr, _, _, _ = patch_loaded
 
-        slot_pcm = orig_pcm[start_frame * ch : end_frame * ch]
-        orig_rms = _measure_pcm_rms(slot_pcm)
-        patch_rms = _measure_pcm_rms(patch_pcm)
+        slot_arr = orig_arr[start_frame:end_frame]
+        orig_rms = float(np.sqrt(np.mean(np.square(slot_arr, dtype=np.float64)))) if slot_arr.size else 0.0
+        patch_rms = float(np.sqrt(np.mean(np.square(patch_arr, dtype=np.float64)))) if patch_arr.size else 0.0
         gain = 1.0
-        if orig_rms > 25.0 and patch_rms > 25.0:
+        if orig_rms > 1e-3 and patch_rms > 1e-3:
             gain = max(0.45, min(2.2, orig_rms / patch_rms))
 
-        target_len = slot_frames * ch
-        fitted = array.array("h", [0]) * target_len
-        copy_len = min(target_len, len(patch_pcm))
-        for i in range(copy_len):
-            val = int(round(float(patch_pcm[i]) * gain))
-            fitted[i] = max(-32768, min(32767, val))
+        scaled_patch = patch_arr * np.float32(gain)
+        if scaled_patch.size and float(np.max(np.abs(scaled_patch))) > 0.92:
+            scaled_patch = oversampled_soft_clip(scaled_patch, threshold_db=-0.5, knee_db=-2.5)
+
+        fitted = np.zeros((slot_frames, ch), dtype=np.float32)
+        copy_len = min(slot_frames, scaled_patch.shape[0])
+        if copy_len > 0:
+            fitted[:copy_len] = scaled_patch[:copy_len]
 
         xfade = min(int(round(sr * (crossfade_ms / 1000.0))), slot_frames // 4)
-        out_pcm = array.array("h", orig_pcm)
-        base_idx = start_frame * ch
-        for f in range(slot_frames):
-            alpha = 1.0
-            if xfade > 0 and f < xfade:
-                alpha = 0.5 * (1.0 - math.cos(math.pi * (f + 1) / float(xfade)))
-            elif xfade > 0 and f >= slot_frames - xfade:
-                rem = slot_frames - f
-                alpha = 0.5 * (1.0 - math.cos(math.pi * rem / float(xfade)))
-            for c in range(ch):
-                idx = base_idx + f * ch + c
-                p_idx = f * ch + c
-                blended = int(round((1.0 - alpha) * float(orig_pcm[idx]) + alpha * float(fitted[p_idx])))
-                out_pcm[idx] = max(-32768, min(32767, blended))
+        alpha = np.ones((slot_frames, 1), dtype=np.float32)
+        if xfade > 0:
+            idx_in = np.arange(1, xfade + 1, dtype=np.float32)
+            alpha[:xfade, 0] = 0.5 * (1.0 - np.cos(math.pi * idx_in / float(xfade)))
+            idx_out = np.arange(xfade, 0, -1, dtype=np.float32)
+            alpha[slot_frames - xfade :, 0] = 0.5 * (1.0 - np.cos(math.pi * idx_out / float(xfade)))
 
-        with wave.open(str(out_vocals), "wb") as wf:
-            wf.setnchannels(ch)
-            wf.setsampwidth(2)
-            wf.setframerate(sr)
-            wf.writeframes(out_pcm.tobytes())
+        out_arr = orig_arr.copy()
+        out_arr[start_frame:end_frame] = (1.0 - alpha) * slot_arr + alpha * fitted
+        _write_wav_float32_atomic(out_vocals, out_arr, sr, ch, 3)
         return round(s_cut, 3), round(e_cut, 3)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -11215,7 +11216,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     "-i", str(new_vocals),
                     "-i", str(orig_inst),
                     "-filter_complex", "amix=inputs=2:duration=longest:normalize=0,alimiter=limit=-1.2dB:attack=5:release=50:level=false",
-                    "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
+                    "-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le",
                     str(out_wav),
                 ],
                 err_prefix="Failed to remix patched vocals with original backing",

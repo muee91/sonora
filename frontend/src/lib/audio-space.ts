@@ -68,17 +68,26 @@ export function createAudioSpaceChain(ctx: AudioContext): AudioSpaceChain {
   presence.Q.value = 0.9
 
   const dryGain = ctx.createGain()
-  const wetGain = ctx.createGain()
-  const convolver = ctx.createConvolver()
-  // Lazily synthesize IRs only when reverb modes are selected (avoids main-thread FFT stall on mount).
+  // Dual independent convolver branches so switching room <-> live crossfades smoothly
+  // without ever overwriting an active ConvolverNode's buffer (zero switching click).
+  const roomWetGain = ctx.createGain()
+  const liveWetGain = ctx.createGain()
+  const roomConvolver = ctx.createConvolver()
+  const liveConvolver = ctx.createConvolver()
   let roomIr: AudioBuffer | null = null
   let liveIr: AudioBuffer | null = null
   const ensureRoomIr = () => {
-    if (!roomIr) roomIr = buildImpulseResponse(ctx, 0.95, 2.8, 0.24)
+    if (!roomIr) {
+      roomIr = buildImpulseResponse(ctx, 0.95, 2.8, 0.24)
+      roomConvolver.buffer = roomIr
+    }
     return roomIr
   }
   const ensureLiveIr = () => {
-    if (!liveIr) liveIr = buildImpulseResponse(ctx, 1.9, 2.1, 0.34)
+    if (!liveIr) {
+      liveIr = buildImpulseResponse(ctx, 1.9, 2.1, 0.34)
+      liveConvolver.buffer = liveIr
+    }
     return liveIr
   }
 
@@ -89,9 +98,12 @@ export function createAudioSpaceChain(ctx: AudioContext): AudioSpaceChain {
   highShelf.connect(presence)
   presence.connect(dryGain)
   dryGain.connect(output)
-  presence.connect(convolver)
-  convolver.connect(wetGain)
-  wetGain.connect(output)
+  presence.connect(roomConvolver)
+  roomConvolver.connect(roomWetGain)
+  roomWetGain.connect(output)
+  presence.connect(liveConvolver)
+  liveConvolver.connect(liveWetGain)
+  liveWetGain.connect(output)
 
   let curMode: AudioSpaceMode = 'studio'
   const apply = (mode: AudioSpaceMode, instant = false) => {
@@ -106,29 +118,31 @@ export function createAudioSpaceChain(ctx: AudioContext): AudioSpaceChain {
       ramp(highShelf.gain, 0)
       ramp(presence.gain, 0)
       ramp(dryGain.gain, 1.0)
-      ramp(wetGain.gain, 0.0)
+      ramp(roomWetGain.gain, 0.0)
+      ramp(liveWetGain.gain, 0.0)
     } else if (mode === 'vinyl') {
       ramp(lowShelf.gain, 2.6)
       ramp(highShelf.gain, -4.5)
       ramp(presence.gain, 1.0)
       ramp(dryGain.gain, 0.96)
-      ramp(wetGain.gain, 0.0)
+      ramp(roomWetGain.gain, 0.0)
+      ramp(liveWetGain.gain, 0.0)
     } else if (mode === 'room') {
-      const ir = ensureRoomIr()
-      if (convolver.buffer !== ir) convolver.buffer = ir
+      ensureRoomIr()
       ramp(lowShelf.gain, 1.2)
       ramp(highShelf.gain, -1.6)
       ramp(presence.gain, 0.4)
       ramp(dryGain.gain, 0.88)
-      ramp(wetGain.gain, 0.22)
+      ramp(roomWetGain.gain, 0.22)
+      ramp(liveWetGain.gain, 0.0)
     } else {
-      const ir = ensureLiveIr()
-      if (convolver.buffer !== ir) convolver.buffer = ir
+      ensureLiveIr()
       ramp(lowShelf.gain, 1.6)
       ramp(highShelf.gain, 0.8)
       ramp(presence.gain, 1.4)
       ramp(dryGain.gain, 0.84)
-      ramp(wetGain.gain, 0.30)
+      ramp(roomWetGain.gain, 0.0)
+      ramp(liveWetGain.gain, 0.30)
     }
   }
   apply('studio', true)
@@ -147,8 +161,10 @@ export function createAudioSpaceChain(ctx: AudioContext): AudioSpaceChain {
         highShelf.disconnect()
         presence.disconnect()
         dryGain.disconnect()
-        convolver.disconnect()
-        wetGain.disconnect()
+        roomConvolver.disconnect()
+        roomWetGain.disconnect()
+        liveConvolver.disconnect()
+        liveWetGain.disconnect()
         output.disconnect()
       } catch {
         // ignore

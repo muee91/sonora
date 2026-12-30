@@ -115,7 +115,10 @@ def oversampled_soft_clip(
     squeeze = arr.ndim == 1
     if squeeze:
         arr = arr[:, None]
-    up = _upsample_4x(arr)
+    orig_len = arr.shape[0]
+    pad_in = min(orig_len - 1, _CONTEXT) if orig_len > 1 else 0
+    padded = np.pad(arr, ((pad_in, pad_in), (0, 0)), mode="reflect") if pad_in > 0 else arr
+    up = _upsample_4x(padded)
     threshold = float(10.0 ** (threshold_db / 20.0))
     knee = float(10.0 ** (knee_db / 20.0))
     room = max(1e-6, threshold - knee)
@@ -125,7 +128,8 @@ def oversampled_soft_clip(
         up[above] = np.sign(up[above]) * (
             threshold - room * np.exp(-(mag[above] - knee) / room)
         )
-    out = np.clip(_downsample_4x(up), -1.0, 1.0).astype(np.float32)
+    down = _downsample_4x(up)
+    out = np.clip(down[pad_in : pad_in + orig_len], -1.0, 1.0).astype(np.float32)
     return out[:, 0] if squeeze else out
 
 

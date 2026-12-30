@@ -22,9 +22,10 @@ def blend(source, offset, generated, start, end=None, fade_ms=None):
         boundary = len(source) - offset
         left, right = max(0, boundary), min(len(out), boundary + decay)
         if right > left:
-            t = (np.arange(left, right) - boundary)[:, None] / decay
+            t = (np.arange(left, right) - boundary) / decay
+            w = (0.5 - 0.5 * np.cos(np.pi * t)).astype(np.float32)[:, None]
             last = source[-1]
-            out[left:right] = (1 - t) * last + t * out[left:right]
+            out[left:right] = (1.0 - w) * last + w * out[left:right]
     if not overlap:
         return out
     stop = offset + overlap

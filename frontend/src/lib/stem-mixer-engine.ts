@@ -43,6 +43,7 @@ interface LoadedStemNode {
 export class StemMixerEngine {
   private ctx: AudioContext | null = null
   private masterGain: GainNode | null = null
+  private transportGain: GainNode | null = null
   private limiter: DynamicsCompressorNode | null = null
   private spaceChain: AudioSpaceChain | null = null
   private spaceMode: AudioSpaceMode = 'studio'
@@ -160,6 +161,8 @@ export class StemMixerEngine {
       this.ctx = new Ctx()
       this.masterGain = this.ctx.createGain()
       this.masterGain.gain.value = this.masterVolume
+      this.transportGain = this.ctx.createGain()
+      this.transportGain.gain.value = 1.0
       this.spaceChain = createAudioSpaceChain(this.ctx)
       this.spaceChain.setMode(this.spaceMode)
       this.limiter = this.ctx.createDynamicsCompressor()
@@ -172,7 +175,8 @@ export class StemMixerEngine {
       this.masterAnalyser.fftSize = 256
       this.masterAnalyser.smoothingTimeConstant = 0.72
       this.masterFreqData = new Uint8Array(new ArrayBuffer(this.masterAnalyser.frequencyBinCount))
-      this.masterGain.connect(this.spaceChain.input)
+      this.masterGain.connect(this.transportGain)
+      this.transportGain.connect(this.spaceChain.input)
       this.spaceChain.output.connect(this.limiter)
       this.limiter.connect(this.masterAnalyser)
       this.masterAnalyser.connect(this.ctx.destination)
@@ -282,11 +286,21 @@ export class StemMixerEngine {
       await this.ctx.resume()
     }
     if (token !== this.playToken || this.disposed || !this.ctx) return
-    this.stopSources()
+    const now = this.ctx.currentTime
+    const t0 = now + 0.012
+    const hasActive = Array.from(this.nodes.values()).some((n) => n.source !== null)
+    if (hasActive) {
+      if (this.transportGain) {
+        this.transportGain.gain.cancelScheduledValues(now)
+        this.transportGain.gain.setTargetAtTime(0.0001, now, 0.003)
+      }
+      this.stopSources(t0)
+    } else {
+      this.stopSources()
+    }
     const rawOffset = offsetSec !== undefined ? offsetSec : this.pausedAt
     const startOffset =
       rawOffset >= this.duration - 0.05 ? 0 : Math.max(0, Math.min(this.duration, rawOffset))
-    const t0 = this.ctx.currentTime + 0.02
     for (const node of this.nodes.values()) {
       // Skip stems that already ended before startOffset to avoid clamping and replaying their last 10ms tail.
       if (startOffset >= node.buffer.duration - 0.02) {
@@ -300,6 +314,10 @@ export class StemMixerEngine {
       src.start(t0, Math.max(0, startOffset))
       node.source = src
     }
+    if (this.transportGain) {
+      this.transportGain.gain.setValueAtTime(0.0001, t0)
+      this.transportGain.gain.linearRampToValueAtTime(1.0, t0 + 0.012)
+    }
     this.offsetAtStart = startOffset
     this.startedAtCtx = t0
     this.pausedAt = startOffset
@@ -311,11 +329,21 @@ export class StemMixerEngine {
   pause() {
     this.playToken += 1
     this.clearEndTimer()
-    if (this.isPlaying && this.ctx) {
-      const elapsed = Math.max(0, this.ctx.currentTime - this.startedAtCtx) * this.rate
+    const ctx = this.ctx
+    if (this.isPlaying && ctx) {
+      const now = ctx.currentTime
+      const elapsed = Math.max(0, now - this.startedAtCtx) * this.rate
       this.pausedAt = Math.max(0, Math.min(this.duration, this.offsetAtStart + elapsed))
+      if (this.transportGain && ctx.state === 'running') {
+        this.transportGain.gain.cancelScheduledValues(now)
+        this.transportGain.gain.setTargetAtTime(0.0001, now, 0.003)
+        this.stopSources(now + 0.014)
+      } else {
+        this.stopSources()
+      }
+    } else {
+      this.stopSources()
     }
-    this.stopSources()
     this.isPlaying = false
   }
 
@@ -358,16 +386,36 @@ export class StemMixerEngine {
     return Math.min(1, sum / (bins * 255))
   }
 
-  private stopSources() {
+  private stopSources(atCtxTime?: number) {
     for (const node of this.nodes.values()) {
-      if (node.source) {
-        try {
-          node.source.stop()
-          node.source.disconnect()
-        } catch {
-          // ignore already-stopped sources
-        }
+      const src = node.source
+      if (src) {
         node.source = null
+        if (atCtxTime !== undefined && this.ctx && this.ctx.state === 'running') {
+          src.onended = () => {
+            try {
+              src.disconnect()
+            } catch {
+              // ignore
+            }
+          }
+          try {
+            src.stop(atCtxTime)
+          } catch {
+            try {
+              src.disconnect()
+            } catch {
+              // ignore
+            }
+          }
+        } else {
+          try {
+            src.stop()
+            src.disconnect()
+          } catch {
+            // ignore already-stopped sources
+          }
+        }
       }
     }
   }
@@ -395,6 +443,7 @@ export class StemMixerEngine {
     this.unregisterShutdown = null
     const ctxToClose = this.ctx
     const masterToDrain = this.masterGain
+    const transportToDisconnect = this.transportGain
     const limiterToDisconnect = this.limiter
     const spaceToDispose = this.spaceChain
     const analyserToDisconnect = this.masterAnalyser
@@ -403,6 +452,7 @@ export class StemMixerEngine {
     this.nodes.clear()
     this.ctx = null
     this.masterGain = null
+    this.transportGain = null
     this.limiter = null
     this.spaceChain = null
     this.masterAnalyser = null
@@ -433,6 +483,7 @@ export class StemMixerEngine {
       }
       try {
         masterToDrain?.disconnect()
+        transportToDisconnect?.disconnect()
         limiterToDisconnect?.disconnect()
         spaceToDispose?.dispose()
         analyserToDisconnect?.disconnect()
