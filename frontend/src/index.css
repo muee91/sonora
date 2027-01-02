@@ -184,7 +184,7 @@
     --foreground: #fffaf2;
     --card: rgba(255, 250, 242, 0.064);
     --card-foreground: #fffaf2;
-    --popover: rgba(28, 23, 18, 0.92);
+    --popover: rgba(24, 19, 14, 0.96);
     --popover-foreground: #fffaf2;
     --primary: #f59e0b;
     --primary-hover: #fbbf24;
@@ -648,7 +648,7 @@ html[data-theme='light'] {
   --foreground: #23170b;
   --card: rgba(255, 255, 255, 0.78);
   --card-foreground: #23170b;
-  --popover: rgba(255, 253, 249, 0.95);
+  --popover: rgba(255, 253, 249, 0.96);
   --popover-foreground: #23170b;
   --primary: #f59e0b;
   --primary-hover: #d97706;
@@ -1252,7 +1252,8 @@ html[data-theme='light'] [class*='text-amber-500/'] {
   gap: 6px;
   font-size: 12px;
   line-height: 16px;
-  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
 }
 .song-model-row > [role="status"]::before {
   content: "";
@@ -1261,6 +1262,29 @@ html[data-theme='light'] [class*='text-amber-500/'] {
   height: 6px;
   border-radius: 50%;
   background: var(--ink-muted);
+}
+.song-model-row > [role="status"][data-tone="active"],
+.song-model-row > [role="status"][data-tone="warn"] {
+  color: var(--status-amber-ink);
+}
+.song-model-row > [role="status"][data-tone="active"]::before {
+  background: var(--signal-accent);
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+.song-model-row > [role="status"][data-tone="warn"]::before {
+  background: var(--signal-accent);
+}
+.song-model-row > [role="status"][data-tone="running"] {
+  color: var(--status-emerald-ink);
+}
+.song-model-row > [role="status"][data-tone="running"]::before {
+  background: var(--accent-emerald);
+}
+.song-model-row > [role="status"][data-tone="error"] {
+  color: var(--status-rose-ink);
+}
+.song-model-row > [role="status"][data-tone="error"]::before {
+  background: var(--destructive);
 }
 .song-model-actions {
   display: flex;

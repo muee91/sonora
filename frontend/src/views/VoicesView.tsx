@@ -1469,7 +1469,7 @@ export function VoicesView({
                                   <MoreHorizontal className="w-4 h-4" />
                                 </button>
                               </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-44 bg-surface-card border border-border-strong">
+                              <DropdownMenuContent align="end" className="w-44">
                                 {voice.kind === 'local_saved' && voice.refAudio && (
                                   <DropdownMenuItem
                                     disabled={cleaningVoiceId === voice.id}
@@ -2013,7 +2013,7 @@ export function VoicesView({
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-md outline-none"
             >
-              <ConcentricCard className="p-5 space-y-4 bg-surface-card border border-border-strong shadow-2xl">
+              <ConcentricCard className="p-5 space-y-4 bg-popover backdrop-blur-2xl border border-border-strong shadow-2xl">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h3 className="font-display text-[15px] font-semibold text-ink-primary">
@@ -2106,7 +2106,7 @@ export function VoicesView({
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-md outline-none"
             >
-              <ConcentricCard className="p-5 space-y-4 bg-surface-card border border-border-strong shadow-2xl">
+              <ConcentricCard className="p-5 space-y-4 bg-popover backdrop-blur-2xl border border-border-strong shadow-2xl">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h3 className="font-display text-[15px] font-semibold text-ink-primary">

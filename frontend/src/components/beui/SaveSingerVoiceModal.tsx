@@ -119,7 +119,7 @@ export function SaveSingerVoiceModal({
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md outline-none"
           >
-            <ConcentricCard className="p-5 space-y-4 bg-surface-card border border-border-strong shadow-2xl">
+            <ConcentricCard className="p-5 space-y-4 bg-popover backdrop-blur-2xl border border-border-strong shadow-2xl">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center shrink-0">

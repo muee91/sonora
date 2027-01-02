@@ -178,7 +178,7 @@ export function SongHistoryCard({ item, actions }: {
                 )}
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56 bg-surface-card border border-border-strong">
+            <DropdownMenuContent align="end" className="w-56">
               {(
                 [
                   { fmt: 'wav' as const, zh: 'WAV（无损 · 文字标签）', en: 'WAV (lossless · tags)' },
@@ -718,7 +718,7 @@ export function SongHistoryCard({ item, actions }: {
                 </span>
               </PillButton>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56 bg-surface-card border border-border-strong">
+            <DropdownMenuContent align="end" className="w-56">
               {(
                 [
                   { fmt: 'wav' as const, zh: 'WAV（无损 · 文字标签）', en: 'WAV (lossless · tags)' },
@@ -939,7 +939,7 @@ export function SongHistoryCard({ item, actions }: {
               align="end"
               side="bottom"
               sideOffset={8}
-              className="w-56 p-1.5 max-h-[340px] overflow-y-auto subtle-scroll bg-surface-card border border-border-strong [&_[role=menuitem]]:py-1.5 [&_[role=menuitem]]:text-[12.5px] [&_[role=separator]]:my-1"
+              className="w-56 p-1.5 max-h-[340px] overflow-y-auto subtle-scroll [&_[role=menuitem]]:py-1.5 [&_[role=menuitem]]:text-[12.5px] [&_[role=separator]]:my-1"
             >
               {onUpdateSongMeta && (
                 <>

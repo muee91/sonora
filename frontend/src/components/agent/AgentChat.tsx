@@ -389,7 +389,7 @@ export function AgentChat({
   const panelTitle = isZh ? copy.zh : copy.en
 
   const panelBody = (
-    <div data-agent-chat="true" className="h-full flex flex-col overflow-hidden bg-[var(--surface-card)]">
+    <div data-agent-chat="true" className={`h-full flex flex-col overflow-hidden ${variant === 'panel' ? 'bg-[var(--surface-card)]' : ''}`}>
       {/* Header */}
       <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--border-subtle)]">
         <div className="min-w-0 flex items-center gap-2.5">
@@ -710,7 +710,7 @@ export function AgentChat({
           type="button"
           onClick={() => setOpen(true)}
           aria-label={panelTitle}
-          className="fixed bottom-6 right-6 z-[80] h-11 pl-3.5 pr-4 rounded-full inline-flex items-center gap-2 bg-[var(--surface-card)] border border-[var(--border-default)] shadow-xl text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+          className="fixed bottom-6 right-6 z-[80] h-11 pl-3.5 pr-4 rounded-full inline-flex items-center gap-2 bg-popover backdrop-blur-xl border border-[var(--border-default)] shadow-xl text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
         >
           <MessageCircle className="w-4 h-4 text-amber-400" />
           <span>{panelTitle}</span>
@@ -718,7 +718,7 @@ export function AgentChat({
       )}
       {open && (
         <div className="fixed inset-0 z-[90] flex justify-end bg-black/35 backdrop-blur-[1px]" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false) }}>
-          <div className="w-full max-w-[440px] h-full border-l border-[var(--border-default)] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-[440px] h-full border-l border-[var(--border-default)] bg-popover backdrop-blur-2xl shadow-2xl overflow-hidden">
             {panelBody}
           </div>
         </div>

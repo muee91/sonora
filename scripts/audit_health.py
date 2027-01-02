@@ -248,12 +248,14 @@ def check_static_invariants(repo_root: Path) -> list[CheckResult]:
         m_norm = re.search(r"def normalize_wav_loudness\(.*?(?=\n(?:class |def |\Z))", s_txt, re.S)
         if not m_norm or m_norm.group(0).count("alimiter=") < 3:
             dsp_issues.append("server.py normalize_wav_loudness missing stage-2 post-downsample alimiter")
+        if "SONG_DEESS_FILTER" in s_txt or re.search(r"normalize_wav_loudness\([^)]*deess\s*=\s*True", s_txt):
+            dsp_issues.append("server.py must not apply SONG_DEESS_FILTER or deess=True on song mastering")
     else:
         dsp_issues.append("server.py missing")
     if dsp_issues:
         results.append(CheckResult("static", "song_dsp_anti_aliasing_and_true_peak", "FAIL", "; ".join(dsp_issues)))
     else:
-        results.append(CheckResult("static", "song_dsp_anti_aliasing_and_true_peak", "PASS", "zero 1x tanh export; 2-stage oversampled true-peak limiter"))
+        results.append(CheckResult("static", "song_dsp_anti_aliasing_and_true_peak", "PASS", "zero 1x tanh export; zero song-bus shelf de-esser; 2-stage oversampled true-peak limiter"))
 
     return results
 

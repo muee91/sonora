@@ -116,6 +116,16 @@ export function StepSettings({ zh, sound, installing, busy, running, task, downl
     } catch (e) { fail(String(e)) }
     finally { wait(false) }
   }
+  const sizeLabel = plan
+    ? (plan.remaining < 2 ** 30 ? Math.ceil(plan.remaining / 2 ** 20) + ' MiB' : (plan.remaining / 2 ** 30).toFixed(2) + ' GiB')
+    : ''
+  const stepTone = error || taskError
+    ? 'error'
+    : download
+      ? 'active'
+      : plan && !plan.ready
+        ? 'warn'
+        : undefined
   return (
     <div>
       <div className="song-model-row">
@@ -123,13 +133,17 @@ export function StepSettings({ zh, sound, installing, busy, running, task, downl
           <div className="text-sm font-semibold text-ink-primary">ACE-Step 1.5</div>
           <div className="mt-0.5">{recipe.lm} · {recipe.dit.toUpperCase().replace('-', ' ')} · {recipe.vae === 'official' ? (zh ? '官方 VAE' : 'Official VAE') : 'ScragVAE'}</div>
         </div>
-        <span role="status" className="min-w-0 break-words">
-          {error || taskError || (!plan ? '…' : plan.ready && !download ? (zh ? '已就绪' : 'Ready')
+        <span
+          role="status"
+          data-tone={stepTone}
+          className={stepTone === 'error' ? 'min-w-0 break-words' : 'whitespace-nowrap'}
+        >
+          {error || taskError || (!plan ? '…' : download
+            ? (pausing || current?.paused ? (zh ? '正在暂停' : 'Pausing') : plan.remaining === 0 ? (zh ? '校验中' : 'Verifying') : (zh ? '下载中' : 'Downloading'))
+            : plan.ready ? (zh ? '已就绪' : 'Ready')
             : paused && plan.remaining === 0 ? (zh ? '待校验' : 'Verification pending')
             : plan.remaining === 0 ? (zh ? '校验中' : 'Verifying')
-            : (paused ? (zh ? '已暂停 · ' : 'Paused · ') : '') + (zh ? '剩余 ' : 'Remaining ') +
-              (plan.remaining < 2 ** 30 ? Math.ceil(plan.remaining / 2 ** 20) + ' MiB' : (plan.remaining / 2 ** 30).toFixed(2) + ' GiB'))}
-          {!!download && !!speed && ' · ' + (speed / 2 ** 20).toFixed(1) + ' MiB/s'}
+            : `${paused ? (zh ? '已暂停' : 'Paused') : (zh ? '未下载' : 'Missing')} · ${sizeLabel}`)}
         </span>
         <div className="song-model-actions">
           <PillButton size="xs" variant="ghost" soundEnabled={sound} aria-expanded={expanded}
@@ -144,6 +158,22 @@ export function StepSettings({ zh, sound, installing, busy, running, task, downl
         </PillButton>
         </div>
       </div>
+      {!!download && (
+        <div className="pl-2 sm:pl-[52px] pr-1.5 pb-2.5 -mt-1 space-y-1.5">
+          <div className="h-[3px] w-full rounded-full bg-[var(--surface-recessed)] overflow-hidden">
+            <div className="h-full w-1/3 rounded-full bg-amber-400/80 animate-pulse" />
+          </div>
+          <div className="flex items-center justify-between gap-3 text-[11.5px] text-[var(--ink-muted)]">
+            <span className="truncate">
+              {zh ? `正在下载 ACE-Step ${recipe.lm} · ${recipe.dit.toUpperCase()}…` : `Downloading ACE-Step ${recipe.lm}…`}
+            </span>
+            <span className="font-mono-tabular whitespace-nowrap shrink-0">
+              {plan && plan.remaining > 0 ? `${zh ? '剩余 ' : 'Remaining '}${sizeLabel}` : (zh ? '校验中' : 'Verifying')}
+              {!!speed && ` · ${(speed / 2 ** 20).toFixed(1)} MiB/s`}
+            </span>
+          </div>
+        </div>
+      )}
       {expanded && <div className="space-y-3 pb-4">
       <div className="flex flex-wrap gap-1.5">
         {presets.map(preset => (

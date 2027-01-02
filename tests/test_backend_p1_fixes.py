@@ -464,7 +464,7 @@ class ReleaseAuditP0P1RegressionTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertTrue(observed["poll_admission_free"])
         self.assertEqual(observed["finished"], sid)
-        self.assertEqual(observed["normalized"], (-9.5, -1.0, True))
+        self.assertEqual(observed["normalized"], (-9.5, -1.0, False))
         self.assertEqual(observed["submit_body"]["keyscale"], "C major")
         self.assertEqual(observed["submit_body"]["timesignature"], 4)
         self.assertNotIn("key", observed["submit_body"])

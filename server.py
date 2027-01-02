@@ -1109,13 +1109,6 @@ def run_ffmpeg(
 SPEECH_TARGET_LUFS = -14.0
 SONG_TARGET_LUFS = -9.5
 SONG_LIMIT_DB = -1.0
-SONG_DEESS_FILTER = (
-    "asplit=2[lo][hi];"
-    "[lo]lowpass=f=5500:p=2,lowpass=f=5500:p=2[l];"
-    "[hi]highpass=f=5500:p=2,highpass=f=5500:p=2,"
-    "acompressor=threshold=-25dB:ratio=4:attack=10:release=85:knee=6[h];"
-    "[l][h]amix=inputs=2:normalize=0"
-)
 
 
 def _measure_wav_loudness_metrics(
@@ -1545,7 +1538,12 @@ def normalize_wav_loudness(
     limit_db: float = -1.2,
     deess: bool = False,
 ) -> Optional[float]:
-    """Normalize WAV loudness to target_lufs via optional de-esser + linear gain + 4x oversampled true-peak limiter."""
+    """Normalize WAV loudness to target_lufs via linear gain + 4x oversampled true-peak limiter.
+
+    The `deess` keyword is retained for backwards compatibility only; song mastering aligns
+    with upstream `acemusic` and no longer applies a destructive >5.5 kHz shelf compressor
+    (speech FX rack `FxConfig.deessOn` is unaffected).
+    """
     metrics = _measure_wav_loudness_metrics(wav_path, target_lufs=target_lufs)
     if metrics is None:
         return None
@@ -1554,7 +1552,7 @@ def normalize_wav_loudness(
     # Never bypass the limiter when the source true peak (or post-gain peak) exceeds limit_db,
     # even if integrated loudness is already within 0.8 dB of target_lufs.
     needs_limit = inp_tp is None or inp_tp > limit_db or (inp_tp + gain) > limit_db
-    if abs(gain) < 0.8 and not needs_limit and not deess:
+    if abs(gain) < 0.8 and not needs_limit:
         return 0.0
     sampwidth = 2
     orig_sr = 48000
@@ -1568,10 +1566,8 @@ def normalize_wav_loudness(
     codec = "pcm_s24le" if sampwidth == 3 else ("pcm_s32le" if sampwidth == 4 else "pcm_s16le")
     tmp = wav_path.with_name(f".{wav_path.stem}.{uuid.uuid4().hex[:6]}.norm.wav")
     os_sr = orig_sr * 4 if 0 < orig_sr <= 48000 else orig_sr
-    deess_prefix = f"{SONG_DEESS_FILTER}," if deess else ""
     if os_sr != orig_sr:
         af = (
-            f"{deess_prefix}"
             f"volume={gain:.2f}dB,"
             f"aresample={os_sr},"
             f"alimiter=limit={limit_db:.1f}dB:attack=5:release=50:level=false,"
@@ -1579,7 +1575,7 @@ def normalize_wav_loudness(
             f"alimiter=limit={limit_db:.1f}dB:attack=1:release=30:level=false"
         )
     else:
-        af = f"{deess_prefix}volume={gain:.2f}dB,alimiter=limit={limit_db:.1f}dB:attack=5:release=50:level=false"
+        af = f"volume={gain:.2f}dB,alimiter=limit={limit_db:.1f}dB:attack=5:release=50:level=false"
     ffmpeg_bin = _resolve_ffmpeg() or "ffmpeg"
     try:
         res = subprocess.run(
@@ -3082,7 +3078,7 @@ app.include_router(
         resolve_local_audio,
         MODELS_DIR,
         _flash_cover_transcribe,
-        normalize=lambda p: normalize_wav_loudness(p, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True) is not None,
+        normalize=lambda p: normalize_wav_loudness(p, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB) is not None,
         on_saved=_persist_autosaved_native_song,
     )
 )
@@ -9504,7 +9500,7 @@ async def api_music_singing_svs(req: MusicSingingSvsReq):
         out_wav = SONGS_DIR / f"svs_{uid}.wav"
         try:
             out_wav.write_bytes(wav_bytes)
-            normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
+            normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB)
             dur = probe_duration(out_wav) or 0.0
         except Exception:
             out_wav.unlink(missing_ok=True)
@@ -10690,7 +10686,7 @@ async def api_music_song(req: MusicSongReq):
             out_wav.write_bytes(wav_bytes)
             from audio_mastering import detect_and_guard_song_tail, master_wav_soft_clip
 
-            norm_res = normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
+            norm_res = normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB)
             if norm_res is None:
                 song_metrics = _measure_wav_loudness_metrics(out_wav, target_lufs=SONG_TARGET_LUFS)
                 if song_metrics is not None:
@@ -11045,7 +11041,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                     timeout=900,
                 )
                 out_wav.write_bytes(wav_bytes)
-                normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
+                normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB)
                 return {
                     "ok": True,
                     "audio_url": f"/workspace_audio/songs/{out_wav.name}",
@@ -11221,7 +11217,7 @@ async def api_music_song_fix_lyrics(req: SongFixLyricsReq):
                 ],
                 err_prefix="Failed to remix patched vocals with original backing",
             )
-            normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
+            normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB)
             return {
                 "ok": True,
                 "audio_url": f"/workspace_audio/songs/{out_wav.name}",
@@ -11563,7 +11559,7 @@ async def api_music_cover(
                     )
                 else:
                     shutil.copyfile(str(out_vocals_wav), str(out_mix_wav))
-                normalize_wav_loudness(out_mix_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
+                normalize_wav_loudness(out_mix_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB)
                 dur = probe_duration(out_mix_wav)
                 out_payload: Dict[str, Any] = {
                     "ok": True,
@@ -11620,7 +11616,7 @@ async def api_music_cover(
                     timeout=900,
                 )
             out_mix_wav.write_bytes(res["mixed_bytes"])
-            normalize_wav_loudness(out_mix_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
+            normalize_wav_loudness(out_mix_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB)
             out_vocals_wav.write_bytes(res["vocals_only_bytes"])
             inst_url = None
             inst_bytes = res.get("instrumental_bytes")
@@ -11708,7 +11704,7 @@ def api_music_cover_remix(req: CoverRemixReq):
             ],
             err_prefix="Instant cover stem remix failed",
         )
-        normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB, deess=True)
+        normalize_wav_loudness(out_wav, target_lufs=SONG_TARGET_LUFS, limit_db=SONG_LIMIT_DB)
         dur = probe_duration(out_wav)
         return {
             "ok": True,

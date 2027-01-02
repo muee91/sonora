@@ -146,7 +146,7 @@ export function ListboxPanel({
         } as CSSProperties
       }
       className={cn(
-        "fixed z-[9999] w-(--listbox-trigger-width) overflow-hidden rounded-2xl border border-border bg-background text-popover-foreground outline-none will-change-[clip-path,transform]",
+        "fixed z-[9999] w-(--listbox-trigger-width) overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-popover backdrop-blur-2xl text-popover-foreground shadow-[0_18px_48px_-12px_rgba(0,0,0,0.58)] outline-none will-change-[clip-path,transform]",
         className,
       )}
     >

@@ -207,7 +207,7 @@ export function AudioExportMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align={align}
-        className="w-48 bg-surface-card border border-border-strong"
+        className="w-48"
       >
         {formats.map((fmt) => (
           <DropdownMenuItem

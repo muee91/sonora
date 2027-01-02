@@ -1863,7 +1863,7 @@ function RemoteAppInner({
           <div
             ref={logoutDialogPanelRef}
             tabIndex={-1}
-            className="w-full max-w-sm rounded-3xl bg-[var(--surface-card)] border border-[var(--border-strong)] p-5 shadow-2xl space-y-4 focus:outline-none"
+            className="w-full max-w-sm rounded-3xl bg-popover backdrop-blur-2xl border border-[var(--border-strong)] p-5 shadow-2xl space-y-4 focus:outline-none"
           >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] text-[var(--status-rose-ink)] flex items-center justify-center shrink-0">

@@ -540,7 +540,7 @@ export function CommandPalette({
             exit={{ opacity: 0, y: -10, scale: 0.97 }}
             transition={BEUI_SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[580px] rounded-2xl bg-[var(--surface-card)] border border-[var(--border-default)] shadow-[0_36px_90px_-16px_rgba(0,0,0,0.52)] overflow-hidden"
+            className="w-full max-w-[580px] rounded-2xl bg-popover backdrop-blur-2xl border border-[var(--border-default)] shadow-[0_36px_90px_-16px_rgba(0,0,0,0.52)] overflow-hidden"
           >
             <div className="flex items-center gap-3 px-5 h-14 border-b border-border-subtle">
               <Search className="w-4 h-4 text-amber-400 shrink-0" />

@@ -92,6 +92,42 @@ class NativeRecipe(BaseModel):
         return dict(ready=ready, remaining=remaining, partial=partial)
 
 
+class FlashPrecisionRecipe(NativeRecipe):
+    flash_bits: Literal[8, 16]
+
+    def components(self):
+        return ("flash-lm-8bit",) if self.flash_bits == 8 else ("flash-lm-bf16",)
+
+
+FLASH_PRECISION_FILE = ".flash-precision"
+
+
+def read_flash_precision(root: Path) -> Literal[4, 8, 16]:
+    """Return persisted Flash MLX LM / text-encoder precision, falling back safely to 4-bit."""
+    try:
+        raw = (Path(root) / FLASH_PRECISION_FILE).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return 4
+    if raw == "8" and FlashPrecisionRecipe(flash_bits=8).inspect(root)["ready"]:
+        return 8
+    if raw == "16" and FlashPrecisionRecipe(flash_bits=16).inspect(root)["ready"]:
+        return 16
+    return 4
+
+
+def write_flash_precision(root: Path, bits: int) -> Literal[4, 8, 16]:
+    """Atomically persist Flash precision choice (4, 8, or 16)."""
+    if bits not in (4, 8, 16):
+        raise ValueError("Flash 精度仅支持 4、8 或 16（BF16）")
+    target_dir = Path(root)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / FLASH_PRECISION_FILE
+    tmp = target.with_name(f".{FLASH_PRECISION_FILE}.{os.getpid()}.tmp")
+    tmp.write_text(str(bits), encoding="utf-8")
+    os.replace(tmp, target)
+    return bits  # type: ignore[return-value]
+
+
 class YueRecipe(NativeRecipe):
     model: Literal["yue2"]
 

@@ -1646,7 +1646,7 @@ export function LongformView({
                                     +{overflowIdxs.length} {isZh ? '更多' : 'more'}
                                   </button>
                                 </DropdownMenuTrigger>
-                                <DropdownMenuContent align="start" className="w-48 bg-surface-card border border-border-strong">
+                                <DropdownMenuContent align="start" className="w-48">
                                   {overflowIdxs.map((tIdx) => {
                                     const take = seg.takes[tIdx]
                                     const clean = take.label.replace(/\s*★$/, '')
@@ -2303,7 +2303,7 @@ export function LongformView({
                 exit={{ x: '100%', opacity: 0 }}
                 transition={{ duration: 0.24, ease: inspectorEase }}
                 style={{ width: inspectorWidth }}
-                className="absolute right-0 top-0 bottom-0 h-full border-l border-border-subtle bg-surface-card flex flex-col z-20 will-change-transform"
+                className="absolute right-0 top-0 bottom-0 h-full border-l border-border-subtle bg-popover backdrop-blur-2xl flex flex-col z-20 will-change-transform"
               >
                 {inspectorBody}
               </motion.aside>
@@ -2332,7 +2332,7 @@ export function LongformView({
                 exit={{ x: '100%', opacity: 0 }}
                 transition={{ duration: 0.24, ease: inspectorEase }}
                 style={{ width: inspectorWidth }}
-                className={`fixed right-0 top-0 max-w-[88vw] shrink-0 border-l border-border-subtle bg-surface-card backdrop-blur-2xl shadow-2xl flex flex-col z-[35] will-change-transform outline-none ${
+                className={`fixed right-0 top-0 max-w-[88vw] shrink-0 border-l border-border-subtle bg-popover backdrop-blur-2xl shadow-2xl flex flex-col z-[35] will-change-transform outline-none ${
                   player.track
                     ? 'bottom-[98px] rounded-bl-2xl border-b'
                     : 'bottom-0 h-full'

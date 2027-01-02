@@ -186,7 +186,7 @@ export function ExportModal({
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={BEUI_SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto subtle-scroll rounded-3xl bg-surface-card border border-border-strong p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.75)] outline-none"
+            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto subtle-scroll rounded-3xl bg-popover backdrop-blur-2xl border border-border-strong p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.75)] outline-none"
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div className="flex items-center gap-2.5">

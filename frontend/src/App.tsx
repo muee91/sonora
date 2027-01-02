@@ -4373,7 +4373,7 @@ export function App() {
                 <MorphPopoverContent
                   side="bottom"
                   align="end"
-                  className="w-64 p-2 rounded-2xl bg-surface-card border border-border-strong shadow-2xl z-50"
+                  className="w-64 p-2 rounded-2xl shadow-2xl"
                 >
                   <div className="px-2 py-1 text-[12px] font-semibold uppercase tracking-wider text-ink-muted">
                     {isZh ? '全局语音引擎' : 'Global Voice Engine'}

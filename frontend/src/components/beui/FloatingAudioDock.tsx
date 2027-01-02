@@ -738,7 +738,7 @@ export function FloatingAudioDock({
                       )}
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                  <DropdownMenuContent align="end" className="w-48">
                     {(
                       [
                         { fmt: 'wav' as const, label: txt(COPY.actions.exportWav, isZh) },

@@ -1227,7 +1227,7 @@ export function SongTuningDrawer({ tuning }: { tuning: SongStudioModel['tuning']
       onOpenChange={tuning.setTuneOpen}
       side="right"
       ariaLabel={tuning.isZh ? '编曲微调' : 'Arrangement Tuning'}
-      className="z-[90] w-[400px] max-w-[92vw] bg-[var(--surface-card)] border-l border-[var(--border-default)] p-5 flex flex-col overflow-hidden"
+      className="z-[90] w-[400px] max-w-[92vw] bg-popover backdrop-blur-2xl border-l border-[var(--border-default)] p-5 flex flex-col overflow-hidden"
       backdropClassName={STUDIO_DRAWER_BACKDROP_CLS}
     >
       <SongTuningPanel tuning={tuning} onClose={() => tuning.setTuneOpen(false)} />

@@ -36,6 +36,18 @@ type Status = {
   runtimeInstalled?: boolean
   anyModelReady?: boolean
   flashPlan?: { ready: boolean; remaining: number }
+  flashPrecision?: 4 | 8 | 16
+  runningFlashBits?: 4 | 8 | 16 | null
+  flashPrecisionPlans?: Record<'4' | '8' | '16', { ready: boolean; remaining: number; partial?: number }>
+  flashPrecisionTask?: {
+    bits?: 8 | 16
+    stage: string
+    done: number
+    total: number
+    paused: boolean
+    error: string
+    active: boolean
+  }
   installed: boolean
   backend: string
   running: boolean

@@ -1503,7 +1503,7 @@ export function SongLyricFixView({
                       </span>
                     </PillButton>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-48 bg-surface-card border border-border-strong">
+                  <DropdownMenuContent align="end" className="w-48">
                     {(
                       [
                         { fmt: 'wav' as const, zh: 'WAV（无损 · 文字标签）', en: 'WAV (tags)' },

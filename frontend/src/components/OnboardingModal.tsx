@@ -337,7 +337,7 @@ export function OnboardingModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.975, y: 6 }}
             transition={{ duration: 0.34, ease: EASE_SILK }}
-            className="relative w-full max-w-[500px] max-h-[88vh] overflow-y-auto rounded-[28px] bg-surface-card border border-border-strong shadow-[0_32px_96px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.06)]"
+            className="relative w-full max-w-[500px] max-h-[88vh] overflow-y-auto rounded-[28px] bg-popover backdrop-blur-2xl border border-border-strong shadow-[0_32px_96px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.06)]"
           >
             <div
               aria-hidden="true"

@@ -329,7 +329,7 @@ export function LyricPosterModal({
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-3xl outline-none"
           >
-            <ConcentricCard className="p-5 bg-surface-card border border-border-strong shadow-2xl">
+            <ConcentricCard className="p-5 bg-popover backdrop-blur-2xl border border-border-strong shadow-2xl">
               <div className="flex items-start justify-between gap-3 mb-4">
                 <div className="flex items-center gap-2.5">
                   <div className="w-8 h-8 rounded-xl bg-amber-500/15 flex items-center justify-center">

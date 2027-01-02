@@ -253,7 +253,7 @@ class SonoraAgentBackend:
             limit_db = getattr(srv, "SONG_LIMIT_DB", -1.0)
             def normalize_fn(p: Path) -> Any:
                 return srv.normalize_wav_loudness(
-                    p, target_lufs=target_lufs, limit_db=limit_db, deess=True
+                    p, target_lufs=target_lufs, limit_db=limit_db, deess=False
                 )
         saved = worker.save(sid, srv.SONGS_DIR, srv.probe_duration, normalize=normalize_fn)
         return {

@@ -73,7 +73,7 @@ export function LicenseBadge({
         </TooltipTrigger>
         <TooltipContent
           side="top"
-          className="max-w-xs px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-strong text-[13.5px] leading-snug text-ink-primary shadow-xl z-[120]"
+          className="max-w-xs px-2.5 py-1.5 rounded-lg bg-popover backdrop-blur-xl border border-border-strong text-[13.5px] leading-snug text-ink-primary shadow-xl z-[120]"
         >
           {tooltipBody}
         </TooltipContent>
@@ -96,7 +96,7 @@ export function LicenseBadge({
       </TooltipTrigger>
       <TooltipContent
         side="top"
-        className="max-w-xs px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-strong text-[13.5px] leading-snug text-ink-primary shadow-xl z-[120]"
+        className="max-w-xs px-2.5 py-1.5 rounded-lg bg-popover backdrop-blur-xl border border-border-strong text-[13.5px] leading-snug text-ink-primary shadow-xl z-[120]"
       >
         {tooltipBody}
       </TooltipContent>

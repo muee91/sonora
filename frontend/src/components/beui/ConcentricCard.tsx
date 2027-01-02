@@ -1,4 +1,5 @@
 import type React from 'react'
+import { cn } from '@/lib/utils'
 
 export interface ConcentricCardProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Tonal elevation level: outer (primary panel), inner (subtle nested group), recessed (input/well) */
@@ -40,7 +41,12 @@ export function ConcentricCard({
 }: ConcentricCardProps) {
   return (
     <div
-      className={`${LEVEL_CLASSES[level]} ${ACCENT_CLASSES[accent]} ${PADDING_CLASSES[padding]} ${className}`.trim()}
+      className={cn(
+        LEVEL_CLASSES[level],
+        ACCENT_CLASSES[accent],
+        PADDING_CLASSES[padding],
+        className,
+      )}
       {...rest}
     >
       {children}

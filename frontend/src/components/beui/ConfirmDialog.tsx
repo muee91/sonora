@@ -91,7 +91,7 @@ export function ConfirmDialog({
             exit={{ opacity: 0, scale: 0.96, y: 6 }}
             transition={BEUI_SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[420px] rounded-3xl bg-surface-card border border-border-strong p-6 shadow-[0_24px_64px_-14px_rgba(0,0,0,0.65)]"
+            className="w-full max-w-[420px] rounded-3xl bg-popover backdrop-blur-2xl border border-border-strong p-6 shadow-[0_24px_64px_-14px_rgba(0,0,0,0.65)]"
           >
             <div className="flex items-start gap-3.5">
               <div

@@ -6,7 +6,17 @@ from native_lifecycle import RemovalJob, choices, RepairJob, RestoreJob, Compone
 from native_storage import StorageJob, location, summary
 from native_install import FlashRecipe, RuntimeOnly
 from native_install import NativeInstall, resource, version, maintenance_state
-from ace_native import StepRecipe, YueRecipe, environment, flash_parallelism, step_payload, yue_payload
+from ace_native import (
+    FlashPrecisionRecipe,
+    StepRecipe,
+    YueRecipe,
+    environment,
+    flash_parallelism,
+    read_flash_precision,
+    step_payload,
+    write_flash_precision,
+    yue_payload,
+)
 import hashlib
 import http.client
 import json
@@ -50,7 +60,7 @@ def write_edit_wav(source, out):
         (float(np.max(np.abs(audio[o : o + 48000]))) for o in range(0, frames, 48000)),
         default=0.0,
     )
-    with wave.open(out, "wb") as wav:
+    with wave.open(str(out) if isinstance(out, os.PathLike) else out, "wb") as wav:
         wav.setparams((2, 3, 48000, 0, "NONE", "not compressed"))
         if max_peak <= 1.0:
             for offset in range(0, frames, 48000):
@@ -93,7 +103,7 @@ def write_soft_clipped_wav(source, out, threshold: float = 0.98):
         default=0.0,
     )
     scale = (float(threshold) / max_peak) if (max_peak > threshold and threshold > 0) else 1.0
-    with wave.open(out, "wb") as wav:
+    with wave.open(str(out) if isinstance(out, os.PathLike) else out, "wb") as wav:
         wav.setparams((2, 3, 48000, 0, "NONE", "not compressed"))
         for offset in range(0, frames, 48000):
             values = np.array(audio[offset : offset + 48000].reshape(-1), dtype=np.float32, copy=True)
@@ -171,6 +181,7 @@ exec {py} -I "$@"
 class Launch(BaseModel):
     step: StepRecipe | None = None
     yue2: bool = False
+    bits: Literal[4, 8, 16] | None = None
     loop_depth: Literal[1, 2, 3] = 2
     lora: str = ""
     scale: float = Field(default=1, gt=0, le=2)
@@ -179,6 +190,8 @@ class Launch(BaseModel):
     def _validate_loop_depth(self):
         if (self.step or self.yue2) and self.loop_depth != 2:
             raise ValueError("loop_depth 仅支持 ACE Music Flash")
+        if (self.step or self.yue2) and self.bits is not None:
+            raise ValueError("bits 仅支持 ACE Music Flash")
         return self
 
 
@@ -537,6 +550,8 @@ class Flash:
         initial = isinstance(job, NativeInstall) and job.kind in ("runtime", "flash")
         pending = maintenance_state(self.root) if not active else None
         step_pending = pending and pending.get("kind") == "step"
+        fp = job and isinstance(job.recipe, FlashPrecisionRecipe)
+        fp_pending = pending and pending.get("kind") == "flash_precision"
         yue = job and isinstance(job.recipe, YueRecipe)
         revision = version(self.root)
         return {
@@ -547,7 +562,26 @@ class Flash:
                 paused=job.cancel.is_set() and job.progress["stage"] != "complete") if initial else pending if pending and pending.get("kind","flash") in ("runtime","flash") else None,
             "updateAvailable": bool(revision and revision != RUNTIME_ID),
             "canMaintain": resource().is_file(),
-            "download": job.recipe.model_dump() if active and not yue and not initial else None,
+            "download": job.recipe.model_dump() if active and not yue and not initial and not fp else None,
+            "flashPrecisionTask": dict(
+                job.progress,
+                bits=job.recipe.flash_bits,
+                paused=job.cancel.is_set() and job.progress["stage"] != "complete",
+                error=job.error,
+                active=active,
+            )
+            if fp
+            else dict(
+                stage="paused",
+                done=0,
+                total=0,
+                bits=(pending.get("recipe") or {}).get("flash_bits"),
+                paused=True,
+                error="",
+                active=False,
+            )
+            if fp_pending
+            else None,
             "yuePaused": bool(pending and pending.get("kind") == "yue2"),
             "yueDownloading": bool(active and yue),
             "yueError": job.error if yue else "",
@@ -557,7 +591,7 @@ class Flash:
                 "error": job.error,
                 "paused": job.cancel.is_set(),
             }
-            if job and not yue and not initial
+            if job and not yue and not initial and not fp
             else dict(recipe=pending["recipe"], paused=True, error="") if step_pending else None,
             "error": job.error if initial else "",
         }
@@ -722,8 +756,22 @@ class Flash:
                         raise HTTPException(409, "请先下载所选模型组件")
             elif options.lora.strip():
                 path = adapter_file(options.lora, kind="flash")
-            if not recipe and not FlashRecipe().inspect(self.root)["ready"]:
-                raise HTTPException(409, "请先安装 Flash 模型")
+            effective_bits = None
+            if not recipe:
+                if not FlashRecipe().inspect(self.root)["ready"]:
+                    raise HTTPException(409, "请先安装 Flash 模型")
+                effective_bits = (
+                    options.bits
+                    if options.bits is not None
+                    else read_flash_precision(self.root)
+                )
+                if (
+                    effective_bits in (8, 16)
+                    and not FlashPrecisionRecipe(flash_bits=effective_bits).inspect(self.root)["ready"]
+                ):
+                    label = "BF16" if effective_bits == 16 else "8-bit"
+                    raise HTTPException(409, f"请先下载 Flash {label} 权重")
+                options = options.model_copy(update={"bits": effective_bits})
             if self.process is not None and not self.running():
                 self.close()
             if self.running():
@@ -746,7 +794,18 @@ class Flash:
             ]
             if path is not None:
                 args += ["--lora", str(path), "--lora-scale", str(options.scale)]
-            args += recipe.flags() if recipe else ["--model", "flash", "--loop-depth", str(options.loop_depth)]
+            args += (
+                recipe.flags()
+                if recipe
+                else [
+                    "--model",
+                    "flash",
+                    "--bits",
+                    str(effective_bits),
+                    "--loop-depth",
+                    str(options.loop_depth),
+                ]
+            )
             env = environment(self.root)
             adapted = not options.yue2 and configure_executor(self.root, env, bool(options.step))
             self.editable = bool(options.step and adapted)
@@ -1277,6 +1336,10 @@ class StorageRequest(BaseModel):
     copy_models: bool = False
 
 
+class FlashPrecisionRequest(BaseModel):
+    bits: Literal[4, 8, 16]
+
+
 def router(folder, probe, activate, touch, resolve_audio=None, models_dir=None, transcribe_score=None, normalize=None, on_saved=None):
     routes = APIRouter(prefix="/api/music/flash")
 
@@ -1363,8 +1426,38 @@ def router(folder, probe, activate, touch, resolve_audio=None, models_dir=None, 
 
     @routes.post("/models/install")
     @routes.post("/step/install")
-    def install_step(recipe: StepRecipe | YueRecipe):
+    def install_step(recipe: FlashPrecisionRecipe | YueRecipe | StepRecipe):
+        if isinstance(recipe, FlashPrecisionRecipe) and not FlashRecipe().inspect(worker.root)["ready"]:
+            raise HTTPException(409, "请先安装基础 Flash 模型")
         return worker.install_recipe(recipe)
+
+    @routes.post("/precision")
+    def set_flash_precision(request: FlashPrecisionRequest):
+        with worker.lock:
+            if worker.sessions:
+                raise HTTPException(409, "请等待当前歌曲生成完成后再切换精度")
+            if worker.installation()["installing"]:
+                raise HTTPException(409, "正在下载或维护原生引擎，请稍后")
+            bits = request.bits
+            if bits == 4:
+                ready = FlashRecipe().inspect(worker.root)["ready"]
+            else:
+                ready = FlashPrecisionRecipe(flash_bits=bits).inspect(worker.root)["ready"]
+            if not ready:
+                label = "BF16" if bits == 16 else f"{bits}-bit"
+                raise HTTPException(409, f"请先下载 Flash {label} 权重")
+            write_flash_precision(worker.root, bits)
+            released = False
+            if (
+                worker.running()
+                and worker.options
+                and not worker.options.step
+                and not worker.options.yue2
+                and worker.options.bits != bits
+            ):
+                worker.release()
+                released = True
+            return {"ok": True, "bits": bits, "released": released}
 
     @routes.get("/library")
     def library():
@@ -1449,6 +1542,8 @@ def router(folder, probe, activate, touch, resolve_audio=None, models_dir=None, 
                     worker.check()
                     worker.collect_finished()
         flash_plan = FlashRecipe().inspect(worker.root)
+        flash_prec_8 = FlashPrecisionRecipe(flash_bits=8).inspect(worker.root)
+        flash_prec_16 = FlashPrecisionRecipe(flash_bits=16).inspect(worker.root)
         yue_plan = YueRecipe(model="yue2").inspect(worker.root)
         step_ready = None
         if installed and (location(worker.root) / "step15").is_dir():
@@ -1456,11 +1551,19 @@ def router(folder, probe, activate, touch, resolve_audio=None, models_dir=None, 
                           for lm in ("4B","0.6B") for dit in ("xl-sft","turbo","sft","xl-turbo")
                           for vae in ("official","scragvae"))
             step_ready = next((r for r in candidates if r.inspect(worker.root)["ready"]), None)
+        running_flash = worker.running() and worker.options and not worker.options.step and not worker.options.yue2
         return dict(
             **worker.installation(),
             installed=installed and flash_plan["ready"],
             runtimeInstalled=installed,
             flashPlan=flash_plan,
+            flashPrecision=read_flash_precision(worker.root),
+            runningFlashBits=worker.options.bits if running_flash else None,
+            flashPrecisionPlans={
+                "4": dict(flash_plan, ready=installed and flash_plan["ready"]),
+                "8": dict(flash_prec_8, ready=installed and flash_plan["ready"] and flash_prec_8["ready"]),
+                "16": dict(flash_prec_16, ready=installed and flash_plan["ready"] and flash_prec_16["ready"]),
+            },
             anyModelReady=installed and (flash_plan["ready"] or yue_plan["ready"] or step_ready is not None),
             stepReady=step_ready,
             modelsPath=str(location(worker.root)),

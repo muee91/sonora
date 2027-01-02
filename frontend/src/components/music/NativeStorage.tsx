@@ -64,8 +64,17 @@ export function NativeStorage({ zh, sound, status }: {
       <div className="mt-2 space-y-2 break-all">
         <div>{info?.path}</div>
         {info?.components && <div className="flex flex-wrap gap-2">
-          {Object.entries(info.components).map(([name, bytes]) =>
-            <span key={name}>{name === 'shared' ? 'Step ' + (zh ? '共享组件' : 'shared') : name} · {size(bytes)}</span>)}
+          {Object.entries(info.components).map(([name, bytes]) => {
+            const label =
+              name === 'shared'
+                ? 'Step ' + (zh ? '共享组件' : 'shared')
+                : name === 'flash-lm-8bit'
+                  ? 'Flash 8-bit'
+                  : name === 'flash-lm-bf16'
+                    ? 'Flash BF16'
+                    : name
+            return <span key={name}>{label} · {size(bytes)}</span>
+          })}
         </div>}
         {status.running && <div>{zh ? '请先释放引擎再切换目录' : 'Release the engine before switching folders'}</div>}
         <div className="flex flex-wrap gap-2">

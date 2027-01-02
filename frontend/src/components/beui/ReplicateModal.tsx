@@ -250,7 +250,7 @@ export function ReplicateModal({
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={BEUI_SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-default)] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.65)]"
+            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto rounded-2xl bg-popover backdrop-blur-2xl border border-[var(--border-default)] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.65)]"
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div className="flex items-center gap-2.5">

@@ -110,7 +110,6 @@ class SongDspHardeningTests(unittest.TestCase):
                 wav_p,
                 target_lufs=server.SONG_TARGET_LUFS,
                 limit_db=server.SONG_LIMIT_DB,
-                deess=True,
             )
             self.assertIsNotNone(gain)
             metrics = server._measure_wav_loudness_metrics(wav_p, target_lufs=server.SONG_TARGET_LUFS)
@@ -148,6 +147,45 @@ class SongDspHardeningTests(unittest.TestCase):
         self.assertEqual(out_sr, 48000)
         self.assertEqual(sw, 3)
         self.assertEqual(int(np.sum(np.abs(decoded) >= 0.999)), 0)
+
+
+    def test_normalize_wav_loudness_preserves_sibilant_and_air_bands(self):
+        sr = 48000
+        t = np.arange(sr * 2, dtype=np.float32) / sr
+        # Steady mid body + 7.5 kHz sibilant + 12 kHz air burst kept below ceiling after norm
+        mid = 0.08 * np.sin(2 * math.pi * 1000.0 * t)
+        sib = 0.08 * np.sin(2 * math.pi * 7500.0 * t)
+        air = 0.05 * np.sin(2 * math.pi * 12000.0 * t)
+        sig = (mid + sib + air).astype(np.float32)
+        audio = np.column_stack([sig, sig])
+
+        def rel_band_db(arr: np.ndarray) -> tuple[float, float]:
+            mono = arr[:, 0]
+            spec = np.abs(np.fft.rfft(mono * np.hanning(len(mono)))) ** 2
+            freqs = np.fft.rfftfreq(len(mono), 1.0 / sr)
+            ref = float(spec[(freqs >= 500) & (freqs <= 2000)].sum()) + 1e-18
+            b_sib = float(spec[(freqs >= 6000) & (freqs <= 10000)].sum()) + 1e-18
+            b_air = float(spec[(freqs >= 11000) & (freqs <= 18000)].sum()) + 1e-18
+            return (
+                10.0 * math.log10(b_sib / ref),
+                10.0 * math.log10(b_air / ref),
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            wav_p = Path(td) / "sibilant_air.wav"
+            _write_wav_24(wav_p, audio, sr=sr)
+            before_sib, before_air = rel_band_db(audio)
+            gain = server.normalize_wav_loudness(
+                wav_p,
+                target_lufs=server.SONG_TARGET_LUFS,
+                limit_db=server.SONG_LIMIT_DB,
+            )
+            self.assertIsNotNone(gain)
+            after, _, _ = _decode_wav_float(wav_p.read_bytes())
+            after_sib, after_air = rel_band_db(after)
+
+        self.assertLess(abs(after_sib - before_sib), 0.5, f"6-10kHz shifted {after_sib - before_sib:+.2f} dB")
+        self.assertLess(abs(after_air - before_air), 0.5, f"11-18kHz shifted {after_air - before_air:+.2f} dB")
 
 
 if __name__ == "__main__":

@@ -51,7 +51,12 @@ def plans(root):
                 (name, size, digest, stat.st_ino, stat.st_mtime_ns)
             )
     variants = [k for k in DIT if k in files]
-    groups = {"Flash": ["flash"], "YuE2": ["yue2", "yue2-vae"]}
+    groups = {
+        "Flash": ["flash"],
+        "Flash 8-bit": ["flash-lm-8bit"],
+        "Flash BF16": ["flash-lm-bf16"],
+        "YuE2": ["yue2", "yue2-vae"],
+    }
     groups["Stale downloads"] = ["partials"]
     alternatives = {}
     for pair in (("4B", "0.6B"), ("official-vae", "scragvae")):

@@ -22,6 +22,8 @@
   ],
   "_sources": {
     "flash": ["", "ACE-Music/ACE-Music-V1-Flash", "24af681c6be59f85cca8213a898de2e0b854ea04"],
+    "flash-lm-8bit": ["", "ACE-Music/ACE-Music-V1-Flash", "24af681c6be59f85cca8213a898de2e0b854ea04"],
+    "flash-lm-bf16": ["", "ACE-Music/ACE-Music-V1-Flash", "24af681c6be59f85cca8213a898de2e0b854ea04"],
     "yue2-vae": ["yue2/vae", "m-a-p/YuE2-Vae", "152733a19ad43aa67e367f9b5503ef8075bb5126"],
     "yue2": ["yue2", "m-a-p/YuE2-3B", "8f24312f187763b9854adeec87e437e2b03bbff1"],
     "scragvae": ["step15/scragvae", "scragnog/Ace-Step-1.5-ScragVAE", "0547ba36ff72b94ca3db3fa9194a59899ca37e5c"],
@@ -119,5 +121,27 @@
     ["step15/acestep-v15-xl-sft-diffusers/transformer/diffusion_pytorch_model-00001-of-00002.safetensors", 4986971904, "ff703cdc1db9d1db0883347ba906f4eb28f23f6bd8d9bc63c9471072dfb39f24"],
     ["step15/acestep-v15-xl-sft-diffusers/transformer/diffusion_pytorch_model-00002-of-00002.safetensors", 3350889672, "2b9c9d3bc5f63cd24b862fe76ed93f21b6848df0c8969615e5c86c0115669465"],
     ["step15/acestep-v15-xl-sft-diffusers/transformer/diffusion_pytorch_model.safetensors.index.json", 58395, "68c522ddcdb2e0e25b2e8735934ca94fc4bc380b"]
+  ],
+  "flash-lm-8bit": [
+    ["lm-mlx-8bit/chat_template.jinja", 7755, "0ef09f214eaa6d9bca297988afc1454b5827b2c7"],
+    ["lm-mlx-8bit/config.json", 3094, "f4ba52432d407872d862c9e97eb1c6f9165ef79e"],
+    ["lm-mlx-8bit/loop/config.json", 105, "d10d3adcb9294f326674211774561e873c45e861"],
+    ["lm-mlx-8bit/loop/weights.safetensors", 8397032, "c89242cc2f040dc5c845f7c200cc2eb699a5158362968727b1d09ee0beb42c75"],
+    ["lm-mlx-8bit/model.safetensors", 2070818346, "e51284d92d3003272c0e95139ed108e60852ab465df94ccf96734225ef5fc3f3"],
+    ["lm-mlx-8bit/preprocessor_config.json", 390, "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"],
+    ["lm-mlx-8bit/processor_config.json", 1192, "4498e844510b82e4f7ae9cf8490b3058c34e96df"],
+    ["lm-mlx-8bit/tokenizer.json", 26084173, "180dc437638af067d84fa6fc44cc14a0073785b6451684dd2a0c25115b4814e9"],
+    ["lm-mlx-8bit/tokenizer_config.json", 1167, "7e83666efc127b1b3af6a980a0d775562238ebe7"]
+  ],
+  "flash-lm-bf16": [
+    ["lm/chat_template.jinja", 7755, "0ef09f214eaa6d9bca297988afc1454b5827b2c7"],
+    ["lm/config.json", 2671, "4c53a47c4a3270b951241d7ad3791b70264e06bd"],
+    ["lm/loop/config.json", 105, "d10d3adcb9294f326674211774561e873c45e861"],
+    ["lm/loop/weights.safetensors", 8397032, "c89242cc2f040dc5c845f7c200cc2eb699a5158362968727b1d09ee0beb42c75"],
+    ["lm/model.safetensors", 3896914424, "f0349b60748138c2fb4cfade8c14ef9bfb6cb42336664b50470fef64fd213f88"],
+    ["lm/preprocessor_config.json", 390, "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"],
+    ["lm/processor_config.json", 1192, "4498e844510b82e4f7ae9cf8490b3058c34e96df"],
+    ["lm/tokenizer.json", 26084173, "180dc437638af067d84fa6fc44cc14a0073785b6451684dd2a0c25115b4814e9"],
+    ["lm/tokenizer_config.json", 1167, "7e83666efc127b1b3af6a980a0d775562238ebe7"]
   ]
 }

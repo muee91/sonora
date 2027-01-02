@@ -320,7 +320,7 @@ export function NewProjectModal({
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={BEUI_SPRING_SNAPPY}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[500px] rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-default)] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.65)] outline-none"
+            className="w-full max-w-[500px] rounded-2xl bg-popover backdrop-blur-2xl border border-[var(--border-default)] p-6 shadow-[0_32px_90px_-16px_rgba(0,0,0,0.65)] outline-none"
           >
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2.5">

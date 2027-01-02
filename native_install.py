@@ -10,7 +10,7 @@ import sys
 import tempfile
 import os
 
-from ace_native import NativeRecipe, StepRecipe, YueRecipe, environment
+from ace_native import FlashPrecisionRecipe, NativeRecipe, StepRecipe, YueRecipe, environment, write_flash_precision
 from model_download import ModelJob, check
 from native_storage import location, MARKER
 
@@ -103,6 +103,7 @@ def maintenance_state(root):
         if isinstance(data, dict) and data.get("kind") in (
             "runtime",
             "flash",
+            "flash_precision",
             "step",
             "yue2",
         ):
@@ -130,6 +131,7 @@ class NativeInstall(ModelJob):
             StepRecipe: "step",
             YueRecipe: "yue2",
             FlashRecipe: "flash",
+            FlashPrecisionRecipe: "flash_precision",
             RuntimeOnly: "runtime",
         }[type(self.recipe)]
 
@@ -166,6 +168,8 @@ class NativeInstall(ModelJob):
         check(self.cancel)
         super()._run_files()
         pending.unlink(missing_ok=True)
+        if isinstance(self.recipe, FlashPrecisionRecipe):
+            write_flash_precision(self.root, self.recipe.flash_bits)
         self.progress = dict(self.progress, stage="complete")
 
     def _runtime(self, stage):

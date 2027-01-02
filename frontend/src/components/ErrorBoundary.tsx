@@ -109,7 +109,7 @@ export class ErrorBoundary extends React.Component<
         lang={isZh ? 'zh-CN' : 'en'}
         className="h-screen w-screen bg-[var(--surface-canvas)] text-[var(--ink-primary)] flex items-center justify-center p-6"
       >
-        <div className="max-w-lg w-full rounded-3xl bg-[var(--surface-card)] border border-[var(--border-strong)] p-6 shadow-2xl space-y-4">
+        <div className="max-w-lg w-full rounded-3xl bg-popover backdrop-blur-2xl border border-[var(--border-strong)] p-6 shadow-2xl space-y-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-[var(--status-rose-bg)] border border-[var(--status-rose-border)] flex items-center justify-center text-[var(--status-rose-ink)] shrink-0">
               <AlertTriangle className="w-5 h-5" />
