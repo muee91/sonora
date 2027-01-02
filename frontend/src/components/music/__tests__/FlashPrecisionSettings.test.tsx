@@ -3,9 +3,11 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { apiGetMock, apiPostMock } = vi.hoisted(() => ({
+const { apiGetMock, apiPostMock, selectSongEngineMock, useSongPreferenceMock } = vi.hoisted(() => ({
   apiGetMock: vi.fn(),
   apiPostMock: vi.fn(),
+  selectSongEngineMock: vi.fn(),
+  useSongPreferenceMock: vi.fn(() => 'flash_native'),
 }))
 
 vi.mock('../../../lib/api', () => ({
@@ -14,7 +16,8 @@ vi.mock('../../../lib/api', () => ({
 }))
 
 vi.mock('../../../lib/songPreference', () => ({
-  useSongPreference: () => 'flash_native',
+  selectSongEngine: selectSongEngineMock,
+  useSongPreference: useSongPreferenceMock,
 }))
 
 import { FlashSettings } from '../FlashControls'
@@ -29,6 +32,8 @@ describe('FlashSettings precision switcher & downloader', () => {
   beforeEach(() => {
     apiGetMock.mockReset()
     apiPostMock.mockReset()
+    selectSongEngineMock.mockReset()
+    useSongPreferenceMock.mockReturnValue('flash_native')
     apiGetMock.mockResolvedValue({ path: '/tmp/models', bytes: 0, components: {}, offline: false })
     apiPostMock.mockResolvedValue({ ok: true })
     container = document.createElement('div')
@@ -124,5 +129,50 @@ describe('FlashSettings precision switcher & downloader', () => {
     expect(progressStrip?.textContent).toContain('0.6 MiB/s')
     const speedSpan = progressStrip?.querySelector('.whitespace-nowrap')
     expect(speedSpan?.textContent).toContain('0.6 MiB/s')
+  })
+
+  it('offers symmetric 选用 buttons for Flash & YuE2 when Step is active and inline delete for Flash BF16', async () => {
+    useSongPreferenceMock.mockReturnValue('step_native')
+    apiGetMock.mockResolvedValue({
+      path: '/tmp/models',
+      bytes: 12_000_000_000,
+      components: { flash: 4_000_000_000, 'flash-lm-bf16': 3_931_413_417 },
+      offline: false,
+      removals: [
+        { token: 'tok-bf16', label: 'Flash BF16', count: 9, bytes: 3_931_413_417, retained: [] },
+      ],
+    })
+    const statusWithYue = {
+      ...mockStatus,
+      flashPrecision: 16 as const,
+      yuePlan: { ready: true, remaining: 0, partial: 0 },
+    } as unknown as NonNullable<ReturnType<typeof useFlashStatus>>
+
+    await act(async () => {
+      root.render(<FlashSettings zh sound={false} status={statusWithYue} />)
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const selectBtns = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === '选用',
+    )
+    expect(selectBtns.length).toBeGreaterThanOrEqual(2)
+    await act(async () => {
+      selectBtns[0].click()
+    })
+    expect(selectSongEngineMock).toHaveBeenCalledWith('flash_native')
+
+    await act(async () => {
+      selectBtns[selectBtns.length - 1].click()
+    })
+    expect(selectSongEngineMock).toHaveBeenCalledWith('yue2_native')
+
+    const deleteBf16Btn = container.querySelector('[data-testid="flash-precision-delete"]') as HTMLButtonElement | null
+    expect(deleteBf16Btn).not.toBeNull()
+    await act(async () => {
+      deleteBf16Btn?.click()
+    })
+    expect(apiPostMock).toHaveBeenCalledWith('/api/music/flash/models/trash', { token: 'tok-bf16' })
   })
 })

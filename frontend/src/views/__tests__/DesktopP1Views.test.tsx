@@ -513,7 +513,8 @@ describe('Desktop blind review P1 view behaviors', () => {
     const songSection = container.querySelector('[data-settings-target="song"]')
     expect(songSection?.closest('[hidden]')).toBeNull()
     expect(songSection?.querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
-    expect(songSection?.parentElement).toBe(sfxSection?.parentElement)
+    expect(songSection?.closest('[data-section="song"]')).not.toBeNull()
+    expect(sfxSection?.closest('[data-section="sfx"]')).not.toBeNull()
 
     // 4. Prefs tab (#10): StoragePathsCard renders before default music metadata form
     await act(async () => {

@@ -1,11 +1,19 @@
-import { NativeStorage } from './NativeStorage'
-import { useSongPreference } from '../../lib/songPreference'
+import { NativeStorage, type NativeRemoval, type NativeStorageInfo } from './NativeStorage'
+import { selectSongEngine, useSongPreference } from '../../lib/songPreference'
 import { StepSettings, useStepRecipe } from './StepSettings'
 import { useEffect, useState } from 'react'
-import { Disc3, ExternalLink, FolderOpen, Loader2, Volume2, VolumeX, X } from 'lucide-react'
+import { Check, Disc3, Download, ExternalLink, Flame, FolderOpen, Loader2, Pause, Play, Power, Trash2, Volume2, VolumeX, X } from 'lucide-react'
 import { InlineSlider } from '@/components/motion/range-slider-inline'
 import { Switch } from '@/components/motion/switch'
 import { ConcentricCard, PillButton, SlidingTabs } from '../beui'
+import {
+  MODEL_BTN_DOWNLOAD,
+  MODEL_BTN_GHOST,
+  MODEL_BTN_NEUTRAL,
+  MODEL_GHOST_TRASH_CLS,
+  MODEL_SEG_GROUP_CLS,
+  modelSegBtnCls,
+} from '../settings/modelRowStyles'
 import { apiGet, apiPost } from '../../lib/api'
 import { flashApi, type useFlashStatus, type useFlash } from './useFlash'
 
@@ -552,17 +560,41 @@ export function FlashProgress({
   )
 }
 
-export function FlashSettings({ zh, sound, status: s }: {
+export function FlashSettings({
+  zh,
+  sound,
+  status: s,
+  confirmDialog,
+  onNotify,
+  onStorageInfo,
+}: {
   zh: boolean
   sound: boolean
   status: ReturnType<typeof useFlashStatus>
+  confirmDialog?: (opts: {
+    title: string
+    message: string
+    okLabel?: string
+    cancelLabel?: string
+    danger?: boolean
+  }) => Promise<boolean>
+  onNotify?: (msg: string, variant?: 'default' | 'success' | 'warning' | 'error') => void
+  onStorageInfo?: (info: NativeStorageInfo | undefined) => void
 }) {
   const preference = useSongPreference()
-  const recipe = useStepRecipe(!!(s?.runtimeInstalled ?? s?.installed) && preference === 'step_native', s?.installing, (s?.modelsPath ?? "") + ":" + (s?.storageTask?.stage ?? '')) ?? s?.stepReady ?? undefined
+  const recipe =
+    useStepRecipe(
+      !!(s?.runtimeInstalled ?? s?.installed) && preference === 'step_native',
+      s?.installing,
+      (s?.modelsPath ?? '') + ':' + (s?.storageTask?.stage ?? ''),
+    ) ??
+    s?.stepReady ??
+    undefined
   const step = s?.running ? s.step : preference === 'step_native' ? recipe : undefined
   const yue2 = s?.running ? s.yue2 : preference === 'yue2_native' && s?.yuePlan?.ready
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const [storageInfo, setStorageInfo] = useState<NativeStorageInfo>()
   const [selectedBits, setSelectedBits] = useState<4 | 8 | 16>(() => s?.flashPrecision ?? 4)
   useEffect(() => {
     const taskBits = s?.flashPrecisionTask?.bits
@@ -574,8 +606,25 @@ export function FlashSettings({ zh, sound, status: s }: {
       setSelectedBits(s.flashPrecision)
     }
   }, [s?.flashPrecision, s?.flashPrecisionTask?.bits])
+
+  useEffect(() => {
+    if (!s || s.backend === 'unsupported' || s.installing) return
+    let alive = true
+    apiGet<NativeStorageInfo>(flashApi + '/models/storage')
+      .then((value) => {
+        if (!alive) return
+        setStorageInfo(value)
+        onStorageInfo?.(value)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [s?.backend, s?.installing, s?.storageTask?.stage, s?.modelsPath])
+
   if (!s) return <p role="status" className="text-sm text-ink-muted">{zh ? '正在检查音乐引擎…' : 'Checking music engines…'}</p>
   if (s.backend === 'unsupported') return null
+
   async function act(action: string, body = {}) {
     setPending(true)
     setError('')
@@ -588,6 +637,40 @@ export function FlashSettings({ zh, sound, status: s }: {
       setPending(false)
     }
   }
+
+  async function handleNativeTrash(removal: NativeRemoval) {
+    if (pending || s?.running || s?.installing) return
+    const sizeGib = (removal.bytes / 2 ** 30).toFixed(2)
+    if (confirmDialog) {
+      const ok = await confirmDialog({
+        title: zh ? `卸载 ${removal.label}` : `Remove ${removal.label}`,
+        message: zh
+          ? `将 ${removal.count} 个文件（${sizeGib} GiB）移至废纸篓，清空后释放空间。作品不受影响。`
+          : `Move ${removal.count} files (${sizeGib} GiB) to Trash. Space is freed when Trash is emptied. Songs are kept.`,
+        okLabel: zh ? '移至废纸篓' : 'Move to Trash',
+        cancelLabel: zh ? '取消' : 'Cancel',
+        danger: true,
+      })
+      if (!ok) return
+    }
+    setPending(true)
+    setError('')
+    try {
+      await apiPost(flashApi + '/models/trash', { token: removal.token })
+      window.dispatchEvent(new Event('flash-change'))
+      onNotify?.(
+        zh ? `已将 ${removal.label} 移至废纸篓（${sizeGib} GiB）` : `Moved ${removal.label} to Trash (${sizeGib} GiB)`,
+        'default',
+      )
+    } catch (e) {
+      const msg = String(e)
+      setError(msg)
+      onNotify?.(msg, 'error')
+    } finally {
+      setPending(false)
+    }
+  }
+
   const bitsLabel = (b: 4 | 8 | 16) => (b === 16 ? 'BF16' : `${b}-bit`)
   const activeBits: 4 | 8 | 16 = s.flashPrecision ?? 4
   const fpTask = s.flashPrecisionTask
@@ -601,47 +684,57 @@ export function FlashSettings({ zh, sound, status: s }: {
   const paused = task?.paused && !maintaining
   const runtime = s.runtimeInstalled ?? s.installed
   const ready = !!(s.running || step || yue2 || s.installed)
-  const install = () => act(paused && task?.repair
-    ? 'install?repair=true' + (task.kind === 'runtime' ? '&runtime_only=true' : '')
-    : 'install')
+  const isFlashSelected = preference === 'flash_native' || (preference === null && s.installed)
+  const isYueSelected = preference === 'yue2_native'
+  const isFlashRunning = Boolean(s.running && !s.step && !s.yue2)
+  const isStepRunning = Boolean(s.running && s.step)
+  const isYueRunning = Boolean(s.running && s.yue2)
+
+  const removals = storageInfo?.removals ?? []
+  const precisionRemoval =
+    selectedBits === 8
+      ? removals.find((r) => r.label === 'Flash 8-bit')
+      : selectedBits === 16
+        ? removals.find((r) => r.label === 'Flash BF16')
+        : undefined
+  const stepRemoval = removals.find((r) => r.label === 'Step 1.5')
+  const yueRemoval = removals.find((r) => r.label === 'YuE2')
+
+  const install = () =>
+    act(
+      paused && task?.repair
+        ? 'install?repair=true' + (task.kind === 'runtime' ? '&runtime_only=true' : '')
+        : 'install',
+    )
   const repair = () => act('install?repair=true' + (s.installed && !step && !yue2 ? '' : '&runtime_only=true'))
   const stages: Record<string, string> = zh
     ? { preparing: '准备中', extracting: '解压中', checking: '校验中', downloading: '下载中', publishing: '安装中', verified: '已校验' }
     : { preparing: 'Preparing', extracting: 'Extracting', checking: 'Verifying', downloading: 'Downloading', publishing: 'Installing', verified: 'Verified' }
-  const fpStatusText = selectedDownloading && fpTask
-    ? (fpTask.paused ? (zh ? '正在暂停' : 'Pausing') : stages[fpTask.stage] || (zh ? '下载中' : 'Downloading')) +
-      (fpTask.total ? ' · ' + Math.floor(100 * fpTask.done / fpTask.total) + '%' : '')
-    : fpTask?.bits === selectedBits && fpTask.error
-      ? fpTask.error
-      : selectedPaused
-        ? `${zh ? '已暂停' : 'Paused'} · ${((selectedPlan?.remaining ?? 0) / 2 ** 30).toFixed(2)} GiB`
-        : !selectedReady
-          ? `${s.running ? (zh ? '需释放' : 'Release') : (zh ? '未下载' : 'Missing')} · ${((selectedPlan?.remaining ?? 0) / 2 ** 30).toFixed(2)} GiB`
-          : ''
-  const taskLabel = maintaining && task
-    ? (task.paused ? (zh ? '正在暂停' : 'Pausing') : stages[task.stage] || '') +
-      (task.total ? ' · ' + Math.floor(100 * task.done / task.total) + '%' : '')
-    : paused ? (zh ? '已暂停' : 'Paused') : ''
-  const label = s.installing && !s.yueDownloading && !s.download && !fpDownloading
-    ? zh
-      ? '安装中'
-      : 'Installing'
-    : !ready
-      ? zh
-        ? '安装'
-        : 'Install'
-      : s.running
+  const fpStatusText =
+    selectedDownloading && fpTask
+      ? (fpTask.paused ? (zh ? '正在暂停' : 'Pausing') : stages[fpTask.stage] || (zh ? '下载中' : 'Downloading')) +
+        (fpTask.total ? ' · ' + Math.floor((100 * fpTask.done) / fpTask.total) + '%' : '')
+      : fpTask?.bits === selectedBits && fpTask.error
+        ? fpTask.error
+        : selectedPaused
+          ? `${zh ? '已暂停' : 'Paused'} · ${((selectedPlan?.remaining ?? 0) / 2 ** 30).toFixed(2)} GiB`
+          : !selectedReady
+            ? `${s.running ? (zh ? '需释放' : 'Release') : zh ? '未下载' : 'Missing'} · ${((selectedPlan?.remaining ?? 0) / 2 ** 30).toFixed(2)} GiB`
+            : ''
+  const taskLabel =
+    maintaining && task
+      ? (task.paused ? (zh ? '正在暂停' : 'Pausing') : stages[task.stage] || '') +
+        (task.total ? ' · ' + Math.floor((100 * task.done) / task.total) + '%' : '')
+      : paused
         ? zh
-          ? '释放'
-          : 'Release'
-        : zh
-          ? '提前加载'
-          : 'Preload'
+          ? '已暂停'
+          : 'Paused'
+        : ''
   const precisionSwitcher = s.installed ? (
     <div
       role="group"
       aria-label={zh ? 'ACE Music V1 Flash 精度切换' : 'ACE Music V1 Flash precision'}
-      className="inline-flex items-center p-0.5 rounded-[7px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] gap-0.5 shrink-0"
+      className={MODEL_SEG_GROUP_CLS}
     >
       {([4, 8, 16] as const).map((b) => {
         const plan = s.flashPrecisionPlans?.[String(b) as '4' | '8' | '16']
@@ -656,7 +749,9 @@ export function FlashSettings({ zh, sound, status: s }: {
             disabled={pending || fpDownloading || s.busy}
             title={
               isInstalled
-                ? zh ? `${bitsLabel(b)} · 已下载` : `${bitsLabel(b)} · Installed`
+                ? zh
+                  ? `${bitsLabel(b)} · 已下载`
+                  : `${bitsLabel(b)} · Installed`
                 : zh
                   ? `${bitsLabel(b)} · 需下载 ${((plan?.remaining ?? 0) / 2 ** 30).toFixed(2)} GiB`
                   : `${bitsLabel(b)} · Download ${((plan?.remaining ?? 0) / 2 ** 30).toFixed(2)} GiB`
@@ -667,11 +762,7 @@ export function FlashSettings({ zh, sound, status: s }: {
                 void act('precision', { bits: b })
               }
             }}
-            className={`h-[22px] px-2 rounded-[5px] text-[11px] font-mono-tabular inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 ${
-              isSelected
-                ? 'bg-[var(--seg-active-bg)] text-[var(--seg-active-ink)] border border-[var(--seg-active-border)] shadow-[var(--seg-active-shadow)] font-medium'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] border border-transparent'
-            }`}
+            className={modelSegBtnCls(isSelected)}
           >
             <span>{bitsLabel(b)}</span>
             {!isSelected && isInstalled && b !== 4 && (
@@ -682,29 +773,54 @@ export function FlashSettings({ zh, sound, status: s }: {
       })}
     </div>
   ) : null
+  const showPrecisionAction = Boolean(s.installed && (!selectedReady || selectedDownloading))
   const precisionActionButton = (
-    <PillButton
-      size="xs"
-      disabled={pending || s.busy || (selectedDownloading ? Boolean(fpTask?.paused || fpTask?.stage === 'publishing') : Boolean(s.installing && !s.running))}
-      soundEnabled={sound}
+    <button
+      type="button"
+      disabled={
+        pending ||
+        s.busy ||
+        (selectedDownloading
+          ? Boolean(fpTask?.paused || fpTask?.stage === 'publishing')
+          : Boolean(s.installing && !s.running))
+      }
       onClick={() => {
         if (selectedDownloading) return act('models/pause')
         if (s.running) return act('release')
         return act('models/install', { flash_bits: selectedBits })
       }}
+      className={selectedDownloading || s.running ? MODEL_BTN_NEUTRAL : MODEL_BTN_DOWNLOAD}
     >
-      {pending
-        ? '…'
-        : selectedDownloading
-          ? zh ? '暂停' : 'Pause'
+      {pending ? (
+        <Loader2 className="w-3 h-3 animate-spin" />
+      ) : selectedDownloading ? (
+        <Pause className="w-3 h-3" />
+      ) : s.running ? (
+        <Power className="w-3 h-3" />
+      ) : selectedPaused || selectedPlan?.partial ? (
+        <Play className="w-3 h-3" />
+      ) : (
+        <Download className="w-3 h-3" />
+      )}
+      <span>
+        {selectedDownloading
+          ? zh
+            ? '暂停'
+            : 'Pause'
           : s.running
-            ? zh ? '释放' : 'Release'
+            ? zh
+              ? '释放'
+              : 'Release'
             : selectedPaused || selectedPlan?.partial
-              ? zh ? '继续下载' : 'Resume'
-              : zh ? `下载 ${bitsLabel(selectedBits)}` : `Download ${bitsLabel(selectedBits)}`}
-    </PillButton>
+              ? zh
+                ? '继续下载'
+                : 'Resume'
+              : zh
+                ? `下载 ${bitsLabel(selectedBits)}`
+                : `Download ${bitsLabel(selectedBits)}`}
+      </span>
+    </button>
   )
-  const showPrecisionAction = Boolean(s.installed && (!selectedReady || selectedDownloading))
   const renderNativeProgressBar = (
     labelText: string,
     opts: { done?: number; total?: number; remaining?: number; speed?: number; testId?: string },
@@ -744,83 +860,23 @@ export function FlashSettings({ zh, sound, status: s }: {
       </div>
     )
   }
-  const flashStatusTone = error || s.error || (fpTask?.bits === selectedBits && fpTask.error)
-    ? 'error'
-    : (!step && !yue2 && (selectedDownloading || maintaining))
-      ? 'active'
-      : s.running
-        ? 'running'
-        : (!step && !yue2 && (!ready || showPrecisionAction || paused))
-          ? 'warn'
-          : undefined
-  const engineRow = (
-    <div>
-      <div className="song-model-row">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <span className="text-sm font-semibold text-ink-primary">
-              {step || yue2 ? (zh ? '当前引擎' : 'Active engine') : 'ACE Music V1 Flash'}
-            </span>
-            {!step && !yue2 && precisionSwitcher}
-          </div>
-          <div className="mt-0.5">
-            {yue2
-              ? 'YuE2'
-              : step
-                ? `ACE-Step · ${step.lm} · ${step.dit}`
-                : `${zh ? '流式试听、乐谱与分段重做' : 'Streaming, scores and retakes'}`}
-            {' · '}{s.backend.toUpperCase()}
-            {!step && !yue2 && s.installed ? ` · ${bitsLabel(s.running && s.runningFlashBits ? s.runningFlashBits : activeBits)}` : ''}
-          </div>
-          {s.running && s.mlxMemory && (
-            <div className="mt-1 break-words font-mono-tabular">
-              {s.step ? 'Step MLX' : (zh ? 'Flash 音频 MLX' : 'Flash audio MLX')}
-              {zh ? ' · 最近采样' : ' · Last sample'} · {zh ? '活跃' : 'Active'} {s.mlxMemory.active} MiB
-              {' · '}{zh ? '缓存' : 'Cache'} {s.mlxMemory.cache} MiB
-              {' · '}{zh ? '峰值' : 'Peak'} {s.mlxMemory.peak} MiB
-            </div>
-          )}
-        </div>
-        <span
-          role="status"
-          data-tone={flashStatusTone}
-          className={flashStatusTone === 'error' ? undefined : 'whitespace-nowrap'}
-        >
-          {!step && !yue2 && showPrecisionAction
-            ? (error || fpStatusText)
-            : error || s.error || taskLabel || (s.running
-              ? zh ? ({ready:'运行中', warming:'预热中', loading:'加载中'} as Record<string,string>)[s.readiness] || s.readiness : s.readiness
-              : ready ? (zh ? '已就绪' : 'Ready') : (zh ? '未下载' : 'Missing'))}
-        </span>
-        <div className="song-model-actions">
-          {!step && !yue2 && showPrecisionAction ? precisionActionButton : (
-            <PillButton
-              size="xs"
-              disabled={pending || s.busy || (maintaining ? task?.paused || task?.stage === 'publishing' : s.installing)}
-              soundEnabled={sound}
-              onClick={() => maintaining ? act('models/pause') : !ready ? install() : s.running ? act('release') : act('start', step ? { step } : yue2 ? { yue2 } : {})}
-            >
-              {pending ? '…' : maintaining ? (zh ? '暂停' : 'Pause') : paused && !ready ? (zh ? '继续' : 'Resume') : label}
-            </PillButton>
-          )}
-        </div>
-      </div>
-      {!step && !yue2 && selectedDownloading && fpTask && renderNativeProgressBar(
-        zh ? `正在下载 Flash ${bitsLabel(selectedBits)} 权重…` : `Downloading Flash ${bitsLabel(selectedBits)}…`,
-        { done: fpTask.done, total: fpTask.total, speed: s.speed, testId: 'flash-download-progress' },
-      )}
-      {!step && !yue2 && maintaining && task && renderNativeProgressBar(
-        zh ? '正在下载 Flash 基础模型…' : 'Downloading Flash base model…',
-        { done: task.done, total: task.total, speed: s.speed, testId: 'flash-base-progress' },
-      )}
-    </div>
-  )
+  const flashStatusTone =
+    error || s.error || (fpTask?.bits === selectedBits && fpTask.error)
+      ? 'error'
+      : selectedDownloading || maintaining
+        ? 'active'
+        : isFlashRunning
+          ? 'running'
+          : !s.installed || showPrecisionAction || paused
+            ? 'warn'
+            : undefined
+
   return (
     <>
-    <section aria-labelledby="model-family-ACE" className="model-family song-family">
-      <h3 id="model-family-ACE" className="model-family-title">{zh ? 'ACE 系列' : 'ACE family'}</h3>
-      {!step && !yue2 && engineRow}
-      {(step || yue2) && s.installed && (
+      <section aria-labelledby="model-family-ACE" className="model-family song-family">
+        <h3 id="model-family-ACE" className="model-family-title">
+          {zh ? 'ACE 系列' : 'ACE family'}
+        </h3>
         <div>
           <div className="song-model-row">
             <div className="min-w-0">
@@ -828,90 +884,340 @@ export function FlashSettings({ zh, sound, status: s }: {
                 <span className="text-sm font-semibold text-ink-primary">ACE Music V1 Flash</span>
                 {precisionSwitcher}
               </div>
-              <div className="mt-0.5">{zh ? '流式试听、乐谱与分段重做' : 'Streaming, scores and retakes'} · {s.backend.toUpperCase()} · {bitsLabel(activeBits)}</div>
+              <div className="mt-0.5 text-[12.5px] text-ink-muted truncate">
+                {zh ? '流式试听、乐谱与分段重做' : 'Streaming, scores and retakes'} · {s.backend.toUpperCase()}
+                {s.installed
+                  ? ` · ${bitsLabel(isFlashRunning && s.runningFlashBits ? s.runningFlashBits : activeBits)}`
+                  : s.flashPlan?.remaining
+                    ? ` · ${((s.flashPlan.remaining ?? 0) / 2 ** 30).toFixed(2)} GiB`
+                    : ''}
+              </div>
+              {isFlashRunning && s.mlxMemory && (
+                <div className="mt-1 break-words font-mono-tabular text-[11.5px] text-ink-muted">
+                  {zh ? 'Flash 音频 MLX · 活跃' : 'Flash audio MLX · Active'} {s.mlxMemory.active} MiB ·{' '}
+                  {zh ? '缓存' : 'Cache'} {s.mlxMemory.cache} MiB · {zh ? '峰值' : 'Peak'} {s.mlxMemory.peak} MiB
+                </div>
+              )}
             </div>
             <span
               role="status"
-              data-tone={selectedDownloading ? 'active' : showPrecisionAction ? (fpTask?.bits === selectedBits && fpTask.error ? 'error' : 'warn') : undefined}
-              className={fpTask?.bits === selectedBits && fpTask.error ? undefined : 'whitespace-nowrap'}
+              data-tone={flashStatusTone}
+              className={flashStatusTone === 'error' ? 'min-w-0 break-words' : 'whitespace-nowrap'}
             >
-              {showPrecisionAction ? (error || fpStatusText) : (zh ? '已就绪' : 'Ready')}
+              {showPrecisionAction
+                ? error || fpStatusText
+                : error ||
+                  s.error ||
+                  taskLabel ||
+                  (isFlashRunning
+                    ? zh
+                      ? ({ ready: '运行中', warming: '预热中', loading: '加载中' } as Record<string, string>)[
+                          s.readiness
+                        ] || s.readiness
+                      : s.readiness
+                    : s.installed
+                      ? zh
+                        ? '已就绪'
+                        : 'Ready'
+                      : zh
+                        ? '未下载'
+                        : 'Missing')}
             </span>
             <div className="song-model-actions">
-              {showPrecisionAction ? precisionActionButton : null}
+              {showPrecisionAction ? (
+                <>
+                  {precisionActionButton}
+                  <span className="w-7 shrink-0" aria-hidden="true" />
+                </>
+              ) : maintaining ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={pending || s.busy || task?.paused || task?.stage === 'publishing'}
+                    onClick={() => act('models/pause')}
+                    className={MODEL_BTN_NEUTRAL}
+                  >
+                    <Pause className="w-3 h-3" />
+                    <span>{zh ? '暂停' : 'Pause'}</span>
+                  </button>
+                  <span className="w-7 shrink-0" aria-hidden="true" />
+                </>
+              ) : !s.installed ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={pending || s.busy || s.installing}
+                    onClick={install}
+                    className={MODEL_BTN_DOWNLOAD}
+                  >
+                    {paused ? <Play className="w-3 h-3" /> : <Download className="w-3 h-3" />}
+                    <span>{paused ? (zh ? '继续' : 'Resume') : zh ? '安装' : 'Install'}</span>
+                  </button>
+                  <span className="w-7 shrink-0" aria-hidden="true" />
+                </>
+              ) : (
+                <>
+                  {!isFlashSelected ? (
+                    <button
+                      type="button"
+                      disabled={pending || s.busy}
+                      onClick={() => {
+                        selectSongEngine('flash_native')
+                        onNotify?.(
+                          zh ? '已切换写歌引擎为 ACE Music V1 Flash' : 'Song engine set to ACE Music V1 Flash',
+                          'success',
+                        )
+                      }}
+                      className={MODEL_BTN_NEUTRAL}
+                    >
+                      <span>{zh ? '选用' : 'Select'}</span>
+                    </button>
+                  ) : isFlashRunning ? (
+                    <button
+                      type="button"
+                      disabled={pending || s.busy}
+                      onClick={() => act('release')}
+                      className={MODEL_BTN_NEUTRAL}
+                    >
+                      <Power className="w-3 h-3" />
+                      <span>{zh ? '释放内存' : 'Free RAM'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={pending || s.busy || s.installing}
+                      onClick={() => act('start', {})}
+                      className={MODEL_BTN_NEUTRAL}
+                    >
+                      <Flame className="w-3 h-3 text-ink-muted" />
+                      <span>{zh ? '提前加载' : 'Preload'}</span>
+                    </button>
+                  )}
+                  {(selectedBits === 8 || selectedBits === 16) && precisionRemoval && !s.running && !s.installing ? (
+                    <button
+                      type="button"
+                      data-testid="flash-precision-delete"
+                      disabled={pending || s.busy}
+                      onClick={() => void handleNativeTrash(precisionRemoval)}
+                      title={zh ? `卸载 Flash ${bitsLabel(selectedBits)}` : `Remove Flash ${bitsLabel(selectedBits)}`}
+                      aria-label={zh ? `卸载 Flash ${bitsLabel(selectedBits)}` : `Remove Flash ${bitsLabel(selectedBits)}`}
+                      className={MODEL_GHOST_TRASH_CLS}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <span className="w-7 shrink-0" aria-hidden="true" />
+                  )}
+                </>
+              )}
             </div>
           </div>
-          {selectedDownloading && fpTask && renderNativeProgressBar(
-            zh ? `正在下载 Flash ${bitsLabel(selectedBits)} 权重…` : `Downloading Flash ${bitsLabel(selectedBits)}…`,
-            { done: fpTask.done, total: fpTask.total, speed: s.speed, testId: 'flash-download-progress' },
-          )}
+          {selectedDownloading &&
+            fpTask &&
+            renderNativeProgressBar(
+              zh ? `正在下载 Flash ${bitsLabel(selectedBits)} 权重…` : `Downloading Flash ${bitsLabel(selectedBits)}…`,
+              { done: fpTask.done, total: fpTask.total, speed: s.speed, testId: 'flash-download-progress' },
+            )}
+          {maintaining &&
+            task &&
+            renderNativeProgressBar(
+              zh ? '正在下载 Flash 基础模型…' : 'Downloading Flash base model…',
+              { done: task.done, total: task.total, speed: s.speed, testId: 'flash-base-progress' },
+            )}
         </div>
-      )}
-    {ready && !s.installed && !s.running && <div className="song-model-row">
-      <span className="text-sm font-semibold text-ink-primary">ACE Music V1 Flash</span>
-      <span role="status" data-tone="warn" className="whitespace-nowrap">{((s.flashPlan?.remaining ?? 0) / 2 ** 30).toFixed(2)} GiB</span>
-      <div className="song-model-actions">
-      <PillButton size="xs" soundEnabled={sound} disabled={pending || s.installing || s.busy} onClick={install}>
-        {zh ? '安装' : 'Install'}
-      </PillButton>
-      </div>
-    </div>}
-    <StepSettings key={(s.modelsPath ?? "") + ":" + (s.storageTask?.stage ?? '')} task={s.stepTask} download={s.download} speed={s.speed} zh={zh} sound={sound} installing={!!s.installing} busy={s.busy} running={s.running}/>
-    </section>
-    {s.yuePlan && (
-      <section aria-labelledby="model-family-YuE" className="model-family song-family">
-        <h3 id="model-family-YuE" className="model-family-title">{zh ? 'YuE 系列' : 'YuE family'}</h3>
-      <div>
-        <div className="song-model-row">
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-ink-primary">YuE2</div>
-            <div>{zh ? '整曲生成 · CC BY-NC 4.0，个人创作者另有授权' : 'Whole song · CC BY-NC 4.0 with additional individual creator permissions'}</div>
-          </div>
-          <span
-            role="status"
-            data-tone={s.yueError ? 'error' : s.yueDownloading ? 'active' : !s.yuePlan.ready ? 'warn' : undefined}
-            className={s.yueError ? undefined : 'whitespace-nowrap'}
-          >
-            {s.yuePlan.ready
-              ? (zh ? '已就绪' : 'Ready')
-              : s.yueError
-                ? s.yueError
-                : s.yueDownloading
-                  ? (zh ? '下载中' : 'Downloading')
-                  : `${s.yuePaused || s.yuePlan.partial ? (zh ? '已暂停' : 'Paused') : (zh ? '未下载' : 'Missing')} · ${(s.yuePlan.remaining / 2 ** 30).toFixed(2)} GiB`}
-          </span>
-          <div className="song-model-actions">
-          {(!s.yuePlan.ready || s.yueDownloading) && <PillButton size="xs" soundEnabled={sound}
-            disabled={pending || (!s.yueDownloading && (s.busy || s.running || s.installing))}
-            onClick={() => s.yueDownloading ? act('models/pause') : act('models/install', {model:'yue2'})}>
-            {s.yueDownloading ? (zh ? '暂停下载' : 'Pause') : s.yuePaused || s.yuePlan.partial ? (zh ? '继续下载' : 'Resume') : (zh ? '下载' : 'Download')}
-          </PillButton>}
-          </div>
-        </div>
-        {s.yueDownloading && renderNativeProgressBar(
-          zh ? '正在下载 YuE2 权重…' : 'Downloading YuE2…',
-          { remaining: s.yuePlan.remaining, speed: s.speed, testId: 'yue-download-progress' },
-        )}
-      </div>
+        <StepSettings
+          key={(s.modelsPath ?? '') + ':' + (s.storageTask?.stage ?? '')}
+          task={s.stepTask}
+          download={s.download}
+          speed={s.speed}
+          zh={zh}
+          sound={sound}
+          installing={!!s.installing}
+          busy={s.busy || pending}
+          running={s.running}
+          isRunningStep={isStepRunning}
+          mlxMemory={isStepRunning ? s.mlxMemory : undefined}
+          onRelease={() => void act('release')}
+          removal={stepRemoval}
+          onRemove={handleNativeTrash}
+          removing={pending}
+        />
       </section>
-    )}
-    <div className="native-management">
-      {(step || yue2) && engineRow}
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-    <NativeStorage zh={zh} sound={sound} status={s} />
-        </div>
-        <div className="pt-2">
-      {runtime && s.canMaintain && !s.running && !maintaining && (!paused || ready) && (
-        <PillButton size="xs" variant="ghost" soundEnabled={sound}
-          disabled={pending || s.busy || s.installing} onClick={paused ? install : repair}>
-          {paused ? (zh ? '继续' : 'Resume') : s.updateAvailable
-            ? (zh ? '更新引擎' : 'Update engine') : (zh ? '校验并修复引擎' : 'Verify & repair engine')}
-        </PillButton>
+      {s.yuePlan && (
+        <section aria-labelledby="model-family-YuE" className="model-family song-family">
+          <h3 id="model-family-YuE" className="model-family-title">
+            {zh ? 'YuE 系列' : 'YuE family'}
+          </h3>
+          <div>
+            <div className="song-model-row">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-ink-primary">YuE2</div>
+                <div className="mt-0.5 text-[12.5px] text-ink-muted truncate">
+                  {zh
+                    ? '整曲生成 · CC BY-NC 4.0，个人创作者另有授权'
+                    : 'Whole song · CC BY-NC 4.0 with additional individual creator permissions'}
+                </div>
+                {isYueRunning && s.mlxMemory && (
+                  <div className="mt-1 break-words font-mono-tabular text-[11.5px] text-ink-muted">
+                    YuE2 MLX · {zh ? '活跃' : 'Active'} {s.mlxMemory.active} MiB · {zh ? '缓存' : 'Cache'}{' '}
+                    {s.mlxMemory.cache} MiB
+                  </div>
+                )}
+              </div>
+              <span
+                role="status"
+                data-tone={
+                  s.yueError
+                    ? 'error'
+                    : s.yueDownloading
+                      ? 'active'
+                      : isYueRunning
+                        ? 'running'
+                        : !s.yuePlan.ready
+                          ? 'warn'
+                          : undefined
+                }
+                className={s.yueError ? 'min-w-0 break-words' : 'whitespace-nowrap'}
+              >
+                {isYueRunning
+                  ? zh
+                    ? '运行中'
+                    : 'Active'
+                  : s.yuePlan.ready
+                    ? zh
+                      ? '已就绪'
+                      : 'Ready'
+                    : s.yueError
+                      ? s.yueError
+                      : s.yueDownloading
+                        ? zh
+                          ? '下载中'
+                          : 'Downloading'
+                        : `${s.yuePaused || s.yuePlan.partial ? (zh ? '已暂停' : 'Paused') : zh ? '未下载' : 'Missing'} · ${(s.yuePlan.remaining / 2 ** 30).toFixed(2)} GiB`}
+              </span>
+              <div className="song-model-actions">
+                {!s.yuePlan.ready || s.yueDownloading ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={pending || (!s.yueDownloading && (s.busy || s.running || s.installing))}
+                      onClick={() => (s.yueDownloading ? act('models/pause') : act('models/install', { model: 'yue2' }))}
+                      className={s.yueDownloading ? MODEL_BTN_NEUTRAL : MODEL_BTN_DOWNLOAD}
+                    >
+                      {s.yueDownloading ? (
+                        <Pause className="w-3 h-3" />
+                      ) : s.yuePaused || s.yuePlan.partial ? (
+                        <Play className="w-3 h-3" />
+                      ) : (
+                        <Download className="w-3 h-3" />
+                      )}
+                      <span>
+                        {s.yueDownloading
+                          ? zh
+                            ? '暂停下载'
+                            : 'Pause'
+                          : s.yuePaused || s.yuePlan.partial
+                            ? zh
+                              ? '继续下载'
+                              : 'Resume'
+                            : zh
+                              ? '下载'
+                              : 'Download'}
+                      </span>
+                    </button>
+                    <span className="w-7 shrink-0" aria-hidden="true" />
+                  </>
+                ) : (
+                  <>
+                    {isYueRunning ? (
+                      <button
+                        type="button"
+                        disabled={pending || s.busy}
+                        onClick={() => act('release')}
+                        className={MODEL_BTN_NEUTRAL}
+                      >
+                        <Power className="w-3 h-3" />
+                        <span>{zh ? '释放内存' : 'Free RAM'}</span>
+                      </button>
+                    ) : isYueSelected ? (
+                      <button
+                        type="button"
+                        disabled={pending || s.busy || s.installing}
+                        onClick={() => act('start', { yue2: true })}
+                        className={MODEL_BTN_NEUTRAL}
+                      >
+                        <Flame className="w-3 h-3 text-ink-muted" />
+                        <span>{zh ? '提前加载' : 'Preload'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={pending || s.busy}
+                        onClick={() => {
+                          selectSongEngine('yue2_native')
+                          onNotify?.(zh ? '已切换写歌引擎为 YuE2' : 'Song engine set to YuE2', 'success')
+                        }}
+                        className={MODEL_BTN_NEUTRAL}
+                      >
+                        <span>{zh ? '选用' : 'Select'}</span>
+                      </button>
+                    )}
+                    {yueRemoval && !s.running && !s.installing ? (
+                      <button
+                        type="button"
+                        data-testid="yue2-delete"
+                        disabled={pending || s.busy}
+                        onClick={() => void handleNativeTrash(yueRemoval)}
+                        title={zh ? '卸载 YuE2' : 'Remove YuE2'}
+                        aria-label={zh ? '卸载 YuE2' : 'Remove YuE2'}
+                        className={MODEL_GHOST_TRASH_CLS}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    ) : (
+                      <span className="w-7 shrink-0" aria-hidden="true" />
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+            {s.yueDownloading &&
+              renderNativeProgressBar(
+                zh ? '正在下载 YuE2 权重…' : 'Downloading YuE2…',
+                { remaining: s.yuePlan.remaining, speed: s.speed, testId: 'yue-download-progress' },
+              )}
+          </div>
+        </section>
       )}
+      <div className="native-management">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <NativeStorage zh={zh} sound={sound} status={s} storageInfo={storageInfo} />
+          </div>
+          <div className="pt-2">
+            {runtime && s.canMaintain && !s.running && !maintaining && (!paused || ready) && (
+              <button
+                type="button"
+                disabled={pending || s.busy || s.installing}
+                onClick={paused ? install : repair}
+                className={MODEL_BTN_GHOST}
+              >
+                {paused
+                  ? zh
+                    ? '继续'
+                    : 'Resume'
+                  : s.updateAvailable
+                    ? zh
+                      ? '更新引擎'
+                      : 'Update engine'
+                    : zh
+                      ? '校验并修复引擎'
+                      : 'Verify & repair engine'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
-    </div>
     </>
   )
 }

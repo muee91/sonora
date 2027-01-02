@@ -1,7 +1,24 @@
 import { selectSongEngine, useSongPreference } from '../lib/songPreference'
-import { STUDIO_ADDONS } from '../lib/songEngines'
+import {
+  capabilities,
+  readyEngines,
+  SONG_ENGINE_FULL_LABELS,
+  STUDIO_ADDONS,
+  studioSelection,
+  type SongEngineId,
+} from '../lib/songEngines'
 import { useFlashStatus } from '../components/music/useFlash'
 import { FlashSettings } from '../components/music/FlashControls'
+import type { NativeStorageInfo } from '../components/music/NativeStorage'
+import {
+  MODEL_BTN_DOWNLOAD,
+  MODEL_BTN_NEUTRAL,
+  MODEL_CHEVRON_CLS,
+  MODEL_GHOST_TRASH_CLS,
+  MODEL_ROW_GRID,
+  MODEL_SEG_GROUP_CLS,
+  modelSegBtnCls,
+} from '../components/settings/modelRowStyles'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
@@ -29,7 +46,6 @@ import {
   Power,
   Radar,
   RefreshCw,
-  Repeat,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -968,8 +984,8 @@ const ADDON_UI_META: Record<
   muscriptor_large: {
     titleZh: 'MuScriptor-Large · 复调转 MIDI',
     titleEn: 'MuScriptor-Large · Polyphonic MIDI',
-    subZh: '1.37B FP32 多乐器复调转 .mid（免 Python）',
-    subEn: '1.37B FP32 multi-instrument audio-to-MIDI',
+    subZh: '1.37B 多乐器复调转 .mid',
+    subEn: '1.37B multi-instrument audio-to-MIDI',
     variantZh: 'F32 · 最高质量',
     variantEn: 'F32 · Max Quality',
     sizeNotInstalledZh: '5.47 GB',
@@ -977,8 +993,8 @@ const ADDON_UI_META: Record<
   muscriptor_medium: {
     titleZh: 'MuScriptor-Medium · 复调转 MIDI',
     titleEn: 'MuScriptor-Medium · Polyphonic MIDI',
-    subZh: '307M FP32 轻量多乐器复调转 .mid',
-    subEn: '307M FP32 compact audio-to-MIDI',
+    subZh: '307M 轻量多乐器复调转 .mid',
+    subEn: '307M compact audio-to-MIDI',
     variantZh: 'F32 · 轻量',
     variantEn: 'F32 · Compact',
     sizeNotInstalledZh: '1.23 GB',
@@ -986,15 +1002,15 @@ const ADDON_UI_META: Record<
   magenta_rt2: {
     titleZh: 'Magenta RT2 · 卷帘配器', titleEn: 'Magenta RT2 · Piano roll',
     subZh: '用乐谱中的音符引导器乐生成', subEn: 'Generate instrumentals from piano roll notes',
-    variantZh: 'Small Q8 · Google Magenta / audio.cpp · CC BY 4.0',
-    variantEn: 'Small Q8 · Google Magenta / audio.cpp · CC BY 4.0',
+    variantZh: 'Small Q8 · Google Magenta · CC BY 4.0',
+    variantEn: 'Small Q8 · Google Magenta · CC BY 4.0',
     sizeNotInstalledZh: '1.24 GiB',
   },
   magenta_rt3: {
     titleZh: 'Magenta RT3 · 录音伴奏', titleEn: 'Magenta RT3 · Accompaniment',
     subZh: '为录音生成鼓、贝斯等伴奏轨', subEn: 'Generate backing parts from a recording',
-    variantZh: 'Q8 · Google Magenta / audio.cpp · CC BY 4.0',
-    variantEn: 'Q8 · Google Magenta / audio.cpp · CC BY 4.0',
+    variantZh: 'Q8 · Google Magenta · CC BY 4.0',
+    variantEn: 'Q8 · Google Magenta · CC BY 4.0',
     sizeNotInstalledZh: '3.35 GiB',
   },
   sheetsage2: {
@@ -1002,8 +1018,8 @@ const ADDON_UI_META: Record<
     titleEn: 'SheetSage2 · Score',
     subZh: '提取旋律/和弦/调性输出 ABC 乐谱',
     subEn: 'Extract melody, chords & ABC score',
-    variantZh: 'FP32 原版',
-    variantEn: 'FP32 Orig',
+    variantZh: '原版全精度',
+    variantEn: 'Full precision',
     sizeNotInstalledZh: '2.52 GB',
   },
   yue2: {
@@ -1052,9 +1068,6 @@ const ADDON_UI_META: Record<
     sizeNotInstalledZh: '2.4 GB',
   },
 }
-
-// Standalone single-variant core addons (multi-variant families live in collapsible family rows below)
-const ORDERED_SINGLE_ADDON_IDS: AddonId[] = ['cosyvoice3_vc', 'magenta_rt2', 'magenta_rt3']
 
 const DOMESTIC_LLM_PRESETS = [
   {
@@ -1204,21 +1217,6 @@ function formatLoadedLabel(memoryMb: number | undefined, isZh: boolean): string 
   }
   return isZh ? '运行中' : 'Active'
 }
-
-const MODEL_ROW_GRID =
-  'model-library-row'
-
-const MODEL_BTN_DOWNLOAD =
-  'inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-[6px] border border-[var(--border-strong)] text-[var(--ink-primary)] hover:border-[var(--signal-accent)] hover:bg-[var(--status-amber-bg)] text-xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed'
-
-const MODEL_BTN_NEUTRAL =
-  'inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-[6px] bg-[var(--surface-inner)] hover:bg-[var(--surface-hover)] border border-[var(--border-default)] text-[var(--ink-primary)] text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed'
-
-const MODEL_GHOST_TRASH_CLS =
-  'w-7 h-7 rounded-[6px] inline-flex items-center justify-center shrink-0 text-[var(--ink-muted)] hover:text-[var(--status-rose-ink)] hover:bg-[var(--status-rose-bg)] border border-transparent hover:border-[var(--status-rose-border)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed'
-
-const MODEL_CHEVRON_CLS =
-  'w-7 h-7 rounded-[6px] inline-flex items-center justify-center shrink-0 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer'
 
 function conciseSfxVariantName(m: SfxModelInfo, isZh: boolean): string {
   if (m.id === 'medium') return isZh ? 'Medium · 全能主力' : 'Medium · All-in-One'
@@ -1525,7 +1523,7 @@ export function SettingsView({
   const [memPolicyBusy, setMemPolicyBusy] = useState(false)
   const [expandedFamilies, setExpandedFamilies] = useState<
     Record<
-      'sfx' | 'asr' | 'song' | 'cover' | 'nativeSong' | 'speechPro' | 'audioClean' | 'stems' | 'scoreMidi',
+      'sfx' | 'asr' | 'song' | 'cover' | 'nativeSong' | 'speechPro' | 'audioClean' | 'stems' | 'scoreMidi' | 'magenta',
       boolean
     >
   >({
@@ -1538,7 +1536,11 @@ export function SettingsView({
     audioClean: false,
     stems: false,
     scoreMidi: false,
+    magenta: false,
   })
+  const [compatOpen, setCompatOpen] = useState(false)
+  const [addonRowVariant, setAddonRowVariant] = useState<Record<string, AddonId>>({})
+  const [nativeStorageInfo, setNativeStorageInfo] = useState<NativeStorageInfo | undefined>(undefined)
   const toggleFamily = useCallback(
     (
       key:
@@ -1550,7 +1552,8 @@ export function SettingsView({
         | 'speechPro'
         | 'audioClean'
         | 'stems'
-        | 'scoreMidi',
+        | 'scoreMidi'
+        | 'magenta',
     ) => {
       playUiSound('tick', soundEnabled)
       setExpandedFamilies((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -1697,12 +1700,20 @@ export function SettingsView({
       if (target === 'stable_audio_f16') {
         setSfxRowPrecision({ medium: 'f16', 'small-sfx': 'f16', 'small-music': 'f16' })
       }
-    } else if (target === 'fish_s2_pro' || target === 'indextts25' || target === 'voxcpm2') {
+    } else if (target === 'fish_s2_pro' || target === 'indextts25' || target === 'voxcpm2' || target === 'cosyvoice3') {
       setExpandedFamilies((prev) => ({ ...prev, speechPro: true }))
     } else if (target === 'mossformer2_se_48k') {
       setExpandedFamilies((prev) => ({ ...prev, audioClean: true }))
-    } else if (target === 'sheetsage2' || target === 'muscriptor_large') {
+    } else if (target === 'sheetsage2' || target === 'muscriptor_large' || target === 'beats') {
       setExpandedFamilies((prev) => ({ ...prev, scoreMidi: true }))
+      if (target === 'muscriptor_large') {
+        setAddonRowVariant((prev) => ({ ...prev, muscriptor: 'muscriptor_large' }))
+      }
+    } else if (target === 'magenta_rt2' || target === 'magenta_rt3') {
+      setExpandedFamilies((prev) => ({ ...prev, magenta: true }))
+    } else if (String(target) === 'song-compat') {
+      setCompatOpen(true)
+      setExpandedFamilies((prev) => ({ ...prev, song: true }))
     } else if (target === 'vevo2' || target === 'seed_vc' || target === 'soulx_singer_svs') {
       setExpandedFamilies((prev) => ({ ...prev, cover: true }))
     }
@@ -2646,6 +2657,32 @@ export function SettingsView({
     }
   }
 
+  const handleBeatsDelete = async () => {
+    if (beatsBusy) return
+    const ok = await confirmDialog({
+      title: isZh ? '删除 Beat This! ONNX 缓存' : 'Delete Beat This! ONNX Cache',
+      message: isZh
+        ? '将从本地磁盘删除 Beat This! 节拍分析模型（84 MB），后续可随时重新下载。确认删除？'
+        : 'Removes cached Beat This! ONNX weights (84 MB) from disk. You can re-download anytime.',
+      okLabel: isZh ? '删除缓存' : 'Delete Cache',
+      cancelLabel: isZh ? '取消' : 'Cancel',
+      danger: true,
+    })
+    if (!ok) return
+    setBeatsBusy(true)
+    try {
+      const st = await apiDelete<BeatTrackerStatus & { ok?: boolean }>('/api/local/beats')
+      setBeatsLive(st)
+      await refreshHealth()
+      playUiSound('tap', soundEnabled)
+      onNotify(isZh ? '已删除 Beat This! ONNX 缓存' : 'Deleted Beat This! ONNX cache')
+    } catch (err) {
+      onNotify(formatDesktopError(err, isZh), 'error')
+    } finally {
+      setBeatsBusy(false)
+    }
+  }
+
   const handleLocalLlmSelectTier = async (tierId: string) => {
     if (llmTierBusy || localLlmBusy) return
     setLlmTierBusy(true)
@@ -3077,9 +3114,92 @@ export function SettingsView({
 
   const allAddons = addonsStatus?.addons?.length ? addonsStatus.addons : FALLBACK_ADDONS
   const addonById = (id: AddonId): AddonModelInfo | undefined => allAddons.find((a) => a.id === id)
-  const orderedSingleAddons: AddonModelInfo[] = ORDERED_SINGLE_ADDON_IDS.map(
-    (id) => addonById(id) || FALLBACK_ADDONS.find((f) => f.id === id),
-  ).filter((a): a is AddonModelInfo => Boolean(a))
+
+  const readySongIds = readyEngines(allAddons, {
+    flash_native: !!native?.installed,
+    step_native: !!native?.stepReady,
+    yue2_native: !!native?.yuePlan?.ready,
+  })
+  const songSel = studioSelection(
+    readySongIds,
+    songPreference,
+    backend.song_model || addonsStatus?.song_model,
+  )
+  const effectiveDefaultSongEngine: SongEngineId =
+    songSel.active ?? (!nativeUnsupported ? 'flash_native' : 'ace_step')
+
+  const songEngineSelectOptions: { value: SongEngineId; label: string }[] = (() => {
+    const items: { value: SongEngineId; label: string }[] = []
+    const seen = new Set<SongEngineId>()
+    const addOption = (id: SongEngineId, label: string) => {
+      if (seen.has(id)) return
+      seen.add(id)
+      items.push({ value: id, label })
+    }
+    if (!nativeUnsupported) {
+      addOption(
+        'flash_native',
+        `ACE Music V1 Flash · MLX${native?.installed ? '' : isZh ? '（未下载）' : ' (Missing)'}`,
+      )
+      addOption(
+        'step_native',
+        `ACE-Step 1.5 · MLX${native?.stepReady ? '' : isZh ? '（未下载）' : ' (Missing)'}`,
+      )
+      addOption(
+        'yue2_native',
+        `YuE2 · MLX${native?.yuePlan?.ready ? '' : isZh ? '（未下载）' : ' (Missing)'}`,
+      )
+      for (const id of STUDIO_ADDONS) {
+        if (addonById(id)?.installed || id === effectiveDefaultSongEngine) {
+          addOption(id, `${SONG_ENGINE_FULL_LABELS[id]} · GGUF`)
+        }
+      }
+    } else {
+      const primaryCompat: SongModelId[] = [
+        'ace_music',
+        'ace_step',
+        'ace_step_xl_turbo_q8dit',
+        'yue2',
+        'heartmula',
+        'mulacover',
+      ]
+      for (const id of primaryCompat) {
+        addOption(id, SONG_ENGINE_FULL_LABELS[id])
+      }
+      for (const id of STUDIO_ADDONS) {
+        if (addonById(id)?.installed || id === effectiveDefaultSongEngine) {
+          addOption(id, SONG_ENGINE_FULL_LABELS[id])
+        }
+      }
+    }
+    return items
+  })()
+
+  const handleSelectDefaultSongEngine = async (val: SongEngineId) => {
+    if (capabilities(val).native) {
+      playUiSound('switch', soundEnabled)
+      selectSongEngine(val)
+      const label = SONG_ENGINE_FULL_LABELS[val]
+      const isReady =
+        val === 'flash_native'
+          ? Boolean(native?.installed)
+          : val === 'step_native'
+            ? Boolean(native?.stepReady)
+            : Boolean(native?.yuePlan?.ready)
+      onNotify(
+        isReady
+          ? isZh
+            ? `默认歌曲引擎已设为 ${label}`
+            : `Default song engine set to ${label}`
+          : isZh
+            ? `已设为默认：${label}（请到模型库下载权重）`
+            : `Default set to ${label} (download in Model library)`,
+        isReady ? 'success' : 'default',
+      )
+      return
+    }
+    await handleSelectSongModel(val as SongModelId)
+  }
 
   const activeAsrModelId: AsrModelId =
     addonsStatus?.asr_model || backend.asr_model || 'qwen3_asr'
@@ -3265,6 +3385,49 @@ export function SettingsView({
                               ? 'Gemini 3.8 Flash · 需 Key'
                               : 'Gemini 3.8 Flash · Key'}
                         </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {/* Card 2: Song Creation Default Engine Selector */}
+                  <div
+                    data-settings-target="song-default"
+                    className="model-card px-5 py-4 flex flex-wrap items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-5 flex items-center justify-center text-[var(--mod-song)] shrink-0">
+                        <Music2 className="w-4.5 h-4.5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-semibold text-ink-primary leading-snug">
+                          {isZh ? '歌曲创作' : 'Song Creation'}
+                        </div>
+                        <div className="text-[12.5px] text-ink-muted leading-snug mt-0.5 truncate">
+                          {isZh
+                            ? '用于灵感写歌、专业写歌与歌曲工坊默认引擎'
+                            : 'Default engine for Song Studio creation'}
+                        </div>
+                      </div>
+                    </div>
+                    <Select
+                      value={effectiveDefaultSongEngine}
+                      onValueChange={(val) => {
+                        void handleSelectDefaultSongEngine(val as SongEngineId)
+                      }}
+                      className="w-[232px] shrink-0"
+                    >
+                      <SelectTrigger
+                        title={isZh ? '选择默认歌曲引擎' : 'Default song engine'}
+                        className="h-8.5 px-3 rounded-xl bg-surface-inner border-border-default text-[12.5px] font-medium text-ink-primary"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent align="end" className="min-w-[232px]">
+                        {songEngineSelectOptions.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value} className="whitespace-nowrap">
+                            {opt.label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -4355,6 +4518,20 @@ export function SettingsView({
                   </span>
                 )
 
+                type AddonRowSpec<T extends AddonId> =
+                  | { kind: 'single'; id: T; targetId?: string; toolkitItem?: boolean }
+                  | {
+                      kind: 'precision'
+                      key: string
+                      titleZh: string
+                      titleEn: string
+                      subZh: string
+                      subEn: string
+                      targetId?: string
+                      toolkitItem?: boolean
+                      variants: readonly { id: T; label: string }[]
+                    }
+
                 const renderAddonFamilyRow = <T extends AddonId>({
                   familyKey,
                   icon,
@@ -4363,11 +4540,17 @@ export function SettingsView({
                   subZh,
                   subEn,
                   titleBadge,
-                  ids,
-                  activeId,
+                  rows,
+                  activeId = null,
                   activeAddon,
-                  selectBusy,
+                  mode = 'selectable',
+                  selectBusy = false,
                   onSelect,
+                  extraChildren,
+                  extraInstalledCount = 0,
+                  extraTotalCount = 0,
+                  extraDownloading = false,
+                  groupDivider,
                 }: {
                   familyKey:
                     | 'asr'
@@ -4377,34 +4560,87 @@ export function SettingsView({
                     | 'audioClean'
                     | 'stems'
                     | 'scoreMidi'
+                    | 'magenta'
                   icon: ReactNode
                   titleZh: string
                   titleEn: string
                   subZh: string
                   subEn: string
                   titleBadge?: ReactNode
-                  ids: T[]
-                  activeId: T
+                  rows: AddonRowSpec<T>[]
+                  activeId?: T | null
                   activeAddon?: AddonModelInfo
-                  selectBusy: boolean
+                  mode?: 'selectable' | 'toolkit'
+                  selectBusy?: boolean
                   onSelect?: (id: T) => void
+                  extraChildren?: ReactNode
+                  extraInstalledCount?: number
+                  extraTotalCount?: number
+                  extraDownloading?: boolean
+                  groupDivider?: { beforeRowIndex: number; labelZh: string; labelEn: string }
                 }) => {
                   const isExpanded = expandedFamilies[familyKey]
-                  const addonsList = ids.map((id) => ({
-                    id,
-                    addon: addonById(id),
-                    meta: ADDON_UI_META[id],
-                  }))
-                  const installedCount = addonsList.filter((item) => Boolean(item.addon?.installed)).length
-                  const activeMeta = ADDON_UI_META[activeId]
-                  const activeInst = getAddonInstall(addonsStatus, activeAddon, activeId)
-                  const isActRunning = ACTIVE_INSTALL_STATES.has(activeInst?.state || '')
-                  const isActQueued = activeInst?.state === 'queued'
+                  const resolvedRows = rows.map((row) => {
+                    if (row.kind === 'single') {
+                      const addon = addonById(row.id)
+                      const meta = ADDON_UI_META[row.id]
+                      return {
+                        row,
+                        selectedId: row.id,
+                        addon,
+                        meta,
+                        installed: Boolean(addon?.installed),
+                        loaded: Boolean(addon?.loaded),
+                        allIds: [row.id] as T[],
+                      }
+                    }
+                    const explicit = addonRowVariant[row.key] as T | undefined
+                    const explicitValid = explicit && row.variants.some((v) => v.id === explicit) ? explicit : undefined
+                    const dlVariant = row.variants.find((v) =>
+                      ACTIVE_ADDON_STATES.has(getAddonInstall(addonsStatus, addonById(v.id), v.id)?.state || ''),
+                    )
+                    const activeVariant =
+                      activeId && row.variants.some((v) => v.id === activeId) ? activeId : undefined
+                    const highestInstalled = [...row.variants]
+                      .reverse()
+                      .find((v) => Boolean(addonById(v.id)?.installed))
+                    const selectedId = (
+                      explicitValid ??
+                      dlVariant?.id ??
+                      activeVariant ??
+                      highestInstalled?.id ??
+                      row.variants[0].id
+                    ) as T
+                    const addon = addonById(selectedId)
+                    const meta = ADDON_UI_META[selectedId]
+                    const anyInstalled = row.variants.some((v) => Boolean(addonById(v.id)?.installed))
+                    const anyLoaded = row.variants.some((v) => Boolean(addonById(v.id)?.loaded))
+                    return {
+                      row,
+                      selectedId,
+                      addon,
+                      meta,
+                      installed: anyInstalled,
+                      loaded: anyLoaded,
+                      allIds: row.variants.map((v) => v.id),
+                    }
+                  })
+
+                  const installedLogicalCount =
+                    resolvedRows.filter((item) => item.installed).length + extraInstalledCount
+                  const totalLogicalCount = resolvedRows.length + extraTotalCount
+                  const allRowIds = resolvedRows.flatMap((r) => r.allIds)
+
+                  const activeMeta = activeId ? ADDON_UI_META[activeId] : undefined
+                  const activeInst = activeId ? getAddonInstall(addonsStatus, activeAddon, activeId) : undefined
+                  const isActRunning = Boolean(activeId && ACTIVE_INSTALL_STATES.has(activeInst?.state || ''))
+                  const isActQueued = Boolean(activeId && activeInst?.state === 'queued')
                   const isActDownloading = isActRunning || isActQueued
-                  const isActBusy = Boolean(addonBusyIds[activeId])
-                  const actInstalled = Boolean(activeAddon?.installed)
-                  const actLoaded = Boolean(activeAddon?.loaded)
+                  const isActBusy = Boolean(activeId && addonBusyIds[activeId])
+                  const actInstalled = Boolean(activeId && activeAddon?.installed)
+                  const actLoaded = Boolean(activeId && activeAddon?.loaded)
                   const actPartialMb =
+                    activeId &&
                     !actInstalled &&
                     typeof activeAddon?.partial_mb === 'number' &&
                     activeAddon.partial_mb > 0.5
@@ -4417,60 +4653,97 @@ export function SettingsView({
                       : (activeAddon?.size_gb ?? 2.0) * 1024
                   const actSizeLabel = formatCompactSizeMb(actSizeMb)
 
-                  const activeDownloads = addonsList
-                    .map(({ id, addon }) => ({
+                  const activeDownloads = allRowIds
+                    .map((id) => ({
                       id,
-                      inst: getAddonInstall(addonsStatus, addon, id),
+                      inst: getAddonInstall(addonsStatus, addonById(id), id),
                     }))
                     .filter(({ inst }) => ACTIVE_ADDON_STATES.has(inst?.state || ''))
 
-                  const familyErrors = addonsList
-                    .map(({ id, addon }) => ({
+                  const familyErrors = allRowIds
+                    .map((id) => ({
                       id,
-                      inst: getAddonInstall(addonsStatus, addon, id),
+                      inst: getAddonInstall(addonsStatus, addonById(id), id),
                     }))
                     .filter(({ inst }) => inst?.state === 'error' && Boolean(inst.error))
 
-                  const activeVariantLabel = (isZh ? activeMeta.titleZh : activeMeta.titleEn)
-                    .replace(/^Qwen3-ASR\s*/i, '')
-                    .trim()
+                  const anyFamilyLoaded = resolvedRows.some((r) => r.loaded)
+                  const loadedAddon = resolvedRows.find((r) => r.loaded)?.addon
+                  const firstDl = activeDownloads[0]
+                  const anyDlRunning = Boolean(firstDl && ACTIVE_INSTALL_STATES.has(firstDl.inst?.state || ''))
+                  const anyDlQueued = Boolean(firstDl && firstDl.inst?.state === 'queued')
+                  const toolkitInstalledSizeMb = resolvedRows.reduce((sum, r) => {
+                    if (!r.addon?.installed) return sum
+                    const sz = r.addon.size_mb && r.addon.size_mb > 0 ? r.addon.size_mb : r.addon.size_gb * 1024
+                    return sum + sz
+                  }, 0)
 
-                  const dotCls = isActRunning
-                    ? 'bg-amber-400 animate-pulse'
-                    : isActQueued
-                      ? 'bg-amber-400/70'
-                      : actLoaded
-                        ? 'bg-emerald-400'
-                        : actInstalled
-                          ? 'bg-slate-400/60 dark:bg-white/35'
-                          : 'bg-amber-400/85'
-                  const statusLabel = isActRunning
-                    ? `${Math.round(activeInst?.percent ?? 0)}%`
-                    : isActQueued
+                  const activeVariantLabel = activeMeta
+                    ? (isZh ? activeMeta.titleZh : activeMeta.titleEn)
+                        .replace(/^Qwen3-ASR\s*/i, '')
+                        .trim()
+                    : ''
+
+                  const showSpecificActive = Boolean(mode === 'selectable' && activeId && activeMeta)
+
+                  const dotCls =
+                    anyDlRunning || isActRunning
+                      ? 'bg-amber-400 animate-pulse'
+                      : anyDlQueued || isActQueued || extraDownloading
+                        ? 'bg-amber-400/70'
+                        : anyFamilyLoaded || actLoaded
+                          ? 'bg-emerald-400'
+                          : showSpecificActive
+                            ? actInstalled
+                              ? 'bg-slate-400/60 dark:bg-white/35'
+                              : 'bg-amber-400/85'
+                            : installedLogicalCount > 0
+                              ? 'bg-slate-400/60 dark:bg-white/35'
+                              : 'bg-amber-400/85'
+
+                  const statusLabel = anyDlRunning
+                    ? `${Math.round(firstDl?.inst?.percent ?? 0)}%`
+                    : anyDlQueued || extraDownloading
                       ? isZh ? '排队中' : 'Queued'
-                      : actLoaded
+                      : anyFamilyLoaded || actLoaded
                         ? isZh ? '运行中' : 'Active'
-                        : actInstalled
-                          ? isZh ? '已就绪' : 'Ready'
-                          : actHasPartial
-                            ? isZh ? '已暂停' : 'Paused'
+                        : showSpecificActive
+                          ? actInstalled
+                            ? isZh ? '已就绪' : 'Ready'
+                            : actHasPartial
+                              ? isZh ? '已暂停' : 'Paused'
+                              : isZh ? '未下载' : 'Missing'
+                          : installedLogicalCount > 0
+                            ? isZh ? '已就绪' : 'Ready'
                             : isZh ? '未下载' : 'Missing'
-                  const statusSize = isActRunning
-                    ? undefined
-                    : actLoaded
-                      ? addonMemoryMb && addonMemoryMb > 0
-                        ? formatCompactSizeMb(addonMemoryMb)
-                        : undefined
-                      : actInstalled
-                        ? actSizeLabel
-                        : actHasPartial
-                          ? formatCompactSizeMb(actPartialMb)
-                          : activeMeta.sizeNotInstalledZh
-                  const labelCls = actLoaded
-                    ? 'text-emerald-400/90'
-                    : isActRunning || (!actInstalled && !actHasPartial)
-                      ? 'text-amber-400/90'
-                      : 'text-ink-muted'
+
+                  const statusSize =
+                    anyDlRunning || isActRunning
+                      ? undefined
+                      : anyFamilyLoaded || actLoaded
+                        ? addonMemoryMb && addonMemoryMb > 0
+                          ? formatCompactSizeMb(addonMemoryMb)
+                          : undefined
+                        : showSpecificActive
+                          ? actInstalled
+                            ? actSizeLabel
+                            : actHasPartial
+                              ? formatCompactSizeMb(actPartialMb)
+                              : activeMeta?.sizeNotInstalledZh
+                          : installedLogicalCount > 0 && toolkitInstalledSizeMb > 0
+                            ? formatCompactSizeMb(toolkitInstalledSizeMb)
+                            : undefined
+
+                  const labelCls =
+                    anyFamilyLoaded || actLoaded
+                      ? 'text-emerald-400/90'
+                      : anyDlRunning ||
+                          isActRunning ||
+                          (showSpecificActive ? !actInstalled && !actHasPartial : installedLogicalCount === 0)
+                        ? 'text-amber-400/90'
+                        : 'text-ink-muted'
+
+                  const headerCancelId = firstDl?.id ?? (isActDownloading ? activeId : undefined)
 
                   return (
                     <div
@@ -4494,23 +4767,23 @@ export function SettingsView({
                               className="w-5 flex items-center justify-center shrink-0"
                               style={{
                                 color:
-                                  familyKey === 'song'
+                                  familyKey === 'song' || familyKey === 'stems' || familyKey === 'scoreMidi'
                                     ? 'var(--mod-song)'
                                     : familyKey === 'cover'
                                       ? 'var(--mod-cover)'
-                                      : familyKey === 'asr'
-                                        ? 'var(--mod-voice)'
-                                        : 'var(--mod-voices)',
+                                      : familyKey === 'magenta'
+                                        ? 'var(--mod-sfx)'
+                                        : 'var(--mod-voice)',
                               }}
                             >
                               {icon}
                             </div>
                             <div className="flex items-start gap-2 min-w-0 flex-1">
                               {renderLicenseLeading(
-                                activeAddon?.license_tier || 'commercial',
-                                activeAddon?.license_label_zh,
-                                activeAddon?.license_label_en,
-                                activeAddon?.license_note,
+                                (activeAddon ?? loadedAddon)?.license_tier || 'commercial',
+                                (activeAddon ?? loadedAddon)?.license_label_zh,
+                                (activeAddon ?? loadedAddon)?.license_label_en,
+                                (activeAddon ?? loadedAddon)?.license_note,
                               )}
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5 min-w-0">
@@ -4521,12 +4794,12 @@ export function SettingsView({
                                 </div>
                                 <div className="text-[13.5px] text-ink-muted truncate leading-4 mt-0.5">
                                   {familyKey === 'song' && !nativeUnsupported && songPreference !== activeSongModelId
-                                    ? (isZh ? '原生优先 · 兼容模型' : 'Native first · Compatibility models')
-                                    : isZh
-                                    ? `${subZh} · ${activeVariantLabel}`
-                                    : `${subEn} · ${activeVariantLabel}`}
+                                    ? isZh ? '原生优先 · 兼容模型' : 'Native first · Compatibility models'
+                                    : showSpecificActive && activeVariantLabel
+                                      ? `${isZh ? subZh : subEn} · ${activeVariantLabel}`
+                                      : isZh ? subZh : subEn}
                                   <span className="font-mono-tabular text-ink-muted">
-                                    {` · ${installedCount}/${ids.length}`}
+                                    {` · ${installedLogicalCount}/${totalLogicalCount}`}
                                   </span>
                                   {renderNonCommercialSuffix(activeAddon?.license_tier)}
                                 </div>
@@ -4544,25 +4817,39 @@ export function SettingsView({
                           </button>
 
                           <div className="flex items-center md:justify-end gap-1.5">
-                            {isActDownloading ? (
+                            {headerCancelId ? (
                               <button
                                 type="button"
-                                disabled={isActBusy}
-                                onClick={() => handleAddonCancel(activeId)}
+                                disabled={Boolean(addonBusyIds[headerCancelId])}
+                                onClick={() => handleAddonCancel(headerCancelId)}
                                 className={MODEL_BTN_NEUTRAL}
                               >
-                                {isActBusy ? (
+                                {addonBusyIds[headerCancelId] ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
                                 ) : (
                                   <Pause className="w-3 h-3" />
                                 )}
                                 <span>
-                                  {isActQueued
+                                  {anyDlQueued
                                     ? isZh ? '取消' : 'Cancel'
                                     : isZh ? '暂停' : 'Pause'}
                                 </span>
                               </button>
-                            ) : familyKey === 'song' ? null : !actInstalled ? (
+                            ) : anyFamilyLoaded || actLoaded ? (
+                              <button
+                                type="button"
+                                disabled={addonUnloading}
+                                onClick={handleAddonUnload}
+                                className={MODEL_BTN_NEUTRAL}
+                              >
+                                {addonUnloading ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Power className="w-3 h-3" />
+                                )}
+                                <span>{isZh ? '释放内存' : 'Free RAM'}</span>
+                              </button>
+                            ) : familyKey === 'song' || !showSpecificActive ? null : !actInstalled && activeId ? (
                               <button
                                 type="button"
                                 disabled={isActBusy}
@@ -4581,20 +4868,6 @@ export function SettingsView({
                                     ? isZh ? '继续' : 'Resume'
                                     : isZh ? '下载' : 'Download'}
                                 </span>
-                              </button>
-                            ) : actLoaded ? (
-                              <button
-                                type="button"
-                                disabled={addonUnloading}
-                                onClick={handleAddonUnload}
-                                className={MODEL_BTN_NEUTRAL}
-                              >
-                                {addonUnloading ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Power className="w-3 h-3" />
-                                )}
-                                <span>{isZh ? '释放内存' : 'Free RAM'}</span>
                               </button>
                             ) : null}
 
@@ -4701,8 +4974,18 @@ export function SettingsView({
                                       onClick={() => selectSongEngine(null)}>{isZh ? '恢复原生优先' : 'Prefer Native'}</button>}
                                 </div>
                               )}
-                              {addonsList.map(({ id, addon, meta }) => {
-                                const isActive = familyKey === 'song' ? id === songPreference : id === activeId
+                              {resolvedRows.map(({ row, selectedId: id, addon, meta }, rowIndex) => {
+                                const isToolkitRow = mode === 'toolkit' || Boolean(row.toolkitItem)
+                                const isActive =
+                                  !isToolkitRow &&
+                                  (familyKey === 'song'
+                                    ? row.kind === 'precision'
+                                      ? row.variants.some((v) => v.id === songPreference)
+                                      : id === songPreference
+                                    : activeId != null &&
+                                      (row.kind === 'precision'
+                                        ? row.variants.some((v) => v.id === activeId)
+                                        : id === activeId))
                                 const inst = getAddonInstall(addonsStatus, addon, id)
                                 const isRunning = ACTIVE_INSTALL_STATES.has(inst?.state || '')
                                 const isQueued = inst?.state === 'queued'
@@ -4759,117 +5042,199 @@ export function SettingsView({
                                     ? 'text-amber-400/90'
                                     : 'text-ink-muted'
 
+                                const targetId =
+                                  row.targetId ||
+                                  (id === 'fish_s2_pro' ||
+                                  id === 'fish_s2_pro_bf16' ||
+                                  id === 'indextts25' ||
+                                  id === 'voxcpm2' ||
+                                  id === 'cosyvoice3_vc' ||
+                                  id === 'mossformer2_se_48k' ||
+                                  id === 'sheetsage2' ||
+                                  id === 'muscriptor_large' ||
+                                  id === 'soulx_singer_svs' ||
+                                  id === 'vevo2' ||
+                                  id === 'seed_vc' ||
+                                  id === 'magenta_rt2' ||
+                                  id === 'magenta_rt3'
+                                    ? id === 'cosyvoice3_vc'
+                                      ? 'cosyvoice3'
+                                      : id
+                                    : undefined)
+
                                 return (
-                                  <div
-                                    key={id}
-                                    data-settings-target={
-                                      id === 'fish_s2_pro' ||
-                                      id === 'indextts25' ||
-                                      id === 'voxcpm2' ||
-                                      id === 'mossformer2_se_48k' ||
-                                      id === 'sheetsage2' ||
-                                      id === 'muscriptor_large' ||
-                                      id === 'soulx_singer_svs' ||
-                                      id === 'vevo2' ||
-                                      id === 'seed_vc'
-                                        ? id
-                                        : undefined
-                                    }
-                                    className={`relative model-child ${
-                                      highlightedTarget === id ? 'bg-amber-500/[0.08]' : ''
-                                    }`}
-                                  >
-                                    <div className={MODEL_ROW_GRID}>
-                                      <div className="flex items-start gap-2 min-w-0 pl-12">
-                                        {renderLicenseLeading(
-                                          addon?.license_tier || 'commercial',
-                                          addon?.license_label_zh,
-                                          addon?.license_label_en,
-                                          addon?.license_note,
-                                        )}
-                                        <div className="min-w-0 flex-1">
-                                          <div
-                                            className={`text-[13px] font-medium truncate leading-5 ${
-                                              isActive ? 'text-ink-primary' : 'text-ink-secondary'
-                                            }`}
-                                          >
-                                            {isZh ? meta.titleZh : meta.titleEn}
-                                          </div>
-                                          <div className="text-[13.5px] text-ink-muted truncate leading-4">
-                                            {isZh
-                                              ? `${meta.subZh} · ${meta.variantZh}`
-                                              : `${meta.subEn} · ${meta.variantEn}`}
-                                            {renderNonCommercialSuffix(addon?.license_tier)}
+                                  <div key={row.kind === 'precision' ? row.key : row.id}>
+                                    {groupDivider && groupDivider.beforeRowIndex === rowIndex && (
+                                      <div className="px-12 pt-3 pb-1 text-[11.5px] font-semibold tracking-[0.03em] text-ink-muted">
+                                        {isZh ? groupDivider.labelZh : groupDivider.labelEn}
+                                      </div>
+                                    )}
+                                    <div
+                                      data-settings-target={targetId}
+                                      className={`relative model-child ${
+                                        targetId && highlightedTarget === targetId ? 'bg-amber-500/[0.08]' : ''
+                                      }`}
+                                    >
+                                      <div className={MODEL_ROW_GRID}>
+                                        <div className="flex items-start gap-2 min-w-0 pl-12">
+                                          {renderLicenseLeading(
+                                            addon?.license_tier || 'commercial',
+                                            addon?.license_label_zh,
+                                            addon?.license_label_en,
+                                            addon?.license_note,
+                                          )}
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                              <span
+                                                className={`text-[13px] font-medium truncate leading-5 ${
+                                                  isActive ? 'text-ink-primary' : 'text-ink-secondary'
+                                                }`}
+                                              >
+                                                {row.kind === 'precision'
+                                                  ? isZh ? row.titleZh : row.titleEn
+                                                  : isZh ? meta.titleZh : meta.titleEn}
+                                              </span>
+                                              {row.kind === 'precision' && (
+                                                <div
+                                                  role="group"
+                                                  aria-label={isZh ? `${row.titleZh} 精度` : `${row.titleEn} precision`}
+                                                  className={MODEL_SEG_GROUP_CLS}
+                                                >
+                                                  {row.variants.map((v) => {
+                                                    const selected = v.id === id
+                                                    const vInstalled = Boolean(addonById(v.id)?.installed)
+                                                    return (
+                                                      <button
+                                                        key={v.id}
+                                                        type="button"
+                                                        aria-pressed={selected}
+                                                        onClick={() =>
+                                                          setAddonRowVariant((prev) => ({
+                                                            ...prev,
+                                                            [row.key]: v.id,
+                                                          }))
+                                                        }
+                                                        className={modelSegBtnCls(selected)}
+                                                      >
+                                                        <span>{v.label}</span>
+                                                        {!selected && vInstalled && (
+                                                          <span
+                                                            className="w-1 h-1 rounded-full bg-amber-400/80"
+                                                            aria-hidden="true"
+                                                          />
+                                                        )}
+                                                      </button>
+                                                    )
+                                                  })}
+                                                </div>
+                                              )}
+                                            </div>
+                                            <div className="text-[12.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                              {row.kind === 'precision'
+                                                ? isZh ? meta.subZh : meta.subEn
+                                                : isZh
+                                                  ? `${meta.subZh} · ${meta.variantZh}`
+                                                  : `${meta.subEn} · ${meta.variantEn}`}
+                                              {renderNonCommercialSuffix(addon?.license_tier)}
+                                            </div>
                                           </div>
                                         </div>
-                                      </div>
 
-                                      <div className="flex items-center">
-                                        {renderStatusReadout(cDotCls, cStatusLabel, cSize, cLabelCls)}
-                                      </div>
+                                        <div className="flex items-center">
+                                          {renderStatusReadout(cDotCls, cStatusLabel, cSize, cLabelCls)}
+                                        </div>
 
-                                      <div className="flex items-center md:justify-end gap-1.5">
-                                        {isDl ? (
-                                          <>
-                                            <button
-                                              type="button"
-                                              disabled={isBusy}
-                                              onClick={() => handleAddonCancel(id)}
-                                              className={MODEL_BTN_NEUTRAL}
-                                            >
-                                              {isBusy ? (
-                                                <Loader2 className="w-3 h-3 animate-spin" />
-                                              ) : (
-                                                <Pause className="w-3 h-3" />
-                                              )}
-                                              <span>
-                                                {isQueued
-                                                  ? isZh ? '取消' : 'Cancel'
-                                                  : isZh ? '暂停' : 'Pause'}
-                                              </span>
-                                            </button>
-                                            <span className="w-7 shrink-0" aria-hidden="true" />
-                                          </>
-                                        ) : !installed ? (
-                                          <>
-                                            <button
-                                              type="button"
-                                              disabled={isBusy}
-                                              onClick={() => handleAddonInstall(id)}
-                                              className={MODEL_BTN_DOWNLOAD}
-                                            >
-                                              {isBusy ? (
-                                                <Loader2 className="w-3 h-3 animate-spin" />
-                                              ) : hasPartial ? (
-                                                <Play className="w-3 h-3" />
-                                              ) : (
-                                                <Download className="w-3 h-3" />
-                                              )}
-                                              <span>
-                                                {hasPartial
-                                                  ? isZh ? '继续' : 'Resume'
-                                                  : isZh ? '下载' : 'Download'}
-                                              </span>
-                                            </button>
-                                            {hasPartial ? (
+                                        <div className="flex items-center md:justify-end gap-1.5">
+                                          {isDl ? (
+                                            <>
                                               <button
                                                 type="button"
                                                 disabled={isBusy}
-                                                onClick={() => handleAddonDelete(id)}
-                                                title={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                                aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                                className={MODEL_GHOST_TRASH_CLS}
+                                                onClick={() => handleAddonCancel(id)}
+                                                className={MODEL_BTN_NEUTRAL}
                                               >
-                                                <Trash2 className="w-3.5 h-3.5" />
+                                                {isBusy ? (
+                                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                                ) : (
+                                                  <Pause className="w-3 h-3" />
+                                                )}
+                                                <span>
+                                                  {isQueued
+                                                    ? isZh ? '取消' : 'Cancel'
+                                                    : isZh ? '暂停' : 'Pause'}
+                                                </span>
                                               </button>
-                                            ) : (
                                               <span className="w-7 shrink-0" aria-hidden="true" />
-                                            )}
-                                          </>
-                                        ) : (
-                                          <>
-                                            {isActive ? (
-                                              loaded ? (
+                                            </>
+                                          ) : !installed ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                disabled={isBusy}
+                                                onClick={() => handleAddonInstall(id)}
+                                                className={MODEL_BTN_DOWNLOAD}
+                                              >
+                                                {isBusy ? (
+                                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                                ) : hasPartial ? (
+                                                  <Play className="w-3 h-3" />
+                                                ) : (
+                                                  <Download className="w-3 h-3" />
+                                                )}
+                                                <span>
+                                                  {hasPartial
+                                                    ? isZh ? '继续' : 'Resume'
+                                                    : isZh ? '下载' : 'Download'}
+                                                </span>
+                                              </button>
+                                              {hasPartial ? (
+                                                <button
+                                                  type="button"
+                                                  disabled={isBusy}
+                                                  onClick={() => handleAddonDelete(id)}
+                                                  title={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                                  aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
+                                                  className={MODEL_GHOST_TRASH_CLS}
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              ) : (
+                                                <span className="w-7 shrink-0" aria-hidden="true" />
+                                              )}
+                                            </>
+                                          ) : (
+                                            <>
+                                              {isActive ? (
+                                                loaded ? (
+                                                  <button
+                                                    type="button"
+                                                    disabled={addonUnloading}
+                                                    onClick={handleAddonUnload}
+                                                    className={MODEL_BTN_NEUTRAL}
+                                                  >
+                                                    {addonUnloading ? (
+                                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                                    ) : (
+                                                      <Power className="w-3 h-3" />
+                                                    )}
+                                                    <span>{isZh ? '释放内存' : 'Free RAM'}</span>
+                                                  </button>
+                                                ) : (
+                                                  <span className="inline-flex items-center gap-1 px-2 text-[12px] font-medium text-amber-400/90 whitespace-nowrap">
+                                                    <Check className="w-3 h-3" />
+                                                    <span>{isZh ? '使用中' : 'Active'}</span>
+                                                  </span>
+                                                )
+                                              ) : !isToolkitRow && onSelect ? (
+                                                <button
+                                                  type="button"
+                                                  disabled={selectBusy}
+                                                  onClick={() => onSelect(id)}
+                                                  className={MODEL_BTN_NEUTRAL}
+                                                >
+                                                  <span>{isZh ? '启用' : 'Use'}</span>
+                                                </button>
+                                              ) : loaded ? (
                                                 <button
                                                   type="button"
                                                   disabled={addonUnloading}
@@ -4883,85 +5248,58 @@ export function SettingsView({
                                                   )}
                                                   <span>{isZh ? '释放内存' : 'Free RAM'}</span>
                                                 </button>
-                                              ) : (
-                                                <span className="inline-flex items-center gap-1 px-2 text-[12px] font-medium text-amber-400/90 whitespace-nowrap">
-                                                  <Check className="w-3 h-3" />
-                                                  <span>{isZh ? '使用中' : 'Active'}</span>
-                                                </span>
-                                              )
-                                            ) : onSelect ? (
+                                              ) : null}
                                               <button
                                                 type="button"
-                                                disabled={selectBusy}
-                                                onClick={() => onSelect(id)}
-                                                className={MODEL_BTN_NEUTRAL}
+                                                disabled={isBusy}
+                                                onClick={() => handleAddonDelete(id)}
+                                                title={isZh ? '删除该模型缓存' : 'Delete cache'}
+                                                aria-label={isZh ? '删除缓存' : 'Delete cache'}
+                                                className={MODEL_GHOST_TRASH_CLS}
                                               >
-                                                <span>{isZh ? '启用' : 'Use'}</span>
-                                              </button>
-                                            ) : loaded ? (
-                                              <button
-                                                type="button"
-                                                disabled={addonUnloading}
-                                                onClick={handleAddonUnload}
-                                                className={MODEL_BTN_NEUTRAL}
-                                              >
-                                                {addonUnloading ? (
-                                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                                {isBusy ? (
+                                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                                 ) : (
-                                                  <Power className="w-3 h-3" />
+                                                  <Trash2 className="w-3.5 h-3.5" />
                                                 )}
-                                                <span>{isZh ? '释放内存' : 'Free RAM'}</span>
                                               </button>
-                                            ) : null}
-                                            <button
-                                              type="button"
-                                              disabled={isBusy}
-                                              onClick={() => handleAddonDelete(id)}
-                                              title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                              aria-label={isZh ? '删除缓存' : 'Delete cache'}
-                                              className={MODEL_GHOST_TRASH_CLS}
-                                            >
-                                              {isBusy ? (
-                                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                              ) : (
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                              )}
-                                            </button>
-                                          </>
-                                        )}
+                                            </>
+                                          )}
+                                        </div>
                                       </div>
-                                    </div>
 
-                                    {isDl && (
-                                      <div className="pl-12">
-                                        <LiveProgressBar
-                                          progress={inst}
-                                          fallbackLabel={
-                                            isQueued
-                                              ? isZh ? `排队等待下载 ${meta.titleZh}…` : `Queued: ${meta.titleEn}…`
-                                              : isZh ? `正在下载 ${meta.titleZh}…` : `Downloading ${meta.titleEn}…`
-                                          }
-                                          isZh={isZh}
-                                        />
-                                      </div>
-                                    )}
-                                    {isError && (
-                                      <div className="mt-2 ml-12 flex items-center justify-between gap-2 text-[12px] text-[var(--status-rose-ink)] bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
-                                        <span className="truncate">{inst?.error}</span>
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => handleAddonInstall(id)}
-                                          className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[12px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
-                                        >
-                                          <RotateCcw className="w-3 h-3" />
-                                          <span>{isZh ? '重试' : 'Retry'}</span>
-                                        </button>
-                                      </div>
-                                    )}
+                                      {isDl && (
+                                        <div className="pl-12">
+                                          <LiveProgressBar
+                                            progress={inst}
+                                            fallbackLabel={
+                                              isQueued
+                                                ? isZh ? `排队等待下载 ${meta.titleZh}…` : `Queued: ${meta.titleEn}…`
+                                                : isZh ? `正在下载 ${meta.titleZh}…` : `Downloading ${meta.titleEn}…`
+                                            }
+                                            isZh={isZh}
+                                          />
+                                        </div>
+                                      )}
+                                      {isError && (
+                                        <div className="mt-2 ml-12 flex items-center justify-between gap-2 text-[12px] text-[var(--status-rose-ink)] bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
+                                          <span className="truncate">{inst?.error}</span>
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            onClick={() => handleAddonInstall(id)}
+                                            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[12px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
+                                          >
+                                            <RotateCcw className="w-3 h-3" />
+                                            <span>{isZh ? '重试' : 'Retry'}</span>
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
                                   </div>
                                 )
                               })}
+                              {extraChildren}
                                 </div>
                               </div>
                             </div>
@@ -5070,8 +5408,21 @@ export function SettingsView({
                         )}
                       </div>
                     )}
-                    <section className="space-y-3">
-                      <h2 className="font-display text-sm font-semibold text-ink-secondary">{isZh ? '核心模型' : 'Core models'}</h2>
+                    {anyAddonDownloading && (
+                      <div className="px-4 py-2.5 rounded-xl border border-amber-400/25 bg-[var(--status-amber-bg)] flex items-center gap-2 font-mono-tabular text-[12px] text-[var(--status-amber-ink)]">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span className="truncate">
+                          {isZh
+                            ? `并行下载 ${activeAddonDlCount} 个${queuedAddonDlCount > 0 ? `（${queuedAddonDlCount} 排队）` : ''}${totalAddonSpeedMbps > 0.05 ? ` · ${totalAddonSpeedMbps.toFixed(1)} MB/s` : ''}`
+                            : `${activeAddonDlCount} active${queuedAddonDlCount > 0 ? ` (${queuedAddonDlCount} queued)` : ''}${totalAddonSpeedMbps > 0.05 ? ` · ${totalAddonSpeedMbps.toFixed(1)} MB/s` : ''}`}
+                        </span>
+                      </div>
+                    )}
+                    {/* Section 1: 配音与人声 */}
+                    <section data-section="voice" className="space-y-3">
+                      <h2 className="px-0.5 font-display text-sm font-semibold text-ink-secondary">
+                        {isZh ? '配音与人声' : 'Voice & Speech'}
+                      </h2>
                       <div className="space-y-2.5">
                           {/* Breeze-TTS-2 */}
                           <div
@@ -5100,8 +5451,8 @@ export function SettingsView({
                                     </div>
                                     <div className="text-[13.5px] text-ink-muted truncate leading-4 mt-0.5">
                                       {isZh
-                                        ? `本地 24k 流式零样本克隆 · GGUF ${(breezeStatus?.model_variant || 'q8_0').toUpperCase()}`
-                                        : `Local 24k streaming clone & TTS · GGUF ${(breezeStatus?.model_variant || 'q8_0').toUpperCase()}`}
+                                        ? `本地 24k 流式零样本克隆 · ${(breezeStatus?.model_variant || 'q8_0') === 'bf16' ? 'BF16' : 'Q8'}`
+                                        : `Local 24k streaming clone & TTS · ${(breezeStatus?.model_variant || 'q8_0') === 'bf16' ? 'BF16' : 'Q8'}`}
                                       {renderNonCommercialSuffix(breezeStatus?.license_tier || 'non_commercial')}
                                     </div>
                                   </div>
@@ -5223,36 +5574,168 @@ export function SettingsView({
                             )}
                           </div>
 
-                          {!nativeUnsupported && (
+                          {/* 高表现力配音引擎 (VoxCPM2 / Fish Audio S2 Pro / IndexTTS-2.5 / CosyVoice3) */}
+                          {(() => {
+                            const activeSpeechProId: AddonId | null =
+                              engine === 'voxcpm2'
+                                ? 'voxcpm2'
+                                : engine === 'fish-s2-pro'
+                                  ? addonById('fish_s2_pro_bf16')?.installed
+                                    ? 'fish_s2_pro_bf16'
+                                    : 'fish_s2_pro'
+                                  : engine === 'indextts-2.5'
+                                    ? 'indextts25'
+                                    : engine === 'cosyvoice3-tts'
+                                      ? 'cosyvoice3_vc'
+                                      : null
+                            return renderAddonFamilyRow<AddonId>({
+                              familyKey: 'speechPro',
+                              icon: <Mic className="w-4 h-4" />,
+                              titleZh: '高表现力配音引擎',
+                              titleEn: 'Pro Local Speech Engines',
+                              subZh: 'VoxCPM2 · Fish S2 Pro · IndexTTS-2.5 · CosyVoice3',
+                              subEn: 'VoxCPM2 · Fish S2 Pro · IndexTTS-2.5 · CosyVoice3',
+                              mode: 'selectable',
+                              rows: [
+                                { kind: 'single', id: 'voxcpm2', targetId: 'voxcpm2' },
+                                {
+                                  kind: 'precision',
+                                  key: 'fish_s2_pro',
+                                  titleZh: 'Fish Audio S2 Pro',
+                                  titleEn: 'Fish Audio S2 Pro',
+                                  subZh: '44.1kHz 流式配音 · 句内表演标签 · 零样本克隆',
+                                  subEn: '44.1 kHz streaming · inline acting tags · clone',
+                                  targetId: 'fish_s2_pro',
+                                  variants: [
+                                    { id: 'fish_s2_pro', label: 'Q8' },
+                                    { id: 'fish_s2_pro_bf16', label: 'BF16' },
+                                  ],
+                                },
+                                { kind: 'single', id: 'indextts25', targetId: 'indextts25' },
+                                { kind: 'single', id: 'cosyvoice3_vc', targetId: 'cosyvoice3' },
+                              ],
+                              activeId: activeSpeechProId,
+                              activeAddon: activeSpeechProId ? addonById(activeSpeechProId) : undefined,
+                              selectBusy: false,
+                              onSelect: (id) => {
+                                if (id === 'voxcpm2') handleSelectEngine('voxcpm2')
+                                else if (id === 'fish_s2_pro' || id === 'fish_s2_pro_bf16') handleSelectEngine('fish-s2-pro')
+                                else if (id === 'indextts25') handleSelectEngine('indextts-2.5')
+                                else if (id === 'cosyvoice3_vc') handleSelectEngine('cosyvoice3-tts')
+                              },
+                            })
+                          })()}
+
+                          {/* Qwen3-ASR + 对齐 */}
+                          {renderAddonFamilyRow<AsrModelId>({
+                            familyKey: 'asr',
+                            icon: <Languages className="w-4 h-4" />,
+                            titleZh: 'Qwen3-ASR + 字级对齐',
+                            titleEn: 'Qwen3-ASR + Aligner',
+                            subZh: '本地语音识别与字级对齐',
+                            subEn: 'Local ASR & word aligner',
+                            mode: 'selectable',
+                            rows: [
+                              { kind: 'single', id: 'qwen3_asr' },
+                              { kind: 'single', id: 'qwen3_asr_1_7b' },
+                            ],
+                            activeId: activeAsrModelId,
+                            activeAddon: activeAsrAddon,
+                            selectBusy: asrSelectBusy,
+                            onSelect: (id) => void handleSelectAsrModel(id),
+                          })}
+
+                          {/* 人声隔离与降噪去混响 */}
+                          {renderAddonFamilyRow<AddonId>({
+                            familyKey: 'audioClean',
+                            icon: <AudioLines className="w-4 h-4" />,
+                            titleZh: '人声隔离与降噪去混响',
+                            titleEn: 'Voice Isolation & Dereverb',
+                            subZh: 'Voice Isolator (保留混响) · MossFormer2 48K 去混响/超分',
+                            subEn: 'Voice Isolator · MossFormer2 SE/SR 48K',
+                            mode: 'toolkit',
+                            rows: [
+                              { kind: 'single', id: 'voice_isolator' },
+                              { kind: 'single', id: 'mossformer2_se_48k', targetId: 'mossformer2_se_48k' },
+                              { kind: 'single', id: 'mossformer2_sr_48k' },
+                            ],
+                          })}
+                      </div>
+                    </section>
+
+                    {/* Section 2: 歌曲与翻唱 */}
+                    <section data-section="song" className="space-y-3">
+                      <h2 className="px-0.5 font-display text-sm font-semibold text-ink-secondary">
+                        {isZh ? '歌曲与翻唱' : 'Songs & Covers'}
+                      </h2>
+                      <div className="space-y-2.5">
+                          {!nativeUnsupported ? (
                             <div data-settings-target="song" className={`model-card transition-all ${highlightedTarget === 'song'
                               ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]' : ''}`}>
-                              <button type="button" aria-expanded={expandedFamilies.nativeSong}
-                                onClick={() => toggleFamily('nativeSong')}
-                                className={`${MODEL_ROW_GRID} w-full px-5 py-4 text-left cursor-pointer hover:bg-white/[0.018] transition-colors`}>
-                                <span className="flex items-center gap-3 min-w-0">
-                                  <span className="w-5 flex items-center justify-center text-[var(--mod-song)] shrink-0">
-                                    <Music2 className="w-4.5 h-4.5"/>
-                                  </span>
-                                  <span className="w-4 shrink-0" aria-hidden="true" />
-                                  <span className="min-w-0">
-                                    <span className="block font-display text-[13.5px] font-semibold text-ink-primary leading-5">{isZh ? '歌曲创作' : 'Song creation'}</span>
-                                    <span className="block text-[13.5px] truncate leading-4 text-ink-muted mt-0.5">{isZh ? 'ACE 系列、YuE 系列' : 'ACE and YuE families'}</span>
-                                  </span>
-                                </span>
-                                {renderStatusReadout(native?.running ? 'bg-emerald-400' : musicReady && !native?.installing
-                                  ? 'bg-slate-400/60 dark:bg-white/35' : 'bg-amber-400/85', musicStatus)}
-                                <span className="flex justify-end">
-                                  <span className={MODEL_CHEVRON_CLS}>
-                                    <motion.span
-                                      animate={{ rotate: expandedFamilies.nativeSong ? 180 : 0 }}
-                                      transition={reduceMotion ? { duration: 0 } : BEUI_SPRING_SNAPPY}
-                                      className="inline-flex items-center justify-center"
+                              <div className="px-5 py-4 hover:bg-white/[0.018] transition-colors">
+                                <div className={MODEL_ROW_GRID}>
+                                  <button type="button" aria-expanded={expandedFamilies.nativeSong}
+                                    onClick={() => toggleFamily('nativeSong')}
+                                    className="flex items-center gap-3 min-w-0 text-left cursor-pointer">
+                                    <span className="w-5 flex items-center justify-center text-[var(--mod-song)] shrink-0">
+                                      <Music2 className="w-4.5 h-4.5"/>
+                                    </span>
+                                    <span className="w-4 shrink-0" aria-hidden="true" />
+                                    <span className="min-w-0 flex-1">
+                                      <span className="block font-display text-[13.5px] font-semibold text-ink-primary leading-5">{isZh ? '歌曲创作' : 'Song creation'}</span>
+                                      <span className="block text-[13.5px] truncate leading-4 text-ink-muted mt-0.5">{isZh ? 'ACE 系列 · YuE 系列' : 'ACE and YuE families'}</span>
+                                    </span>
+                                  </button>
+                                  <button type="button" aria-expanded={expandedFamilies.nativeSong}
+                                    onClick={() => toggleFamily('nativeSong')}
+                                    className="flex items-center cursor-pointer">
+                                    {renderStatusReadout(
+                                      native?.running
+                                        ? 'bg-emerald-400'
+                                        : musicReady && !native?.installing
+                                          ? 'bg-slate-400/60 dark:bg-white/35'
+                                          : 'bg-amber-400/85',
+                                      musicStatus,
+                                      nativeStorageInfo && nativeStorageInfo.bytes > 0
+                                        ? `${(nativeStorageInfo.bytes / 2 ** 30).toFixed(1)} GB`
+                                        : undefined,
+                                      native?.running ? 'text-emerald-400/90' : !musicReady ? 'text-amber-400/90' : 'text-ink-muted',
+                                    )}
+                                  </button>
+                                  <div className="flex items-center md:justify-end gap-1.5">
+                                    {native?.running && (
+                                      <button
+                                        type="button"
+                                        disabled={native.busy}
+                                        onClick={() => {
+                                          void apiPost('/api/music/flash/release', {}).then(() => {
+                                            window.dispatchEvent(new Event('flash-change'))
+                                          })
+                                        }}
+                                        className={MODEL_BTN_NEUTRAL}
+                                      >
+                                        <Power className="w-3 h-3" />
+                                        <span>{isZh ? '释放内存' : 'Free RAM'}</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      aria-expanded={expandedFamilies.nativeSong}
+                                      aria-label={expandedFamilies.nativeSong ? (isZh ? '收起歌曲创作' : 'Collapse Song creation') : isZh ? '展开歌曲创作' : 'Expand Song creation'}
+                                      onClick={() => toggleFamily('nativeSong')}
+                                      className={MODEL_CHEVRON_CLS}
                                     >
-                                      <ChevronDown className={`w-4 h-4 ${expandedFamilies.nativeSong ? 'text-ink-primary' : ''}`} />
-                                    </motion.span>
-                                  </span>
-                                </span>
-                              </button>
+                                      <motion.span
+                                        animate={{ rotate: expandedFamilies.nativeSong ? 180 : 0 }}
+                                        transition={reduceMotion ? { duration: 0 } : BEUI_SPRING_SNAPPY}
+                                        className="inline-flex items-center justify-center"
+                                      >
+                                        <ChevronDown className={`w-4 h-4 ${expandedFamilies.nativeSong ? 'text-ink-primary' : ''}`} />
+                                      </motion.span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
                               <motion.div
                                 initial={false}
                                 animate={
@@ -5267,12 +5750,307 @@ export function SettingsView({
                                 }`}
                               >
                                 <div className="song-model-groups">
-                                  <FlashSettings status={native} zh={isZh} sound={soundEnabled}/>
+                                  <FlashSettings
+                                    status={native}
+                                    zh={isZh}
+                                    sound={soundEnabled}
+                                    confirmDialog={confirmDialog}
+                                    onNotify={onNotify}
+                                    onStorageInfo={setNativeStorageInfo}
+                                  />
                                 </div>
                               </motion.div>
                             </div>
+                          ) : (
+                            renderAddonFamilyRow<SongModelId>({
+                              familyKey: 'song',
+                              icon: <Music2 className="w-4.5 h-4.5" />,
+                              titleZh: '歌曲创作',
+                              titleEn: 'Song creation',
+                              subZh: 'ACE 系列 · YuE 系列 · HeartMuLa',
+                              subEn: 'ACE · YuE2 · HeartMuLa',
+                              mode: 'selectable',
+                              rows: [
+                                {
+                                  kind: 'precision',
+                                  key: 'ace_music_gguf',
+                                  titleZh: 'ACE Music V1 Flash',
+                                  titleEn: 'ACE Music V1 Flash',
+                                  subZh: '新手写歌首选 · ABC 乐谱 · 最长 600s',
+                                  subEn: 'Beginner pick · ABC score · up to 600s',
+                                  variants: [
+                                    { id: 'ace_music_q4', label: 'Q4' },
+                                    { id: 'ace_music', label: 'Q8' },
+                                    { id: 'ace_music_f16', label: 'F16' },
+                                  ],
+                                },
+                                {
+                                  kind: 'precision',
+                                  key: 'ace_step_turbo_gguf',
+                                  titleZh: 'ACE-Step 1.5 Turbo',
+                                  titleEn: 'ACE-Step 1.5 Turbo',
+                                  subZh: '歌词+编曲+演唱全能写歌',
+                                  subEn: 'Full vocal song generation',
+                                  variants: [
+                                    { id: 'ace_step_q8', label: 'Q8' },
+                                    { id: 'ace_step', label: 'BF16' },
+                                  ],
+                                },
+                                {
+                                  kind: 'precision',
+                                  key: 'ace_step_xl_gguf',
+                                  titleZh: 'ACE-Step 1.5 XL',
+                                  titleEn: 'ACE-Step 1.5 XL',
+                                  subZh: '4B 旗舰模型 · 建议 24GB+ 内存',
+                                  subEn: '4B flagship · 24GB+ RAM',
+                                  variants: [
+                                    { id: 'ace_step_xl_turbo_q8dit', label: 'Turbo' },
+                                    { id: 'ace_step_xl_sft_q8dit', label: 'SFT' },
+                                  ],
+                                },
+                                { kind: 'single', id: 'ace_step_base_q8' },
+                                { kind: 'single', id: 'yue2' },
+                                { kind: 'single', id: 'heartmula' },
+                                { kind: 'single', id: 'mulacover' },
+                              ],
+                              activeId: activeSongModelId,
+                              activeAddon: activeSongAddon,
+                              selectBusy: songSelectBusy,
+                              onSelect: (id) => void handleSelectSongModel(id),
+                            })
                           )}
 
+                          {/* AI 翻唱与乐谱演唱 */}
+                          {renderAddonFamilyRow<AddonId>({
+                            familyKey: 'cover',
+                            icon: <Music2 className="w-4 h-4" />,
+                            titleZh: 'AI 翻唱与乐谱演唱',
+                            titleEn: 'AI Cover & Singing Engines',
+                            subZh: '保留原词换声 · 改词翻唱 · 乐谱直唱',
+                            subEn: 'Voice cover · Lyric cover · Score-to-singing',
+                            mode: 'selectable',
+                            groupDivider: {
+                              beforeRowIndex: 4,
+                              labelZh: '乐谱演唱与音符提取',
+                              labelEn: 'Score-to-Singing Tools',
+                            },
+                            rows: [
+                              {
+                                kind: 'precision',
+                                key: 'soulx_svc',
+                                titleZh: 'SoulX-Singer · 保留原词翻唱',
+                                titleEn: 'SoulX-Singer · Voice Cover',
+                                subZh: '保留原词换音色 + 伴奏分离',
+                                subEn: 'Original-lyric cover + stem separation',
+                                variants: [
+                                  { id: 'soulx_singer_svc', label: 'Q8' },
+                                  { id: 'soulx_singer_svc_f16', label: 'F16' },
+                                ],
+                              },
+                              {
+                                kind: 'precision',
+                                key: 'yingmusic_plus',
+                                titleZh: 'YingMusic-Singer+ · 改词翻唱',
+                                titleEn: 'YingMusic-Singer+ · Lyric Cover',
+                                subZh: '保留原曲旋律 · 改写中文/英文新词',
+                                subEn: 'Sing new lyrics on original melody (ZH/EN)',
+                                variants: [
+                                  { id: 'yingmusic_singer_plus', label: 'Q8' },
+                                  { id: 'yingmusic_singer_plus_f32', label: 'F32' },
+                                ],
+                              },
+                              { kind: 'single', id: 'vevo2', targetId: 'vevo2' },
+                              { kind: 'single', id: 'seed_vc', targetId: 'seed_vc' },
+                              { kind: 'single', id: 'soulx_singer_svs', targetId: 'soulx_singer_svs', toolkitItem: true },
+                              { kind: 'single', id: 'rosvot', toolkitItem: true },
+                            ],
+                            activeId: activeCoverModelId,
+                            activeAddon: activeCoverAddon,
+                            selectBusy: coverSelectBusy,
+                            onSelect: (id) => {
+                              if (
+                                id === 'soulx_singer_svc' ||
+                                id === 'soulx_singer_svc_f16' ||
+                                id === 'yingmusic_singer_plus' ||
+                                id === 'yingmusic_singer_plus_f32' ||
+                                id === 'vevo2' ||
+                                id === 'seed_vc'
+                              ) {
+                                void handleSelectCoverModel(id as CoverModelId)
+                              }
+                            },
+                          })}
+
+                          {/* 音乐分轨 */}
+                          {renderAddonFamilyRow<AddonId>({
+                            familyKey: 'stems',
+                            icon: <SlidersHorizontal className="w-4 h-4" />,
+                            titleZh: '音乐分轨',
+                            titleEn: 'Stem Separation',
+                            subZh: '2 轨人声伴奏 · 6 轨多乐器分轨',
+                            subEn: '2-stem vocal/inst · 6-stem instruments',
+                            mode: 'toolkit',
+                            rows: [
+                              { kind: 'single', id: 'mel_band_roformer' },
+                              {
+                                kind: 'precision',
+                                key: 'bs_roformer_6stem',
+                                titleZh: 'BS-RoFormer · 6 轨分轨',
+                                titleEn: 'BS-RoFormer · 6-Stem Split',
+                                subZh: '人声 / 鼓 / 贝斯 / 吉他 / 钢琴 / 其他独立导出',
+                                subEn: 'Split vocals / drums / bass / guitar / piano / other',
+                                variants: [
+                                  { id: 'bs_roformer_6stem', label: 'Q8' },
+                                  { id: 'bs_roformer_6stem_f32', label: 'F32' },
+                                ],
+                              },
+                            ],
+                          })}
+
+                          {/* 扒谱、转 MIDI 与节拍分析 (含 Beat This! ONNX) */}
+                          {(() => {
+                            const bInst = beatsStatus?.install ?? null
+                            const bRunningDl = ACTIVE_INSTALL_STATES.has(bInst?.state || '')
+                            const bQueuedDl = bInst?.state === 'queued'
+                            const bDownloading = bRunningDl || bQueuedDl
+                            const bInstalled = Boolean(beatsStatus?.installed || backend.beats_ready)
+                            return renderAddonFamilyRow<AddonId>({
+                              familyKey: 'scoreMidi',
+                              icon: <FileMusic className="w-4 h-4" />,
+                              titleZh: '扒谱、转 MIDI 与节拍分析',
+                              titleEn: 'Score, MIDI & Beat Analysis',
+                              subZh: 'ABC 扒谱 · 复调转 MIDI · 节拍强拍网格',
+                              subEn: 'ABC score · Polyphonic MIDI · Beat & BPM grid',
+                              mode: 'toolkit',
+                              rows: [
+                                { kind: 'single', id: 'sheetsage2', targetId: 'sheetsage2' },
+                                {
+                                  kind: 'precision',
+                                  key: 'muscriptor',
+                                  titleZh: 'MuScriptor · 多乐器复调转 MIDI',
+                                  titleEn: 'MuScriptor · Polyphonic MIDI',
+                                  subZh: '多乐器复调音频直接转 .mid',
+                                  subEn: 'Multi-instrument audio-to-MIDI (.mid)',
+                                  targetId: 'muscriptor_large',
+                                  variants: [
+                                    { id: 'muscriptor_medium', label: 'Medium' },
+                                    { id: 'muscriptor_large', label: 'Large' },
+                                  ],
+                                },
+                              ],
+                              extraInstalledCount: bInstalled ? 1 : 0,
+                              extraTotalCount: 1,
+                              extraDownloading: bDownloading,
+                              extraChildren: (
+                                <div
+                                  data-settings-target="beats"
+                                  className={`relative model-child ${
+                                    highlightedTarget === 'beats' ? 'bg-amber-500/[0.08]' : ''
+                                  }`}
+                                >
+                                  <div className={MODEL_ROW_GRID}>
+                                    <div className="flex items-start gap-2 min-w-0 pl-12">
+                                      {renderLicenseLeading('commercial', 'MIT 可商用', 'MIT')}
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-[13px] font-medium truncate leading-5 text-ink-secondary">
+                                          {isZh ? 'Beat This! · 节拍与 BPM 分析' : 'Beat This! · Beat & BPM Grid'}
+                                        </div>
+                                        <div className="text-[12.5px] text-ink-muted truncate leading-4 mt-0.5">
+                                          {isZh
+                                            ? '节拍 / 强拍网格与 BPM 自动检测 · MIT'
+                                            : 'Beat, downbeat grid & BPM detector · MIT'}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center">
+                                      {renderStatusReadout(
+                                        bRunningDl
+                                          ? 'bg-amber-400 animate-pulse'
+                                          : bInstalled
+                                            ? 'bg-slate-400/60 dark:bg-white/35'
+                                            : 'bg-amber-400/85',
+                                        bRunningDl
+                                          ? `${Math.round(bInst?.percent ?? 0)}%`
+                                          : bInstalled
+                                            ? isZh ? '已就绪' : 'Ready'
+                                            : isZh ? '未下载' : 'Missing',
+                                        bRunningDl ? undefined : '84 MB',
+                                        bRunningDl || !bInstalled ? 'text-amber-400/90' : 'text-ink-muted',
+                                      )}
+                                    </div>
+                                    <div className="flex items-center md:justify-end gap-1.5">
+                                      {bDownloading ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={beatsBusy}
+                                            onClick={() => void handleBeatsCancel()}
+                                            className={MODEL_BTN_NEUTRAL}
+                                          >
+                                            <Pause className="w-3 h-3" />
+                                            <span>{bQueuedDl ? (isZh ? '取消' : 'Cancel') : isZh ? '暂停' : 'Pause'}</span>
+                                          </button>
+                                          <span className="w-7 shrink-0" aria-hidden="true" />
+                                        </>
+                                      ) : !bInstalled ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={beatsBusy}
+                                            onClick={() => void handleBeatsInstall()}
+                                            className={MODEL_BTN_DOWNLOAD}
+                                          >
+                                            {beatsBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                                            <span>{isZh ? '下载' : 'Download'}</span>
+                                          </button>
+                                          <span className="w-7 shrink-0" aria-hidden="true" />
+                                        </>
+                                      ) : (
+                                        <>
+                                          <span className="inline-flex items-center gap-1 px-2 text-[12px] font-medium text-emerald-400/90 whitespace-nowrap">
+                                            <Check className="w-3 h-3" />
+                                            <span>{isZh ? '可用' : 'Ready'}</span>
+                                          </span>
+                                          <button
+                                            type="button"
+                                            disabled={beatsBusy}
+                                            onClick={() => void handleBeatsDelete()}
+                                            title={isZh ? '删除 Beat This! 缓存' : 'Delete Beat This! cache'}
+                                            aria-label={isZh ? '删除 Beat This! 缓存' : 'Delete Beat This! cache'}
+                                            className={MODEL_GHOST_TRASH_CLS}
+                                          >
+                                            {beatsBusy ? (
+                                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            ) : (
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            )}
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                  {bDownloading && (
+                                    <div className="pl-12">
+                                      <LiveProgressBar
+                                        progress={bInst}
+                                        fallbackLabel={isZh ? '正在下载 Beat This! ONNX (84 MB)…' : 'Downloading Beat This! ONNX…'}
+                                        isZh={isZh}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              ),
+                            })
+                          })()}
+                      </div>
+                    </section>
+
+                    {/* Section 3: 音效与配乐 */}
+                    <section data-section="sfx" className="space-y-3">
+                      <h2 className="px-0.5 font-display text-sm font-semibold text-ink-secondary">
+                        {isZh ? '音效与配乐' : 'SFX & Scoring'}
+                      </h2>
+                      <div className="space-y-2.5">
                           {/* Stable Audio 3 (Expandable) */}
                           <div
                             data-settings-target="sfx"
@@ -5837,537 +6615,29 @@ export function SettingsView({
                               )}
                             </AnimatePresence>
                           </div>
+                          {/* Magenta 交互配乐 (RT2 卷帘配器 + RT3 录音伴奏) */}
+                          {renderAddonFamilyRow<AddonId>({
+                            familyKey: 'magenta',
+                            icon: <SlidersHorizontal className="w-4 h-4" />,
+                            titleZh: 'Magenta 交互配乐',
+                            titleEn: 'Magenta Interactive Scoring',
+                            subZh: '卷帘配器 (RT2) · 录音自动伴奏 (RT3)',
+                            subEn: 'Piano roll (RT2) · Recording backing (RT3)',
+                            mode: 'toolkit',
+                            rows: [
+                              { kind: 'single', id: 'magenta_rt2', targetId: 'magenta_rt2' },
+                              { kind: 'single', id: 'magenta_rt3', targetId: 'magenta_rt3' },
+                            ],
+                          })}
                       </div>
                     </section>
 
-                    {/* Section 2: 增强能力包 */}
-                    <section className="space-y-3">
-                      <div className="px-0.5 flex flex-wrap items-center justify-between gap-2">
-                        <h2 className="font-display text-sm font-semibold text-ink-secondary">
-                          {isZh ? '增强能力包' : 'Addons'}
-                        </h2>
-                        {anyAddonDownloading ? (
-                          <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[12px] text-amber-400 truncate">
-                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                            <span className="truncate">
-                              {isZh
-                                ? `并行下载 ${activeAddonDlCount} 个${queuedAddonDlCount > 0 ? `（${queuedAddonDlCount} 排队）` : ''}${totalAddonSpeedMbps > 0.05 ? ` · ${totalAddonSpeedMbps.toFixed(1)} MB/s` : ''}`
-                                : `${activeAddonDlCount} active${queuedAddonDlCount > 0 ? ` (${queuedAddonDlCount} queued)` : ''}${totalAddonSpeedMbps > 0.05 ? ` · ${totalAddonSpeedMbps.toFixed(1)} MB/s` : ''}`}
-                            </span>
-                          </span>
-                        ) : (
-                          <span
-                            className={`font-mono-tabular text-[12px] ${
-                              audiocppOutdated ? 'text-amber-400 font-medium' : 'text-ink-muted'
-                            }`}
-                            title={addonsStatus?.binary_version || addonsStatus?.binary_target_version || ''}
-                          >
-                            {(() => {
-                              const rawVer = addonsStatus?.binary_version || addonsStatus?.binary_target_version || 'v0.9.10-preview'
-                              if (rawVer.includes('97ec890')) {
-                                return isZh
-                                  ? 'audio.cpp · ACE Music v0.3.0 构建 (97ec890)'
-                                  : 'audio.cpp · ACE Music v0.3.0 build (97ec890)'
-                              }
-                              if (rawVer.includes('sonora')) {
-                                const shortSha = rawVer.replace(/^v[\d.]+-sonora-/, '')
-                                return isZh
-                                  ? `audio.cpp · Sonora 自编译 (${shortSha}) · 动态管理`
-                                  : `audio.cpp · Sonora build (${shortSha}) · dynamic`
-                              }
-                              return `audio.cpp ${rawVer}`
-                            })()}
-                          </span>
-                        )}
-                      </div>
-
+                    {/* Section 4: 本地文本助手 */}
+                    <section data-section="llm" className="space-y-3">
+                      <h2 className="px-0.5 font-display text-sm font-semibold text-ink-secondary">
+                        {isZh ? '本地文本助手' : 'Local Writing Assistant'}
+                      </h2>
                       <div className="space-y-2.5">
-                          {/* Qwen3-ASR + 对齐 */}
-                          {renderAddonFamilyRow<AsrModelId>({
-                            familyKey: 'asr',
-                            icon: <Languages className="w-4 h-4" />,
-                            titleZh: 'Qwen3-ASR + 对齐',
-                            titleEn: 'Qwen3-ASR + Aligner',
-                            subZh: '本地语音识别与字级对齐',
-                            subEn: 'Local ASR & word aligner',
-                            ids: ['qwen3_asr', 'qwen3_asr_1_7b'],
-                            activeId: activeAsrModelId,
-                            activeAddon: activeAsrAddon,
-                            selectBusy: asrSelectBusy,
-                            onSelect: (id) => void handleSelectAsrModel(id),
-                          })}
-
-                          {/* Tier 3: 多引擎本地配音 (Fish Audio S2 Pro / IndexTTS-2.5 / VoxCPM2) */}
-                          {renderAddonFamilyRow<AddonId>({
-                            familyKey: 'speechPro',
-                            icon: <Mic className="w-4 h-4" />,
-                            titleZh: '多引擎高表现力配音',
-                            titleEn: 'Pro Local Speech Engines',
-                            subZh: 'Fish S2 Pro · IndexTTS-2.5 · VoxCPM2 48K',
-                            subEn: 'Fish S2 Pro · IndexTTS-2.5 · VoxCPM2 48K',
-                            ids: ['voxcpm2', 'fish_s2_pro', 'fish_s2_pro_bf16', 'indextts25'],
-                            activeId:
-                              engine === 'fish-s2-pro'
-                                ? 'fish_s2_pro'
-                                : engine === 'indextts-2.5'
-                                  ? 'indextts25'
-                                  : 'voxcpm2',
-                            activeAddon:
-                              addonById(
-                                engine === 'fish-s2-pro'
-                                  ? 'fish_s2_pro'
-                                  : engine === 'indextts-2.5'
-                                    ? 'indextts25'
-                                    : 'voxcpm2',
-                              ) || addonById('voxcpm2'),
-                            selectBusy: false,
-                            onSelect: (id) => {
-                              if (id === 'voxcpm2') handleSelectEngine('voxcpm2')
-                              else if (id === 'fish_s2_pro' || id === 'fish_s2_pro_bf16') handleSelectEngine('fish-s2-pro')
-                              else if (id === 'indextts25') handleSelectEngine('indextts-2.5')
-                            },
-                          })}
-
-                          {/* Tier 2: 48kHz 人声清理与去混响 (Voice Isolator + MossFormer2 48K) */}
-                          {renderAddonFamilyRow<AddonId>({
-                            familyKey: 'audioClean',
-                            icon: <AudioLines className="w-4 h-4" />,
-                            titleZh: '人声隔离与 48K 去混响',
-                            titleEn: 'Voice Isolation & 48K Dereverb',
-                            subZh: 'Voice Isolator (保留混响) · MossFormer2 48K 去混响/超分',
-                            subEn: 'Voice Isolator · MossFormer2 SE/SR 48K',
-                            ids: ['voice_isolator', 'mossformer2_se_48k', 'mossformer2_sr_48k'],
-                            activeId: addonById('mossformer2_se_48k')?.installed ? 'mossformer2_se_48k' : 'voice_isolator',
-                            activeAddon: addonById('mossformer2_se_48k')?.installed
-                              ? addonById('mossformer2_se_48k')
-                              : addonById('voice_isolator'),
-                            selectBusy: false,
-                          })}
-
-                          {/* Tier 2: 音乐分轨引擎 (Mel-Band RoFormer 2-Stem + BS-RoFormer 6-Stem F32/Q8) */}
-                          {renderAddonFamilyRow<AddonId>({
-                            familyKey: 'stems',
-                            icon: <SlidersHorizontal className="w-4 h-4" />,
-                            titleZh: '音乐分轨引擎 (RoFormer)',
-                            titleEn: 'Stem Separation (RoFormer)',
-                            subZh: 'Mel-Band 2 轨 F16 · BS-RoFormer 6 轨 F32/Q8',
-                            subEn: 'Mel-Band 2-Stem F16 · BS-RoFormer 6-Stem F32/Q8',
-                            ids: ['mel_band_roformer', 'bs_roformer_6stem_f32', 'bs_roformer_6stem'],
-                            activeId: addonById('mel_band_roformer')?.installed ? 'mel_band_roformer' : 'bs_roformer_6stem',
-                            activeAddon: addonById('mel_band_roformer')?.installed
-                              ? addonById('mel_band_roformer')
-                              : addonById('bs_roformer_6stem'),
-                            selectBusy: false,
-                          })}
-
-                          {/* Tier 3: 扒谱与复调转 MIDI (SheetSage2 FP32 + MuScriptor F32) */}
-                          {renderAddonFamilyRow<AddonId>({
-                            familyKey: 'scoreMidi',
-                            icon: <FileMusic className="w-4 h-4" />,
-                            titleZh: '音频扒谱与复调转 MIDI',
-                            titleEn: 'Score & Polyphonic MIDI',
-                            subZh: 'SheetSage2 (ABC 乐谱) · MuScriptor-Large F32 (.mid)',
-                            subEn: 'SheetSage2 (ABC) · MuScriptor-Large F32 (.mid)',
-                            ids: ['sheetsage2', 'muscriptor_large', 'muscriptor_medium'],
-                            activeId: addonById('muscriptor_large')?.installed ? 'muscriptor_large' : 'sheetsage2',
-                            activeAddon: addonById('sheetsage2') || addonById('muscriptor_large'),
-                            selectBusy: false,
-                          })}
-
-                          {/* Single-variant core addons */}
-                          {orderedSingleAddons.map((addon) => {
-                            const meta = ADDON_UI_META[addon.id]
-                            const inst = getAddonInstall(addonsStatus, addon, addon.id)
-                            const isRunning = ACTIVE_INSTALL_STATES.has(inst?.state || '')
-                            const isQueued = inst?.state === 'queued'
-                            const isThisDownloading = isRunning || isQueued
-                            const isThisError = inst?.state === 'error' && Boolean(inst.error)
-                            const isBusy = Boolean(addonBusyIds[addon.id])
-                            const isLoaded = Boolean(addon.loaded)
-                            const partialMb =
-                              !addon.installed &&
-                              typeof addon.partial_mb === 'number' &&
-                              addon.partial_mb > 0.5
-                                ? addon.partial_mb
-                                : 0
-                            const hasPartial = partialMb > 0
-                            const sizeMb =
-                              addon.size_mb && addon.size_mb > 0 ? addon.size_mb : addon.size_gb * 1024
-                            const sizeLabel = formatCompactSizeMb(sizeMb)
-
-                            const iconNode =
-                              addon.id === 'cosyvoice3_vc' ? (
-                                <Repeat className="w-4 h-4" />
-                              ) : addon.id === 'voice_isolator' ? (
-                                <AudioLines className="w-4 h-4" />
-                              ) : addon.id === 'sheetsage2' ? (
-                                <FileMusic className="w-4 h-4" />
-                              ) : (
-                                <SlidersHorizontal className="w-4 h-4" />
-                              )
-
-                            return (
-                              <div
-                                key={addon.id}
-                                data-settings-target={
-                                  addon.id === 'cosyvoice3_vc'
-                                    ? 'cosyvoice3'
-                                    : addon.id === 'sheetsage2' || addon.id.startsWith('magenta_rt')
-                                      ? addon.id
-                                      : undefined
-                                }
-                                className={`model-card px-5 py-4 transition-colors ${
-                                  (addon.id === 'cosyvoice3_vc' && highlightedTarget === 'cosyvoice3')
-                                  || ((addon.id === 'sheetsage2' || addon.id.startsWith('magenta_rt')) && highlightedTarget === addon.id)
-                                    ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
-                                    : ''
-                                }`}
-                              >
-                                <div className={MODEL_ROW_GRID}>
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <div
-                                      className="w-5 flex items-center justify-center shrink-0"
-                                      style={{
-                                        color:
-                                          addon.id === 'cosyvoice3_vc'
-                                            ? 'var(--mod-vc)'
-                                            : addon.id === 'voice_isolator'
-                                              ? 'var(--mod-sfx)'
-                                              : addon.id === 'sheetsage2'
-                                                ? 'var(--mod-cover)'
-                                                : 'var(--mod-voices)',
-                                      }}
-                                    >
-                                      {iconNode}
-                                    </div>
-                                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                                      {renderLicenseLeading(
-                                        addon.license_tier || 'commercial',
-                                        addon.license_label_zh,
-                                        addon.license_label_en,
-                                        addon.license_note,
-                                      )}
-                                      <div className="min-w-0 flex-1">
-                                        <div className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
-                                          {meta ? (isZh ? meta.titleZh : meta.titleEn) : isZh ? addon.label_zh : addon.label_en || addon.label_zh}
-                                        </div>
-                                        <div className="text-[13.5px] text-ink-muted truncate leading-4 mt-0.5">
-                                          {meta
-                                            ? isZh
-                                              ? `${meta.subZh} · ${meta.variantZh.split('·')[0].trim()}`
-                                              : `${meta.subEn} · ${meta.variantEn.split('·')[0].trim()}`
-                                            : isZh ? addon.desc_zh : addon.desc_en || addon.desc_zh}
-                                          {renderNonCommercialSuffix(addon.license_tier)}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  <div className="flex items-center">
-                                    {renderStatusReadout(
-                                      isRunning
-                                        ? 'bg-amber-400 animate-pulse'
-                                        : isQueued
-                                          ? 'bg-amber-400/70'
-                                          : isLoaded
-                                            ? 'bg-emerald-400'
-                                            : addon.installed
-                                              ? 'bg-slate-400/60 dark:bg-white/35'
-                                              : 'bg-amber-400/85',
-                                      isRunning
-                                        ? `${Math.round(inst?.percent ?? 0)}%`
-                                        : isQueued
-                                          ? isZh ? '排队中' : 'Queued'
-                                          : isLoaded
-                                            ? isZh ? '运行中' : 'Active'
-                                            : addon.installed
-                                              ? isZh ? '已就绪' : 'Ready'
-                                              : hasPartial
-                                                ? isZh ? '已暂停' : 'Paused'
-                                                : isZh ? '未下载' : 'Missing',
-                                      isRunning
-                                        ? undefined
-                                        : isLoaded
-                                          ? addonMemoryMb && addonMemoryMb > 0
-                                            ? formatCompactSizeMb(addonMemoryMb)
-                                            : undefined
-                                          : addon.installed
-                                            ? sizeLabel
-                                            : hasPartial
-                                              ? formatCompactSizeMb(partialMb)
-                                              : meta?.sizeNotInstalledZh || formatCompactSizeMb(addon.size_gb * 1024),
-                                      isLoaded
-                                        ? 'text-emerald-400/90'
-                                        : isRunning || (!addon.installed && !hasPartial)
-                                          ? 'text-amber-400/90'
-                                          : 'text-ink-muted',
-                                    )}
-                                  </div>
-
-                                  <div className="flex items-center md:justify-end gap-1.5">
-                                    {isThisDownloading ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => handleAddonCancel(addon.id)}
-                                          className={MODEL_BTN_NEUTRAL}
-                                        >
-                                          {isBusy ? (
-                                            <Loader2 className="w-3 h-3 animate-spin" />
-                                          ) : (
-                                            <Pause className="w-3 h-3" />
-                                          )}
-                                          <span>
-                                            {isQueued
-                                              ? isZh ? '取消' : 'Cancel'
-                                              : isZh ? '暂停' : 'Pause'}
-                                          </span>
-                                        </button>
-                                        <span className="w-7 shrink-0" aria-hidden="true" />
-                                      </>
-                                    ) : !addon.installed ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => handleAddonInstall(addon.id)}
-                                          className={MODEL_BTN_DOWNLOAD}
-                                        >
-                                          {isBusy ? (
-                                            <Loader2 className="w-3 h-3 animate-spin" />
-                                          ) : hasPartial ? (
-                                            <Play className="w-3 h-3" />
-                                          ) : (
-                                            <Download className="w-3 h-3" />
-                                          )}
-                                          <span>
-                                            {hasPartial
-                                              ? isZh ? '继续' : 'Resume'
-                                              : isZh ? '下载' : 'Download'}
-                                          </span>
-                                        </button>
-                                        {hasPartial ? (
-                                          <button
-                                            type="button"
-                                            disabled={isBusy}
-                                            onClick={() => handleAddonDelete(addon.id)}
-                                            title={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                            aria-label={isZh ? '清理断点缓存' : 'Clear partial cache'}
-                                            className={MODEL_GHOST_TRASH_CLS}
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
-                                        ) : (
-                                          <span className="w-7 shrink-0" aria-hidden="true" />
-                                        )}
-                                      </>
-                                    ) : (
-                                      <>
-                                        {isLoaded && (
-                                          <button
-                                            type="button"
-                                            disabled={addonUnloading}
-                                            onClick={handleAddonUnload}
-                                            className={MODEL_BTN_NEUTRAL}
-                                          >
-                                            {addonUnloading ? (
-                                              <Loader2 className="w-3 h-3 animate-spin" />
-                                            ) : (
-                                              <Power className="w-3 h-3" />
-                                            )}
-                                            <span>{isZh ? '释放内存' : 'Free RAM'}</span>
-                                          </button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => handleAddonDelete(addon.id)}
-                                          title={isZh ? '删除该模型缓存' : 'Delete cache'}
-                                          aria-label={isZh ? '删除缓存' : 'Delete cache'}
-                                          className={MODEL_GHOST_TRASH_CLS}
-                                        >
-                                          {isBusy ? (
-                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                          ) : (
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          )}
-                                        </button>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {isThisDownloading && (
-                                  <LiveProgressBar
-                                    progress={inst}
-                                    fallbackLabel={
-                                      isQueued
-                                        ? isZh ? `排队等待下载 ${meta?.titleZh || addon.label_zh}…` : `Queued: ${meta?.titleEn || addon.label_en}…`
-                                        : isZh ? `正在下载 ${meta?.titleZh || addon.label_zh}…` : `Downloading ${meta?.titleEn || addon.label_en}…`
-                                    }
-                                    isZh={isZh}
-                                  />
-                                )}
-                                {isThisError && (
-                                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px] text-[var(--status-rose-ink)] bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-1.5">
-                                    <span className="truncate">{inst?.error}</span>
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => handleAddonInstall(addon.id)}
-                                      className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[12px] font-medium text-rose-100 transition-colors cursor-pointer disabled:opacity-50"
-                                    >
-                                      <RotateCcw className="w-3 h-3" />
-                                      <span>{isZh ? '重试' : 'Retry'}</span>
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            )
-                          })}
-
-                          {/* AI 写歌引擎 */}
-                          {renderAddonFamilyRow<SongModelId>({
-                            familyKey: 'song',
-                            icon: <Disc3 className="w-4 h-4" />,
-                            titleZh: '高级兼容设置 · ACE GGUF',
-                            titleEn: 'Advanced compatibility · ACE GGUF',
-                            subZh: '原生不可用时备用',
-                            subEn: 'Fallback for unavailable native engines',
-                            ids: visibleSongIds,
-                            activeId: activeSongModelId,
-                            activeAddon: activeSongAddon,
-                            selectBusy: songSelectBusy,
-                            onSelect: (id) => void handleSelectSongModel(id),
-                          })}
-
-                          {/* AI 翻唱与乐谱演唱引擎 */}
-                          {renderAddonFamilyRow<AddonId>({
-                            familyKey: 'cover',
-                            icon: <Music2 className="w-4 h-4" />,
-                            titleZh: 'AI 翻唱与乐谱演唱引擎',
-                            titleEn: 'AI Cover & Singing Engines',
-                            subZh: 'SoulX SVC/SVS · YingMusic · Vevo2 · SeedVC · ROSVOT',
-                            subEn: 'SoulX SVC/SVS · YingMusic · Vevo2 · SeedVC · ROSVOT',
-                            ids: [
-                              'soulx_singer_svc',
-                              'soulx_singer_svc_f16',
-                              'yingmusic_singer_plus',
-                              'yingmusic_singer_plus_f32',
-                              'vevo2',
-                              'seed_vc',
-                              'soulx_singer_svs',
-                              'rosvot',
-                            ],
-                            activeId: activeCoverModelId,
-                            activeAddon: activeCoverAddon,
-                            selectBusy: coverSelectBusy,
-                            onSelect: (id) => {
-                              if (
-                                id === 'soulx_singer_svc' ||
-                                id === 'soulx_singer_svc_f16' ||
-                                id === 'yingmusic_singer_plus' ||
-                                id === 'yingmusic_singer_plus_f32' ||
-                                id === 'vevo2' ||
-                                id === 'seed_vc'
-                              ) {
-                                void handleSelectCoverModel(id as CoverModelId)
-                              }
-                            },
-                          })}
-
-                          {/* Tier 3: Beat This! ONNX Beat & Downbeat Tracker */}
-                          {(() => {
-                            const inst = beatsStatus?.install ?? null
-                            const isRunningDl = ACTIVE_INSTALL_STATES.has(inst?.state || '')
-                            const isQueuedDl = inst?.state === 'queued'
-                            const isDownloading = isRunningDl || isQueuedDl
-                            const installed = Boolean(beatsStatus?.installed || backend.beats_ready)
-                            return (
-                              <div
-                                data-settings-target="beats"
-                                className={`model-card px-5 py-3.5 transition-colors ${
-                                  highlightedTarget === 'beats'
-                                    ? 'ring-2 ring-inset ring-amber-400/70 bg-amber-500/[0.06]'
-                                    : ''
-                                }`}
-                              >
-                                <div className={MODEL_ROW_GRID}>
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <div className="w-5 flex items-center justify-center text-[var(--mod-song)] shrink-0">
-                                      <Activity className="w-4 h-4" />
-                                    </div>
-                                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                                      {renderLicenseLeading('commercial', 'MIT 可商用', 'MIT')}
-                                      <div className="min-w-0 flex-1">
-                                        <div className="font-display text-[13.5px] font-semibold text-ink-primary truncate leading-5">
-                                          Beat This! ONNX
-                                        </div>
-                                        <div className="text-[13.5px] text-ink-muted truncate leading-4 mt-0.5">
-                                          {isZh
-                                            ? 'FP32 节拍 / 强拍网格与 BPM 节拍器检测（免 PyTorch）'
-                                            : 'FP32 beat, downbeat grid & BPM detector (zero PyTorch)'}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center">
-                                    {renderStatusReadout(
-                                      isRunningDl
-                                        ? 'bg-amber-400 animate-pulse'
-                                        : installed
-                                          ? 'bg-slate-400/60 dark:bg-white/35'
-                                          : 'bg-amber-400/85',
-                                      isRunningDl
-                                        ? `${Math.round(inst?.percent ?? 0)}%`
-                                        : installed
-                                          ? isZh ? '已就绪' : 'Ready'
-                                          : isZh ? '未下载' : 'Missing',
-                                      isRunningDl ? undefined : '84 MB',
-                                      isRunningDl || !installed ? 'text-amber-400/90' : 'text-ink-muted',
-                                    )}
-                                  </div>
-                                  <div className="flex items-center md:justify-end gap-1.5">
-                                    {isDownloading ? (
-                                      <button
-                                        type="button"
-                                        disabled={beatsBusy}
-                                        onClick={() => void handleBeatsCancel()}
-                                        className={MODEL_BTN_NEUTRAL}
-                                      >
-                                        <Pause className="w-3 h-3" />
-                                        <span>{isQueuedDl ? (isZh ? '取消' : 'Cancel') : isZh ? '暂停' : 'Pause'}</span>
-                                      </button>
-                                    ) : !installed ? (
-                                      <button
-                                        type="button"
-                                        disabled={beatsBusy}
-                                        onClick={() => void handleBeatsInstall()}
-                                        className={MODEL_BTN_DOWNLOAD}
-                                      >
-                                        {beatsBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
-                                        <span>{isZh ? '下载' : 'Download'}</span>
-                                      </button>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1 px-2 text-[12px] font-medium text-emerald-400/90 whitespace-nowrap">
-                                        <Check className="w-3 h-3" />
-                                        <span>{isZh ? '可用' : 'Ready'}</span>
-                                      </span>
-                                    )}
-                                    <span className="w-7 shrink-0" aria-hidden="true" />
-                                  </div>
-                                </div>
-                                {isDownloading && (
-                                  <LiveProgressBar
-                                    progress={inst}
-                                    fallbackLabel={isZh ? '正在下载 Beat This! ONNX (84 MB)…' : 'Downloading Beat This! ONNX…'}
-                                    isZh={isZh}
-                                  />
-                                )}
-                              </div>
-                            )
-                          })()}
 
                           {/* Qwen3.5 Local LLM Multi-Tier Card */}
                           {(() => {
@@ -6621,6 +6891,138 @@ export function SettingsView({
                           })()}
                       </div>
                     </section>
+
+                    {/* Section 5: 高级兼容与运行环境 (Apple Silicon 默认折叠) */}
+                    {!nativeUnsupported && (() => {
+                      const anyCompatSongDownloading = STUDIO_ADDONS.some((id) =>
+                        ACTIVE_ADDON_STATES.has(getAddonInstall(addonsStatus, addonById(id), id)?.state || ''),
+                      )
+                      const compatExpanded =
+                        compatOpen ||
+                        Boolean(songPreference && !capabilities(songPreference).native) ||
+                        anyCompatSongDownloading
+                      return (
+                        <section data-section="compat" className="space-y-3 pt-1">
+                          <button
+                            type="button"
+                            aria-expanded={compatExpanded}
+                            onClick={() => {
+                              playUiSound('tick', soundEnabled)
+                              setCompatOpen((v) => !v)
+                            }}
+                            className="w-full px-0.5 flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer group"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 text-ink-muted transition-transform duration-150 ${
+                                  compatExpanded ? 'rotate-180 text-ink-primary' : ''
+                                }`}
+                              />
+                              <span className="font-display text-sm font-semibold text-ink-secondary group-hover:text-ink-primary transition-colors">
+                                {isZh ? '高级兼容与运行环境' : 'Advanced Compatibility & Runtime'}
+                              </span>
+                              <span className="text-[12px] text-ink-muted hidden sm:inline">
+                                {isZh ? 'GGUF 备用写歌引擎与运行时信息' : 'GGUF fallback song engines & runtime info'}
+                              </span>
+                            </span>
+                            <span
+                              className={`font-mono-tabular text-[12px] ${
+                                audiocppOutdated ? 'text-amber-400 font-medium' : 'text-ink-muted'
+                              }`}
+                              title={addonsStatus?.binary_version || addonsStatus?.binary_target_version || ''}
+                            >
+                              {(() => {
+                                const rawVer =
+                                  addonsStatus?.binary_version || addonsStatus?.binary_target_version || 'v0.9.10-preview'
+                                if (rawVer.includes('97ec890')) {
+                                  return isZh
+                                    ? 'audio.cpp · ACE Music v0.3.0 构建 (97ec890)'
+                                    : 'audio.cpp · ACE Music v0.3.0 build (97ec890)'
+                                }
+                                if (rawVer.includes('sonora')) {
+                                  const shortSha = rawVer.replace(/^v[\d.]+-sonora-/, '')
+                                  return isZh
+                                    ? `audio.cpp · Sonora 自编译 (${shortSha}) · 动态管理`
+                                    : `audio.cpp · Sonora build (${shortSha}) · dynamic`
+                                }
+                                return `audio.cpp ${rawVer}`
+                              })()}
+                            </span>
+                          </button>
+                          <AnimatePresence initial={false}>
+                            {compatExpanded && (
+                              <motion.div
+                                key="panel-compat"
+                                initial={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                                animate={{ height: 'auto', opacity: 1 }}
+                                exit={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                                transition={reduceMotion ? { duration: 0.1 } : BEUI_SPRING_DISCLOSURE}
+                                className="overflow-hidden"
+                              >
+                                <div className="space-y-2.5 pt-0.5">
+                                  {renderAddonFamilyRow<SongModelId>({
+                                    familyKey: 'song',
+                                    icon: <Disc3 className="w-4 h-4" />,
+                                    titleZh: '扩展写歌与 GGUF 兼容引擎',
+                                    titleEn: 'Extended & GGUF Fallback Song Engines',
+                                    subZh: '原生引擎不可用时备用 · 含 HeartMuLa / MuLaCover',
+                                    subEn: 'Fallback when native unavailable · incl. HeartMuLa / MuLaCover',
+                                    mode: 'selectable',
+                                    rows: [
+                                      {
+                                        kind: 'precision',
+                                        key: 'ace_music_gguf',
+                                        titleZh: 'ACE Music V1 Flash (GGUF)',
+                                        titleEn: 'ACE Music V1 Flash (GGUF)',
+                                        subZh: '兼容版写歌 · ABC 乐谱 · 最长 600s',
+                                        subEn: 'Compatibility song engine · up to 600s',
+                                        variants: [
+                                          { id: 'ace_music_q4', label: 'Q4' },
+                                          { id: 'ace_music', label: 'Q8' },
+                                          { id: 'ace_music_f16', label: 'F16' },
+                                        ],
+                                      },
+                                      {
+                                        kind: 'precision',
+                                        key: 'ace_step_turbo_gguf',
+                                        titleZh: 'ACE-Step 1.5 Turbo (GGUF)',
+                                        titleEn: 'ACE-Step 1.5 Turbo (GGUF)',
+                                        subZh: '兼容版全能写歌',
+                                        subEn: 'Compatibility vocal song engine',
+                                        variants: [
+                                          { id: 'ace_step_q8', label: 'Q8' },
+                                          { id: 'ace_step', label: 'BF16' },
+                                        ],
+                                      },
+                                      {
+                                        kind: 'precision',
+                                        key: 'ace_step_xl_gguf',
+                                        titleZh: 'ACE-Step 1.5 XL (GGUF)',
+                                        titleEn: 'ACE-Step 1.5 XL (GGUF)',
+                                        subZh: '4B 旗舰兼容版 · 建议 24GB+ 内存',
+                                        subEn: '4B flagship GGUF · 24GB+ RAM',
+                                        variants: [
+                                          { id: 'ace_step_xl_turbo_q8dit', label: 'Turbo' },
+                                          { id: 'ace_step_xl_sft_q8dit', label: 'SFT' },
+                                        ],
+                                      },
+                                      { kind: 'single', id: 'ace_step_base_q8' },
+                                      { kind: 'single', id: 'yue2' },
+                                      { kind: 'single', id: 'heartmula' },
+                                      { kind: 'single', id: 'mulacover' },
+                                    ],
+                                    activeId: activeSongModelId,
+                                    activeAddon: activeSongAddon,
+                                    selectBusy: songSelectBusy,
+                                    onSelect: (id) => void handleSelectSongModel(id),
+                                  })}
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </section>
+                      )
+                    })()}
                     </div>
                   </>
                 )

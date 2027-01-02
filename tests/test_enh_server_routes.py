@@ -772,17 +772,25 @@ class EnhServerRoutesTests(unittest.TestCase):
         self.assertEqual(dm["notes_json"], '[{"pitch":60}]')
         self.assertEqual(server.resolve_local_audio(dm["midi_url"]).read_bytes(), fake_midi)
 
-        # Beat This! status, install, cancel, analyze-beats
+        # Beat This! status, install, cancel, delete, analyze-beats
         fake_bt = MagicMock()
         fake_bt.get_status.return_value = {"installed": True, "ready": True, "installing": False}
         fake_bt.start_install.return_value = None
         fake_bt.cancel_install.return_value = {"cancelled": True}
+        fake_bt.is_busy.return_value = False
+        fake_bt.delete_model.return_value = {"installed": False, "ready": False, "installing": False}
         fake_bt.analyze_beats.return_value = {"beats": [0.5, 1.0, 1.5, 2.0], "downbeats": [0.5, 2.0], "bpm": 120.0, "meter": 3}
         with patch.object(server, "beat_tracker_manager", fake_bt):
             self.assertTrue(self.client.get("/api/local/beats/status").json()["ready"])
             self.assertEqual(self.client.post("/api/local/beats/install").status_code, 200)
             self.assertTrue(self.client.post("/api/local/beats/cancel").json()["cancelled"])
             r_bt = self.client.post("/api/music/analyze-beats", json={"audio_url": self.song_wav_url})
+            r_del = self.client.delete("/api/local/beats")
+            self.assertEqual(r_del.status_code, 200)
+            self.assertFalse(r_del.json()["installed"])
+            fake_bt.delete_model.assert_called_once()
+            fake_bt.is_busy.return_value = True
+            self.assertEqual(self.client.delete("/api/local/beats").status_code, 409)
         self.assertEqual(r_bt.status_code, 200, r_bt.text)
         dbt = r_bt.json()
         self.assertEqual(dbt["beats"], [0.5, 1.0, 1.5, 2.0])

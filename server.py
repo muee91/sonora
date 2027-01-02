@@ -5844,6 +5844,18 @@ def api_local_beats_cancel():
     return {"ok": True, "cancelled": bool(res)}
 
 
+@app.delete("/api/local/beats")
+def api_local_beats_delete():
+    """Delete cached Beat This! ONNX weights from disk."""
+    mgr = _get_beat_tracker_manager()
+    if mgr is None or not hasattr(mgr, "delete_model"):
+        raise HTTPException(status_code=503, detail="Beat This! 节拍追踪模块当前不可用。")
+    if hasattr(mgr, "is_busy") and mgr.is_busy():
+        raise HTTPException(status_code=409, detail="Beat This! 正在分析中，请稍后再删除。")
+    status = mgr.delete_model()
+    return {"ok": True, "available": True, **dict(status or {})}
+
+
 class MusicAnalyzeBeatsReq(BaseModel):
     audio_url: str = Field(..., min_length=1, max_length=512)
 

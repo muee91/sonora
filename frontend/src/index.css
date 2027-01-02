@@ -1288,8 +1288,8 @@ html[data-theme='light'] [class*='text-amber-500/'] {
 }
 .song-model-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
   gap: 6px;
 }
 @media (max-width: 767px) {
