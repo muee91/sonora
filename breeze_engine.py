@@ -103,15 +103,19 @@ AUDIOCPP_WIN_CUDA_SHA256 = (
     "cc7571c5a2181002818d93a47e98d3aa3a99fa69b6f0ac956e8a6ccaa843872d"
 )
 
+HF_MODEL_LEGACY_REVISION = "dc6fecccc2b0c6bdda0a8b2f38fa61394fee0b9c"
+HF_MODEL_LEGACY_SHA256 = "0de52d61560f9f6b2dfeca79f9100f8fce0c2b17c52ec30622e23e150df1ad88"
+HF_MODEL_LEGACY_SIZE_BYTES = 5079668352
+
 HF_MODEL_REPO = "audio-cpp/audio.cpp-gguf"
-HF_MODEL_REVISION = "dc6fecccc2b0c6bdda0a8b2f38fa61394fee0b9c"
+HF_MODEL_REVISION = "b0cc520b36ebcf0434a97184224a670677379895"
 HF_MODEL_SUBPATH = "Breeze-TTS-2-GGUF/breeze-tts-2-q8_0.gguf"
 HF_MODEL_URL = (
     f"https://huggingface.co/{HF_MODEL_REPO}/resolve/{HF_MODEL_REVISION}/{HF_MODEL_SUBPATH}"
 )
 # Pinned SHA-256 / size of breeze-tts-2-q8_0.gguf at HF_MODEL_REVISION (HuggingFace LFS oid).
-HF_MODEL_SHA256 = "0de52d61560f9f6b2dfeca79f9100f8fce0c2b17c52ec30622e23e150df1ad88"
-HF_MODEL_SIZE_BYTES = 5079668352
+HF_MODEL_SHA256 = "b17b89b1c21107c44e8d556ab0a856d7acd06bdd0c914e68e0e57f6e33f555a3"
+HF_MODEL_SIZE_BYTES = 5079670336
 
 # Updated audio-cpp/audio.cpp-gguf commit with optional max-quality BF16 weights.
 HF_MODEL_BF16_REVISION = "b0cc520b36ebcf0434a97184224a670677379895"
@@ -121,8 +125,8 @@ HF_MODEL_BF16_URL = (
 )
 HF_MODEL_BF16_SHA256 = "5620623371e2011e9bb22389f12252d3969061adad139b3cdda6b1473a82a0d5"
 HF_MODEL_BF16_SIZE_BYTES = 7342918784
-HF_MODEL_Q8_UPDATED_SIZE_BYTES = 5079670336
-HF_MODEL_Q8_UPDATED_SHA256 = "b17b89b1c21107c44e8d556ab0a856d7acd06bdd0c914e68e0e57f6e33f555a3"
+HF_MODEL_Q8_UPDATED_SIZE_BYTES = HF_MODEL_SIZE_BYTES
+HF_MODEL_Q8_UPDATED_SHA256 = HF_MODEL_SHA256
 
 BREEZE_SAMPLE_RATE = 24000
 BREEZE_MODEL_VARIANTS = ("q8_0", "bf16")
@@ -336,6 +340,7 @@ def find_breeze_model(
                 for name in (
                     "breeze-tts-2-q8_0.gguf",
                     f".breeze-tts-2-q8_0-{HF_MODEL_REVISION[:12]}.audiocpp.gguf",
+                    f".breeze-tts-2-q8_0-{HF_MODEL_LEGACY_REVISION[:12]}.audiocpp.gguf",
                 ):
                     cand = bdir / name
                     if cand.is_file():
@@ -1683,7 +1688,7 @@ class BreezeTTSManager:
                 self.base_dir, models_dir=self.models_root, variant=target_variant
             )
             valid_sizes = (
-                (HF_MODEL_SIZE_BYTES, HF_MODEL_Q8_UPDATED_SIZE_BYTES)
+                (HF_MODEL_SIZE_BYTES, HF_MODEL_LEGACY_SIZE_BYTES)
                 if target_variant == "q8_0"
                 else (HF_MODEL_BF16_SIZE_BYTES,)
             )

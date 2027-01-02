@@ -128,6 +128,30 @@ class NativeLaunchAndLoraTests(unittest.TestCase):
             adapter_file(str(step_file), kind="step", dit="turbo")
         self.assertEqual(adapter_file(str(step_file), kind="step", dit="xl-sft"), step_file)
 
+        flash_dit_file = _safetensors(
+            self.root / "loras" / "flash_dit.safetensors",
+            {"target": "dit", "base_model": "v1-flash"},
+        )
+        with self.assertRaises(HTTPException):
+            adapter_file(str(flash_dit_file), kind="flash")
+        with self.assertRaises(HTTPException):
+            adapter_file(str(flash_file), kind="flash_dit")
+        self.assertEqual(adapter_file(str(flash_dit_file), kind="flash_dit"), flash_dit_file)
+
+    def test_flash_dit_lora_flags_forwarded(self):
+        flash_dit_file = _safetensors(
+            self.root / "loras" / "flash_dit.safetensors",
+            {"target": "dit", "base_model": "v1-flash"},
+        )
+        result, args = self._launch(Launch(dit_lora=str(flash_dit_file), dit_lora_scale=0.75))
+        self.assertEqual(result, {"port": flash_native.PORT})
+        self.assertEqual(args[args.index("--dit-lora") + 1], str(flash_dit_file))
+        self.assertEqual(args[args.index("--dit-lora-scale") + 1], "0.75")
+        with self.assertRaises(ValidationError):
+            Launch(step=StepRecipe(lm="4B", dit="xl-sft", vae="official"), dit_lora=str(flash_dit_file))
+        with self.assertRaises(ValidationError):
+            Launch(yue2=True, dit_lora=str(flash_dit_file))
+
 
 class FlashGgufLoraAndDurationTests(unittest.TestCase):
     def setUp(self):

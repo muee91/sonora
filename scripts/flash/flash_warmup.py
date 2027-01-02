@@ -1,18 +1,18 @@
 """Private Flash warm-up only. Preserve both windows and ACE readiness checks."""
 
 
-def install(engine):
-    class FlashPipeline(engine.Pipeline):
-        def run(self, session, packets=None):
+def install(flash_mod):
+    class FlashPipeline(flash_mod.Flash):
+        def run(self, session, *args, **kwargs):
             if self.warmup:
                 session.options["steps"] = 4
-            return super().run(session, packets)
+            return super().run(session, *args, **kwargs)
 
-    engine.Pipeline = FlashPipeline
+    flash_mod.Flash = FlashPipeline
 
 
 if __name__ == "__main__":
-    from acemusic import engine
+    from acemusic import engine, flash
 
-    install(engine)
+    install(flash)
     engine.main()

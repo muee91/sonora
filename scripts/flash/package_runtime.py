@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-REVISION = "9ceb015365da1b90dbeaab9e64f8e75ca6db1e83"
+REVISION = "139955ede1d4a8cacce3ba62ecba2fb1cde16dfe"
 RESOURCE = Path(__file__).resolve().parents[2] / "src-tauri/resources/ace-native.tar.gz"
 
 

@@ -839,5 +839,41 @@ class PackagingAndNoticesTests(unittest.TestCase):
         self.assertIn("espeakng-loader", notices)
 
 
+    def test_yue2_ftw_v2_catalog_and_single_file_load(self):
+        spec = audiocpp_addons.ADDON_MAP["yue2_ftw_v2"]
+        self.assertEqual(spec["family"], "yue2")
+        self.assertEqual(len(spec["files"]), 1)
+        self.assertEqual(spec["files"][0]["size_bytes"], 5601741024)
+        self.assertEqual(
+            spec["files"][0]["sha256"],
+            "e4091c44e0483d77e9925ddbbedfaff0cff9393a5600c116eeba7186341fc4e0",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mgr = audiocpp_addons.AudioCppAddonManager(
+                root, root / "work", models_dir=root / "models"
+            )
+            gguf = mgr.addon_file_paths("yue2_ftw_v2")[0]
+            gguf.parent.mkdir(parents=True, exist_ok=True)
+            gguf.write_bytes(b"ftw-v2")
+            captured = {}
+
+            def fake_run(load_payload, **kwargs):
+                captured.update(load_payload)
+                return load_payload["id"]
+
+            with (
+                patch.object(mgr, "is_installed", side_effect=lambda aid: aid == "yue2_ftw_v2"),
+                patch.object(mgr, "_resolved_backend_name", return_value="metal"),
+                patch.object(audiocpp_addons, "should_use_mem_saver", return_value=False),
+                patch.object(mgr, "_ensure_server_running_for_model", side_effect=fake_run),
+            ):
+                mid = mgr._ensure_addon_loaded("yue2_ftw_v2")
+            self.assertEqual(mid, "addon-yue2-ftw-v2")
+            self.assertNotIn("yue2.model_gguf", captured["session_options"])
+            self.assertNotIn("yue2.vae_gguf", captured["session_options"])
+            self.assertIn("yue2.mem_saver", captured["session_options"])
+
+
 if __name__ == "__main__":
     unittest.main()

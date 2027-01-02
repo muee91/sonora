@@ -40,7 +40,7 @@ export type SettingsFocusTarget =
   | 'remote'
   | 'storage'
   | 'updates'
-export type SongModelId = AddonEngine | 'ace_music_f16' | 'yue2' | 'mulacover' | 'heartmula'
+export type SongModelId = AddonEngine | 'ace_music_f16' | 'yue2' | 'yue2_ftw_v2' | 'mulacover' | 'heartmula'
 export type AsrModelId = 'qwen3_asr' | 'qwen3_asr_1_7b'
 export type CoverModelId =
   | 'soulx_singer_svc'
@@ -87,6 +87,7 @@ export type AddonId =
   | 'ace_music_f16'
   | 'ace_music_q4'
   | 'yue2'
+  | 'yue2_ftw_v2'
   | 'mulacover'
   | 'sheetsage2'
   | 'muscriptor_large'

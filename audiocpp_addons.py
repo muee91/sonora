@@ -89,7 +89,8 @@ FLASH_ADDON_IDS = tuple(k for k in STUDIO_ADDONS if SONG_REGISTRY[k]["family"] =
     ("ace_music_f16",) if "ace_music_f16" not in STUDIO_ADDONS else ()
 )
 # Keep API-only engines out of the studio picker.
-SONG_MODEL_IDS = STUDIO_ADDONS + ("yue2", "mulacover", "heartmula")
+YUE2_ADDON_IDS = ("yue2", "yue2_ftw_v2")
+SONG_MODEL_IDS = tuple(dict.fromkeys(STUDIO_ADDONS + ("yue2", "yue2_ftw_v2", "mulacover", "heartmula")))
 DEFAULT_SONG_MODEL = "ace_step"
 COVER_MODEL_IDS = ("soulx_singer_svc", "yingmusic_singer_plus")
 DEFAULT_COVER_MODEL = "soulx_singer_svc"
@@ -460,7 +461,7 @@ def should_use_mem_saver(addon_id: str, backend: str = "metal", *, long_song: bo
     if mem_gb is None:
         return True
     is_metal = (backend or "").strip().lower() == "metal"
-    if addon_id in ("yue2", "ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit", "ace_music_f16", "fish_s2_pro_bf16"):
+    if addon_id in ("yue2", "yue2_ftw_v2", "ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit", "ace_music_f16", "fish_s2_pro_bf16"):
         return mem_gb < (
             32.0
             if is_metal and addon_id in ("ace_step_xl_sft_q8dit", "ace_step_xl_turbo_q8dit", "ace_music_f16", "fish_s2_pro_bf16")
@@ -906,6 +907,25 @@ ADDON_CATALOG: List[Dict[str, Any]] = [
                 "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/main/sidecars/yue2-vae-config.json",
                 "size_bytes": 1378,
                 "sha256": "f0191bb9694009956de44e0c361a6f1334760be4c8f848e599bde242a54a0970",
+            },
+        ],
+    },
+    {
+        "id": "yue2_ftw_v2",
+        "family": "yue2",
+        "task": "gen",
+        "server_model_id": "addon-yue2-ftw-v2",
+        "label_zh": "YuE2 RS-FTW 4.6B v2 · Q8",
+        "label_en": "YuE2 RS-FTW 4.6B v2 · Q8",
+        "desc_zh": "38 层 4.6B 精调单文件（内置 F16 VAE 与词表，支持 ABC 乐谱规划，5.22 GiB）",
+        "desc_en": "38-layer 4.6B fine-tune self-contained GGUF with embedded F16 VAE & tokenizer (5.22 GiB)",
+        "size_gb": 5.22,
+        "files": [
+            {
+                "filename": "yue2-rs-ftw-4.6b-v2-q8_0.gguf",
+                "url": "https://huggingface.co/audio-cpp/Yue2-3B-GGUF/resolve/d4cc8d8747278ddc5fc702d54ceb577c6a36e0cb/rs-ftw-4.6b-v2/yue2-rs-ftw-4.6b-v2-q8_0.gguf",
+                "size_bytes": 5601741024,
+                "sha256": "e4091c44e0483d77e9925ddbbedfaff0cff9393a5600c116eeba7186341fc4e0",
             },
         ],
     },
@@ -1397,6 +1417,12 @@ _ADDON_LICENSE_MAP: Dict[str, Dict[str, str]] = {
         "license_label_zh": "CC BY-NC 4.0 非商",
         "license_label_en": "CC BY-NC 4.0",
         "license_note": "YuE2-3B: CC BY-NC 4.0 (Non-commercial weights & research use; attribute m-a-p/YuE2-3B)",
+    },
+    "yue2_ftw_v2": {
+        "license_tier": "non_commercial",
+        "license_label_zh": "CC BY-NC-SA 4.0 非商",
+        "license_label_en": "CC BY-NC-SA 4.0",
+        "license_note": "YuE2-RS-FTW-4.6B v2: CC BY-NC-SA 4.0 (Non-commercial; Ruach Studio goldhub/YuE2-RS-FTW-4.6B_v2)",
     },
     "mulacover": {
         "license_tier": "non_commercial",
@@ -2797,7 +2823,7 @@ class AudioCppAddonManager:
         mossformer2_se_ready = bool(self.is_installed("mossformer2_se_48k"))
         mossformer2_sr_ready = bool(self.is_installed("mossformer2_sr_48k"))
         sheetsage2_ready = bool(self.is_installed("sheetsage2"))
-        yue2_ready = bool(self.is_installed("yue2"))
+        yue2_ready = bool(self.is_installed("yue2") or self.is_installed("yue2_ftw_v2"))
         mulacover_ready = bool(self.is_installed("mulacover"))
         soulx_ready = bool(self.is_installed("soulx_singer_svc") or self.is_installed("soulx_singer_svc_f16"))
         yingmusic_ready = bool(self.is_installed("yingmusic_singer_plus") or self.is_installed("yingmusic_singer_plus_f32"))
@@ -3745,6 +3771,11 @@ class AudioCppAddonManager:
                 "yue2.vae_gguf": "yue2-vae-f16.gguf",
                 "yue2.mem_saver": should_use_mem_saver(addon_id, backend_name),
             }
+        elif addon_id == "yue2_ftw_v2":
+            backend_name = self._resolved_backend_name()
+            load_payload["session_options"] = {
+                "yue2.mem_saver": should_use_mem_saver(addon_id, backend_name),
+            }
 
         if session_options_override:
             merged_sess = dict(load_payload.get("session_options") or {})
@@ -4351,6 +4382,7 @@ class AudioCppAddonManager:
     def generate_song_yue2(
         self,
         *,
+        addon_id: str = "yue2",
         style: str,
         lyrics: str = "",
         abc: str = "",
@@ -4370,7 +4402,11 @@ class AudioCppAddonManager:
         nar_lora_path: Optional[str] = None,
         timeout: int = 900,
     ) -> Dict[str, Any]:
-        """Generate ABC score, semantic tokens, and/or 48kHz stereo song/instrumental via YuE2 3B."""
+        """Generate ABC score, semantic tokens, and/or 48kHz stereo song/instrumental via YuE2 (3B / 4.6B v2)."""
+        eff_addon = (addon_id or "yue2").strip() or "yue2"
+        if eff_addon not in YUE2_ADDON_IDS:
+            raise ValueError(f"Unsupported YuE2 addon_id: {addon_id!r}")
+        yue_display_name = "YuE2 RS-FTW 4.6B v2" if eff_addon == "yue2_ftw_v2" else "YuE2 3B"
         eff_style = (style or "").strip()
         if not eff_style:
             raise ValueError("YuE2 需要填写曲风/乐器描述（style）。")
@@ -4424,17 +4460,17 @@ class AudioCppAddonManager:
             self._set_task_state(
                 active=True,
                 task_type="song",
-                model_id="yue2",
+                model_id=eff_addon,
                 step=1,
                 total_steps=3,
                 percent=18,
-                stage="1/3 · 加载 YuE2 3B 乐谱写歌模型…",
+                stage=f"1/3 · 加载 {yue_display_name} 乐谱写歌模型…",
             )
             try:
                 if sess_override:
-                    model_id = self._ensure_addon_loaded("yue2", session_options_override=sess_override)
+                    model_id = self._ensure_addon_loaded(eff_addon, session_options_override=sess_override)
                 else:
-                    model_id = self._ensure_addon_loaded("yue2")
+                    model_id = self._ensure_addon_loaded(eff_addon)
                 if self.is_task_cancelled():
                     raise RuntimeError("TASK_CANCELLED")
                 options: Dict[str, Any] = {
@@ -4469,7 +4505,7 @@ class AudioCppAddonManager:
                 self._set_task_state(
                     active=True,
                     task_type="song",
-                    model_id="yue2",
+                    model_id=eff_addon,
                     step=2,
                     total_steps=3,
                     percent=60,
@@ -4505,13 +4541,13 @@ class AudioCppAddonManager:
                 self._set_task_state(
                     active=True,
                     task_type="song",
-                    model_id="yue2",
+                    model_id=eff_addon,
                     step=3,
                     total_steps=3,
                     percent=94,
                     stage="3/3 · 正在导出立体声成品…",
                 )
-                wav_bytes = self._extract_wav_bytes(res, "YuE2 3B")
+                wav_bytes = self._extract_wav_bytes(res, yue_display_name)
                 out: Dict[str, Any] = {
                     "wav_bytes": wav_bytes,
                     "sample_rate": int(res.get("sample_rate") or 48000),

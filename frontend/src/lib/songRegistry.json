@@ -8,6 +8,7 @@
   "ace_music_f16": {"family": "ace_music", "runtime": "audiocpp", "maxDuration": 600, "edit": "none", "labels": ["ACE Music V1 Flash · F16", "ACE Music F16", "Music F16"]},
   "ace_music_q4": {"family": "ace_music", "runtime": "audiocpp", "maxDuration": 600, "edit": "none", "labels": ["ACE Music V1 Flash · Q4", "ACE Music Q4", "Music Q4"]},
   "yue2": {"family": "yue2", "runtime": "audiocpp", "maxDuration": 360, "edit": "none", "labels": ["YuE2 · GGUF", "YuE2 GGUF", "YuE2 GGUF"]},
+  "yue2_ftw_v2": {"family": "yue2", "runtime": "audiocpp", "maxDuration": 360, "edit": "none", "labels": ["YuE2 RS-FTW 4.6B v2", "YuE2 4.6B v2", "YuE2 4.6B"]},
   "heartmula": {"family": "heartmula", "runtime": "audiocpp", "maxDuration": 300, "edit": "none", "labels": ["HeartMuLa", "HeartMuLa", "HeartMuLa"]},
   "mulacover": {"family": "mulacover", "runtime": "audiocpp", "maxDuration": 300, "edit": "runtime", "labels": ["MuLaCover", "MuLaCover", "MuLaCover"]},
   "flash_native": {"family": "ace_music", "runtime": "native", "maxDuration": 600, "edit": "none", "labels": ["Flash MLX", "Flash MLX", "Flash MLX"]},

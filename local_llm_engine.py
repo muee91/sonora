@@ -1,4 +1,4 @@
-"""Managed offline local LLM runtime (`llama.cpp b13171` + `Qwen3.5-4B-Q4_K_M.gguf`).
+"""Managed offline local LLM runtime (`llama.cpp b13895` + `Qwen3.5-4B-Q4_K_M.gguf`).
 
 Runs a dedicated lazy-started `llama-server` instance on loopback port `:17872` so Sonora's
 AI Lyrics/Songwriting (`AI 写词与编曲`), AI Director (`AI 导演`), and SFX prompt polishing
@@ -29,29 +29,29 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from breeze_engine import IS_WINDOWS, MAX_LOG_BYTES, _subprocess_kwargs
 
-LLAMA_CPP_VERSION = "b13171"
+LLAMA_CPP_VERSION = "b13895"
 DEFAULT_LOCAL_LLM_PORT = 17872
 
 LLAMA_MAC_ARM64_URL = (
-    "https://github.com/ggml-org/llama.cpp/releases/download/b13171/"
-    "llama-b13171-bin-macos-arm64.tar.gz"
+    "https://github.com/ggml-org/llama.cpp/releases/download/b13895/"
+    "llama-b13895-bin-macos-arm64.tar.gz"
 )
-LLAMA_MAC_ARM64_SIZE = 17281988
-LLAMA_MAC_ARM64_SHA256 = "2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b"
+LLAMA_MAC_ARM64_SIZE = 18000338
+LLAMA_MAC_ARM64_SHA256 = "64fbdb46d3868fc7782ecd2f1e4e17d6002773afa1a6c900b7d7fef910c90fc1"
 
 LLAMA_WIN_VULKAN_URL = (
-    "https://github.com/ggml-org/llama.cpp/releases/download/b13171/"
-    "llama-b13171-bin-win-vulkan-x64.zip"
+    "https://github.com/ggml-org/llama.cpp/releases/download/b13895/"
+    "llama-b13895-bin-win-vulkan-x64.zip"
 )
-LLAMA_WIN_VULKAN_SIZE = 39010051
-LLAMA_WIN_VULKAN_SHA256 = "71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd"
+LLAMA_WIN_VULKAN_SIZE = 31271768
+LLAMA_WIN_VULKAN_SHA256 = "6ac73346eb5f5f1b561ea5e15e33f1db6199ea00d85c093d8ba399024a752c40"
 
 LLAMA_WIN_CPU_URL = (
-    "https://github.com/ggml-org/llama.cpp/releases/download/b13171/"
-    "llama-b13171-bin-win-cpu-x64.zip"
+    "https://github.com/ggml-org/llama.cpp/releases/download/b13895/"
+    "llama-b13895-bin-win-cpu-x64.zip"
 )
-LLAMA_WIN_CPU_SIZE = 25741203
-LLAMA_WIN_CPU_SHA256 = "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef"
+LLAMA_WIN_CPU_SIZE = 27846400
+LLAMA_WIN_CPU_SHA256 = "9e87a9f60fbe5dede619faf3e40b4926008b3c6f6c8e9438ec98ce192b1e9fe4"
 
 LOCAL_LLM_MODEL_ID = "qwen3.5-4b"
 LOCAL_LLM_MODEL_FILENAME = "Qwen3.5-4B-Q4_K_M.gguf"

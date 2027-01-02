@@ -12,16 +12,16 @@ from scripts.flash.step_edit import Prefix, PrefixCache
 
 class RuntimeTests(unittest.TestCase):
     def test_only_private_warmup_uses_four_steps(self):
-        class Pipeline:
-            def run(self, session, packets):
-                return session.options["steps"], packets
+        class Flash:
+            def run(self, session, *args, **kwargs):
+                return session.options["steps"], args
 
-        engine = SimpleNamespace(Pipeline=Pipeline)
-        install(engine)
-        pipe = engine.Pipeline()
+        flash_mod = SimpleNamespace(Flash=Flash)
+        install(flash_mod)
+        pipe = flash_mod.Flash()
         for warm, expected in [(False, 16), (True, 4), (False, 16)]:
             pipe.warmup = warm
-            self.assertEqual(pipe.run(SimpleNamespace(options={"steps": 16}), 7), (expected, 7))
+            self.assertEqual(pipe.run(SimpleNamespace(options={"steps": 16}), 7), (expected, (7,)))
 
     def test_adapter_checks_runtime_and_isolates_incompatible_step(self):
         with tempfile.TemporaryDirectory() as temp:

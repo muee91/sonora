@@ -16,6 +16,8 @@ export const defaults = {
   abc: false,
   lora: '',
   scale: 1,
+  dit_lora: '',
+  dit_lora_scale: 1,
   streaming: true,
   plan_caption: '',
 }
@@ -435,7 +437,7 @@ export function useFlash(
   ) {
     if (job.current) throw Error(zh ? '正在生成' : 'Already generating')
     const yue = recovery ? recovery.yue2 : input.yue2 === true
-    const { lora, scale, ...settings } = options
+    const { lora, scale, dit_lora, dit_lora_scale, ...settings } = options
     const canPreview = !!(!yue && !recovery && !planOnly && settings.streaming)
     const j = {
       abort: new AbortController(),
@@ -451,7 +453,7 @@ export function useFlash(
     update({ ...idle, canPreview, status: 'warming', total, silent: !j.preview.context })
     try {
       if (!recovery || recovery.paused || !(await apiGet<Status>(flashApi + '/status', { signal })).running)
-        await apiPost(flashApi + '/start', yue ? { yue2: true } : step ? { step } : { lora, scale })
+        await apiPost(flashApi + '/start', yue ? { yue2: true } : step ? { step } : { lora, scale, dit_lora, dit_lora_scale })
       for (let i = 0; ; i++) {
         check()
         let state: Status

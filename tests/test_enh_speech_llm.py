@@ -743,6 +743,17 @@ class TestLocalLlmMultiTierCatalog(unittest.TestCase):
             self.assertEqual(st["active_tier"], "qwen3.5-9b-q8")
             self.assertTrue(st["installed"])
 
+    def test_llama_cpp_b13895_and_breeze_q8_legacy_compat(self) -> None:
+        self.assertEqual(local_llm_engine.LLAMA_CPP_VERSION, "b13895")
+        import breeze_engine
+
+        self.assertEqual(
+            breeze_engine.HF_MODEL_REVISION,
+            "b0cc520b36ebcf0434a97184224a670677379895",
+        )
+        self.assertEqual(breeze_engine.HF_MODEL_SIZE_BYTES, 5079670336)
+        self.assertEqual(breeze_engine.HF_MODEL_LEGACY_SIZE_BYTES, 5079668352)
+
 
 if __name__ == "__main__":
     unittest.main()

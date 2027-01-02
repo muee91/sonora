@@ -121,16 +121,19 @@ class StepEdit(BaseModel):
     end: float | None = Field(default=None, gt=0, le=600)
 
 
-# Only hook the audited ACE 0.3.2 Python ABI. Unknown builds use stock inference.
-RUNTIME_ID = "48916a31b78f9e0e8095115812524536c66727b95fb933c7e0e9d99b61bbad55"
+# Only hook the audited ACE 0.5.0 Python ABI. Unknown builds use stock inference.
+RUNTIME_ID = "831675c87c4302bca99fd6c05af5a2c73c8701e4fc0b34af0465206091a41cd9"
 RUNTIME_FILES = {
-    "engine.py": "8bde4d549eec64dc6beb09ac984a03fb5880f09381b55c56808bfbcf34834d76",
-    "pipeline.py": "60d291c5395d0c7e3da69af4637817e1ce0df2b895222fe08e9557a5dbc34b3c",
+    "engine.py": "d65bd1913ff2aec945215f5e5476e46a990e9e3d42829d998a62977cc126a96e",
+    "flash.py": "835119772961a0193ecdf7fe07ae51aaafa31327a2df9517f2192c1e1407b6bf",
+    "pipeline.py": "dd55bbf805581f02f6d0126b8bb310fdfa3bc695f5819b453c10f9ad8f76a8d2",
+    "song_model.py": "52a1fc3fce335b477f2242fd4a9d8e0356ff65515f3635c49c1ea88cd506316c",
     "timeline.py": "a5efb6ac41a9eea04c1e043eb371315f2f3ca1a6bfdfdc593fe4dc70ec7715e1",
-    "backend/step15/pipeline.py": "1ff35021140366039dae9b5335a1953fd244cb96d1b81ae8290ba03a333291e2",
-    "backend/step15/streaming.py": "978e36ccae49dc8bff21076d05cde1f67aafe96018479ecc9cad620f24d18806",
-    "backend/step15/mlx.py": "aaa948ed03ac8069aa813d6ac86059f6b6710ae50489eee14f59db645c6840d1",
-    "backend/step15/cover.py": "3045c5f19a7612cdd8bbe90af1c91ace83b79a8a28f4ab3ec7e5285c315515d1",
+    "backend/step15/pipeline.py": "83a804060155b17c49fa519b74103ea8bc95a78e10073a3f25a3223ff7ad1400",
+    "backend/step15/streaming.py": "d0e0dcfb11e8b3ed59dd132d73f20018c78077cfaa3dfb4e8571dca9d0df6a0b",
+    "backend/step15/mlx.py": "fa59e8636f15cdcf73d24beb96a1839a98dfc8778d81996634c1147c7398ae3a",
+    "backend/step15/cover.py": "1f8b6b592c083960aa9fee8ec14181f410511016ed42d2e16568d346657b1d22",
+    "backend/step15/lm.py": "bc2741941ce4d62b8cfab85cb53a812894710e6817768766659e274652d3f3ea",
 }
 
 
@@ -185,6 +188,8 @@ class Launch(BaseModel):
     loop_depth: Literal[1, 2, 3] = 2
     lora: str = ""
     scale: float = Field(default=1, gt=0, le=2)
+    dit_lora: str = ""
+    dit_lora_scale: float = Field(default=1, gt=0, le=2)
 
     @model_validator(mode="after")
     def _validate_loop_depth(self):
@@ -192,6 +197,8 @@ class Launch(BaseModel):
             raise ValueError("loop_depth 仅支持 ACE Music Flash")
         if (self.step or self.yue2) and self.bits is not None:
             raise ValueError("bits 仅支持 ACE Music Flash")
+        if (self.step or self.yue2) and self.dit_lora.strip():
+            raise ValueError("dit_lora 仅支持 ACE Music Flash")
         return self
 
 
@@ -203,7 +210,7 @@ _LORA_MODEL_MARKERS = (
 
 
 def adapter_file(value: str, kind: str = "flash", dit: str | None = None) -> Path:
-    if kind not in {"flash", "step", "yue2"}:
+    if kind not in {"flash", "flash_dit", "step", "yue2"}:
         raise HTTPException(400, "未知的原生引擎 LoRA 类型")
     path = Path(value.strip()).expanduser()
     if not path.is_absolute():
@@ -222,7 +229,12 @@ def adapter_file(value: str, kind: str = "flash", dit: str | None = None) -> Pat
         path = candidates[0]
     if path.suffix != ".safetensors" or not path.is_file() or path.stat().st_size < 9:
         raise HTTPException(400, "找不到有效的 LoRA 权重文件")
-    label = {"flash": "Flash 语言模型", "step": "ACE-Step", "yue2": "YuE2"}[kind]
+    label = {
+        "flash": "Flash 语言模型",
+        "flash_dit": "Flash 音频 DiT",
+        "step": "ACE-Step",
+        "yue2": "YuE2",
+    }[kind]
     # Read only the bounded header. The runtime checks tensor shapes and layer compatibility.
     try:
         with path.open("rb") as stream:
@@ -268,8 +280,11 @@ def adapter_file(value: str, kind: str = "flash", dit: str | None = None) -> Pat
         ).lower()
         if kind == "flash" and target == "dit":
             raise ValueError
+        if kind == "flash_dit" and target == "lm":
+            raise ValueError
+        expected_family = "flash" if kind == "flash_dit" else kind
         for marker, expected in _LORA_MODEL_MARKERS:
-            if marker in base and expected != kind:
+            if marker in base and expected != expected_family:
                 raise ValueError
         if kind == "step" and dit and base:
             variant = re.search(r"acestep-v15-((?:xl-)?(?:turbo|sft))", base)
@@ -744,6 +759,7 @@ class Flash:
             recipe = YueRecipe(model="yue2") if options.yue2 else options.step
             kind = "yue2" if options.yue2 else ("step" if options.step else "flash")
             path = None
+            dit_path = None
             if recipe:
                 if options.lora.strip():
                     path = adapter_file(
@@ -754,8 +770,11 @@ class Flash:
                 if not self.running() or self.options != options:
                     if not recipe.inspect(self.root)["ready"]:
                         raise HTTPException(409, "请先下载所选模型组件")
-            elif options.lora.strip():
-                path = adapter_file(options.lora, kind="flash")
+            else:
+                if options.lora.strip():
+                    path = adapter_file(options.lora, kind="flash")
+                if options.dit_lora.strip():
+                    dit_path = adapter_file(options.dit_lora, kind="flash_dit")
             effective_bits = None
             if not recipe:
                 if not FlashRecipe().inspect(self.root)["ready"]:
@@ -794,6 +813,8 @@ class Flash:
             ]
             if path is not None:
                 args += ["--lora", str(path), "--lora-scale", str(options.scale)]
+            if dit_path is not None:
+                args += ["--dit-lora", str(dit_path), "--dit-lora-scale", str(options.dit_lora_scale)]
             args += (
                 recipe.flags()
                 if recipe
@@ -1475,12 +1496,22 @@ def router(folder, probe, activate, touch, resolve_audio=None, models_dir=None, 
                 )
             adapters = []
             for path in (worker.root / "loras").glob("*"):
+                slot = "lora"
                 try:
-                    file = adapter_file(str(path))
+                    file = adapter_file(str(path), kind="flash")
+                except HTTPException:
+                    try:
+                        file = adapter_file(str(path), kind="flash_dit")
+                        slot = "dit_lora"
+                    except (HTTPException, OSError):
+                        continue
+                except OSError:
+                    continue
+                try:
                     adapters.append(
-                        dict(path=str(file), name=path.stem, size=file.stat().st_size)
+                        dict(path=str(file), name=path.stem, size=file.stat().st_size, slot=slot)
                     )
-                except (HTTPException, OSError):
+                except OSError:
                     continue
             return dict(
                 running=running,
@@ -1490,12 +1521,15 @@ def router(folder, probe, activate, touch, resolve_audio=None, models_dir=None, 
 
     @routes.post("/adapter")
     def adapter(options: Launch):
-        kind = "yue2" if options.yue2 else ("step" if options.step else "flash")
-        file = adapter_file(
-            options.lora,
-            kind=kind,
-            dit=str(options.step.dit) if options.step else None,
-        )
+        if not options.step and not options.yue2 and options.dit_lora.strip() and not options.lora.strip():
+            file = adapter_file(options.dit_lora, kind="flash_dit")
+        else:
+            kind = "yue2" if options.yue2 else ("step" if options.step else "flash")
+            file = adapter_file(
+                options.lora,
+                kind=kind,
+                dit=str(options.step.dit) if options.step else None,
+            )
         return dict(
             path=str(file),
             size=file.stat().st_size,

@@ -325,4 +325,105 @@ describe('SettingsView Engines & Models architecture', () => {
     expect(toggle?.getAttribute('aria-expanded')).toBe('true')
     expect(container.querySelector('[data-settings-target="song-compat"]')).not.toBeNull()
   })
+
+  it('prunes redundant Qwen3.5, SeedVC, and GGUF song rows while preserving installed legacy variants', async () => {
+    await renderSettings(<SettingsView {...makeBaseProps()} />)
+
+    const modelsTab = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('模型库'),
+    )
+    await act(async () => {
+      modelsTab?.click()
+    })
+    await flushMicrotasks()
+
+    const llmSection = container.querySelector('[data-section="llm"]')
+    expect(llmSection?.textContent).toContain('4B · 均衡')
+    expect(llmSection?.textContent).toContain('9B · 高质')
+    expect(llmSection?.textContent).not.toContain('4B-UD-Q4')
+    expect(llmSection?.textContent).not.toContain('9B-Q8')
+
+    const coverCard = container.querySelector('[data-settings-target="cover"]')
+    const coverBtn = coverCard?.querySelector('button[aria-expanded]') as HTMLButtonElement | null
+    await act(async () => {
+      coverBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(coverCard?.textContent).toContain('Vevo2')
+    expect(coverCard?.textContent).not.toContain('SeedVC')
+
+    const compatToggle = container
+      .querySelector('[data-section="compat"]')
+      ?.querySelector('button[aria-expanded]') as HTMLButtonElement | null
+    await act(async () => {
+      compatToggle?.click()
+    })
+    await flushMicrotasks()
+    const compatSongCard = container.querySelector('[data-settings-target="song-compat"]')
+    const compatSongBtn = compatSongCard?.querySelector('button[aria-expanded]') as HTMLButtonElement | null
+    await act(async () => {
+      compatSongBtn?.click()
+    })
+    await flushMicrotasks()
+    expect(compatSongCard?.textContent).toContain('YuE2 (GGUF)')
+    expect(compatSongCard?.textContent).toContain('4.6B v2')
+    expect(compatSongCard?.textContent).not.toContain('HeartMuLa')
+
+    // Installed legacy items MUST still appear
+    const withLegacy = makeBackend({
+      local_llm: {
+        binary_ready: true,
+        ready: true,
+        installed: true,
+        running: false,
+        active_tier: 'qwen3.5-4b-q4',
+        tiers: [
+          {
+            id: 'qwen3.5-4b-q4',
+            label_zh: '4B Q4',
+            label_en: '4B Q4',
+            desc_zh: 'legacy',
+            desc_en: 'legacy',
+            filename: 'Qwen3.5-4B-Q4_K_M.gguf',
+            size_gb: 2.55,
+            installed: true,
+          },
+          {
+            id: 'qwen3.5-4b-q8',
+            label_zh: '4B Q8',
+            label_en: '4B Q8',
+            desc_zh: 'balanced',
+            desc_en: 'balanced',
+            filename: 'Qwen3.5-4B-Q8_0.gguf',
+            size_gb: 4.17,
+            installed: false,
+          },
+          {
+            id: 'qwen3.5-9b-ud-q6',
+            label_zh: '9B UD-Q6',
+            label_en: '9B UD-Q6',
+            desc_zh: 'high',
+            desc_en: 'high',
+            filename: 'Qwen3.5-9B-UD-Q6_K_XL.gguf',
+            size_gb: 8.16,
+            installed: false,
+          },
+        ],
+      },
+      addons: {
+        running: false,
+        binary_ready: true,
+        binary_v098_ready: true,
+        addons: ([
+          { id: 'seed_vc', label_zh: 'SeedVC', label_en: 'SeedVC', installed: true, ready: true, loaded: false, size_gb: 3.63 },
+          { id: 'heartmula', label_zh: 'HeartMuLa 3B', label_en: 'HeartMuLa 3B', installed: true, ready: true, loaded: false, size_gb: 7.66 },
+        ] as unknown as AddonModelInfo[]),
+        installs: {},
+      },
+    })
+    await renderSettings(<SettingsView {...makeBaseProps({ backend: withLegacy })} />)
+    expect(container.querySelector('[data-section="llm"]')?.textContent).toContain('4B-Q4')
+    expect(container.querySelector('[data-settings-target="cover"]')?.textContent).toContain('SeedVC')
+    expect(container.querySelector('[data-settings-target="song-compat"]')?.textContent).toContain('HeartMuLa')
+  })
 })

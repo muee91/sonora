@@ -19,7 +19,7 @@ import { flashApi, type useFlashStatus, type useFlash } from './useFlash'
 
 const FLASH_LORA_COMMUNITY_URL = 'https://huggingface.co/models?search=ACE-Music-V1-Flash%20LoRA'
 
-type FlashAdapterItem = { path: string; name: string; size?: number }
+type FlashAdapterItem = { path: string; name: string; size?: number; slot?: 'lora' | 'dit_lora' }
 
 type Props = { flash: ReturnType<typeof useFlash>; zh: boolean; sound: boolean }
 export function FlashTuning({
@@ -36,9 +36,13 @@ export function FlashTuning({
   const parallelism = Math.min(o.batch, flash.available?.flashParallelism ?? 4)
   const set = (values: Partial<typeof o>) => flash.setOptions((prev) => ({ ...prev, ...values }))
   const [adapters, setAdapters] = useState<FlashAdapterItem[]>([])
+  const [loraSlot, setLoraSlot] = useState<'lora' | 'dit_lora'>('lora')
   const [loraPicking, setLoraPicking] = useState<'file' | 'folder' | null>(null)
   const [loraError, setLoraError] = useState('')
   const [loraVerifiedName, setLoraVerifiedName] = useState('')
+
+  const activeLoraPath = loraSlot === 'dit_lora' ? o.dit_lora : o.lora
+  const activeLoraScale = loraSlot === 'dit_lora' ? o.dit_lora_scale : o.scale
 
   useEffect(() => {
     let active = true
@@ -50,20 +54,22 @@ export function FlashTuning({
     return () => { active = false }
   }, [])
 
-  const validateAndSetLora = async (rawPath: string) => {
+  const validateAndSetLora = async (rawPath: string, slotOverride?: 'lora' | 'dit_lora') => {
+    const targetSlot = slotOverride ?? loraSlot
     const clean = rawPath.trim()
     setLoraError('')
     setLoraVerifiedName('')
     if (!clean) {
-      set({ lora: '' })
+      set(targetSlot === 'dit_lora' ? { dit_lora: '' } : { lora: '' })
       return
     }
     try {
-      const info = await apiPost<{ path: string; name: string }>(flashApi + '/adapter', {
-        lora: clean,
-        scale: o.scale,
-      })
-      set({ lora: info.path || clean })
+      const payload =
+        targetSlot === 'dit_lora'
+          ? { dit_lora: clean, dit_lora_scale: o.dit_lora_scale }
+          : { lora: clean, scale: o.scale }
+      const info = await apiPost<{ path: string; name: string }>(flashApi + '/adapter', payload)
+      set(targetSlot === 'dit_lora' ? { dit_lora: info.path || clean } : { lora: info.path || clean })
       setLoraVerifiedName(info.name || '')
     } catch (err) {
       setLoraError(err instanceof Error ? err.message : String(err))
@@ -226,26 +232,58 @@ export function FlashTuning({
           </a>
         </div>
 
+        <div className={MODEL_SEG_GROUP_CLS} role="tablist" aria-label={zh ? 'Flash LoRA 槽位' : 'Flash LoRA slot'}>
+          {(
+            [
+              { id: 'lora' as const, label: zh ? 'LM 编曲 LoRA' : 'LM LoRA', activePath: o.lora },
+              { id: 'dit_lora' as const, label: zh ? 'DiT 音色 LoRA' : 'DiT LoRA', activePath: o.dit_lora },
+            ] as const
+          ).map((tab) => {
+            const selected = loraSlot === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => {
+                  setLoraSlot(tab.id)
+                  setLoraError('')
+                  setLoraVerifiedName('')
+                }}
+                className={modelSegBtnCls(selected) + ' flex-1 justify-center inline-flex items-center gap-1.5'}
+              >
+                <span>{tab.label}</span>
+                {tab.activePath && <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />}
+              </button>
+            )
+          })}
+        </div>
+
         <div className="flex items-center gap-1.5">
           <input
             className={field + ' mt-0 flex-1 min-w-0 font-mono-tabular'}
-            placeholder={zh ? '.../my-style.safetensors 或 PEFT 目录' : '.../my-style.safetensors or PEFT folder'}
-            value={o.lora}
+            placeholder={
+              loraSlot === 'dit_lora'
+                ? zh ? '.../dit-style.safetensors 或 PEFT 目录' : '.../dit-style.safetensors or PEFT folder'
+                : zh ? '.../my-style.safetensors 或 PEFT 目录' : '.../my-style.safetensors or PEFT folder'
+            }
+            value={activeLoraPath}
             onChange={(e) => {
               setLoraError('')
               setLoraVerifiedName('')
-              set({ lora: e.target.value })
+              set(loraSlot === 'dit_lora' ? { dit_lora: e.target.value } : { lora: e.target.value })
             }}
             onBlur={() => {
-              if (o.lora.trim()) void validateAndSetLora(o.lora)
+              if (activeLoraPath.trim()) void validateAndSetLora(activeLoraPath)
             }}
           />
-          {o.lora && (
+          {activeLoraPath && (
             <button
               type="button"
               aria-label={zh ? '卸载 LoRA' : 'Clear LoRA'}
               onClick={() => {
-                set({ lora: '' })
+                set(loraSlot === 'dit_lora' ? { dit_lora: '' } : { lora: '' })
                 setLoraError('')
                 setLoraVerifiedName('')
               }}
@@ -282,25 +320,27 @@ export function FlashTuning({
           )}
         </div>
 
-        {adapters.length > 0 && (
+        {adapters.filter((a) => !a.slot || a.slot === loraSlot).length > 0 && (
           <div className="flex flex-wrap gap-1.5">
-            {adapters.map((a) => {
-              const active = o.lora === a.path
-              return (
-                <button
-                  key={a.path}
-                  type="button"
-                  onClick={() => void validateAndSetLora(a.path)}
-                  className={`h-6.5 px-2 rounded-[5px] text-[11px] border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
-                      : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
-                  }`}
-                >
-                  {a.name}
-                </button>
-              )
-            })}
+            {adapters
+              .filter((a) => !a.slot || a.slot === loraSlot)
+              .map((a) => {
+                const active = activeLoraPath === a.path
+                return (
+                  <button
+                    key={a.path}
+                    type="button"
+                    onClick={() => void validateAndSetLora(a.path)}
+                    className={`h-6.5 px-2 rounded-[5px] text-[11px] border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--status-amber-bg)] border-[var(--status-amber-border)] text-[var(--status-amber-ink)]'
+                        : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    {a.name}
+                  </button>
+                )
+              })}
           </div>
         )}
 
@@ -310,22 +350,22 @@ export function FlashTuning({
           </p>
         )}
 
-        {o.lora && (
+        {activeLoraPath && (
           <InlineSlider
             label={zh ? 'LoRA 强度' : 'LoRA Strength'}
             min={0.05}
             max={2}
             step={0.05}
-            value={o.scale}
-            onValueChange={(scale) => set({ scale })}
+            value={activeLoraScale}
+            onValueChange={(val) => set(loraSlot === 'dit_lora' ? { dit_lora_scale: val } : { scale: val })}
             format={(v) => v.toFixed(2)}
           />
         )}
 
         <p className="text-[11px] text-[var(--ink-muted)] leading-relaxed">
           {zh
-            ? '仅支持 Flash 语言模型 LoRA；加载或卸载会重启服务，保留当前歌词和描述。'
-            : 'Flash LM LoRA only. Loading or clearing restarts the worker while keeping your lyrics & prompt.'}
+            ? '支持分别加载 Flash 语言模型 LoRA 与音频 DiT LoRA；加载或卸载会重启服务，保留当前歌词和描述。'
+            : 'Supports both Flash LM LoRA and Audio DiT LoRA. Loading or clearing restarts the worker while keeping your lyrics & prompt.'}
         </p>
       </div>
     </ConcentricCard>

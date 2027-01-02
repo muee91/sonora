@@ -457,6 +457,7 @@ _LORA_FAMILY_ALIASES: Dict[str, str] = {
     "ace_music_q4": "ace_music",
     "voxcpm2": "voxcpm2",
     "yue2": "yue2",
+    "yue2_ftw_v2": "yue2_ftw_v2",
 }
 
 
@@ -3594,7 +3595,7 @@ def api_health():
         "seed_vc_ready": _addon_installed("seed_vc"),
         "beat_tracker_ready": bool(beat_tracker_status.get("ready") or beat_tracker_status.get("installed")),
         "beat_tracker": beat_tracker_status,
-        "yue2_ready": bool(addons_status.get("yue2_ready")) or _addon_installed("yue2"),
+        "yue2_ready": bool(addons_status.get("yue2_ready")) or _addon_installed("yue2") or _addon_installed("yue2_ftw_v2"),
         "mulacover_ready": bool(addons_status.get("mulacover_ready")) or _addon_installed("mulacover"),
         "heartmula_ready": bool(addons_status.get("heartmula_ready")) or _addon_installed("heartmula"),
         "ace_music_f16_ready": _addon_installed("ace_music_f16"),
@@ -3602,6 +3603,7 @@ def api_health():
             bool(addons_status.get("song_ready"))
             or _addon_installed("ace_music_f16")
             or _addon_installed("yue2")
+            or _addon_installed("yue2_ftw_v2")
             or _addon_installed("mulacover")
             or _addon_installed("heartmula")
         ),
@@ -10187,7 +10189,7 @@ async def api_music_song(req: MusicSongReq):
 
     is_ace_step = used_model in ACE_STEP_ADDON_IDS
     is_ace_music = used_model in FLASH_ADDON_IDS or used_model == "ace_music_f16"
-    is_yue2 = used_model == "yue2"
+    is_yue2 = used_model in ("yue2", "yue2_ftw_v2")
     is_mulacover = used_model == "mulacover"
 
     def _reject_unsupported(model_label: str, fields: list[str]) -> None:
@@ -10616,6 +10618,7 @@ async def api_music_song(req: MusicSongReq):
                 abc_score_out = str(ace_meta.get("abc_score") or "")
             elif is_yue2:
                 yue_kwargs: Dict[str, Any] = {
+                    "addon_id": used_model,
                     "style": yue_style_prompt,
                     "lyrics": "" if req.instrumental else sing_lyrics,
                     "abc": (req.abc_score or "").strip(),

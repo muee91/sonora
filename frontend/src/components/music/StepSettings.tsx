@@ -1,4 +1,4 @@
-import { Check, Download, Loader2, Pause, Play, Power, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, Download, Loader2, Pause, Play, Power, Trash2 } from 'lucide-react'
 import { selectSongEngine, useSongPreference } from '../../lib/songPreference'
 import { useEffect, useState } from 'react'
 import { PillButton, SlidingTabs } from '../beui'
@@ -17,7 +17,7 @@ const sizes = ['4B', '0.6B'] as const
 const variants = ['turbo', 'sft', 'xl-turbo', 'xl-sft'] as const
 const presets = [
   { lm: '0.6B', dit: 'turbo', zh: '快速', en: 'Fast' },
-  { lm: '4B', dit: 'xl-sft', zh: '质量', en: 'Quality' },
+  { lm: '4B', dit: 'xl-sft', zh: '旗舰', en: 'Flagship' },
 ] as const
 const vaes = ['official', 'scragvae'] as const
 export type Recipe = { vae: (typeof vaes)[number]; lm: (typeof sizes)[number]; dit: (typeof variants)[number] }
@@ -98,6 +98,10 @@ export function StepSettings({
   const [expanded, setExpanded] = useState(false)
   const [recipe, choose] = useState(selected)
   const [active, activate] = useState(selected)
+  const [customOpen, setCustomOpen] = useState(() => {
+    const initial = selected()
+    return !(presets.some((p) => p.lm === initial.lm && p.dit === initial.dit) && initial.vae === 'official')
+  })
   const [checked, setChecked] = useState<{ recipe: Recipe; plan: Plan }>()
   const plan = checked?.recipe === recipe ? checked.plan : undefined
   const [error, fail] = useState('')
@@ -335,7 +339,7 @@ export function StepSettings({
       )}
       {expanded && (
         <div className="space-y-3 pb-4">
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {presets.map((preset) => (
               <PillButton
                 key={preset.dit}
@@ -343,50 +347,61 @@ export function StepSettings({
                 variant="secondary"
                 soundEnabled={sound}
                 disabled={pending || installing}
-                active={recipe.lm === preset.lm && recipe.dit === preset.dit}
-                onClick={() => choose({ ...recipe, lm: preset.lm, dit: preset.dit })}
+                active={recipe.lm === preset.lm && recipe.dit === preset.dit && recipe.vae === 'official'}
+                onClick={() => choose({ lm: preset.lm, dit: preset.dit, vae: 'official' })}
               >
                 {zh ? preset.zh : preset.en} · {preset.lm} + {preset.dit === 'turbo' ? 'Turbo' : 'XL SFT'}
               </PillButton>
             ))}
+            <button
+              type="button"
+              aria-expanded={customOpen}
+              onClick={() => setCustomOpen((v) => !v)}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11.5px] text-ink-muted hover:text-ink-primary hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+            >
+              <span>{zh ? '自定义' : 'Custom'}</span>
+              <ChevronDown className={`w-3 h-3 transition-transform ${customOpen ? 'rotate-180' : ''}`} />
+            </button>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <SlidingTabs
-              layoutId="step-lm"
-              size="xs"
-              ariaLabel={zh ? '编曲模型' : 'Music LM'}
-              soundEnabled={sound}
-              value={recipe.lm}
-              onChange={(lm) => choose({ ...recipe, lm })}
-              options={sizes.map((value) => ({ value, label: 'LM ' + value, disabled: pending || installing }))}
-            />
-            <SlidingTabs
-              layoutId="step-dit"
-              size="xs"
-              ariaLabel="DiT"
-              soundEnabled={sound}
-              value={recipe.dit}
-              onChange={(dit) => choose({ ...recipe, dit })}
-              options={variants.map((value, i) => ({
-                value,
-                label: ['Turbo', 'SFT', 'XL Turbo', 'XL SFT'][i],
-                disabled: pending || installing,
-              }))}
-            />
-            <SlidingTabs
-              layoutId="step-vae"
-              size="xs"
-              ariaLabel="VAE"
-              soundEnabled={sound}
-              value={recipe.vae}
-              onChange={(vae) => choose({ ...recipe, vae })}
-              options={vaes.map((value) => ({
-                value,
-                label: value === 'official' ? (zh ? '官方 VAE' : 'Official VAE') : 'ScragVAE',
-                disabled: pending || installing,
-              }))}
-            />
-          </div>
+          {customOpen && (
+            <div className="flex flex-wrap items-center gap-3">
+              <SlidingTabs
+                layoutId="step-lm"
+                size="xs"
+                ariaLabel={zh ? '编曲模型' : 'Music LM'}
+                soundEnabled={sound}
+                value={recipe.lm}
+                onChange={(lm) => choose({ ...recipe, lm })}
+                options={sizes.map((value) => ({ value, label: 'LM ' + value, disabled: pending || installing }))}
+              />
+              <SlidingTabs
+                layoutId="step-dit"
+                size="xs"
+                ariaLabel="DiT"
+                soundEnabled={sound}
+                value={recipe.dit}
+                onChange={(dit) => choose({ ...recipe, dit })}
+                options={variants.map((value, i) => ({
+                  value,
+                  label: ['Turbo', 'SFT', 'XL Turbo', 'XL SFT'][i],
+                  disabled: pending || installing,
+                }))}
+              />
+              <SlidingTabs
+                layoutId="step-vae"
+                size="xs"
+                ariaLabel="VAE"
+                soundEnabled={sound}
+                value={recipe.vae}
+                onChange={(vae) => choose({ ...recipe, vae })}
+                options={vaes.map((value) => ({
+                  value,
+                  label: value === 'official' ? (zh ? '官方 VAE' : 'Official VAE') : 'ScragVAE',
+                  disabled: pending || installing,
+                }))}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

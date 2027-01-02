@@ -1,4 +1,4 @@
-"""Sonora's process-local Step 1.5 adapter for the pinned ACE Music 0.3.2 executor."""
+"""Sonora's process-local Step 1.5 adapter for the pinned ACE Music 0.5.0 executor."""
 
 import json
 import os
@@ -206,20 +206,6 @@ def install():
         return cached_codes(path, options, cover)
 
     cover.saved_codes = saved
-    original = api.normalize
-
-    def normalize(values, lm, dit, root=None, **kw):
-        if "edit" not in values:
-            return original(values, lm, dit, root, **kw)
-        data = values.copy()
-        edit = data.pop("edit")
-        key = data.pop("reference_id")
-        seconds = api.source_seconds(root, key)
-        if edit["kind"] == "repaint":
-            data["duration"] = seconds
-        result = original(data, lm, dit, root, **kw)
-        result["options"].update(reference_id=key, edit=edit, cover_noise_strength=0)
-        return result
 
     class EditStream(api.StepStream):
         cache_owner = None
@@ -315,6 +301,19 @@ def install():
     class Pipeline(api.StepPipeline):
         prefixes = None
 
+        def normalize(self, values):
+            if "edit" not in values:
+                return super().normalize(values)
+            data = values.copy()
+            edit = data.pop("edit")
+            key = data.pop("reference_id")
+            seconds = api.source_seconds(self.songs, key)
+            if edit["kind"] == "repaint":
+                data["duration"] = seconds
+            result = super().normalize(data)
+            result["options"].update(reference_id=key, edit=edit, cover_noise_strength=0)
+            return result
+
         def close(self):
             self.prefixes = None
             super().close()
@@ -379,20 +378,22 @@ def install():
                     session.emit("sonora_codes_reused")
                 first = int(edit["start"] * step15.RATE)
                 last = math.ceil(edit["end"] * step15.RATE) if end else len(codes)
-                if self.lm is None:
+                if self.away:
                     self.load_lm()
                 prompt = step15.prompt_ids(
                     self.tokenizer, opts["caption"], lyrics, meta
                 )
                 prompt.extend(self.allowed.start + n for n in codes[:first])
-                sampled = self.lm.sample(
+                sampled = step15.sample(
+                    SimpleNamespace(backend=self.backend, seed=opts["seed"]),
                     prompt,
                     self.allowed,
                     last - first,
-                    opts["seed"],
-                    step15.LM_SAMPLING,
-                    session.cancelled.is_set,
+                    model=self.lm,
+                    cancelled=session.cancelled.is_set,
                 )
+                if session.cancelled.is_set():
+                    raise InterruptedError
                 codes[first:last] = [
                     int(token) - self.allowed.start for token in sampled
                 ]
@@ -401,6 +402,8 @@ def install():
                 )
                 step15.validate(session.state)
                 session.save()
+            if self.pipe is None:
+                self.load_audio()
             stream = EditStream(session, self.pipe, self.params)
             stream.fade_ms = edit.get("fade_ms")
             stream.source, stream.start_sample, stream.end_sample = source, start, end
@@ -420,7 +423,6 @@ def install():
                     if mx.get_cache_memory() > 512 * 1024**2:
                         mx.clear_cache()
 
-    api.normalize = normalize
     api.StepPipeline = Pipeline
 
 

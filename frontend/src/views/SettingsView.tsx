@@ -1031,6 +1031,15 @@ const ADDON_UI_META: Record<
     variantEn: 'Q8_0 + VAE',
     sizeNotInstalledZh: '4.22 GB',
   },
+  yue2_ftw_v2: {
+    titleZh: 'YuE2 RS-FTW 4.6B v2 · Q8',
+    titleEn: 'YuE2 RS-FTW 4.6B v2 · Q8',
+    subZh: '38 层 4.6B 精调 · 照谱写歌与多风格编曲',
+    subEn: '38-layer 4.6B fine-tune · score-to-song',
+    variantZh: 'Q8_0 单文件',
+    variantEn: 'Q8_0 Single File',
+    sizeNotInstalledZh: '5.22 GB',
+  },
   mulacover: {
     titleZh: 'MuLaCover · Q8',
     titleEn: 'MuLaCover · Q8',
@@ -3229,6 +3238,80 @@ export function SettingsView({
       : 'qwen3.5-4b-q8')
   const activeLocalLlmTier =
     localLlmTiers.find((t) => t.id === activeLocalLlmTierId) || getLocalLlmTierMeta(activeLocalLlmTierId)
+  const primaryLocalLlmTierIds = new Set(['qwen3.5-4b-q8', 'qwen3.5-9b-ud-q6'])
+  const visibleLocalLlmTiers = localLlmTiers.filter(
+    (t) => primaryLocalLlmTierIds.has(t.id) || t.installed || t.id === activeLocalLlmTierId,
+  )
+  const formatLocalLlmTierLabel = (tier: LocalLlmTierInfo) => {
+    if (tier.id === 'qwen3.5-4b-q8') return isZh ? '4B · 均衡' : '4B · Balanced'
+    if (tier.id === 'qwen3.5-9b-ud-q6') return isZh ? '9B · 高质' : '9B · High Quality'
+    return tier.id.replace(/^qwen3\.5-/i, '').toUpperCase()
+  }
+  const shouldShowOptionalAddon = (id: AddonId) =>
+    Boolean(
+      addonById(id)?.installed ||
+        ACTIVE_ADDON_STATES.has(getAddonInstall(addonsStatus, addonById(id), id)?.state || '') ||
+        activeSongModelId === id ||
+        activeCoverModelId === id ||
+        highlightedTarget === id,
+    )
+  const buildGgufSongRows = () => {
+    const aceMusicVariants: Array<{ id: SongModelId; label: string }> = [
+      ...(shouldShowOptionalAddon('ace_music_q4') ? [{ id: 'ace_music_q4' as SongModelId, label: 'Q4' }] : []),
+      { id: 'ace_music', label: 'Q8' },
+      { id: 'ace_music_f16', label: 'F16' },
+    ]
+    return [
+      {
+        kind: 'precision' as const,
+        key: 'ace_music_gguf',
+        titleZh: nativeUnsupported ? 'ACE Music V1 Flash' : 'ACE Music V1 Flash (GGUF)',
+        titleEn: nativeUnsupported ? 'ACE Music V1 Flash' : 'ACE Music V1 Flash (GGUF)',
+        subZh: nativeUnsupported ? '新手写歌首选 · ABC 乐谱 · 最长 600s' : '兼容版写歌 · ABC 乐谱 · 最长 600s',
+        subEn: nativeUnsupported ? 'Beginner pick · ABC score · up to 600s' : 'Compatibility song engine · up to 600s',
+        variants: aceMusicVariants,
+      },
+      {
+        kind: 'precision' as const,
+        key: 'ace_step_turbo_gguf',
+        titleZh: nativeUnsupported ? 'ACE-Step 1.5 Turbo' : 'ACE-Step 1.5 Turbo (GGUF)',
+        titleEn: nativeUnsupported ? 'ACE-Step 1.5 Turbo' : 'ACE-Step 1.5 Turbo (GGUF)',
+        subZh: nativeUnsupported ? '歌词+编曲+演唱全能写歌' : '兼容版全能写歌',
+        subEn: nativeUnsupported ? 'Full vocal song generation' : 'Compatibility vocal song engine',
+        variants: [
+          { id: 'ace_step_q8' as SongModelId, label: 'Q8' },
+          { id: 'ace_step' as SongModelId, label: 'BF16' },
+        ],
+      },
+      {
+        kind: 'precision' as const,
+        key: 'ace_step_xl_gguf',
+        titleZh: nativeUnsupported ? 'ACE-Step 1.5 XL' : 'ACE-Step 1.5 XL (GGUF)',
+        titleEn: nativeUnsupported ? 'ACE-Step 1.5 XL' : 'ACE-Step 1.5 XL (GGUF)',
+        subZh: nativeUnsupported ? '4B 旗舰模型 · 建议 24GB+ 内存' : '4B 旗舰兼容版 · 建议 24GB+ 内存',
+        subEn: nativeUnsupported ? '4B flagship · 24GB+ RAM' : '4B flagship GGUF · 24GB+ RAM',
+        variants: [
+          { id: 'ace_step_xl_turbo_q8dit' as SongModelId, label: 'Turbo' },
+          { id: 'ace_step_xl_sft_q8dit' as SongModelId, label: 'SFT' },
+        ],
+      },
+      ...(shouldShowOptionalAddon('ace_step_base_q8') ? [{ kind: 'single' as const, id: 'ace_step_base_q8' as SongModelId }] : []),
+      {
+        kind: 'precision' as const,
+        key: 'yue2_gguf',
+        titleZh: nativeUnsupported ? 'YuE2' : 'YuE2 (GGUF)',
+        titleEn: nativeUnsupported ? 'YuE2' : 'YuE2 (GGUF)',
+        subZh: 'ABC 乐谱规划 · 3B 原版 / 4.6B v2 精调版',
+        subEn: 'ABC score planning · 3B base / 4.6B v2 fine-tune',
+        variants: [
+          { id: 'yue2' as SongModelId, label: '3B' },
+          { id: 'yue2_ftw_v2' as SongModelId, label: '4.6B v2' },
+        ],
+      },
+      ...(shouldShowOptionalAddon('heartmula') ? [{ kind: 'single' as const, id: 'heartmula' as SongModelId }] : []),
+      { kind: 'single' as const, id: 'mulacover' as SongModelId },
+    ]
+  }
 
   const addonMemoryMb = addonsStatus?.memory_mb
 
@@ -3808,7 +3891,7 @@ export function SettingsView({
                                           <SelectValue />
                                         </SelectTrigger>
                                         <SelectContent className="min-w-[290px]">
-                                          {localLlmTiers.map((tier) => (
+                                          {visibleLocalLlmTiers.map((tier) => (
                                             <SelectItem key={tier.id} value={tier.id}>
                                               {`${isZh ? tier.label_zh : tier.label_en} (${tier.size_gb.toFixed(1)}G)`}
                                             </SelectItem>
@@ -5767,52 +5850,10 @@ export function SettingsView({
                               icon: <Music2 className="w-4.5 h-4.5" />,
                               titleZh: '歌曲创作',
                               titleEn: 'Song creation',
-                              subZh: 'ACE 系列 · YuE 系列 · HeartMuLa',
-                              subEn: 'ACE · YuE2 · HeartMuLa',
+                              subZh: 'ACE 系列 · YuE2 4.6B v2 · MuLaCover',
+                              subEn: 'ACE · YuE2 4.6B v2 · MuLaCover',
                               mode: 'selectable',
-                              rows: [
-                                {
-                                  kind: 'precision',
-                                  key: 'ace_music_gguf',
-                                  titleZh: 'ACE Music V1 Flash',
-                                  titleEn: 'ACE Music V1 Flash',
-                                  subZh: '新手写歌首选 · ABC 乐谱 · 最长 600s',
-                                  subEn: 'Beginner pick · ABC score · up to 600s',
-                                  variants: [
-                                    { id: 'ace_music_q4', label: 'Q4' },
-                                    { id: 'ace_music', label: 'Q8' },
-                                    { id: 'ace_music_f16', label: 'F16' },
-                                  ],
-                                },
-                                {
-                                  kind: 'precision',
-                                  key: 'ace_step_turbo_gguf',
-                                  titleZh: 'ACE-Step 1.5 Turbo',
-                                  titleEn: 'ACE-Step 1.5 Turbo',
-                                  subZh: '歌词+编曲+演唱全能写歌',
-                                  subEn: 'Full vocal song generation',
-                                  variants: [
-                                    { id: 'ace_step_q8', label: 'Q8' },
-                                    { id: 'ace_step', label: 'BF16' },
-                                  ],
-                                },
-                                {
-                                  kind: 'precision',
-                                  key: 'ace_step_xl_gguf',
-                                  titleZh: 'ACE-Step 1.5 XL',
-                                  titleEn: 'ACE-Step 1.5 XL',
-                                  subZh: '4B 旗舰模型 · 建议 24GB+ 内存',
-                                  subEn: '4B flagship · 24GB+ RAM',
-                                  variants: [
-                                    { id: 'ace_step_xl_turbo_q8dit', label: 'Turbo' },
-                                    { id: 'ace_step_xl_sft_q8dit', label: 'SFT' },
-                                  ],
-                                },
-                                { kind: 'single', id: 'ace_step_base_q8' },
-                                { kind: 'single', id: 'yue2' },
-                                { kind: 'single', id: 'heartmula' },
-                                { kind: 'single', id: 'mulacover' },
-                              ],
+                              rows: buildGgufSongRows(),
                               activeId: activeSongModelId,
                               activeAddon: activeSongAddon,
                               selectBusy: songSelectBusy,
@@ -5821,65 +5862,73 @@ export function SettingsView({
                           )}
 
                           {/* AI 翻唱与乐谱演唱 */}
-                          {renderAddonFamilyRow<AddonId>({
-                            familyKey: 'cover',
-                            icon: <Music2 className="w-4 h-4" />,
-                            titleZh: 'AI 翻唱与乐谱演唱',
-                            titleEn: 'AI Cover & Singing Engines',
-                            subZh: '保留原词换声 · 改词翻唱 · 乐谱直唱',
-                            subEn: 'Voice cover · Lyric cover · Score-to-singing',
-                            mode: 'selectable',
-                            groupDivider: {
-                              beforeRowIndex: 4,
-                              labelZh: '乐谱演唱与音符提取',
-                              labelEn: 'Score-to-Singing Tools',
-                            },
-                            rows: [
+                          {(() => {
+                            const coverRows = [
                               {
-                                kind: 'precision',
+                                kind: 'precision' as const,
                                 key: 'soulx_svc',
                                 titleZh: 'SoulX-Singer · 保留原词翻唱',
                                 titleEn: 'SoulX-Singer · Voice Cover',
                                 subZh: '保留原词换音色 + 伴奏分离',
                                 subEn: 'Original-lyric cover + stem separation',
                                 variants: [
-                                  { id: 'soulx_singer_svc', label: 'Q8' },
-                                  { id: 'soulx_singer_svc_f16', label: 'F16' },
+                                  { id: 'soulx_singer_svc' as AddonId, label: 'Q8' },
+                                  { id: 'soulx_singer_svc_f16' as AddonId, label: 'F16' },
                                 ],
                               },
                               {
-                                kind: 'precision',
+                                kind: 'precision' as const,
                                 key: 'yingmusic_plus',
                                 titleZh: 'YingMusic-Singer+ · 改词翻唱',
                                 titleEn: 'YingMusic-Singer+ · Lyric Cover',
                                 subZh: '保留原曲旋律 · 改写中文/英文新词',
                                 subEn: 'Sing new lyrics on original melody (ZH/EN)',
                                 variants: [
-                                  { id: 'yingmusic_singer_plus', label: 'Q8' },
-                                  { id: 'yingmusic_singer_plus_f32', label: 'F32' },
+                                  { id: 'yingmusic_singer_plus' as AddonId, label: 'Q8' },
+                                  { id: 'yingmusic_singer_plus_f32' as AddonId, label: 'F32' },
                                 ],
                               },
-                              { kind: 'single', id: 'vevo2', targetId: 'vevo2' },
-                              { kind: 'single', id: 'seed_vc', targetId: 'seed_vc' },
-                              { kind: 'single', id: 'soulx_singer_svs', targetId: 'soulx_singer_svs', toolkitItem: true },
-                              { kind: 'single', id: 'rosvot', toolkitItem: true },
-                            ],
-                            activeId: activeCoverModelId,
-                            activeAddon: activeCoverAddon,
-                            selectBusy: coverSelectBusy,
-                            onSelect: (id) => {
-                              if (
-                                id === 'soulx_singer_svc' ||
-                                id === 'soulx_singer_svc_f16' ||
-                                id === 'yingmusic_singer_plus' ||
-                                id === 'yingmusic_singer_plus_f32' ||
-                                id === 'vevo2' ||
-                                id === 'seed_vc'
-                              ) {
-                                void handleSelectCoverModel(id as CoverModelId)
-                              }
-                            },
-                          })}
+                              { kind: 'single' as const, id: 'vevo2' as AddonId, targetId: 'vevo2' as SettingsFocusTarget },
+                              ...(shouldShowOptionalAddon('seed_vc')
+                                ? [{ kind: 'single' as const, id: 'seed_vc' as AddonId, targetId: 'seed_vc' as SettingsFocusTarget }]
+                                : []),
+                              { kind: 'single' as const, id: 'soulx_singer_svs' as AddonId, targetId: 'soulx_singer_svs' as SettingsFocusTarget, toolkitItem: true },
+                              { kind: 'single' as const, id: 'rosvot' as AddonId, toolkitItem: true },
+                            ]
+                            const svsIndex = coverRows.findIndex(
+                              (r) => r.kind === 'single' && r.id === 'soulx_singer_svs',
+                            )
+                            return renderAddonFamilyRow<AddonId>({
+                              familyKey: 'cover',
+                              icon: <Music2 className="w-4 h-4" />,
+                              titleZh: 'AI 翻唱与乐谱演唱',
+                              titleEn: 'AI Cover & Singing Engines',
+                              subZh: '保留原词换声 · 改词翻唱 · 乐谱直唱',
+                              subEn: 'Voice cover · Lyric cover · Score-to-singing',
+                              mode: 'selectable',
+                              groupDivider: {
+                                beforeRowIndex: svsIndex,
+                                labelZh: '乐谱演唱与音符提取',
+                                labelEn: 'Score-to-Singing Tools',
+                              },
+                              rows: coverRows,
+                              activeId: activeCoverModelId,
+                              activeAddon: activeCoverAddon,
+                              selectBusy: coverSelectBusy,
+                              onSelect: (id) => {
+                                if (
+                                  id === 'soulx_singer_svc' ||
+                                  id === 'soulx_singer_svc_f16' ||
+                                  id === 'yingmusic_singer_plus' ||
+                                  id === 'yingmusic_singer_plus_f32' ||
+                                  id === 'vevo2' ||
+                                  id === 'seed_vc'
+                                ) {
+                                  void handleSelectCoverModel(id as CoverModelId)
+                                }
+                              },
+                            })
+                          })()}
 
                           {/* 音乐分轨 */}
                           {renderAddonFamilyRow<AddonId>({
@@ -6832,7 +6881,7 @@ export function SettingsView({
                                 </div>
 
                                 <div className="mt-2.5 pl-8 flex flex-wrap items-center gap-1.5">
-                                  {localLlmTiers.map((tier) => {
+                                  {visibleLocalLlmTiers.map((tier) => {
                                     const active = tier.id === activeLocalLlmTierId
                                     return (
                                       <button
@@ -6847,11 +6896,7 @@ export function SettingsView({
                                             : 'bg-[var(--surface-recessed)] border-[var(--border-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                                         }`}
                                       >
-                                        <span>
-                                          {tier.id
-                                            .replace(/^qwen3\.5-/i, '')
-                                            .toUpperCase()}
-                                        </span>
+                                        <span>{formatLocalLlmTierLabel(tier)}</span>
                                         <span className="ml-1 opacity-70">{tier.size_gb.toFixed(1)}G</span>
                                         {tier.installed && (
                                           <span className="ml-1 text-emerald-400">●</span>
@@ -6965,52 +7010,10 @@ export function SettingsView({
                                     icon: <Disc3 className="w-4 h-4" />,
                                     titleZh: '扩展写歌与 GGUF 兼容引擎',
                                     titleEn: 'Extended & GGUF Fallback Song Engines',
-                                    subZh: '原生引擎不可用时备用 · 含 HeartMuLa / MuLaCover',
-                                    subEn: 'Fallback when native unavailable · incl. HeartMuLa / MuLaCover',
+                                    subZh: '原生引擎不可用时备用 · 含 YuE2 4.6B v2 / MuLaCover',
+                                    subEn: 'Fallback when native unavailable · incl. YuE2 4.6B v2 / MuLaCover',
                                     mode: 'selectable',
-                                    rows: [
-                                      {
-                                        kind: 'precision',
-                                        key: 'ace_music_gguf',
-                                        titleZh: 'ACE Music V1 Flash (GGUF)',
-                                        titleEn: 'ACE Music V1 Flash (GGUF)',
-                                        subZh: '兼容版写歌 · ABC 乐谱 · 最长 600s',
-                                        subEn: 'Compatibility song engine · up to 600s',
-                                        variants: [
-                                          { id: 'ace_music_q4', label: 'Q4' },
-                                          { id: 'ace_music', label: 'Q8' },
-                                          { id: 'ace_music_f16', label: 'F16' },
-                                        ],
-                                      },
-                                      {
-                                        kind: 'precision',
-                                        key: 'ace_step_turbo_gguf',
-                                        titleZh: 'ACE-Step 1.5 Turbo (GGUF)',
-                                        titleEn: 'ACE-Step 1.5 Turbo (GGUF)',
-                                        subZh: '兼容版全能写歌',
-                                        subEn: 'Compatibility vocal song engine',
-                                        variants: [
-                                          { id: 'ace_step_q8', label: 'Q8' },
-                                          { id: 'ace_step', label: 'BF16' },
-                                        ],
-                                      },
-                                      {
-                                        kind: 'precision',
-                                        key: 'ace_step_xl_gguf',
-                                        titleZh: 'ACE-Step 1.5 XL (GGUF)',
-                                        titleEn: 'ACE-Step 1.5 XL (GGUF)',
-                                        subZh: '4B 旗舰兼容版 · 建议 24GB+ 内存',
-                                        subEn: '4B flagship GGUF · 24GB+ RAM',
-                                        variants: [
-                                          { id: 'ace_step_xl_turbo_q8dit', label: 'Turbo' },
-                                          { id: 'ace_step_xl_sft_q8dit', label: 'SFT' },
-                                        ],
-                                      },
-                                      { kind: 'single', id: 'ace_step_base_q8' },
-                                      { kind: 'single', id: 'yue2' },
-                                      { kind: 'single', id: 'heartmula' },
-                                      { kind: 'single', id: 'mulacover' },
-                                    ],
+                                    rows: buildGgufSongRows(),
                                     activeId: activeSongModelId,
                                     activeAddon: activeSongAddon,
                                     selectBusy: songSelectBusy,
